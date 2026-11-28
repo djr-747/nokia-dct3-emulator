@@ -22,6 +22,30 @@
 #include "models/mad2_sigs.h"      // shared MAD2 RTOS firmware-address signatures
 #include "models/keylines_nsm_a.h" // shared NSM Family-A keypad matrix (== 8850)
 
+// NSM-5 v5.40 factory audio userdata, fields 0301/0302. Verified against
+// same-model virgin EEPROM and an organic C54x downlink call. No executable
+// code, identity or complete EEPROM image is included. Initialize erased
+// logical records only; preserve all firmware/user calibration thereafter.
+// Record-pair SHA-256: f57b4b73a10cd0fc4804cbf5a0939c458da283497487f6da64a1b9be197ce728
+static const EepromAudioDefaults audio_defaults_5210 = {
+    .record301 = {
+        0x0a, 0x0e, 0x0d, 0x08, 0x0f, 0x0e, 0x0d, 0x0c, 0x0b, 0x0a, 0x09, 0x08,
+        0x07, 0x06, 0x09, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x00,
+        0x0a, 0x09, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x0a, 0x09,
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x06, 0x06, 0x07, 0x06,
+        0x05, 0x05, 0x02, 0x01, 0x08, 0x04, 0x00, 0x08, 0x05, 0x08, 0x07, 0x06,
+        0x05, 0x04, 0x00, 0x0f, 0x0c, 0x09, 0x0f, 0x0d, 0x0f, 0x0d, 0x0b, 0x09,
+        0x07, 0x05, 0x0f, 0x0b, 0x07, 0x0f, 0x0c, 0x0f, 0x0f, 0x0c, 0x0a, 0x08,
+        0x05, 0x0f, 0x0b, 0x07, 0x0f, 0x0c, 0x0f, 0x0f, 0x0c, 0x0a, 0x08, 0x05,
+        0x01, 0x59, 0x01, 0xb3, 0x02, 0x24, 0x02, 0xb2, 0x03, 0x64, 0x04, 0xcb,
+        0x09, 0x82, 0x0e, 0xb7, 0x13, 0xaf, 0x1b, 0x58, 0x24, 0xf7, 0x32, 0x6d,
+        0x45, 0x4b, 0x5c, 0xa8, 0x66, 0x9d, 0x7d, 0x84, 0x00, 0xe0, 0xdf, 0x2d,
+    },
+    .record302 = {
+        0x05, 0x05, 0x05, 0x05, 0x00, 0x00, 0x00, 0x00,
+    },
+};
+
 const ModelProfile model_5210 = {
     .name = "5210",
     .description = "Nokia 5210 (NSM-5, MAD2, 4 MB) — SCAFFOLD (bring-up in progress)",
@@ -67,6 +91,8 @@ const ModelProfile model_5210 = {
         .msid   = { 0x83, 0xCE, 0xB2, 0xD8, 0x88, 0xB2, 0x4C, 0xCC, 0xDA, 0xBA, 0x77, 0x7E, 0x48 },
         .imei14 = "49015420521001",
     },
+    .rom6_identity = 1,
+    .flash_audio_defaults = &audio_defaults_5210,
     // Period-correct backlight: the orange glow. 0xRRGGBB,
     // consumed by the harness tints (web palette / gui_sdl LCD bg).
     .led = { .lcd_rgb = 0xFFA040, .kbd_rgb = 0xFFA040 },
@@ -131,6 +157,9 @@ const ModelProfile model_5210 = {
         // pending. RAMWATCH (before this fix): 00->40->C0->C4 @1.96M then 0x84 STALL
         // (bit6 cleared, bit2 never cleared) -> CONTACT SERVICE.
         .verdict = 0x0017FDE5u, .sim_gate = 0, .dsp_uploaded = 0x0013B528u,
+        // OrigIMEI FFS mirror slot (MBUS 0x40 record 0x1CC service offset;
+        // live-tool ground truth 0x15C). 0 = leave the record alone.
+        .origimei_slot = 0x15Cu,
         .get_string = 0, .w_get_string = 0, // NOTE: the 8850's DSP-boot fields (dsp_boot_status=0x10004 / dsp_boot_ready=6)
         // do NOT port to the 5210 — A/B tested (no effect on the verdict path). The 8850
         // polls an HPI mailbox boot-version slot [0x10004] (real MCU literal @0x337444),
@@ -143,6 +172,15 @@ const ModelProfile model_5210 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // mmi_serving_state: NSM serving lattice (base 0x13B490 +30 — same
+        // 0x80 convention as the 6150). SIM-vs-noSIM differential @60M: +30
+        // reads 0x80 with SIM (0x02 without), +28 reads 00/01. Writer @0x24DDE6
+        // (mov#128; strb +30) fires camp-grade @28.7M + @37.4M (3310's 29.5M
+        // analog). MMI5210 sig re-derives per build (single-hit v5.40
+        // @0x24DDB8). The 0x17FC00 CALL_STATUS publisher (0x3CCB10) is a
+        // periodic struct-copy loop, not the latch — superseded by this cell.
+        .mmi_serving_state = 0x0013B4AEu, .mmi_state = 0x0013B4ACu,
+        .mmi_serving_value = 0x80u,
     },
     // Shared MAD2 RTOS signatures locate the per-build addresses over the 5210's own
     // flash region (sig hits OVERRIDE the 0 fallbacks in .fw above). The [sigdump] line
@@ -155,6 +193,8 @@ const ModelProfile model_5210 = {
     // pre-MMI precisely because its dsp_uploaded is 0x13B150, not the hardcoded 0x13B528.
     .sigs2 = MAD2_SIGS_5210,
     .n_sigs2 = MAD2_N_SIGS_5210,
+    .sigs3 = MAD2_SIGS_MMI5210,   // NSM serving lattice (base +30/+28)
+    .n_sigs3 = MAD2_N_SIGS_MMI5210,
     .boot = {
         // mirror 3310/3410 web default
     },
@@ -163,4 +203,15 @@ const ModelProfile model_5210 = {
         .flash_size = 0x00400000u,   // 4 MB — with the NSM-5 string, unambiguous
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    // NSM-5 system-module evidence places PLL/RX/TX in the HAGAR RF-IC.
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    .dsp_hpi_alias_base = 0x00011000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
 };

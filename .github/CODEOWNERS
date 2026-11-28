@@ -1,0 +1,9 @@
+# Architecture policy, checker, debt, and docs need owner review: an
+# architecture-rule change, new debt, or baseline increase is a dedicated
+# decision work piece and must never share a commit with the production
+# change that needs the exception.
+/mk/architecture.json @djr-747
+/mk/architecture-debt.json @djr-747
+/tools/check_architecture.py @djr-747
+/tests/architecture/ @djr-747
+/docs/architecture/ @djr-747

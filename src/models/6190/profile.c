@@ -6,20 +6,23 @@
 //   1. Ident "NSB-3" (header not at flash 0x1FC; whole-image string match, like the 6110).
 //      NOTE: the NSB-3 image embeds a stray "NSE-3" string, so this profile MUST be
 //      registered BEFORE the 6110 in model.c (first-match-wins).
-//   2. External EEPROM = the 6110's NokiX virgin nse-3 blob (EE_NSE3, 8 KB 24C64) — NokiX
-//      ships no nsb-3 image; the NSE-3 layout is the analogue.
+//   2. External EEPROM = the 5110's NokiX virgin nse-1 blob (EE_NSE1, 2K analogue),
+//      like the 5190 — NokiX ships no nsb-3 image, and the NSE-3 blob fails NSB-3's
+//      boot validator with CONTACT SERVICE. NSB-3 drives a 2-byte word address,
+//      so 2-byte addressing is forced on the 2K analogue (same as NSB-1).
+//   3. Security + calibration provisioning ported verbatim from NSB-1 v6.71
+//      (eeprom_faid + nsb_cksum_*): both NSB builds validate the same blob layout.
 //
 // Per-build RAM/code addresses below were gen_sig-ported from 6110 v5.48 / 5110 v5.30 to
 // NSB-3 v6.13 (firmware/Nokia 6190 NSB-3 v6.13 A.fls) and literal-confirmed in disfw.
 //
-// STATE (2026-07-14 first boot): detects + boots clean into the MMI, rests at CONTACT
-// SERVICE — same NSB-build self-test FAIL as the 5190 (see src/models/5190/profile.c:
-// bit6 cleared by a judged expected-nonzero check before the group-0x74 reply lands).
-// The non-US 6110 siblings (6130/6150/8810) pass organically to "Security code".
+// STATE: boots clean into the MMI and camps (antenna) on the PCS1900 lab carrier —
+// the NSB-1 provisioning port clears the CONTACT SERVICE self-test FAIL. Post-camp
+// sync has not reached RACH yet at 80M (same residual class as 6130/8810).
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "mad2/ext_eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (== 6110/8210/8850)
 
 const ModelProfile model_6190 = {
@@ -58,7 +61,7 @@ const ModelProfile model_6190 = {
         .imei14 = "49015420619001",
     },
     .led = {
-        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .no_kbd_led = 1,
+        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
         .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
@@ -93,9 +96,19 @@ const ModelProfile model_6190 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // MMI serving byte 0x10AE26 (display-struct base 0x10AE0C +0x1A,
+        // sig-located @0x21B880): the register latch is an ACTIVE
+        // `ldr r0,=0x10AE26 ; mov r1,#0x80 ; strb r1,[r0]` store, read back
+        // by three `ldrb ; cmp #0x80 ; bne` show-iff-!=0x80 sites. The old
+        // base+28 cell 0x1089E0 (ORR-0x80 tail @0x210846) never fires live
+        // headless (0x40 camped and searching). State cell unlocated (0) —
+        // same gap as the 6110 NSE-3 and NSK lines.
+        .mmi_serving_state = 0x0010AE26u, .mmi_state = 0, .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI6190, // NSB serving latch (display-struct 0x10AE26)
+    .n_sigs2 = MAD2_N_SIGS_MMI6190,
     .boot = {
         },
     .ident = {
@@ -103,7 +116,31 @@ const ModelProfile model_6190 = {
         .flash_size = 0,
     },
     .dsp = &mad2_dsp_rom4,            // ROM-4 HLE on native + web
-    // External 24C64 (8 KB) I2C EEPROM — the 6110's NokiX virgin nse-3 blob (no nsb-3 image).
-    .i2c_eeprom_default = EE_NSE3,
-    .i2c_eeprom_size    = EE_NSE3_LEN,
+    .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
+    .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
+    .default_arfcn = 600,           // NSB-3 single-band PCS1900 lab carrier.
+    .rf_synth_model = RF_SYNTH_NSB, // PCS leg N-6704 over [512,810] under C54x cosim.
+    .serve_defer = 5,               // strict revalidator like the 8810.
+    // External I2C EEPROM — the 5110's NokiX virgin nse-1 blob, like the 5190
+    // (no nsb-3 image exists; the NSE-3 blob fails NSB-3's boot validator with
+    // CONTACT SERVICE). NSB-3 drives a 2-byte word address, so force 2-byte
+    // addressing on the 2K analogue, same as NSB-1.
+    .i2c_eeprom_default = EE_NSE1,
+    .i2c_eeprom_size    = EE_NSE1_LEN,
+    .i2c_two_byte_addr  = 1,
+    // NSB-3 v6.13 ships {70 16} verbatim (measured: transmit == stored, pad nonzero).
+    .eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 1 },
+    // Security-settings provisioning, ported verbatim from NSB-1 v6.71: both
+    // NSB builds validate the same NSE-1-blob record layout (identity 0x000C,
+    // secstate record 0x0701, seclevel inside 0x0702). Re-derives the checksum
+    // from the blob's own identity and erases the security level to factory.
+    .eeprom_faid = &(const EepromFaid){
+        .identity_off = 0x000C, .secstate_off = 0x04A8, .seclevel_off = 0x04CF,
+    },
+    // NSB calibration-record checksums, same blob layout as NSB-1: two
+    // self-test result items read external-EEPROM calibration checksums that
+    // the analogue blob fails; finalize each so the array is all-pass.
+    .nsb_cksum_off = 0x1FE, .nsb_cksum_beg = 0x120, .nsb_cksum_len = 0xDE, .nsb_cksum_adj = 0x154,
+    .nsb_cksum2_off = 0x11C,
 };

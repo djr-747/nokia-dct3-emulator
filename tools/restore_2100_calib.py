@@ -35,8 +35,9 @@
 #   tools/restore_2100_calib.py "<broken>.fls" --ref other.fls # use a different reference dump
 #
 # Reference (gitignored) defaults, first that exists:
-#   firmware/Nokia 2100 NAM-2 v5.84 A (EEPROM).fls   (full 2 MB provisioned image)
-#   firmware/Nokia 2100 NAM-2 EEPROM.bin             (raw 64 KB provisioned partition)
+#   firmware/2100/NAM-2/v5.84/Nokia 2100 NAM-2 v5.84 A (registered EEPROM).fls
+#       (full 2 MB provisioned image)
+#   firmware/2100/NAM-2/nvram/Nokia 2100 NAM-2 EEPROM.bin   (raw 64 KB provisioned partition)
 
 import argparse
 import os
@@ -52,8 +53,10 @@ CALIB_LEN  = 0x11C           # bytes summed; checksum is the big-endian u32 at +
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 REF_DEFAULTS = [
-    os.path.join(ROOT, "firmware", "Nokia 2100 NAM-2 v5.84 A (EEPROM).fls"),
-    os.path.join(ROOT, "firmware", "Nokia 2100 NAM-2 EEPROM.bin"),
+    os.path.join(ROOT, "firmware", "2100", "NAM-2", "v5.84",
+                   "Nokia 2100 NAM-2 v5.84 A (registered EEPROM).fls"),
+    os.path.join(ROOT, "firmware", "2100", "NAM-2", "nvram",
+                   "Nokia 2100 NAM-2 EEPROM.bin"),
 ]
 
 

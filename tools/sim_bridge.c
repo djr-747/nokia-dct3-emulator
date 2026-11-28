@@ -259,7 +259,7 @@ int sim_bridge_activate(uint8_t* atr, int* atr_len) {
                                         "re-reset, switched silently)\n", ta1, (unsigned)baud);
                     else
                         fprintf(stderr, "[simbridge] TA1=0x%02X: %u-baud switch failed (old bridge "
-                                        "fw without CMD_SETBAUD? reflash esp32/simbridge) "
+                                        "fw without CMD_SETBAUD? reflash the SIM bridge firmware) "
                                         "— staying at 9600\n", ta1, (unsigned)baud);
                 }
             }

@@ -9,7 +9,8 @@
 //       drops the frame, and NO partial state survives a flag — so any single corruption resyncs
 //       on the next good frame. Header-only (static inline) so both ends just #include it.
 //
-// for how this fits the real-8210 proxy path.
+// (The former real-8210 proxy path was deleted in Phase 9C;
+// this framing codec remains for the standalone DSP hardware utilities.)
 
 #ifndef DSP_FRAME_H
 #define DSP_FRAME_H

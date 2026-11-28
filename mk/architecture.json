@@ -1,0 +1,974 @@
+{
+  "components": [
+    {
+      "id": "core",
+      "paths": [
+        "src/core/*.c",
+        "src/core/*.h",
+        "src/core/**/*.c",
+        "src/core/**/*.h"
+      ],
+      "exports": [
+        "src/core/dct3_core.h",
+        "src/core/dct3_flash_id.h"
+      ],
+      "may_depend_on": [
+        "third-party"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf"
+      ]
+    },
+    {
+      "id": "dsp-c54x",
+      "paths": [
+        "src/dsp/c54x/*.c",
+        "src/dsp/c54x/*.h",
+        "src/dsp/c54x/**/*.c",
+        "src/dsp/c54x/**/*.h"
+      ],
+      "exports": [
+        "src/dsp/c54x/dct3_dsp54.h",
+        "src/dsp/c54x/dsp54_image_loader.h",
+        "src/dsp/c54x/dsp54_bridge_hpi.h",
+        "src/dsp/c54x/dsp54_bridge_cobba.h",
+        "src/dsp/c54x/dsp54_bridge_internal.h",
+        "src/dsp/c54x/mad2_dsp_c54x.h",
+        "src/dsp/c54x/dsp54_bridge_requests.h",
+        "src/dsp/c54x/dsp54_ctsi_p0f.h",
+        "src/dsp/c54x/dsp54_bridge_tick.h",
+        "src/dsp/c54x/dsp54_bridge_txlanes.h",
+        "src/dsp/c54x/dsp54_rf_monitor_binding.h",
+        "src/dsp/c54x/dsp54_rf_monitor_bridge.h",
+        "src/dsp/c54x/dsp54_rf_signal_join_bridge.h",
+        "src/dsp/c54x/dsp54_bridge_tx_monitor.h",
+        "src/dsp/c54x/dsp54_descriptor_oracle.h",
+        "src/dsp/c54x/dsp54_coded_xcch_tx.h",
+        "src/dsp/c54x/dsp54_diag_tx_ram_oracle.h",
+        "src/dsp/c54x/dsp54_diag_rx_conjugation.h",
+        "src/dsp/c54x/dsp54_rf_synth.h",
+        "src/dsp/c54x/dsp54_rf_edge_contract.h",
+        "src/dsp/c54x/dsp54_rf_schedule_trace.h",
+        "src/dsp/c54x/dsp54_rf_counter.h",
+        "src/dsp/c54x/dsp54_bridge_diag.h",
+        "src/dsp/c54x/dsp54_bridge_timed_output.h",
+        "src/dsp/c54x/dsp54_pay5110.h",
+        "src/dsp/c54x/dsp54_cosim_idle_hb.h"
+      ],
+      "may_depend_on": [
+        "dsp-contract",
+        "harness",
+        "third-party",
+        "core"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf"
+      ]
+    },
+    {
+      "id": "dsp-contract",
+      "paths": [
+        "src/dsp/host/*.c",
+        "src/dsp/host/*.h",
+        "src/dsp/host/**/*.c",
+        "src/dsp/host/**/*.h"
+      ],
+      "exports": [
+        "src/dsp/host/dsp_driver.h",
+        "src/dsp/host/dsp_services.h",
+        "src/dsp/host/dsp_comm_trace.h",
+        "src/dsp/host/dsp_mdi_trace.h",
+        "src/dsp/host/dsp_hpi_trace.h",
+        "src/dsp/host/dsp54_drom_contract.h",
+        "src/dsp/host/dsp54_lifecycle_trace.h",
+        "src/dsp/host/dsp_rom6_csd_trace.h",
+        "src/dsp/host/dsp54_hpi_report_trace.h",
+        "src/dsp/host/dsp54_upload_trace.h",
+        "src/dsp/host/dsp54_reset_trace.h",
+        "src/dsp/host/dsp54_synth_trace.h",
+        "src/dsp/host/dsp54_rf_edge_trace.h",
+        "src/dsp/host/dsp54_irq_contract_trace.h",
+        "src/dsp/host/dsp54_descriptor_oracle.h",
+        "src/dsp/host/dsp54_tx_ram_oracle_observer.h",
+        "src/dsp/host/dsp54_rx_conjugation_control.h",
+        "src/dsp/host/dsp54_rf_schedule_trace.h",
+        "src/dsp/host/dsp54_rf_producer_types.h"
+      ],
+      "may_depend_on": [],
+      "forbidden_identifiers": [
+        "Mad2"
+      ],
+      "forbidden_calls": []
+    },
+    {
+      "id": "dsp-hle",
+      "paths": [
+        "src/dsp/hle/*.c",
+        "src/dsp/hle/*.h",
+        "src/dsp/hle/**/*.c",
+        "src/dsp/hle/**/*.h"
+      ],
+      "exports": [
+        "src/dsp/hle/rom4.h",
+        "src/dsp/hle/rom6.h"
+      ],
+      "may_depend_on": [
+        "dsp-contract",
+        "dsp-mdi",
+        "gsm-bts",
+        "core"
+      ],
+      "forbidden_identifiers": [
+        "Mad2",
+        "Dct3Machine",
+        "CobbaRfState",
+        "machine_from_mad2",
+        "machine_from_mad2_ro",
+        "C54x",
+        "c54x",
+        "Hpi",
+        "hpi",
+        "HPI"
+      ],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf"
+      ]
+    },
+    {
+      "id": "dsp-mdi",
+      "paths": [
+        "src/dsp/mdi/*.c",
+        "src/dsp/mdi/*.h",
+        "src/dsp/mdi/**/*.c",
+        "src/dsp/mdi/**/*.h"
+      ],
+      "exports": [
+        "src/dsp/mdi/mdi.h",
+        "src/dsp/mdi/mdi_gsm.h",
+        "src/dsp/mdi/mdi_queue.h",
+        "src/dsp/mdi/mdi_trace.h"
+      ],
+      "may_depend_on": [
+        "core",
+        "dsp-contract"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf"
+      ]
+    },
+    {
+      "id": "flasher",
+      "paths": [
+        "flasher/*.c",
+        "flasher/*.h",
+        "flasher/**/*.c",
+        "flasher/**/*.h"
+      ],
+      "exports": [],
+      "may_depend_on": [
+        "core",
+        "third-party"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    },
+    {
+      "id": "frontends",
+      "paths": [
+        "src/web/main.c",
+        "src/web/identity.c",
+        "src/web/identity.h",
+        "src/web/cosim.c",
+        "src/web/cosim.h",
+        "src/web/diagnostics.c",
+        "src/web/diagnostics.h",
+        "tools/boot_trace.c",
+        "tools/boot_trace_config.c",
+        "tools/boot_trace_config.h",
+        "tools/gsm_link_bootstrap.c",
+        "tools/gsm_link_bootstrap.h",
+        "tools/rom6_identity_manifest.c",
+        "tools/rom6_identity_manifest.h",
+        "tools/cosim_console.c",
+        "tools/cosim_console_report.c",
+        "tools/cosim_console_action.c",
+        "tools/cosim_console.h",
+        "tools/gui.h",
+        "tools/gui_sdl.c",
+        "tools/gui_mic.c",
+        "tools/pcm_resample.c",
+        "tools/gui_mic.h",
+        "tools/gui_audio_playback.c",
+        "tools/gui_audio_playback.h",
+        "tools/gui_audio_timeline.c",
+        "tools/gui_audio_timeline.h",
+        "tools/gui_buzzer_playback.c",
+        "tools/gui_buzzer_playback.h",
+        "tools/gui_audio_meter.h",
+        "tools/gui_key_record.c",
+        "tools/gui_key_record.h",
+        "tools/gsm_live_peer_pcm.c",
+        "tools/gsm_live_peer_pcm.h",
+        "tools/gsm_live_peer_gui_queue.h",
+        "tools/native_report_queue.h",
+        "tools/gui_rf_monitor.c",
+        "tools/gui_rf_monitor.h",
+        "tools/gui_rf_monitor_tx.c",
+        "tools/gui_rf_monitor_tx.h",
+        "tools/gui_rf_render.c",
+        "tools/gui_dsp_render.c",
+        "tools/gui_rf_fft.c",
+        "tools/gui_rf_fft.h",
+        "tools/gui_rf_worker.c",
+        "tools/gui_rf_worker.h",
+        "tools/gui_rf_analysis.c",
+        "tools/gui_rf_rx_windows.c",
+        "android/*.c",
+        "android/*.h",
+        "android/**/*.c",
+        "android/**/*.h",
+        "tools/dsp_sync_stats.c",
+        "tools/dsp_sync_stats.h",
+        "tools/boot_trace_sync_stats.c",
+        "tools/boot_trace_sync_stats.h"
+      ],
+      "exports": [
+        "tools/boot_trace_config.h",
+        "tools/gsm_link_bootstrap.h",
+        "tools/cosim_console.h",
+        "tools/gsm_live_peer_pcm.h",
+        "tools/gsm_live_peer_gui_queue.h",
+        "tools/gui_key_record.h",
+        "tools/gui_rf_monitor.h",
+        "tools/gui_audio_meter.h",
+        "tools/gui_buzzer_playback.h",
+        "tools/gui_audio_playback.h",
+        "tools/gui_mic.h",
+        "tools/rom6_identity_manifest.h",
+        "tools/dsp_sync_stats.h"
+      ],
+      "may_depend_on": [
+        "host",
+        "harness",
+        "machine",
+        "models",
+        "services",
+        "dsp-c54x",
+        "core"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    },
+    {
+      "id": "gsm-bts",
+      "paths": [
+        "src/gsm/bts/*.c",
+        "src/gsm/bts/*.h",
+        "src/gsm/bts/**/*.c",
+        "src/gsm/bts/**/*.h"
+      ],
+      "exports": [
+        "src/gsm/bts/gsm_bts.h",
+        "src/gsm/bts/gsm_bts_agch.h",
+        "src/gsm/bts/gsm_bts_air.h",
+        "src/gsm/bts/gsm_bts_clock.h",
+        "src/gsm/bts/gsm_bts_codec_frame.h",
+        "src/gsm/bts/gsm_bts_facch_dl.h",
+        "src/gsm/bts/gsm_bts_hle.h",
+        "src/gsm/bts/gsm_bts_ports.h",
+        "src/gsm/bts/gsm_bts_rach.h",
+        "src/gsm/bts/gsm_bts_rx_assignment.h",
+        "src/gsm/bts/gsm_bts_sdcch_dl.h",
+        "src/gsm/bts/gsm_bts_si.h",
+        "src/gsm/bts/gsm_bts_tch_fs_ul.h",
+        "src/gsm/bts/gsm_link_endpoint.h",
+        "src/gsm/bts/gsm_bts_traffic_assignment.h",
+        "src/gsm/bts/gsm_link_sms_port.h"
+      ],
+      "may_depend_on": [
+        "gsm-l1",
+        "gsm-l2",
+        "gsm-l3",
+        "core"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf"
+      ]
+    },
+    {
+      "id": "gsm-l1",
+      "paths": [
+        "src/gsm/l1/*.c",
+        "src/gsm/l1/*.h",
+        "src/gsm/l1/**/*.c",
+        "src/gsm/l1/**/*.h"
+      ],
+      "exports": [
+        "src/gsm/l1/gsm_agch.h",
+        "src/gsm/l1/gsm_dl.h",
+        "src/gsm/l1/gsm_gmsk.h",
+        "src/gsm/l1/gsm_pch.h",
+        "src/gsm/l1/gsm_rach.h",
+        "src/gsm/l1/gsm_ul.h"
+      ],
+      "may_depend_on": [
+        "core"
+      ],
+      "forbidden_identifiers": [
+        "Mad2",
+        "DCT3Core",
+        "ARMCore",
+        "DspOps",
+        "DSP_BRIDGE",
+        "Cobba",
+        "ccont",
+        "Hpi",
+        "C54x",
+        "c54x"
+      ],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf",
+        "fread",
+        "fwrite",
+        "popen",
+        "system"
+      ]
+    },
+    {
+      "id": "gsm-l2",
+      "paths": [
+        "src/gsm/l2/*.c",
+        "src/gsm/l2/*.h",
+        "src/gsm/l2/**/*.c",
+        "src/gsm/l2/**/*.h"
+      ],
+      "exports": [
+        "src/gsm/l2/gsm_ua.h"
+      ],
+      "may_depend_on": [
+        "gsm-l1",
+        "core"
+      ],
+      "forbidden_identifiers": [
+        "Mad2",
+        "DCT3Core",
+        "ARMCore",
+        "DspOps",
+        "DSP_BRIDGE",
+        "Cobba",
+        "ccont",
+        "Hpi",
+        "C54x",
+        "c54x"
+      ],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf",
+        "fread",
+        "fwrite",
+        "popen",
+        "system"
+      ]
+    },
+    {
+      "id": "gsm-l3",
+      "paths": [
+        "src/gsm/l3/*.c",
+        "src/gsm/l3/*.h",
+        "src/gsm/l3/**/*.c",
+        "src/gsm/l3/**/*.h"
+      ],
+      "exports": [
+        "src/gsm/l3/gsm_call.h",
+        "src/gsm/l3/gsm_mm.h",
+        "src/gsm/l3/gsm_mo_call.h",
+        "src/gsm/l3/gsm_mo_sms.h",
+        "src/gsm/l3/gsm_mt_call.h",
+        "src/gsm/l3/gsm_mt_sms.h",
+        "src/gsm/l3/gsm_sms.h",
+        "src/gsm/l3/gsm_sms_loopback.h"
+      ],
+      "may_depend_on": [
+        "gsm-l1",
+        "gsm-l2",
+        "core"
+      ],
+      "forbidden_identifiers": [
+        "Mad2",
+        "DCT3Core",
+        "ARMCore",
+        "DspOps",
+        "DSP_BRIDGE",
+        "Cobba",
+        "ccont",
+        "Hpi",
+        "C54x",
+        "c54x"
+      ],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf",
+        "fread",
+        "fwrite",
+        "popen",
+        "system"
+      ]
+    },
+    {
+      "id": "gsm-radio",
+      "paths": [
+        "src/gsm/radio/*.c",
+        "src/gsm/radio/*.h",
+        "src/gsm/radio/**/*.c",
+        "src/gsm/radio/**/*.h"
+      ],
+      "exports": [
+        "src/gsm/radio/clocks.h",
+        "src/gsm/radio/radio.h",
+        "src/gsm/radio/radio_api.h",
+        "src/gsm/radio/radio_contract.h",
+        "src/gsm/radio/radio_owner.h",
+        "src/gsm/radio/radio_ports.h",
+        "src/gsm/radio/radio_tx.h",
+        "src/gsm/radio/gsm_radio_tx.h",
+        "src/gsm/radio/gsm_radio_tx_wave.h",
+        "src/gsm/radio/gsm_radio_fcch_detector.h",
+        "src/gsm/radio/radio_acquisition.h",
+        "src/gsm/radio/gsm_radio_tch_audio.h",
+        "src/gsm/radio/gsm_radio_tch_audio_state.h"
+      ],
+      "may_depend_on": [
+        "gsm-bts",
+        "gsm-l1",
+        "gsm-l2",
+        "gsm-l3",
+        "core"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf"
+      ]
+    },
+    {
+      "id": "harness",
+      "paths": [
+        "tools/gsm_iq_fixture_export.c",
+        "src/harness/*.c",
+        "src/harness/*.h",
+        "src/harness/**/*.c",
+        "src/harness/**/*.h"
+      ],
+      "exports": [
+        "src/harness/dsp_image_request.h",
+        "src/harness/dsp_machine_init.h",
+        "src/harness/d2m_observe.h",
+        "src/harness/diagnostics/contract.h",
+        "src/harness/diagnostics/dsp54_sync_probe.h",
+        "src/harness/diagnostics/dsp54_fcch_signal_observer.h",
+        "src/harness/diagnostics/dsp54_rf_signal_join.h",
+        "src/harness/diagnostics/dsp54_rf_refill_trace_edge.h",
+        "src/harness/diagnostics/dsp54_voice_trace_edge.h",
+        "src/harness/diagnostics/rf_monitor.h",
+        "src/harness/diagnostics/tx_event_monitor.h",
+        "src/harness/diagnostics/dsp54_a5_p0f_contract.h",
+        "src/harness/diagnostics/dsp54_diag_edge_io.h",
+        "src/harness/harness.h",
+        "src/harness/mixed_chain.h",
+        "src/harness/mixed_chain_runner.h",
+        "src/harness/nse1_capture.h",
+        "src/harness/observation.h",
+        "src/harness/p1_stream.h",
+        "src/harness/provenance/provenance.h",
+        "src/harness/provenance/registration_observer.h",
+        "src/harness/provenance/registration_sources.h",
+        "src/harness/provenance/registration_bts_observer.h",
+        "src/harness/provenance/registration_bts_trace.h",
+        "src/harness/provenance/registration_run.h",
+        "src/harness/provenance/replay_runner.h",
+        "src/harness/rf_trace.h",
+        "src/harness/scenarios/gsm_call_adapter.h",
+        "src/harness/scenarios/gsm_call_caller_id.h",
+        "src/harness/scenarios/gsm_live_peer.h",
+        "src/harness/scenarios/gsm_live_peer_sms.h",
+        "src/harness/scenarios/gsm_live_peer_machine.h",
+        "src/harness/scenarios/gsm_mo_call_adapter.h",
+        "src/harness/scenarios/gsm_mo_sms_adapter.h",
+        "src/harness/scenarios/gsm_mt_sms_adapter.h",
+        "src/harness/seccode.h",
+        "src/harness/snapshot.h",
+        "src/harness/scenarios/gsm_live_peer_link.h"
+      ],
+      "may_depend_on": [
+        "machine",
+        "dsp-contract",
+        "dsp-mdi",
+        "gsm-bts",
+        "gsm-radio",
+        "gsm-l1",
+        "gsm-l2",
+        "gsm-l3",
+        "hw-cobba",
+        "hw-mad2-peripherals",
+        "models",
+        "core",
+        "net"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    },
+    {
+      "id": "host",
+      "paths": [
+        "src/host/*.c",
+        "src/host/*.h",
+        "src/host/**/*.c",
+        "src/host/**/*.h"
+      ],
+      "exports": [
+        "src/host/audio.h",
+        "src/host/buzzer.h",
+        "src/host/rf_interference.h",
+        "src/host/rf_sideband_queue.h",
+        "src/host/pcm_input.h",
+        "src/host/pcm_loopback.h",
+        "src/host/ppp.h",
+        "src/host/rlp.h",
+        "src/host/tch_audio_fixture.h",
+        "src/host/tchfill_playlist.h"
+      ],
+      "may_depend_on": [
+        "machine",
+        "harness",
+        "dsp-contract",
+        "dsp-mdi",
+        "gsm-bts",
+        "gsm-radio",
+        "hw-cobba",
+        "hw-mad2-peripherals",
+        "models",
+        "services",
+        "core"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    },
+    {
+      "id": "hw-cobba",
+      "paths": [
+        "src/hw/cobba/*.c",
+        "src/hw/cobba/*.h",
+        "src/hw/cobba/**/*.c",
+        "src/hw/cobba/**/*.h",
+        "src/mad2/cobba.h"
+      ],
+      "exports": [
+        "src/mad2/cobba.h",
+        "src/hw/cobba/cobba.h",
+        "src/hw/cobba/cobba_audio.h",
+        "src/hw/cobba/cobba_rf_fcch.h",
+        "src/hw/cobba/cobba_rf_phase_contract.h",
+        "src/hw/cobba/cobba_rf_sch.h"
+      ],
+      "may_depend_on": [
+        "core"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf"
+      ]
+    },
+    {
+      "id": "hw-mad2-peripherals",
+      "paths": [
+        "src/hw/ccont/*.c",
+        "src/hw/ccont/*.h",
+        "src/hw/ccont/**/*.c",
+        "src/hw/ccont/**/*.h",
+        "src/hw/display/*.c",
+        "src/hw/display/*.h",
+        "src/hw/display/**/*.c",
+        "src/hw/display/**/*.h",
+        "src/hw/eeprom/*.c",
+        "src/hw/eeprom/*.h",
+        "src/hw/eeprom/**/*.c",
+        "src/hw/eeprom/**/*.h",
+        "src/hw/extui/*.c",
+        "src/hw/extui/*.h",
+        "src/hw/extui/**/*.c",
+        "src/hw/extui/**/*.h",
+        "src/hw/flash/*.c",
+        "src/hw/flash/*.h",
+        "src/hw/flash/**/*.c",
+        "src/hw/flash/**/*.h",
+        "src/hw/keypad/*.c",
+        "src/hw/keypad/*.h",
+        "src/hw/keypad/**/*.c",
+        "src/hw/keypad/**/*.h",
+        "src/hw/mad2/*.c",
+        "src/hw/mad2/*.h",
+        "src/hw/mad2/**/*.c",
+        "src/hw/mad2/**/*.h",
+        "src/hw/mbus/*.c",
+        "src/hw/mbus/*.h",
+        "src/hw/mbus/**/*.c",
+        "src/hw/mbus/**/*.h",
+        "src/hw/sim/*.c",
+        "src/hw/sim/*.h",
+        "src/hw/sim/**/*.c",
+        "src/hw/sim/**/*.h"
+      ],
+      "exports": [
+        "src/hw/ccont/ccont.h",
+        "src/hw/display/display.h",
+        "src/hw/eeprom/eeprom.h",
+        "src/hw/extui/extui.h",
+        "src/hw/flash/flash.h",
+        "src/hw/keypad/keypad.h",
+        "src/hw/mad2/mad2.h",
+        "src/hw/mad2/mmio.h",
+        "src/hw/mbus/mbus.h",
+        "src/hw/sim/sim.h"
+      ],
+      "may_depend_on": [
+        "core"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf"
+      ]
+    },
+    {
+      "id": "machine",
+      "paths": [
+        "src/machine/*.c",
+        "src/machine/*.h",
+        "src/machine/**/*.c",
+        "src/machine/**/*.h"
+      ],
+      "exports": [
+        "src/machine/cobba_snapshot.h",
+        "src/machine/dsp_domain.h",
+        "src/machine/dsp_domain_worker.h",
+        "src/machine/dsp_transport.h",
+        "src/machine/machine.h",
+        "src/machine/dsp_sync_observer.h"
+      ],
+      "may_depend_on": [
+        "dsp-contract",
+        "dsp-mdi",
+        "dsp-hle",
+        "dsp-c54x",
+        "gsm-bts",
+        "gsm-radio",
+        "hw-cobba",
+        "hw-mad2-peripherals",
+        "models",
+        "services",
+        "core"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf"
+      ]
+    },
+    {
+      "id": "models",
+      "paths": [
+        "src/models/*.c",
+        "src/models/*.h",
+        "src/models/**/*.c",
+        "src/models/**/*.h"
+      ],
+      "exports": [
+        "src/models/3310/symbols_3310_v579.h",
+        "src/models/5510/keymap.h",
+        "src/models/dsp54_model_contract.h",
+        "src/models/dsp_image_catalog.h",
+        "src/models/mad2_sigs.h",
+        "src/models/model.h",
+        "src/models/model_eeprom.h",
+        "src/models/sha1.h"
+      ],
+      "may_depend_on": [],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf"
+      ]
+    },
+    {
+      "id": "net",
+      "paths": [
+        "src/net/*.c",
+        "src/net/*.h",
+        "src/net/**/*.c",
+        "src/net/**/*.h"
+      ],
+      "exports": [
+        "src/net/gsm_link_agent.h",
+        "src/net/gsm_link_crypto.h",
+        "src/net/gsm_link_owner.h",
+        "src/net/gsm_link_quic.h",
+        "src/net/gsm_link_wire.h",
+        "src/net/gsm_link_worker.h",
+        "src/net/gsm_link_status.h",
+        "src/net/gsm_link_storage.h",
+        "src/net/gsm_link_agent_sms.h",
+        "src/net/gsm_link_sms_budget.h",
+        "src/net/gsm_link_sms_client.h"
+      ],
+      "may_depend_on": [
+        "gsm-bts",
+        "third-party"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf"
+      ]
+    },
+    {
+      "id": "services",
+      "paths": [
+        "src/services/*.c",
+        "src/services/*.h",
+        "src/services/**/*.c",
+        "src/services/**/*.h"
+      ],
+      "exports": [
+        "src/services/cobba_serial.h",
+        "src/services/dct3_calcul.h",
+        "src/services/eeprom_provision.h",
+        "src/services/identity_provision.h",
+        "src/services/rom6_identity.h",
+        "src/services/rom6_audio_provision.h",
+        "src/services/selftest_provision.h"
+      ],
+      "may_depend_on": [
+        "hw-cobba",
+        "hw-mad2-peripherals",
+        "models",
+        "core"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf"
+      ]
+    },
+    {
+      "id": "spike",
+      "paths": [
+        "spike/*.c",
+        "spike/*.h",
+        "spike/**/*.c",
+        "spike/**/*.h"
+      ],
+      "exports": [],
+      "may_depend_on": [
+        "dsp-c54x",
+        "dsp-contract",
+        "core",
+        "third-party"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    },
+    {
+      "id": "tests",
+      "paths": [
+        "tests/*.c",
+        "tests/*.h",
+        "tests/**/*.c",
+        "tests/**/*.h"
+      ],
+      "exports": [],
+      "may_depend_on": [
+        "frontends",
+        "host",
+        "harness",
+        "machine",
+        "dsp-hle",
+        "dsp-c54x",
+        "dsp-mdi",
+        "dsp-contract",
+        "gsm-radio",
+        "gsm-bts",
+        "gsm-l1",
+        "gsm-l2",
+        "gsm-l3",
+        "hw-cobba",
+        "hw-mad2-peripherals",
+        "models",
+        "core",
+        "services",
+        "tools"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    },
+    {
+      "id": "third-party",
+      "paths": [
+        "third_party/*.c",
+        "third_party/*.h",
+        "third_party/**/*.c",
+        "third_party/**/*.h",
+        "third_party/c54x/calypso_c54x_dispatch_handlers.inc",
+        "third_party/c54x/calypso_c54x_dispatch_table.inc"
+      ],
+      "exports": [
+        "third_party/c54x/calypso_c54x.h",
+        "third_party/c54x/calypso_c54x_inspect.h",
+        "third_party/c54x/calypso_c54x_corepcwhen_diag.h",
+        "third_party/c54x/calypso_c54x_irq_contract.h",
+        "third_party/c54x/calypso_c54x_irq_trace.h",
+        "third_party/c54x/calypso_c54x_jit.h",
+        "third_party/c54x/calypso_c54x_native.h",
+        "third_party/c54x/inc/hw/arm/calypso/calypso_debug.h",
+        "third_party/c54x/inc/hw/arm/calypso/calypso_full_pcb.h",
+        "third_party/mgba-arm/include/mgba/internal/arm/decoder.h",
+        "third_party/mgba-arm/include/mgba/internal/arm/isa-inlines.h",
+        "third_party/stb/stb_image.h",
+        "third_party/swsim/include/sim_swsim.h",
+        "third_party/quicly/include/quicly.h",
+        "third_party/quicly/include/quicly/defaults.h",
+        "third_party/quicly/include/quicly/sendstate.h",
+        "third_party/quicly/include/quicly/streambuf.h",
+        "third_party/jsmn/jsmn.h",
+        "third_party/picotls/include/picotls/openssl.h"
+      ],
+      "may_depend_on": [],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    },
+    {
+      "id": "tools",
+      "paths": [
+        "tools/dbgcon/dbgcon.h",
+        "tools/dbgcon/dbgcon_selftest.c",
+        "tools/dbgcon/dbgcon_stripcheck.c",
+        "tools/disfw.c",
+        "tools/dsp/dsp_replay.c",
+        "tools/dsp54_tape_host.c",
+        "tools/dsp_runprog.c",
+        "tools/dsp/viterbi_ref.c",
+        "tools/dsp_frame.h",
+        "tools/archive/dsp_memtest.c",
+        "tools/archive/dsp_ping.c",
+        "tools/archive/dsp_reset.c",
+        "tools/archive/dsp_runprog.c",
+        "tools/archive/dsp_romdump.c",
+        "tools/archive/dsp_romstream.c",
+        "tools/archive/dsp_windump.c",
+        "tools/eeprom_tool.c",
+        "tools/eeprom_rom4_pair.c",
+        "tools/eeprom_rom4_pair.h",
+        "tools/eeprom_tool_usage.c",
+        "tools/eeprom_tool_usage.h",
+        "tools/archive/lpt_realphone.c",
+        "tools/mbus_bridge.c",
+        "tools/mbus_bridge.h",
+        "tools/nokix/nokix.c",
+        "tools/nvram/nvram.c",
+        "tools/nvram/nvram.h",
+        "tools/nvram/nvram_pmm.c",
+        "tools/nvram/nvram_pmm.h",
+        "tools/archive/preloader_run.c",
+        "tools/sim_bridge.c",
+        "tools/sim_bridge.h",
+        "tools/gsm_live_peer_script.c",
+        "tools/gsm_live_peer_script.h",
+        "tools/simprobe.c",
+        "tools/trace_names.h",
+        "tools/gsm_link_peer.c",
+        "tools/gsm_link_sms_peer.c"
+      ],
+      "exports": [
+        "tools/dsp_frame.h",
+        "tools/gsm_live_peer_script.h",
+        "tools/mbus_bridge.h",
+        "tools/sim_bridge.h",
+        "tools/trace_names.h"
+      ],
+      "may_depend_on": [
+        "machine",
+        "harness",
+        "host",
+        "models",
+        "services",
+        "core",
+        "dsp-c54x",
+        "dsp-contract",
+        "dsp-mdi",
+        "gsm-bts",
+        "gsm-radio",
+        "hw-cobba",
+        "hw-mad2-peripherals",
+        "third-party",
+        "net"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    }
+  ]
+}

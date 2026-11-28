@@ -1,12 +1,12 @@
 // Nokia 5510 model profile — SCAFFOLD (bring-up in progress).
 //
 // Built "4 MB 3310-based": the boot/platform scaffold reuses the 3310 HW base
-// (84x48 PCD8544 LCD, Family B keypad) with the 5510's own 4 MB memory map. NB the real
+// (84x48 PCD8544 LCD) with the 5510's own 4 MB memory map. NB the real
 // 5510 hardware is physically unusual for a DCT3 — a landscape "music" phone with a full
-// QWERTY keyboard and a wide display — so the LCD geometry and (especially) the keypad
-// MATRIX below are the 3310 scaffold, NOT the 5510's true panel/keyboard. They do not
-// gate boot; refine them (RE the 5510 keymap + LCD wiring) once it boots far enough to
-// drive the display/keys.
+// QWERTY keyboard and a wide display — so the LCD geometry is the 3310 scaffold, NOT the
+// 5510's true panel; it does not gate boot (refine the LCD wiring once it renders).
+// The KEYMAP is done (keymap.c): MAD2 matrix proven PWR-only, all 54 other physical
+// keys delivered via the EXT-UI daughterboard bridge (KP_FAMILY_5510).
 //
 // Firmware on hand: firmware/Nokia 5510 NPM-5 v3.50 A.fls and v3.53 A.fls (both flat
 // 4 MB .fls). Header @0x1FC: "V 03.50 / NPM-5" (and v3.53). The "NPM-5" + 4 MB ident
@@ -20,20 +20,23 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"   // shared MAD2 RTOS firmware-address signatures
+#include "hw/extui/extui.h"  // EXT-UI daughterboard MBUS peer (bus glue)
 
-// 5510 keypad matrix — PLACEHOLDER (3310 Family B scaffold). The real 5510 has a full
-// QWERTY keyboard with a different matrix that has NOT been RE'd. These lines only affect
-// key DECODE, never boot; revisit once the phone boots and the 5510 keymap is located.
-static const KeyLine keylines_5510[] = {
-    {KK_1,1,2,0}, {KK_2,1,3,0}, {KK_3,4,1,0},
-    {KK_4,2,4,0}, {KK_5,2,3,0}, {KK_6,2,2,0},
-    {KK_7,3,4,0}, {KK_8,3,3,0}, {KK_9,3,2,0},
-    {KK_STAR,4,4,0}, {KK_0,0,2,0}, {KK_HASH,4,2,0},
-    {KK_SOFT1,4,3,0},   // "Menu"
-    {KK_SOFT2,0,4,0},   // "Names" / C (clear)
-    {KK_UP,0,1,0}, {KK_DOWN,1,1,0},
-    {KK_PWR,0,0,0x02},  // special-scan
-};
+// 5510 keymap (matrix lines + daughterboard rawkey table) lives in
+// src/models/5510/keymap.c (same fwpurity home, separately linkable so the
+// regression test pins the real tables). Matrix: PWR-only (col 1); every
+// other line is a bridge placeholder decoding 62/none — see keymap.c.
+#include "models/5510/keymap.h"
+
+// Authorized EXT-UI [0]=30 shim — CMT firmware address candidates (see
+// src/hw/extui/extui.h for the layout). This profile is the fwpurity-
+// sanctioned home for these literals; src/hw/extui/extui.c reaches them via
+// extern. Index 0 = v3.53, 1 = v3.50.
+const uint32_t extui_shim_state[EXTUI_SHIM_NCAND] = { 0x11CDD8u, 0x11CACCu };
+const uint32_t extui_shim_framebuf[EXTUI_SHIM_NCAND] = { 0x11CDE4u, 0x11CAD8u };
+const uint32_t extui_shim_st1flag[EXTUI_SHIM_NCAND] = { 0x125C2Au, 0x1257AEu };
+// MCU version header ("V 03.5X") base; shim_build selects the v3.50 flag.
+const uint32_t extui_mcu_version_base = 0x2001FCu;
 
 const ModelProfile model_5510 = {
     .name = "5510",
@@ -61,9 +64,9 @@ const ModelProfile model_5510 = {
     },
     .keypad = {
         .power_special_cols = 0x02,   // PWR special bit1 (3310 mechanism, assumed)
-        .family  = KP_FAMILY_3310,    // 3310 Family B scaffold (5510 is really QWERTY — TBD)
+        .family  = KP_FAMILY_5510,    // full-QWERTY board (see keymap.c)
         .lines   = keylines_5510,
-        .n_lines = (int)(sizeof(keylines_5510) / sizeof(keylines_5510[0])),
+        .n_lines = KEYLINES_5510_N,
     },
     // Factory identity — MINTED, pinned; see tools/dct3_identity.py and
     //. COBBA s/n 00551042, IMEI 490154205510011.
@@ -71,9 +74,17 @@ const ModelProfile model_5510 = {
         .msid   = { 0x83, 0x90, 0x7A, 0xEA, 0xCC, 0xAE, 0xFD, 0xDA, 0xCD, 0xD3, 0x87, 0xDE, 0x51 },
         .imei14 = "49015420551001",
     },
+    .rom6_identity = 1,
     .battery = {
-        // 3310 NiMH wedge-clean defaults; revisit once the 5510 reads its CCONT A/D.
-        .vbatt = 0x220, .bsi = 0x100, .temp = 0x200, .charger = 0x000,
+        // BLB-2 Li-ion pack (NOT the 3310 NiMH BMC-3). BSI 0x100 sits in the 5510's
+        // window [218,270] (deciders 0x335B74/0x39175C) — keep. Temp MUST read <348:
+        // with the 3310 scaffold 0x200=512 the MMI aux decider 0x335B74 returns 0 @
+        // ~54.9M, posting RTOS (task 1, msg 7) -> task-B INIT -> 2nd-loop barrier
+        // drain -> msg 116 -> WDT=0 power-off @55.57M. 0x140 is the BLB-2-family
+        // mid-window temp (5210/8210/8850 precedent) and lands centered in the
+        // 5510's own temp window [307,348) (decider 0x39175C); real 5510s (which
+        // don't power off ~11s after boot) necessarily read in-window.
+        .vbatt = 0x220, .bsi = 0x100, .temp = 0x140, .charger = 0x000,
     },
     .asic = {
         .irq_sources = 8,           // MAD2 default
@@ -84,6 +95,12 @@ const ModelProfile model_5510 = {
         .dsp_reset_running = 0,
         .dsp_release_mask  = 0,     // 0 -> mad2 default 0x01 (bit0), like the 3310
     },
+    // Power-on cause: the v3.5x boot power classifier (case-10 @0x391716) reads CCONT
+    // reg 0x0E after the ADC/keypad gates and does a CLEAN POWER-OFF (WDT=0 @3.0M,
+    // [0x1267E0]=0 -> REBOOT_FN(0)) when it reads 0 — the 3210/6250-style "no valid
+    // power-on cause" path. Latch bit1 ("powered on by PWR key") at cold reset; a
+    // Cold boot starts with the power key held.
+    .ccont_poweron_int = 0x02,
     .fw = {
         // DSP shared-RAM mailbox / MDIRCV queue (MAD2 HPI layout, shared across DCT3).
         .cobba        = 0x000100E0u,
@@ -106,9 +123,17 @@ const ModelProfile model_5510 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // v3.50/v3.53 use the exact MMI52 serving lattice: state = base+0x1C,
+        // serving = base+0x1E, and 0x80 means registered.  Keep zero RAM
+        // addresses here; the passive signature resolver fills them per image.
+        .mmi_serving_state = 0, .mmi_state = 0, .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    // The existing MMI52 table has the exact v3.50/v3.53 semantics and addends
+    // (+0x1E serving / +0x1C state); resolution still fails closed on a miss.
+    .sigs2 = MAD2_SIGS_MMI5210,
+    .n_sigs2 = MAD2_N_SIGS_MMI5210,
     .boot = {
         // mirror 3310 web default
     },
@@ -117,4 +142,16 @@ const ModelProfile model_5510 = {
         .flash_size = 0x00400000u,   // 4 MB — with NPM-5, unambiguous (serves v3.50 + v3.53)
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    // NPM-5 technical/troubleshooting evidence names HAGAR and its serial bus.
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    .dsp_hpi_alias_base = 0x00011000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
+    .bus = &extui_bus_ops,          // EXT-UI daughterboard MBUS peer (snoop+pump only)
 };

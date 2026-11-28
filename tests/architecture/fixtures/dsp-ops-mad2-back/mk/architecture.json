@@ -1,0 +1,12 @@
+{
+  "components": [
+    {
+      "id": "models",
+      "paths": ["src/model/*.c", "src/model/*.h"],
+      "exports": ["src/model/vtable.h"],
+      "may_depend_on": [],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    }
+  ]
+}

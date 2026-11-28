@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync, copyFileSync, readdirSync, unlinkSync, exi
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
-const WEB = "web";
+const WEB = process.argv[2] || "web";
 // Canonical assets to fingerprint. dct3.data is only present when the wasm was
 // linked with --preload-file; treat it as optional.
 const ASSETS = ["dct3.js", "dct3.wasm", "dct3.data", "main.js"];
@@ -36,7 +36,7 @@ for (const name of readdirSync(WEB)) {
 const files = {};
 let wasmHash = null;
 for (const name of ASSETS) {
-  const src = join(WEB, name);
+  const src = join(name === "main.js" ? "web" : WEB, name);
   if (!existsSync(src)) continue;
   const h = hash12(src);
   const dot = name.lastIndexOf(".");

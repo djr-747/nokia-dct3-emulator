@@ -48,6 +48,7 @@ static const KeyLine keylines_3410[] = {
 };
 
 const ModelProfile model_3410 = {
+    .flash_pins = { .vpp_port = 0x33, .vpp_mask = 0x01 }, // MADos flashvpp=0
     .name = "3410",
     .description = "Nokia 3410 (NHM-2, MAD2, 96x65/102x72 LCD) — SCAFFOLD (no boot/LCD yet)",
     .mem = {
@@ -88,6 +89,20 @@ const ModelProfile model_3410 = {
     .identity = {
         .msid   = { 0x83, 0xA7, 0x66, 0x5A, 0xC1, 0x32, 0x47, 0xA2, 0x64, 0x8D, 0x53, 0x1C, 0x82 },
         .imei14 = "49015420341001",
+    },
+    .rom6_identity = 1,
+    /* Explicit emulated flash variant: Intel 28F320C3T, 4 MiB top boot.
+     * v5.46's flash ID table supports 0089/88C4. This selects a coherent
+     * C3 command/lock/OTP contract; it does not identify every physical
+     * NHM-2 manufacturing run (which used alternative fitted parts).
+     * The fixed factory UID belongs to this virtual chip, like COBBA's
+     * minted per-profile identity above. */
+    .flash_id = {
+        .manufacturer = 0x0089u, .device = 0x88c4u,
+        .protection = { .enabled = 1, .bytes = {
+            0xff, 0xfe, 0x00, 0x00, 0x00, 0x00, 0x00, 0x34, 0x10, 0x42,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+        } }
     },
     .battery = {
         // PLACEHOLDER — 3310 NiMH wedge-clean defaults. The 3410 battery-type detection
@@ -147,6 +162,13 @@ const ModelProfile model_3410 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // Serving cell = SIM-gate flag [0x17FC37] (base 0x17FC36 +1; BE strh):
+        // live 00->01 @~31.2M in the camp window, holds through 100M, writer in
+        // the SIM-gate dispatch region (standby-selection semantics). Two
+        // neighboring camp latches (+0x07 GENSIO-adjacent, +0x31 TASK14-adjacent)
+        // also fire — this one selected for the standby-selection provenance.
+        // MMI3410 sig re-derives per build (single-hit all four v5.46 images).
+        .mmi_serving_state = 0x0017FC37u, .mmi_state = 0, .mmi_serving_value = 1,
     },
     // Shared MAD2 RTOS signatures locate the per-build addresses over the 3410's own
     // flash region (sig hits OVERRIDE the 0 fallbacks in .fw above). On v5.46: 7 of 10
@@ -154,6 +176,8 @@ const ModelProfile model_3410 = {
     // header comment and mad2_sigs.h.
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI3410,   // SIM-gate serving cell (base +1)
+    .n_sigs2 = MAD2_N_SIGS_MMI3410,
     .boot = {
         // mirror 3310 web default
     },
@@ -162,4 +186,15 @@ const ModelProfile model_3410 = {
         .flash_size = 0x00400000u,   // 4 MB — with the NHM-2 string, unambiguous
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    // Direct board teardown identifies HAGAR 4370781.
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    .dsp_hpi_alias_base = 0x00011000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
 };

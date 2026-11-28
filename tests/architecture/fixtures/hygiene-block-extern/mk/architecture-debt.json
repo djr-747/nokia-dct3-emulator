@@ -1,0 +1,1 @@
+{"debts": [{"baseline": 1, "class": "test", "containment": "c", "exit": "e", "id": "DEBT-TEST-EXT", "name": "Test block extern", "owner": "test-owner", "risk": "r", "rule": "block-scope-extern", "scope": ["src/a/impl.c"], "status": "active", "target_milestone": "m"}]}

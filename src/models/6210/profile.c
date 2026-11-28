@@ -11,7 +11,7 @@
 // (0x231150 → 6210 0x305010, 90% fuzzy; gate 0x30501A `ldr =0x17FD99`). The 5210/6210 self-test
 // gates verdict bit6 on an EEPROM-RECORD comparison (not the HPI mailbox), so the in-flash EEPROM
 // partition (eeprom_base) + the self-test record reads matter — expect a 5210-style CONTACT SERVICE
-// pass needing the right partition + dsp_uploaded. eeprom_base is an ESTIMATE pending a dump map.
+// pass needing the right partition + dsp_uploaded. The canonical flash map places EEPROM at 0x5A0000.
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"
@@ -28,10 +28,9 @@ const ModelProfile model_6210 = {
         .io_hi       = 0x00100000u,
         .mmio_base   = 0x00020000u,
         .mmio_size   = 0x00000100u,
-        // In-flash EEPROM/NVRAM partition near the top of the 4 MB flash. ESTIMATE (5210 = 0x580000);
-        // the 6210 PPM is large (dense to ~0x590000) so this likely sits higher — verify vs a dump map.
-        .eeprom_base = 0x00580000u,
-        .eeprom_size = 0x00080000u,
+        // Canonical 4 MB layout: EEPROM/PMM is 0x5A0000..0x5FFFFF.
+        .eeprom_base = 0x005A0000u,
+        .eeprom_size = 0x00060000u,
     },
     .lcd = {
         // 96x65 graphic display (same larger screen class as the 3410/7110). PCD8544-
@@ -65,7 +64,11 @@ const ModelProfile model_6210 = {
         .msid   = { 0x83, 0xCF, 0xA2, 0xAB, 0x53, 0xB3, 0x48, 0x19, 0x6A, 0xDE, 0x07, 0x66, 0x10 },
         .imei14 = "49015420621001",
     },
-    .led = { .lcd_rgb = 0x55C955, .kbd_rgb = 0x55C955 },
+    .rom6_identity = 1,
+    // Split controls, observed in an organic v5.56 boot trace: I/O 0x20 bit3
+    // and UIF_CTRL3_LED2 (I/O 0x33 bit5) are written independently.
+    .led = { .lcd_rgb = 0x55C955, .kbd_rgb = 0x55C955,
+             .lcd_mask = 0x08, .kbd_mask = 0x20 },
     .battery = {
         // CCONT A/D — STANDARD MAD2 wiring (VERIFIED v5.56, 2026-06-20): the per-quantity
         // channel-map table at flash 0x2869DC = {00 04 05 06 07 03 01 02} is byte-identical to
@@ -134,9 +137,21 @@ const ModelProfile model_6210 = {
         .fatal_handler = 0x005076D4u, .assert_log = 0x004FB12Eu, .reason_setter = 0x004B0424u,
         .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // mmi_serving_state: NSM/NPE serving lattice (base 0x16FE18 +30 —
+        // same 0x80 convention as the 5210). SIM-vs-noSIM differential @60M:
+        // +30 reads 0x80 with SIM (0x02 without), +28 reads 00/01. Writer
+        // @0x2E2E0E (mov#128; strb +30) fires camp-grade @36.0M + @45.4M,
+        // gated behind the PLMN-carrying op=0x80 DSP->MCU MDI receive
+        // (34.9M/35.0M/36.0M). MMI5210 sig re-derives per build (single-hit
+        // v5.56 @0x2E2DE0). The 0x30EE50 [r4+45] BIT7 publisher stays a
+        // secondary lead (r4 is a runtime arg).
+        .mmi_serving_state = 0x0016FE36u, .mmi_state = 0x0016FE34u,
+        .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI5210,   // NSM/NPE serving lattice (base +30/+28)
+    .n_sigs2 = MAD2_N_SIGS_MMI5210,
     .boot = {
         },
     .ident = {
@@ -144,4 +159,15 @@ const ModelProfile model_6210 = {
         .flash_size = 0x00400000u,
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    // NPE-3 RF troubleshooting names Hagar N500 and its serial interface.
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    .dsp_hpi_alias_base = 0x00011000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
 };

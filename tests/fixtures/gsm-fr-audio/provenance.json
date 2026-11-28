@@ -1,0 +1,18 @@
+{
+  "recipe": 1,
+  "seconds": 24,
+  "rate": 8000,
+  "frames": 1200,
+  "generator_sha256": "f0104ac64ef4b0b61e39ec4e175dd5a37074cb2b13cab56428724dce1ab422f0",
+  "source": "Procedural harmonic/envelope/noise signal and 440/660 Hz tones; no recordings or external vectors",
+  "license": "GPL-2.0",
+  "files": {
+    "fish.fr": "7bbb7ff5081baf1baa324940af969cf48019580cc791b5de127b04381fd8a62a",
+    "fish_dec.wav": "34ab12f7830b165f98001961ad80e1c0b9f8de8fe1a2894d1599d8b8cf472037",
+    "fish_8k.s16": "0495c89587364c6cf4a63fc21154d76515f3028bd0c74cdcfc7b87dff1036c11",
+    "fish_8k.wav": "c3d52d6a305a8b04eea6856deb47b147f0f56dbf095eca9080407af618a3ffbc",
+    "accept_dl.fr": "57e33e230b3b56f68fa138c494da44f74c91e42af28a25d82c14278722905d7f",
+    "accept_dl.s16": "71b81c65c9da6d5bf8ca5ff8399287ae854a2a64166d1ab4d92f13cb6a810c62",
+    "accept_ul.s16": "750b996104d09080d8aceeb702da086e6afc3fc028672094838bbea474896295"
+  }
+}

@@ -1,30 +1,35 @@
-// Shared harness layer (Phase 8, H0). The ONE place fault-detection + reset-
-// recovery orchestration lives — consumed by BOTH the native CLI driver
+// Shared harness layer (Phase 8, H0). The ONE place fault-detection orchestration
+// lives — consumed by BOTH the native CLI driver
 // (tools/boot_trace.c) and the web driver (src/web/main.c, converged in plan 04).
 //
 // The no-reimplementation rule (memory: feedback-shared-core-no-reimplementation):
-// the per-step reboot/fatal/assert/stage/heap-fail snapshots, the recover-apply,
-// and the wild-PC / spin / CCONT-reset / power-off classification used to be
+// the per-step reboot/fatal/assert/stage/heap-fail snapshots and the wild-PC /
+// spin / CCONT-reset / power-off classification used to be
 // DUPLICATED + drifted across the two drivers. They now live here once. A driver
 // becomes a thin input(keypad/replay) + output(PNG/stdout/framebuffer) shell that
 // calls harness_observe() once per step BEFORE dct3_step, harness_post_step()
 // after, and harness_fault_report() on a FAULT_HALT.
 //
-// The harness reads cpu->gprs[N] READ-ONLY and mutates the core ONLY through the
-// sanctioned recover primitive dct3_core_force_pc_cpsr (src/core/dct3_core.c). It
-// never pokes guest RAM or firmware flags — faithful modelling only.
+// The harness reads cpu->gprs[N] READ-ONLY and never mutates CPU state or guest RAM.
 
 #ifndef DCT3_HARNESS_H
 #define DCT3_HARNESS_H
 
 #include <stdint.h>
 #include "core/dct3_core.h"
-#include "mad2/mad2.h"
+#include "hw/mad2/mad2.h"
+
+// Forward-declared: the harness entries take the owning machine (Phase 10A-1)
+// but this header must not pull in machine/machine.h (heavy + layering).
+#ifndef DCT3_MACHINE_TYPEDEF
+#define DCT3_MACHINE_TYPEDEF
+typedef struct Dct3Machine Dct3Machine;
+#endif
 
 // Per-step verdict returned by harness_observe(). The driver acts on it:
 //   HARNESS_CONTINUE   — healthy step, keep running.
-//   HARNESS_FAULT_HALT — a fault was detected (wild-PC / spin / reboot caught with
-//                        recovery OFF / CCONT-reset = WDT starvation lapse). The
+//   HARNESS_FAULT_HALT — a fault was detected (wild-PC / spin /
+//                        CCONT-reset = WDT starvation lapse). The
 //                        driver should call harness_fault_report() then stop.
 //   HARNESS_POWERED_OFF — a deliberate clean power-off (WDT=0 write) was latched.
 //                        Graceful run-end — NO fault dump.
@@ -39,8 +44,7 @@ typedef enum {
 // (leak-tracker, branch-ring, allocator shadow) migrate here in plan 03.
 typedef struct {
     // --- policy (set by harness_init / driver) ---
-    int      recovery_enabled;  // mirror of mad2 recover_enabled gate at init time
-                                // (informational; the model owns the live gate)
+    int      recovery_enabled;  // legacy ABI field; harness_init always leaves it disabled
     // --- wild-PC detector (D-11) ---
     int      wild_pc_armed;     // fire on PC >= 0x400000 (the web severity-split:
                                 // a high PC fires on sight, never sample-gated)
@@ -53,30 +57,27 @@ typedef struct {
     const char* fault_reason;   // set by fault.c when a FAULT_HALT is returned
 } HarnessConfig;
 
-// Initialise the harness config from the live model + driver policy. `recovery`
-// is the driver's recovery default (boot_trace flips it OFF — D-10); the master
-// gate lives in m->recover_enabled which the driver has already set. `spin_limit`
-// and `wild_pc_after` come from the driver's env knobs (0 => defaults).
-void harness_init(HarnessConfig* cfg, Mad2* m, int recovery,
+// Initialise the harness config from the live model + driver policy. `recovery` is a
+// legacy compatibility argument and is ignored; firmware reset requests always proceed
+// to the machine lifecycle. `spin_limit` and `wild_pc_after` come from driver policy.
+void harness_init(HarnessConfig* cfg, Dct3Machine* mach, int recovery,
                   long spin_limit, int64_t wild_pc_after);
 
 // Called ONCE per step, BEFORE dct3_step. Runs the pre-step de-pipe, the reboot-
 // entry snapshot + the four model-record hooks (gated on m->fw.<addr> != 0), and
 // the fault classify. Returns the per-step HarnessStatus. Reads core->cpu read-
-// only + records into the mad2 rings; never mutates the core here.
-HarnessStatus harness_observe(HarnessConfig* cfg, Mad2* m, DCT3Core* core,
+// only + records into the machine diag rings; never mutates the core here.
+HarnessStatus harness_observe(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core,
                               int64_t step);
 
-// Called ONCE per step, AFTER dct3_step + mad2_timers_tick. Applies a pending
-// recover (dct3_core_force_pc_cpsr) when recovery is enabled, converging on the
-// canonical web ordering (recover BEFORE the FIQ/IRQ raise). Resets the spin
-// window after a recover so the resume lands in a fresh basic-block.
-void harness_post_step(HarnessConfig* cfg, Mad2* m, DCT3Core* core);
+// Called ONCE per step, AFTER dct3_step + mad2_timers_tick. Records post-step
+// observations; reset lifecycle handling is owned by the runner.
+void harness_post_step(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core);
 
 // Deep fault dump on a FAULT_HALT. In this plan it WRAPS mad2_render_postmortem
 // (the byte-stable oracle — Pitfall 2); the five instrument appends arrive in
 // plan 03. `reason` is the short tag the driver carries (cfg->fault_reason).
-void harness_fault_report(HarnessConfig* cfg, Mad2* m, DCT3Core* core,
+void harness_fault_report(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core,
                           const char* reason);
 
 // --- fault.c internal classify (exposed for runloop.c) -----------------------
@@ -100,7 +101,7 @@ void heap_shadow_dump(Mad2* m);                                 // append the li
 // web cwrap arming + accessors (plan 04 — the web dev panel arms the same gates).
 void heap_shadow_arm(int shadow, int guard);                    // flip HEAPSHADOW/HEAPGUARD gates
 void heap_shadow_set_sample(long every);                        // flip HEAPSAMPLE cadence
-double heap_shadow_used_d(Mad2* m);                             // [0x10484C] used-bytes (curve point)
+double heap_shadow_used_d(Mad2* m);                             // acct-struct used-bytes (curve point; 0 unless HEAPSHADOW_ACCT set)
 double heap_shadow_live_d(void);                                // live outstanding block count
 const char* heap_shadow_text(Mad2* m, unsigned* len);           // live-set summary into a static buffer
 

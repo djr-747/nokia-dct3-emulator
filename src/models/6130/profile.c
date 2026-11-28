@@ -17,7 +17,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "mad2/ext_eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (== 6110/8210/8850)
 
 const ModelProfile model_6130 = {
@@ -56,7 +56,7 @@ const ModelProfile model_6130 = {
         .imei14 = "49015420613001",
     },
     .led = {
-        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .no_kbd_led = 1,
+        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
         .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
@@ -91,9 +91,17 @@ const ModelProfile model_6130 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // MMI serving byte 0x10ADF9 (base 0x10ADE0 +25, sig-located @0x21B4A6):
+        // gen_sig of the 6110 v5.48 publish head (0x218A1E) → 87% fuzzy, unique
+        // hit, same bl-twin + mov #128 / strb tail. Compares use #72 (not #76):
+        // the NSK MMI struct packs four tighter, hence +25 not +28. State cell
+        // unlocated (0) — same gap as the 6110 NSE-3 line.
+        .mmi_serving_state = 0x0010ADF9u, .mmi_state = 0, .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI_NSK,   // NSK serving lattice (serving +25)
+    .n_sigs2 = MAD2_N_SIGS_MMI_NSK,
     .boot = {
         },
     .ident = {
@@ -101,6 +109,13 @@ const ModelProfile model_6130 = {
         .flash_size = 0,
     },
     .dsp = &mad2_dsp_rom4,            // ROM-4 HLE on native + web
+    .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
+    .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
+    // NSK-3 is single-band (GSM1800): fast initial scan like its 6110 cousin.
+    .default_arfcn = 600,           // DCS1800 lab carrier (never tunes GSM 900).
+    .rf_synth_model = RF_SYNTH_NSK, // DCS leg N-6079 over [512,885] under C54x cosim.
+    .serve_defer = 5,               // strict revalidator like the 8810.
     // External 24C64 (8 KB) I2C EEPROM — the 6110's NokiX virgin nse-3 blob (no nsk-3 image).
     .i2c_eeprom_default = EE_NSE3,
     .i2c_eeprom_size    = EE_NSE3_LEN,
@@ -114,4 +129,6 @@ const ModelProfile model_6130 = {
     .eeprom_faid = &(const EepromFaid){
         .identity_off = 0x000C, .secstate_off = 0x03B0, .seclevel_off = 0x03D7,
     },
+    // NSK-3 v5.61 ships {70 16} masked with the IMEI-derived pad (measured).
+    .eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 0 },
 };

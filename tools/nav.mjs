@@ -23,10 +23,10 @@
 // --env K=V (repeatable, before boot): SIMLOG=1 for every SIM APDU + T=0 framing,
 //                    ROM6_LOG=1 for the engine's L1/LAPDm/CC/SMS narration.
 // Example (receive an SMS at standby and read it):
-//   node tools/nav.mjs "flash/My 3310 NR1 v5.79.fls" --sim 1 --settle 3000 \
+//   node tools/nav.mjs "firmware/3310/NHM-5/v5.79/Factory Reset 3310 NR1 v5.79.fls" --sim 1 --settle 3000 \
 //        --env SIMLOG=1 -- 1 2 3 4 menu 0 1 0 1 2 0 0 1 menu wait@800 sms wait@400 menu
 // Example (enter security code then open the menu):
-//   node tools/nav.mjs "flash/My 3310 NR1 v5.79.fls" -- 6 2 6 2 8 menu
+//   node tools/nav.mjs "firmware/3310/NHM-5/v5.79/Factory Reset 3310 NR1 v5.79.fls" -- 6 2 6 2 8 menu
 //
 // Render BEFORE each key is the rule (see memory nav-harness-workflow): the PNGs
 // let you verify the screen instead of pressing blind. PNGs need ImageMagick
@@ -35,15 +35,17 @@
 import { createRequire } from 'module';
 import { readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { resolve } from 'path';
+import { fileURLToPath } from 'node:url';
 import { execSync, execFileSync } from 'child_process';
 import { servePage } from './wapfetch.mjs';
+import { diagnosticOptions, parseDiagnosticOption, diagnosticApi, armSnapshots, armWriteWatchRange, writeEndOfRunReports, writeWatchSequence } from './nav_diagnostics.mjs';
 
 const require = createRequire(import.meta.url);
-const webDir = '/home/dan/projects/nokia-dct3-emu/web';
+const webDir = fileURLToPath(new URL('../web/', import.meta.url));
 
 // ---- args (resolve paths before chdir) ----
 const argv = process.argv.slice(2);
-let fw = null, eeprom = null, outDir = '/tmp/nav', watch = [], settle = 240, per = 45, replay = null, idle = 0;
+let fw = null, eeprom = null, outDir = '/tmp/nav', watch = [], settle = 240, per = 45, replay = null, idle = 0, macroName = null;
 let ramout = null, ramoutStep = 0, ramoutDone = false;   // --ramout <file>[@step]: dump full 16MB RAM (disfw --ram compatible)
 function doRamDump(tag) {
   if (!ramout || ramoutDone) return;
@@ -80,14 +82,8 @@ let ramwatch = [], ramPrev = [], ramChanges = [];   // --ramwatch: sample RAM ce
 let lcdlog = false, lcdlogMarks = [], lcdlogLastW = 0;   // --lcdlog: raw LCD port-write stream + step marks
 let capPc = 0, capHist = {}, capLastHits = 0;   // --cap 0xPC: histogram r0 at a PC (frame-sampled)
 let battAdc = null, chargerAdc = null;   // --batt / --charger: override vbatt adc[2] / charger adc[5]
-// Boot config toggles (null = leave web default). --sim/--faid 0|1. (--bypass and
-// --spike were REMOVED 2026-07-15 — boot is organic; both accepted and ignored.)
-// Defaults in main.c: sim=1 (INSERTED, since 2026-07-28 — was 0/absent; it now matches
-// mad2_init and the page's always-`checked` "SIM inserted" box, so headless boots the same
-// way the browser does). Pass --sim 0 for the old card-absent boot. (--faid is accepted and
-// IGNORED since the skip_seclock FAID shim was removed 2026-07-26 — the security block is resolved
-// by real EEPROM provisioning, not by poking the check's operand.)
-let cfgSim = null, cfgFaid = null, clockEvery = 0;
+// Leave the SIM inserted unless the run explicitly models an empty tray.
+let cfgSim = null, clockEvery = 0;
 // Phase 6 Instrument 1 (alloc/free leak-tracker). LEAKTRACE=1 arms the leak-tracker
 // at boot (records every outstanding heap block by allocating caller_LR); HEAPCURVE=1
 // arms the [0x104844+8] used-bytes sampler and logs the curve every clockEvery frames.
@@ -100,12 +96,6 @@ const heapCurve = process.env.HEAPCURVE === '1';
 // redraw over W=240 frames past the onset) the ring + a one-shot wedge snapshot are dumped.
 const branchRing = process.env.BRANCHRING === '1';
 const branchArm  = process.env.BRANCHARM !== undefined ? +process.env.BRANCHARM : 200000000;
-// Auto-recover gate: DEFAULT OFF in headless. Rationale — nav.mjs runs are for repro
-// verification, so we want the bug to fire the same way the original recorded it
-// (CPU spinning at the reboot fn), not be silently recovered past. Opt back in with
-// --recover 1 if you specifically want to test the recovery path or run the firmware
-// further past the crash for downstream behaviour.
-let cfgRecover = 0;
 // ─────────────────────────────────────────────────────────────────────────────
 // Responsiveness probe (Phase 5) — periodic-keypress + idle-sleep A/B.
 //   --check-wave0          run the Wave-0 self-checks (cadence monotonicity over
@@ -158,6 +148,7 @@ for (let i = 0; i < argv.length; i++) {
   if (a === '--eeprom') eeprom = resolve(process.cwd(), argv[++i]);
   else if (a === '--out') outDir = resolve(process.cwd(), argv[++i]);
   else if (a === '--watch') watch = argv[++i].split(',').map(s => parseInt(s, 16) >>> 0);
+  else if (parseDiagnosticOption(a, argv, i)) i++;
   else if (a === '--stub') stubPcs = argv[++i].split(',').map(s => parseInt(s, 16) >>> 0);  // task-stub HLE: force-return handler entry PCs
   else if (a === '--wrwatch') wrwatchAddr = parseInt(argv[++i], 16) >>> 0;  // aggregate writer PCs of a RAM addr
   else if (a === '--ramwatch') ramwatch = argv[++i].split(',').map(s => parseInt(s, 16) >>> 0);  // sample RAM cells, log changes
@@ -180,10 +171,6 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--settle') settle = +argv[++i];
   else if (a === '--per') per = +argv[++i];
   else if (a === '--sim') cfgSim = +argv[++i];        // 1=SIM inserted, 0=absent
-  else if (a === '--bypass') { ++i; console.log('nav: --bypass removed (organic boot) — ignored'); }
-  else if (a === '--spike')  { ++i; console.log('nav: --spike removed (organic boot) — ignored'); }
-  else if (a === '--faid') { ++i; }                   // accepted + IGNORED (shim removed)
-  else if (a === '--recover') cfgRecover = +argv[++i]; // 1=auto-recover firmware resets, 0=warm-reboot (headless default 0)
   else if (a === '--idle') idle = +argv[++i];   // post-replay idle-watch frames (delayed crash)
   else if (a === '--ramout') { const t = argv[++i].split('@'); ramout = resolve(process.cwd(), t[0]); if (t[1]) ramoutStep = +t[1]; }   // FILE[@step]: dump 16MB RAM (disfw --ram)
   else if (a === '--msglog') msglogPc = parseInt(argv[++i], 16) >>> 0;   // capture r0/r1/LR + step at a PC
@@ -213,28 +200,38 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--arm') arm = String(argv[++i]).toLowerCase();
   else if (a === '--end-probe-at') endProbeAt = +argv[++i];
   else if (a === '--settle-cyc') settleCyc = +argv[++i];
+  else if (a === '--macro') macroName = String(argv[++i]);
   // --replay: a session log from the browser. Accepts two shapes:
   //   - LEGACY flat array  [{key, step}, ...]            (dct3DumpReplay)
   //   - STRUCTURED bundle  {v,kind:"dct3-replay",fwId,fwName,config,events,context}
   //     (dct3CopyReplay)   — events have cyc + step, context has pc/step/cyc target.
-  // For the structured bundle: config knobs (sim/pin/faid) override CLI
-  // flags, events are dispatched on cyc (deterministic), and after the last event the
+  // The structured bundle can provide the SIM setting. Events are dispatched
+  // on emulated cycles, and after the last event the
   // run continues to context.cyc + auto-verdicts a PC match against context.pc.
   else if (a === '--replay') { const v = argv[++i]; try { replay = JSON.parse(v); } catch (e) { replay = JSON.parse(readFileSync(resolve(process.cwd(), v), 'utf8')); } }
   else if (a === '--') { while (++i < argv.length) keys.push(argv[i]); }
+  else if (a.startsWith('--')) { console.error(`nav: unknown option '${a}'`); process.exit(2); }
   else if (!fw) fw = resolve(process.cwd(), a);
   else keys.push(a);
 }
-if (!fw) { console.error('usage: nav.mjs <fw.fls> [--eeprom f] [--out d] [--watch 0xPC] -- <keys...>'); process.exit(2); }
+if (!fw) { console.error('usage: nav.mjs <fw.fls> [--eeprom f] [--out d] [--watch 0xPC] [--snapshot-pc 0xPC[,0xPC]] [--snapshot-mem 0xADDR:HEX_LEN[,sp[+HEX]:HEX_LEN]] [--wrwatch-range 0xADDR:HEX_LEN] -- <keys...>'); process.exit(2); }
 
-// Probe mode is active when --arm or --check-wave0 is set. Apply the canonical
-// repro-config defaults (SIM in / PIN off / FAID pass on,
-// recover off) unless the caller explicitly overrode a flag. (Phase 5)
-const probeActive = checkWave0 || arm !== null;
-if (probeActive) {
-  if (cfgSim    === null) cfgSim    = 1;
-  if (cfgFaid   === null) cfgFaid   = 1;
+// Consumer macros are authored once in the shared catalog. The browser and
+// this harness both expand the same logical-key sequence and per-step timing.
+const Macro = require(webDir + '/macro-runner.js');
+const MacroCatalog = require(webDir + '/macro-catalog.js');
+if (macroName) {
+  const definition = MacroCatalog.macros && MacroCatalog.macros[macroName];
+  if (!definition) {
+    console.error(`unknown macro '${macroName}' (available: ${Object.keys(MacroCatalog.macros || {}).join(', ') || 'none'})`);
+    process.exit(2);
+  }
+  keys.push(...Macro.macroToTokens(definition, MacroCatalog.defaults && MacroCatalog.defaults.perFrames));
+  console.log(`[macro] ${macroName}: ${keys.join(' ')}`);
 }
+
+const probeActive = checkWave0 || arm !== null;
+if (probeActive && cfgSim === null) cfgSim = 1;
 // Input validation (V5) for the probe numeric flags — positive integers, and
 // --press-batch < --press-every so a coarse batch never skips a cadence boundary.
 if (arm !== null) {
@@ -258,10 +255,9 @@ let replayBundle = null, replayContext = null;
 if (replay && !Array.isArray(replay) && typeof replay === 'object' && Array.isArray(replay.events)) {
   replayBundle = replay;
   replayContext = replay.context || null;
-  // Bundle config overrides CLI flags (unless caller explicitly passed --sim etc.)
+  // An explicit --sim value takes precedence over the recorded SIM setting.
   const cfg = replay.config || {};
   if (cfgSim    === null && typeof cfg.sim    === 'boolean') cfgSim    = cfg.sim    ? 1 : 0;
-  if (cfgFaid   === null && typeof cfg.faid   === 'boolean') cfgFaid   = cfg.faid   ? 1 : 0;
   replay = replay.events;
   console.log(`[replay] structured bundle (fwId=${replayBundle.fwId}, ${replay.length} events` +
               (replayContext ? `, target cyc=${(replayContext.cyc/1e6).toFixed(2)}M pc=${replayContext.pc}` : '') + ')');
@@ -277,11 +273,10 @@ const KEYS = {
   '*':[4,4],'#':[4,2],'menu':[4,3],'up':[0,1],'down':[1,1],'c':[0,4],
 };
 
-// Logical KeyId numbering — MUST match model.h `KeyId` enum + web/main.js `KK`.
-// menu/c/names are the 3310 soft-key labels, aliased for replay-bundle compatibility.
-const KK = { none:0, '0':1,'1':2,'2':3,'3':4,'4':5,'5':6,'6':7,'7':8,'8':9,'9':10,
-  '*':11,'#':12, up:13, down:14, soft1:15, soft2:16, send:17, end:18, volup:19, voldown:20, pwr:21,
-  menu:15, c:16, names:16 };
+// Logical KeyId numbering comes from the shared macro vocabulary, not a
+// second copy in the harness. The legacy matrix below remains only for the
+// old 3310-only probe path.
+const KK = Macro.KEY_IDS;
 
 const M = await (require(webDir + '/dct3.js'))();
 const C = {
@@ -311,6 +306,7 @@ const C = {
   lcdW:   M.cwrap('dct3_web_lcd_w', 'number', []),
   lcdH:   M.cwrap('dct3_web_lcd_h', 'number', []),
   dbgWatch: M.cwrap('dct3_web_dbg_watch', null, ['number','number']),
+  ...diagnosticApi(M),
   dbgCount: M.cwrap('dct3_web_dbg_count', 'number', ['number']),
   dbgevW:    M.cwrap('dct3_web_dbgev_w', 'number', []),        // step-stamped watch hits, in order
   dbgevSize: M.cwrap('dct3_web_dbgev_size', 'number', []),
@@ -398,13 +394,16 @@ const C = {
   resetLastPC:    M.cwrap('dct3_web_reset_last_pc', 'number', []),
   resetLastCpsr:  M.cwrap('dct3_web_reset_last_cpsr', 'number', []),
   resetCount:     M.cwrap('dct3_web_reset_count', 'number', ['number']),
-  setRecover:     M.cwrap('dct3_web_set_recover', null, ['number']),
-  getRecover:     M.cwrap('dct3_web_get_recover', 'number', []),
   eeProg:    M.cwrap('dct3_web_eeprom_writes', 'number', []),
   reg:       M.cwrap('dct3_web_reg', 'number', ['number']),
   cycles:    M.cwrap('dct3_web_cycles', 'number', []),
   rtcMin:    M.cwrap('dct3_web_rtc_min_edges', 'number', []),
+  rtcNow:    M.cwrap('dct3_web_rtc_now', 'number', []),
   rtcRaw:    M.cwrap('dct3_web_rtc_raw', 'number', []),
+  rtcWrites: M.cwrap('dct3_web_rtc_writes', 'number', []),
+  rtcWrPc:   M.cwrap('dct3_web_rtc_wr_pc', 'number', []),
+  rtcWrLr:   M.cwrap('dct3_web_rtc_wr_lr', 'number', []),
+  ccw:       M.cwrap('dct3_web_ccw', 'number', ['number']),
   ccMask:    M.cwrap('dct3_web_ccont_mask', 'number', []),
   ccLines:   M.cwrap('dct3_web_ccont_lines', 'number', []),
   setSim:     M.cwrap('dct3_web_set_sim', null, ['number']),
@@ -667,6 +666,7 @@ function pollResetEvents(where) {
   reportReset(where, recovered);
   return dTotal;
 }
+armSnapshots(C, diagnosticOptions);
 // --watch PCs use the firmware-level hit counters (exact, every instruction) so we
 // can see EXACTLY when a watched PC (e.g. the 0x2eebee spin) starts firing per step.
 watch.slice(0, 6).forEach((pc, i) => C.dbgWatch(i, pc));
@@ -679,7 +679,7 @@ let watchPrev = watch.map(() => 0);
 
 // Load fw (and optional EEPROM overlay) like the browser.
 { const b = new Uint8Array(readFileSync(fw)); try { M.FS.unlink('/fw.fls'); } catch (e) {} M.FS.writeFile('/fw.fls', b); }
-// --env: set BEFORE boot — mad2_init latches several of these (SWSIM/GSMBRIDGE/DSPSIML).
+// --env: set BEFORE boot — machine initialization reads settings such as SWSIM and GSMBRIDGE.
 for (const kv of envSets) {
   const eq = kv.indexOf('=');
   const k = eq < 0 ? kv : kv.slice(0, eq), v = eq < 0 ? '1' : kv.slice(eq + 1);
@@ -713,14 +713,13 @@ process.on('exit', () => saveSimCard('end-of-run'));
 if (cfgSim    !== null) C.setSim(cfgSim);
 if (battAdc    !== null && C.setBattery) C.setBattery(battAdc);
 if (chargerAdc !== null && C.setCharger) C.setCharger(chargerAdc);
-// Auto-recover OFF by default for headless — see the cfgRecover declaration above.
-if (C.setRecover) C.setRecover(cfgRecover);
 // Phase 6: arm the leak-tracker / used-bytes curve at boot if requested.
 const armInstruments = () => {
   if (leakTrace && C.leakOn)      { C.leakOn(1);      console.log('LEAKTRACE armed — outstanding heap blocks attributed by caller_LR'); }
   if (heapCurve && C.heapcurveOn) { C.heapcurveOn(1); console.log('HEAPCURVE armed — sampling [0x104844+8] used-bytes'); }
   if (stubPcs.length && C.stubAdd) { stubPcs.forEach(p => C.stubAdd(p)); console.log('TASK-STUB armed — force-return at: ' + stubPcs.map(p => '0x' + p.toString(16)).join(',')); }
   if (wrwatchAddr && C.wrwatchOn) { C.wrwatchOn(wrwatchAddr); console.log('WRWATCH armed — writer-PC aggregation on 0x' + wrwatchAddr.toString(16)); }
+  armWriteWatchRange(C, diagnosticOptions.wrwatchRange);
   if (lcdlog && C.lcdlogOn)       { C.lcdlogOn(1); console.log('LCDLOG armed — raw LCD command/data port stream (decoded at end of run)'); }
   if (capPc && C.capSet)          { C.capSet(capPc); console.log('CAP armed — r0 histogram at 0x' + capPc.toString(16) + ' (frame-sampled)'); }
   if (branchRing && C.branchOn)   { if (C.branchArm) C.branchArm(branchArm); C.branchOn(1);
@@ -737,7 +736,7 @@ if (wapGw && C.wapBridge) {
     ? `WAPGW armed — relaying the phone's WSP datagrams to ${wapProxy.host}:${wapProxy.port} (we are only the IP transport)`
     : `WAPGW armed — transcoding gateway${wapHome ? `, home -> ${wapHome}` : ''}`);
 }
-console.log(`config: sim=${cfgSim??'def'} faid=${cfgFaid??'def'}`);
+console.log(`config: sim=${cfgSim ?? 'def'}`);
 // Overlay an EEPROM file at the partition base. A full-partition raw blob lands verbatim;
 // a virgin partition image (native f0f0 framing, smaller than the window) is placed at its
 // NAMED base — the 8-hex token in the filename that falls within [eeOff, eeOff+eeSize).
@@ -1041,7 +1040,6 @@ if (arm !== null) {
     resetTotalSeen     = C.resetTotal();      // = 0 after C.boot()
     resetRecoveredSeen = C.resetRecovered();  // = 0
     if (cfgSim    !== null) C.setSim(cfgSim);
-        if (C.setRecover) C.setRecover(cfgRecover);
     if (eeprom) { overlayEeprom(eeprom); }
     C.dbgWatch(0, 0x2D84F4);   // slot 0 = KEY_DOWN dispatch (raw watch this phase)
     C.dbgWatch(1, 0x2997B0);   // slot 1 = TASK_SEND_IRQ (cascade)
@@ -1126,7 +1124,7 @@ if (arm !== null) {
   //    "> end-probe-at" when it still responded. The fine pass (Task 3) narrows it.
   //    For arm B, the first UNRESPONSIVE after a run of RESPONSIVE (if any).
   const lines = [];
-  const cfgLine = `config: sim=${cfgSim} faid=${cfgFaid} recover=${cfgRecover}  keep-alive=ON`;
+  const cfgLine = `config: sim=${cfgSim}  keep-alive=ON`;
   lines.push(`=== RESPONSIVENESS PROBE — fw ${fw.split('/').pop()} (keep-alive ON) ===`);
   lines.push(cfgLine);
   lines.push(`cadence-coordinate=C.step()  press-every=${pressEvery} press-from=${pressFrom} press-batch=${pressBatch}cyc end-probe-at=${endProbeAt} settle=${settleCyc}cyc`);
@@ -1346,7 +1344,7 @@ if (replay) {
     for (const [p, cnt] of top) { const a = +p, f = (a >= FLASH_LO && a < FLASH_HI) ? fnStart(a) : 0;
       console.log(`    ${(cnt / tot * 100).toFixed(1).padStart(5)}%  0x${a.toString(16)}${f ? `  in fn 0x${f.toString(16)}` : ''}`); }
   };
-  if (clockEvery) console.log(`clock-watch: a snapshot every ${clockEvery} frames (${(clockEvery/60).toFixed(1)} emulated min); mad2 RTC-MIN edges shown — if edges climb but the on-screen clock doesn't, the tick handler isn't running.`);
+  if (clockEvery) console.log(`clock-watch: a snapshot every ${clockEvery} frames (${(clockEvery/3600).toFixed(2)} emulated min); mad2 RTC counters, raw writes, and RTC-MIN edges shown.`);
   for (let c = 0; c < idleMax && !hit; c++) {
     C.runCyc(216667);
     if (ramout && !ramoutDone && ramoutStep && C.step() >= ramoutStep) doRamDump(`step>=${ramoutStep}`);
@@ -1392,7 +1390,14 @@ if (replay) {
       const wc = watch.length ? '  watch[' + watch.map((p,i)=>`0x${p.toString(16)}:${C.dbgCount(i)}`).join(' ') + ']' : '';
       const ccm = C.ccMask(), ccl = C.ccLines();
       const hf = C.heapFailCount();
-      console.log(`  ${lbl}  emuMin≈${(C.cycles()/13e6/60).toFixed(2)}  RTC-MIN-edges=${C.rtcMin()}  CCmask=0x${(ccm&0xff).toString(16)}(INT5 ${ccm&0x20?'MASKED':'enabled'})  CClines=0x${(ccl&0xff).toString(16)}${hf?`  heapFails=${hf}`:''}  pc=0x${pc.toString(16)}${wc}`);
+      const dispatchIdx = C.ram(0x11FD08) & 0xff;
+      const clockValid = C.ram(0x111497) & 0xff;
+      const clockMode = C.ram(0x111499) & 0xff;
+      const clockCached = rd32be(0x11149C);
+      const clockBase = rd32be(0x1114A4);
+      const ccw = Array.from({length: 16}, (_, r) => C.ccw(r) >>> 0)
+        .map((v, r) => v >>> 8 ? `${r.toString(16)}:${v >>> 8}/${(v & 0xff).toString(16)}` : null).filter(Boolean).join(',');
+      console.log(`  ${lbl}  emuMin≈${(C.cycles()/13e6/60).toFixed(2)}  rtcNow=${C.rtcNow()} raw=0x${(C.rtcRaw()>>>0).toString(16).padStart(8,'0')} writes=${C.rtcWrites()} wrPC=${hx(C.rtcWrPc())} wrLR=${hx(C.rtcWrLr())} ccw=[${ccw}]  RTC-MIN-edges=${C.rtcMin()}  CCmask=0x${(ccm&0xff).toString(16)}(INT5 ${ccm&0x20?'MASKED':'enabled'})  CClines=0x${(ccl&0xff).toString(16)} dispatchIdx=${dispatchIdx} clockValid=0x${clockValid.toString(16).padStart(2,'0')} clockMode=0x${clockMode.toString(16).padStart(2,'0')} cached=${hx(clockCached)} base=${hx(clockBase)}${hf?`  heapFails=${hf}`:''}  pc=0x${pc.toString(16)}${wc}`);
     }
     // Out-of-bounds PC. A SINGLE low-PC sample is NOT a crash: nav reads raw gprs[15], and a
     // normal exception entry parks it at a vector for one instruction (IRQ→0x1c, FIQ→0x20,
@@ -1424,10 +1429,11 @@ for (const tok of keys) {
   // per-key timing: "key@frames" runs <frames> after that key (else the default --per).
   // Menu shortcuts (menu→digit) need a SHORT gap (the input-timeout window, shown by the
   // three dots top-right); the keypress itself plays atomically so a short gap won't drop it.
-  const at = tok.indexOf('@');
-  const k = at >= 0 ? tok.slice(0, at) : tok;
-  const f = at >= 0 ? (+tok.slice(at + 1) || per) : per;
-  const label = String(n).padStart(2, '0') + '_' + k.replace('*','star').replace('#','hash') + (at>=0?`@${f}`:'');
+  const parsed = Macro.parseToken(tok, per);
+  const k = parsed.key;
+  const f = parsed.frames;
+  const label = String(n).padStart(2, '0') + '_' + k.replace('*','star').replace('#','hash') +
+    (tok.indexOf('@') >= 0 ? `@${f}` : '');
   if (k === 'wait') step(label, null, f);
   else if (k === 'reboot') { C.warmReset(); step(label, null, f); }   // force a warm reboot (keep flash+EEPROM)
   else if (k === 'pwr') { step(label, () => { C.power(1); }, f); C.power(0); }
@@ -1462,21 +1468,8 @@ for (const tok of keys) {
   n++;
 }
 console.log(`done — ${n} screens in ${outDir} (NN_<key>.png)`);
-// --watch ordering: per-slot counts say how OFTEN each watched PC ran, never in what order.
-// When several watched handlers fire inside one long frame the counts cannot separate them, so
-// dump the step-stamped hit sequence too. Overflow reports the tail and says so.
-if (watch.length && C.dbgevW) {
-  const total = C.dbgevW() >>> 0, cap = C.dbgevSize() >>> 0;
-  if (total) {
-    const from = total > cap ? total - cap : 0;
-    if (total > cap) console.log(`WATCH-SEQ: ${total} hits, ring holds ${cap} — showing the last ${cap}`);
-    else console.log(`WATCH-SEQ: ${total} hits, in order`);
-    const rows = [];
-    for (let i = from; i < total; i++)
-      rows.push(`  step ${(C.dbgevStep(i) / 1e6).toFixed(2).padStart(9)}M  0x${(watch[C.dbgevSlot(i)] >>> 0).toString(16)}`);
-    console.log(rows.join('\n'));
-  } else console.log('WATCH-SEQ: no watched PC was reached');
-}
+doRamDump('end-of-run');
+writeWatchSequence(C, watch);
 // --msglog: every capture at the chosen PC, in order, with step + r0/r1 + caller LR. Aimed at
 // send chokes (e.g. the OSE cross-task send) where "who talked to whom, and when" is the question.
 if (msglogPc && C.msglogW) {
@@ -1593,7 +1586,7 @@ if (lcdlog && C.lcdlogW) {
 }
 // Phase 6 Instrument 2: end-of-run branch ring + wedge snapshot (in case the run ended
 // without an LCD-stall trigger firing — still surfaces the last-N taken branches).
-dumpWedge('end-of-run');
+writeEndOfRunReports({ C, ...diagnosticOptions, outDir, hx }, dumpWedge);
 if (leakTrace && C.acallN) {
   const an = C.acallN() >>> 0, arows = [];
   for (let i = 0; i < an; i++) arows.push({ lr: C.acallLr(i) >>> 0, cnt: C.acallCnt(i) >>> 0, egsz: C.acallEgsz(i) >>> 0 });

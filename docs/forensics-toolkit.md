@@ -13,7 +13,7 @@ dump at a step, a PC, or a RAM byte-change; all gated by a cycle window.
 ```bash
 RAMDUMP=/tmp/x RAMDUMPPC=0x003E42C8 RAMDUMPSTOP=1 \
 MEMLOG=1 MEMLOGRD=1 CALLLOG=1 \
-  ./build/dct3_boot_trace "firmware/Nokia 5210 NSM-5 v5.40 A.fls" 5000000
+  ./build/dct3_boot_trace "firmware/5210/NSM-5/v5.40/Nokia 5210 NSM-5 v5.40 A (EEPROM).fls" 5000000
 ```
 
 Produces alongside `/tmp/x`:
@@ -41,7 +41,7 @@ snapshot.
 
 ```bash
 # annotated disasm with live values from the snapshot
-./build/disfw "firmware/Nokia 5210 NSM-5 v5.40 A.fls" 0x003B29A0 5 --ram /tmp/x
+./build/disfw "firmware/5210/NSM-5/v5.40/Nokia 5210 NSM-5 v5.40 A (EEPROM).fls" 0x003B29A0 5 --ram /tmp/x
 ```
 yields, e.g.:
 ```
@@ -65,7 +65,7 @@ Sweeps the whole image with the tracker and lists every setter (store) and reade
 of a struct's fields, grouped by offset, with PCs and (with `--ram`) live values:
 
 ```bash
-./build/disfw "firmware/Nokia 5210 NSM-5 v5.40 A.fls" --struct 0x0013B528 --structsize 0x40 --ram /tmp/x
+./build/disfw "firmware/5210/NSM-5/v5.40/Nokia 5210 NSM-5 v5.40 A (EEPROM).fls" --struct 0x0013B528 --structsize 0x40 --ram /tmp/x
 #   +0x00  byte  [=0x00]  W:2 0x345A2C, 0x345E34   R:5 0x345E24, 0x3B29A2, ...
 #   +0x24  word  [=0x0040BAEC]  W:0   R:1 0x3459F0
 ```
@@ -78,7 +78,7 @@ sets the window (default 0x80).
 ```bash
 # bulk-locate via the NokiX LOCATE_*.rx masked sigs -> <model>-<ver>.nokix.yaml + sidecar
 REGINA_MACROS=$(realpath ref/NokiX-scripts/NokiX/scripts/scripts/macros) \
-  ./tools/symbols/dump_nokix.py "firmware/Nokia 5210 NSM-5 v5.40 A.fls" --model 5210
+  ./tools/symbols/dump_nokix.py "firmware/5210/NSM-5/v5.40/Nokia 5210 NSM-5 v5.40 A (EEPROM).fls" --model 5210
 ./tools/symbols/gen_symbols_txt.py 5210-v540        # refresh the disfw sidecar
 
 # auto-derive a masked byte signature from a named 3310 fn; find it in another build
@@ -100,3 +100,12 @@ short/leaf). NokiX `dump_nokix.py` is the most reliable for the ~345 known primi
 2. `RAMDUMPPC=0x345E34 MEMLOG=1 CALLLOG=1` → capture the writer's state to see what value
    it stores and the condition that chose it.
 3. `disfw … 0x345E34 --ram /tmp/x` → read the writer with live values + the gate it's on.
+
+## ROM6 co-emulator observations
+
+Native C54x private register observations require `DSP54_PRIVATE_OBS=1`;
+without it, private register fields are redacted. Keep observation separate from
+mutation controls. Word dumps are big-endian. With PMST OVLY enabled, low program
+fetches can use data RAM: inspect `.data` and `.api` as well as `.prog` when
+interpreting overlay routines. Diagnostic captures do not establish call
+progress; use BTS-observable events for call and SMS progression.

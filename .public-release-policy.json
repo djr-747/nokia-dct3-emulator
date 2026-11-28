@@ -1,0 +1,243 @@
+{
+  "schema": 1,
+  "forbidden_sha1": [
+    "07e99673126c14a7f8e875b01ee7822b053419a6",
+    "6e24786bb44800d72655d90b854984259eabf1c7",
+    "a05a1e96a8c36ec5a47e1ea059d15afa54ca5739",
+    "e78c67ee23404f83c4d1b93e35f5821fbf1ed9e9"
+  ],
+  "forbidden_sha256": [
+    "0e64f8b15ccc46dd17eb72995cd3079432af7afe69e284237d7f962f534d8e1b",
+    "4a7a9ba9b3b90c732dce8b2f36522ea49249a7b0d1ecbb4538f7fdbb9c51504f",
+    "6dcb794862da4d37faad3173ee02cb277a99317b6599ee15c268edc0ad7eb71e",
+    "92778c5f51ded38ef395cc45aa5e40abbc51340b3eec9ff30827bfc481647d0c",
+    "998f006dd06c3d73adb1ac7401e50dc42496a95dc3e3a396cf8f0bfad38f5055",
+    "e6a6da69c466c815bcc99ad33f6479f6a70bf3e2f029229269de96ac608d3a3e"
+  ],
+  "binary_approvals": {
+    "android/app/src/main/res/mipmap-hdpi/ic_launcher.webp": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid WEBP 72 72; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "dd00996198640ed28fbc09cdcd7a3807cf8707f3eb255b659634da3ca6a6ff01",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/android/app/src/main/res/mipmap-hdpi/ic_launcher.webp"
+    },
+    "android/app/src/main/res/mipmap-hdpi/ic_launcher_round.webp": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid WEBP 72 72; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "1ed73f5341a69d3b41c7e02e126803f50cc8c3284adf4bbb737f0c93577aef07",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/android/app/src/main/res/mipmap-hdpi/ic_launcher_round.webp"
+    },
+    "android/app/src/main/res/mipmap-mdpi/ic_launcher.webp": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid WEBP 48 48; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "846219e6f72fe9a6c104ca8919cbee36a101e7d2ff8da9da67b689a5888f060d",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/android/app/src/main/res/mipmap-mdpi/ic_launcher.webp"
+    },
+    "android/app/src/main/res/mipmap-mdpi/ic_launcher_round.webp": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid WEBP 48 48; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "4e2c58b91de01130e6479e00cbbaaf6e77cd961dd2c8e303cf13cd077fa92632",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/android/app/src/main/res/mipmap-mdpi/ic_launcher_round.webp"
+    },
+    "android/app/src/main/res/mipmap-xhdpi/ic_launcher.webp": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid WEBP 96 96; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "398340dad816fc9a6338cb151a8cf1e45b926f9bfb70628b24c4bd2523cc94d4",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/android/app/src/main/res/mipmap-xhdpi/ic_launcher.webp"
+    },
+    "android/app/src/main/res/mipmap-xhdpi/ic_launcher_round.webp": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid WEBP 96 96; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "91b490aef86574901137f0a252272e1f1add99c1ad709e0696ed68929b88d261",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/android/app/src/main/res/mipmap-xhdpi/ic_launcher_round.webp"
+    },
+    "android/app/src/main/res/mipmap-xxhdpi/ic_launcher.webp": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid WEBP 144 144; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "58ae87fa0c5b5d1562d27fd648d2c061553fe20e3ed570bde588162d01ea7a27",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/android/app/src/main/res/mipmap-xxhdpi/ic_launcher.webp"
+    },
+    "android/app/src/main/res/mipmap-xxhdpi/ic_launcher_round.webp": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid WEBP 144 144; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "3009fad079f5772f30ecd767f98924367fbe0f81c30048d672d4fda2d5ca7d12",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/android/app/src/main/res/mipmap-xxhdpi/ic_launcher_round.webp"
+    },
+    "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid WEBP 192 192; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "f98fef5bc3bfe5b65692c40ad1cbae2bec4faf9f1b249c397626740db71b62d8",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp"
+    },
+    "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.webp": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid WEBP 192 192; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "5faf033745c8c882c43bb1b372d4e4a5890caec63d9892a2e756c954108b85dc",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.webp"
+    },
+    "android/gradle/wrapper/gradle-wrapper.jar": {
+      "license": "Apache-2.0; retained inside META-INF/LICENSE and alongside the wrapper",
+      "review": "Exact upstream wrapper fingerprint verified; 33 ZIP entries / 75516 expanded bytes inspected; no links or firmware/credential/database matches; manifest identifies Gradle Wrapper and Apache-2.0",
+      "sha256": "76805e32c009c0cf0dd5d206bddc9fb22ea42e84db904b764f3047de095493f3",
+      "source": "Gradle 9.0.0 / 9.1.0 wrapper JAR; official checksum at https://gradle.org/release-checksums/ (the separately pinned distribution target is 9.5.0)"
+    },
+    "web/shells/3310/key-glyphs-mask.png": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid PNG 500 1139; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "c6e31f57c85ebe0509f58d29b54f694de99844fc58d5a542c1393c5a072b5374",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/web/shells/3310/key-glyphs-mask.png"
+    },
+    "web/shells/3310/nokia-3310.png": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid PNG 500 1139; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "4415a95f0f3f15afec20e9193b0741a9672d7689754d724d5b4a382b2d9b390f",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/web/shells/3310/nokia-3310.png"
+    },
+    "web/shells/3410/key-glyphs-mask.png": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid PNG 432 1000; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "736910fa6edec36142c3c1ffbd3a29805fed241593a6da6afd4ba68bd0f66e79",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/web/shells/3410/key-glyphs-mask.png"
+    },
+    "web/shells/3410/nokia-3410.png": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid PNG 432 1000; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "10ed955d129d75376954db20db8dce0222e093ee613d51a153d70252078a4c7f",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/web/shells/3410/nokia-3410.png"
+    },
+    "web/shells/5210/key-glyphs-mask.png": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid PNG 380 806; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "1514cceaa70f9637a559c0394a9557cb6b7f0125efedb763f8ee4ce22f627fcb",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/web/shells/5210/key-glyphs-mask.png"
+    },
+    "web/shells/5210/nokia-5210.png": {
+      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
+      "review": "Owner explicitly instructed leave as is. Valid PNG 380 806; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
+      "rights_status": "owner-retained; original provenance unverified",
+      "sha256": "c919980fb7f292b513e927bbb34656c6aec70434b1c77e571a42f5e6a371b097",
+      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/web/shells/5210/nokia-5210.png"
+    },
+    "src/models/eeprom_blobs.c!/c-byte-array-0": {
+      "sha256": "90d6eee9de586f869676e62e1053f3a059a641b57e43dca19612be5819fd26d6",
+      "source": "src/models/eeprom_blobs.c: EE_NSE1; earlier public src/mad2/ext_eeprom_blobs.c",
+      "license": "Existing public EEPROM userdata; owner-directed retention, no new licence grant",
+      "review": "2026-11-27: owner identifies these as I2C device userdata, not executable code; retain current device defaults. Four payloads match prior public release; EE_NSE1 contains subsequent device-state corrections. Exact bytes pinned; changed payloads require review.",
+      "content_kind": "i2c-eeprom-userdata"
+    },
+    "src/models/eeprom_blobs.c!/c-byte-array-1": {
+      "sha256": "76cad19e53e1ff97acb2d0f315600363e180d6c7ab367b2847a8aa586dff5b82",
+      "source": "src/models/eeprom_blobs.c: EE_NSE3; earlier public src/mad2/ext_eeprom_blobs.c",
+      "license": "Existing public EEPROM userdata; owner-directed retention, no new licence grant",
+      "review": "2026-11-27: owner identifies these as I2C device userdata, not executable code; retain current device defaults. Four payloads match prior public release; EE_NSE1 contains subsequent device-state corrections. Exact bytes pinned; changed payloads require review.",
+      "content_kind": "i2c-eeprom-userdata"
+    },
+    "src/models/eeprom_blobs.c!/c-byte-array-2": {
+      "sha256": "6dab027439d12ae188b7e9ee14c6eb44fb160f0eec731c7479d5a016cf880ee6",
+      "source": "src/models/eeprom_blobs.c: EE_NSE6; earlier public src/mad2/ext_eeprom_blobs.c",
+      "license": "Existing public EEPROM userdata; owner-directed retention, no new licence grant",
+      "review": "2026-11-27: owner identifies these as I2C device userdata, not executable code; retain current device defaults. Four payloads match prior public release; EE_NSE1 contains subsequent device-state corrections. Exact bytes pinned; changed payloads require review.",
+      "content_kind": "i2c-eeprom-userdata"
+    },
+    "src/models/eeprom_blobs.c!/c-byte-array-3": {
+      "sha256": "e16598cc54ca0dc1c27216a23bc966bcb7c998225297358672eb1f1cbd87b484",
+      "source": "src/models/eeprom_blobs.c: EE_NSE8; earlier public src/mad2/ext_eeprom_blobs.c",
+      "license": "Existing public EEPROM userdata; owner-directed retention, no new licence grant",
+      "review": "2026-11-27: owner identifies these as I2C device userdata, not executable code; retain current device defaults. Four payloads match prior public release; EE_NSE1 contains subsequent device-state corrections. Exact bytes pinned; changed payloads require review.",
+      "content_kind": "i2c-eeprom-userdata"
+    },
+    "docs/screenshots/nokia-3310-sdl-standby.png": {
+      "source": "Project native SDL capture of Nokia 3310 v5.79 at standby with realtime pacing, the ROM6 co-simulation console and the existing 3310 shell artwork.",
+      "license": "Project capture for documentation. See ASSET-NOTICES.md for the original handset UI and shell art.",
+      "review": "Visible content is the handset shell, Telstra and Menu standby display, realtime factor of 1.00x, SDL controls and the co-simulation console with RF and DSP status. The PNG preserves the BMP pixels and has no text metadata.",
+      "sha256": "d2bd5cff8b787177856820768f623fa8f47cb1df46661045faef6b3bf054811f"
+    },
+    "docs/screenshots/nokia-3410-wap-connecting.png": {
+      "source": "Project capture of the Nokia 3410, firmware v5.46, initiating WAP over CSD in the browser emulator",
+      "license": "Project capture for documentation. Original handset UI rights remain with their respective holders.",
+      "review": "Visible content is the WAP connection progress display. PNG text contains timestamps only.",
+      "sha256": "e4b36a3e73bd9c2001b1d4ab5fafa39fec4e05ee49121ddf77e5950f5b52a0d0"
+    },
+    "src/models/eeprom_blobs.c!/c-byte-array-4": {
+      "sha256": "95d3326ab9bbcdb31838696c552f56295aac9b234cad53813aff7af9e0a73cbd",
+      "source": "src/models/eeprom_blobs.c: EE_NSM1; earlier public src/mad2/ext_eeprom_blobs.c",
+      "license": "Existing public EEPROM userdata; owner-directed retention, no new licence grant",
+      "review": "2026-11-27: owner identifies these as I2C device userdata, not executable code; retain current device defaults. Four payloads match prior public release; EE_NSE1 contains subsequent device-state corrections. Exact bytes pinned; changed payloads require review.",
+      "content_kind": "i2c-eeprom-userdata"
+    },
+    "tests/fixtures/gsm-fr-audio/fish.fr": {
+      "sha256": "7bbb7ff5081baf1baa324940af969cf48019580cc791b5de127b04381fd8a62a",
+      "source": "tools/generate_test_audio.py sha256:f0104ac64ef4b0b61e39ec4e175dd5a37074cb2b13cab56428724dce1ab422f0",
+      "license": "GPL-2.0",
+      "review": "Procedural signal only; regenerated bit-for-bit; no recording, firmware or external vector input"
+    },
+    "tests/fixtures/gsm-fr-audio/fish_dec.wav": {
+      "sha256": "34ab12f7830b165f98001961ad80e1c0b9f8de8fe1a2894d1599d8b8cf472037",
+      "source": "tools/generate_test_audio.py sha256:f0104ac64ef4b0b61e39ec4e175dd5a37074cb2b13cab56428724dce1ab422f0",
+      "license": "GPL-2.0",
+      "review": "Procedural signal only; regenerated bit-for-bit; no recording, firmware or external vector input"
+    },
+    "tests/fixtures/gsm-fr-audio/fish_8k.s16": {
+      "sha256": "0495c89587364c6cf4a63fc21154d76515f3028bd0c74cdcfc7b87dff1036c11",
+      "source": "tools/generate_test_audio.py sha256:f0104ac64ef4b0b61e39ec4e175dd5a37074cb2b13cab56428724dce1ab422f0",
+      "license": "GPL-2.0",
+      "review": "Procedural signal only; regenerated bit-for-bit; no recording, firmware or external vector input"
+    },
+    "tests/fixtures/gsm-fr-audio/fish_8k.wav": {
+      "sha256": "c3d52d6a305a8b04eea6856deb47b147f0f56dbf095eca9080407af618a3ffbc",
+      "source": "tools/generate_test_audio.py sha256:f0104ac64ef4b0b61e39ec4e175dd5a37074cb2b13cab56428724dce1ab422f0",
+      "license": "GPL-2.0",
+      "review": "Procedural signal only; regenerated bit-for-bit; no recording, firmware or external vector input"
+    },
+    "tests/fixtures/gsm-fr-audio/accept_dl.fr": {
+      "sha256": "57e33e230b3b56f68fa138c494da44f74c91e42af28a25d82c14278722905d7f",
+      "source": "tools/generate_test_audio.py sha256:f0104ac64ef4b0b61e39ec4e175dd5a37074cb2b13cab56428724dce1ab422f0",
+      "license": "GPL-2.0",
+      "review": "Procedural signal only; regenerated bit-for-bit; no recording, firmware or external vector input"
+    },
+    "tests/fixtures/gsm-fr-audio/accept_dl.s16": {
+      "sha256": "71b81c65c9da6d5bf8ca5ff8399287ae854a2a64166d1ab4d92f13cb6a810c62",
+      "source": "tools/generate_test_audio.py sha256:f0104ac64ef4b0b61e39ec4e175dd5a37074cb2b13cab56428724dce1ab422f0",
+      "license": "GPL-2.0",
+      "review": "Procedural signal only; regenerated bit-for-bit; no recording, firmware or external vector input"
+    },
+    "tests/fixtures/gsm-fr-audio/accept_ul.s16": {
+      "sha256": "750b996104d09080d8aceeb702da086e6afc3fc028672094838bbea474896295",
+      "source": "tools/generate_test_audio.py sha256:f0104ac64ef4b0b61e39ec4e175dd5a37074cb2b13cab56428724dce1ab422f0",
+      "license": "GPL-2.0",
+      "review": "Procedural signal only; regenerated bit-for-bit; no recording, firmware or external vector input"
+    },
+    "web/dct3.wasm": {
+      "sha256": "75ac1fc7316d27224bd6629bc32f4497edb9f2ec11ab2b380232b1e634e13259",
+      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:cb49e94c45cd52874c88d78d18570724dbd24c45c7c191f6d662323610390b13",
+      "compiler": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 5.0.7 (263db4cffa6f9fc2ec514a70abac81362ea41849)",
+      "license": "See LICENSE and retained third_party dependency notices",
+      "review": "WEB_FW= WEB_COSIM=0; JS/WASM byte-identical rebuild; module smoke passed; complete I2C userdata verified in initialized memory",
+      "content_kind": "firmware-free-web-module",
+      "reviewed_userdata_headers": [
+        {
+          "offset": 770310,
+          "length": 17,
+          "sha256": "deb8d06fda3c15395a83dde34be6ed5a86580534141601391f5c42350995224d",
+          "userdata_sha256": "6dab027439d12ae188b7e9ee14c6eb44fb160f0eec731c7479d5a016cf880ee6"
+        }
+      ]
+    }
+  },
+  "empty_firmware_layout": true
+}

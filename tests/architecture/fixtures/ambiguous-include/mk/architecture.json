@@ -1,0 +1,28 @@
+{
+  "components": [
+    {
+      "id": "comp-a",
+      "paths": ["src/a/*.c", "src/a/*.h", "src/a/**/*.c", "src/a/**/*.h"],
+      "exports": ["src/a/dup.h"],
+      "may_depend_on": [],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    },
+    {
+      "id": "comp-b",
+      "paths": ["src/b/*.c", "src/b/*.h", "src/b/**/*.c", "src/b/**/*.h"],
+      "exports": [],
+      "may_depend_on": ["comp-a", "comp-c"],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    },
+    {
+      "id": "comp-c",
+      "paths": ["src/c/*.c", "src/c/*.h", "src/c/**/*.c", "src/c/**/*.h"],
+      "exports": ["src/c/dup.h"],
+      "may_depend_on": [],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    }
+  ]
+}

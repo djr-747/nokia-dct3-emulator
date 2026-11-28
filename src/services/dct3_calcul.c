@@ -141,6 +141,82 @@ static void codec_n(uint8_t buf[12], const uint8_t tab[12], const uint8_t key[12
     rev_buf(buf);
 }
 
+// Inverse codec, for MINTING an MSID from its three plaintext fields (the
+// published unit only decodes). Every step inverts: scr_stt is self-inverse,
+// rev_buf is an involution, crr32k rotates right by (32-k), permut inverts via
+// the GF(2) matrix below (derived offline from PERM; see tools/dct3_calcul.py
+// _permut_matrix), and xor_or_b inverts per residue class {i,i+4,i+8} through
+// the verified-bijective 3-bit map XOR_INV_MAP.
+static const uint16_t PERM_INV[12] = {
+    0x4ED, 0x89F, 0x3B5, 0x27E, 0xED4, 0x9F8,
+    0xB53, 0x7E2, 0xD4E, 0xF89, 0x53B, 0xE27,
+};
+static const uint8_t XOR_INV_MAP[8] = { 7, 4, 1, 6, 2, 3, 5, 0 };
+
+static void permut_inv(uint8_t buf[12]) {
+    uint8_t out[12];
+    for (int src = 0; src < 12; ++src) {
+        uint16_t mask = PERM_INV[src];
+        uint8_t v = 0;
+        for (int j = 0; j < 12; ++j)
+            if (mask & (uint16_t)(1u << j)) v ^= buf[j];
+        out[src] = v;
+    }
+    for (int i = 0; i < 12; ++i) buf[i] = out[i];
+}
+
+static void xor_or_b_inv(uint8_t buf[12]) {
+    uint8_t out[12] = {0};
+    for (int base = 0; base < 4; ++base) {
+        int i0 = base, i1 = base + 4, i2 = base + 8;
+        for (int bit = 0; bit < 8; ++bit) {
+            unsigned b = (((unsigned)buf[i0] >> bit) & 1u) << 2
+                       | (((unsigned)buf[i1] >> bit) & 1u) << 1
+                       | (((unsigned)buf[i2] >> bit) & 1u);
+            unsigned c = XOR_INV_MAP[b];
+            out[i0] |= (uint8_t)(((c >> 2) & 1u) << bit);
+            out[i1] |= (uint8_t)(((c >> 1) & 1u) << bit);
+            out[i2] |= (uint8_t)((c & 1u) << bit);
+        }
+    }
+    for (int i = 0; i < 12; ++i) buf[i] = out[i];
+}
+
+static void codec_n_inv(uint8_t buf[12], const uint8_t tab[12], const uint8_t key[12]) {
+    rev_buf(buf);
+    permut_inv(buf);
+    scr_stt(buf, tab, key, 11);
+    for (int i = 10; i >= 0; --i) {
+        crr32k(buf, 0, 32 - 31);
+        crr32k(buf, 8, 32 - 10);
+        xor_or_b_inv(buf);
+        crr32k(buf, 8, 32 - 31);
+        crr32k(buf, 0, 32 - 10);
+        permut_inv(buf);
+        scr_stt(buf, tab, key, i);
+    }
+}
+
+// Mint a 13-byte MSID from its plaintext fields: out[0] = algo selector,
+// out[1..12] = codec_n_inv(crc|cobba|hash) under the MSID decode table.
+// Verified against silicon: (0x82, D7BCFC5C, 00160010, A8A9AA60) reproduces
+// the 6110 cosim {74 34} body byte-for-byte (likewise 5110 / 054B7D89).
+int calcul_mint_msid(uint8_t algo, const uint8_t flash_crc[4],
+                     const uint8_t cobba[4], const uint8_t hash[4],
+                     uint8_t out[13]) {
+    uint8_t tab[12], zero[12] = {0};
+    uint8_t buf[12];
+    if (!flash_crc || !cobba || !hash || !out) return 0;
+    if (!sel_alg(algo, CALCUL_MODE_MSID, zero, tab)) return 0;
+    memcpy(buf + 0, flash_crc, 4);
+    memcpy(buf + 4, cobba, 4);
+    memcpy(buf + 8, hash, 4);
+    codec_n_inv(buf, tab, DECOD_TABL);
+    out[0] = algo;
+    memcpy(out + 1, buf, 12);
+    return 1;
+}
+
 int calcul_decode_msid(const uint8_t msid[13], uint8_t flash_crc[4],
                        uint8_t cobba[4], uint8_t hash[4]) {
     uint8_t tab[12], buf[12], zero[12] = {0};
@@ -160,6 +236,16 @@ int calcul_encode(const uint8_t plain[12], uint8_t algo, int mode,
     if (!sel_alg(algo, mode, cobba12, tab)) return 0;
     memcpy(out, plain, 12);
     codec_n(out, tab, ENCOD_TABL);
+    return 1;
+}
+
+int calcul_decode(const uint8_t record[12], uint8_t algo, int mode,
+                  const uint8_t cobba[4], uint8_t out[12]) {
+    uint8_t tab[12], cobba12[12] = {0};
+    memcpy(cobba12, cobba, 4);
+    if (!sel_alg(algo, mode, cobba12, tab)) return 0;
+    memcpy(out, record, 12);
+    codec_n_inv(out, tab, ENCOD_TABL);
     return 1;
 }
 

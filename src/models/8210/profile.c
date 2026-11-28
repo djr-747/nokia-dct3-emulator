@@ -51,6 +51,7 @@ const ModelProfile model_8210 = {
         .msid   = { 0x83, 0xAA, 0xE4, 0xBC, 0x2A, 0xB1, 0x35, 0xC7, 0xCE, 0x2B, 0x60, 0xF3, 0xB6 },
         .imei14 = "49015420821001",
     },
+    .rom6_identity = 1,
     .battery = {
         // Shared NSM Li-ion (BLB-2) battery-type window (== 8850/5210): BSI in
         // [0x13E,0x172] AND temp in [0x133,0x158). 3310 NiMH defaults fall outside.
@@ -58,6 +59,7 @@ const ModelProfile model_8210 = {
     },
     .asic = {
         .irq_sources = 16,   // NSM Family-A 16-source IRQ model (like the 8850)
+        .asic_version = 0xA2,    // MAD2 rev 2 (DSP PROM + blocksets CMPM *(0x8F1),#0xA2)
     },
     .fw = {
         // Shared MAD2 HPI mailbox / MDIRCV queue layout (verify per build).
@@ -94,9 +96,19 @@ const ModelProfile model_8210 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // mmi_serving_state: NSM-family serving lattice (base 0x136AEC +29 —
+        // same writer shape as the 6250/8850, same prologue address @0x22524C).
+        // SIM dump @60M: +29=02/+27=01 (unregistered). Live camp UNOBSERVED —
+        // registration is identity-blocked (see 8850 note); 0x80 value by
+        // sibling homology + entry-gate cmp#128. Fail-safe wiring (reads 02).
+        // MMI6250 sig re-derives per build (single-hit v5.31-EEPROM @0x22524C).
+        .mmi_serving_state = 0x00136B09u, .mmi_state = 0x00136B07u,
+        .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI6250,   // NSM-family serving lattice (base +29/+27)
+    .n_sigs2 = MAD2_N_SIGS_MMI6250,
     .boot = {
         },
     .ident = {
@@ -114,4 +126,23 @@ const ModelProfile model_8210 = {
     .calib_cksum_off = 0x003E866Cu,
     .calib_cksum_val = 0x77E2u,
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    /* A1 image binding: the 8210 default is shared ROM6, while its verified
+     * dual-ROM compatibility keeps a future ROM5 selection explicit. The
+     * NSM-3 system-module manual locates its PLL in the HAGAR RF IC. */
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM5) |
+                            DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
+    // 8210 DSP bulk-upload window is aliased +0x1000 like the 3210 (bisect-proven
+    // load-bearing): the launcher computes loader1 dst as 0x10000+word*2, i.e. DSP
+    // word 0xF00 -> MCU 0x11E00, while control/mailbox cells stay at 0x100xx. Without
+    // this the upload strands in MCU RAM, the DSP never boots, and the version poll
+    // 0x2CAD1E-38 times out -> dsp_uploaded stays 0. (NATIVE cosim only; see model.h.)
+    .dsp_hpi_alias_base = 0x00011000u,
 };

@@ -25,7 +25,9 @@ import re
 import sys
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+from store import store_dir
+
+HERE = Path(__file__).resolve().parent  # scripts live here; the STORE lives under firmware/ (see store.py)
 
 # `{ addr: 0xHHHHHHHH, source: TAG[, role: "..."] }` — addresses + ram identical
 ADDR_LINE = re.compile(r"^\s+([A-Za-z_][A-Za-z_0-9]*)\s*:\s*\{\s*addr:\s*(0x[0-9A-Fa-f]+)\s*,\s*source:\s*([^,}]+?)(?:\s*,\s*role:\s*\"?([^\"}]*)\"?)?\s*\}")
@@ -51,8 +53,9 @@ def load(build_tag):
     addrs = {}
     msgs = {}
     canon = {}
+    sdir = store_dir(build_tag)
     for suffix in ("nokix", "overlay", "canonical"):
-        path = HERE / f"{build_tag}.{suffix}.yaml"
+        path = sdir / f"{build_tag}.{suffix}.yaml"
         if not path.exists():
             continue
         section = None
@@ -122,7 +125,7 @@ def main():
     addrs, msgs, canon = load(build)
     if not addrs and not msgs and not canon:
         sys.exit(f"no symbols loaded for build tag '{build}' — looked for "
-                 f"{HERE}/{build}.{{nokix,overlay,canonical}}.yaml")
+                 f"{store_dir(build)}/{build}.{{nokix,overlay,canonical}}.yaml")
 
     # `list` / `list-messages` / `list-canonical` modes
     if args[0] == "list":

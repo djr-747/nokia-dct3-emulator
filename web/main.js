@@ -17,7 +17,14 @@
   const KK = { none:0, '0':1,'1':2,'2':3,'3':4,'4':5,'5':6,'6':7,'7':8,'8':9,'9':10,
     '*':11, '#':12, up:13, down:14, soft1:15, soft2:16, send:17, end:18,
     volup:19, voldown:20, pwr:21,
-    wheelup:22, wheeldown:23, wheelpress:24 };   // 7110 Navi Roller (no model maps these yet)
+    wheelup:22, wheeldown:23, wheelpress:24,   // 7110 Navi Roller (no model maps these yet)
+    // 5510 QWERTY board (model.h KK_A..KK_SLASH). Letter labels are UPPERCASE:
+    // lowercase 'c' is the legacy Names/Clear alias (soft2) and must keep working
+    // in old macros/bundles, so all 26 letters use capitals for consistency.
+    A:25,B:26,C:27,D:28,E:29,F:30,G:31,H:32,I:33,J:34,K:35,L:36,M:37,
+    N:38,O:39,P:40,Q:41,R:42,S:43,T:44,U:45,V:46,W:47,X:48,Y:49,Z:50,
+    space:51, shift:52, chr:53, radio:54, player:55,
+    plus:56, comma:57, dot:58, colon:59, question:60, slash:61 };
   // Canonical replay/keymap labels → KeyId. 'menu'/'c' are the 3310's soft-key labels,
   // kept for replay-bundle compatibility (they map to soft1/soft2).
   const LABEL_KK = Object.assign({}, KK, { menu: KK.soft1, c: KK.soft2, names: KK.soft2 });
@@ -63,7 +70,7 @@
     console.log("[DCT3] main.js loaded — wasm=" + (_a.wasmHash || "?") + " builtAt=" + (_a.builtAt || "?") + " core=" + mod.cwrap("dct3_version", "string", [])());
     const C = {
       version: mod.cwrap("dct3_version", "string", []),
-      boot: mod.cwrap("dct3_web_boot", "number", []),
+      boot: mod.cwrap(mod._dct3_web_boot_for_overlay ? "dct3_web_boot_for_overlay" : "dct3_web_boot", "number", []),
       run: mod.cwrap("dct3_web_run", null, ["number"]),
       runCyc: mod.cwrap("dct3_web_run_cycles", null, ["number"]),
       cycles: mod.cwrap("dct3_web_cycles", "number", []),
@@ -95,6 +102,8 @@
       getBattery: mod.cwrap("dct3_web_get_battery", "number", []),
       setCharger: mod.cwrap("dct3_web_set_charger", null, ["number"]),
       getCharger: mod.cwrap("dct3_web_get_charger", "number", []),
+      setHeadset: mod.cwrap("dct3_web_set_headset", null, ["number"]),
+      getHeadset: mod.cwrap("dct3_web_get_headset", "number", []),
       setSim: mod.cwrap("dct3_web_set_sim", null, ["number"]),
       getSim: mod.cwrap("dct3_web_get_sim", "number", []),
       simApdus: mod.cwrap("dct3_web_sim_apdus", "number", []),
@@ -128,7 +137,6 @@
       rtcWrites: mod.cwrap("dct3_web_rtc_writes", "number", []),
       rtcRaw: mod.cwrap("dct3_web_rtc_raw", "number", []),
       rtcWrPc: mod.cwrap("dct3_web_rtc_wr_pc", "number", []),
-      rtcWrLr: mod.cwrap("dct3_web_rtc_wr_lr", "number", []),
       getstrOn: mod.cwrap("dct3_web_getstr_on", null, ["number"]),
       getstrDump: mod.cwrap("dct3_web_getstr_dump", "string", []),
       key: mod.cwrap("dct3_web_key", null, ["number", "number", "number"]),
@@ -152,10 +160,6 @@
       irqs: mod.cwrap("dct3_web_irqs", "number", []),
       dbgWatch: mod.cwrap("dct3_web_dbg_watch", null, ["number", "number"]),
       dbgCount: mod.cwrap("dct3_web_dbg_count", "number", ["number"]),
-      setRecover: mod.cwrap("dct3_web_set_recover", null,     ["number"]),
-      getRecover: mod.cwrap("dct3_web_get_recover", "number", []),
-      setRebootEarly: mod.cwrap("dct3_web_set_reboot_early", null,     ["number"]),
-      getRebootEarly: mod.cwrap("dct3_web_get_reboot_early", "number", []),
       // Post-mortem text + assertion-ring counter. mad2_render_postmortem() populates
       // postmortem[0..len) at every reset catch — read as a UTF-8 byte view from HEAPU8.
       postmortemBuf: mod.cwrap("dct3_web_postmortem_buf", "number", []),
@@ -177,7 +181,6 @@
       kbd: mod.cwrap("dct3_web_kbd", "number", ["number"]),
       setKeyHold: mod.cwrap("dct3_web_set_key_hold", null, ["number"]),
       getKeyHold: mod.cwrap("dct3_web_get_key_hold", "number", []),
-      setOneshot: mod.cwrap("dct3_web_set_oneshot", null, ["number"]),
       msglogPc: mod.cwrap("dct3_web_msglog_pc", null, ["number"]),
       msglogBuf: mod.cwrap("dct3_web_msglog_buf", "number", []),
       msglogLrBuf: mod.cwrap("dct3_web_msglog_lrbuf", "number", []),
@@ -190,7 +193,7 @@
       ramPtr: mod.cwrap("dct3_web_ram_ptr", "number", []),
       eepromOff: mod.cwrap("dct3_web_eeprom_off", "number", []),
       eepromSize: mod.cwrap("dct3_web_eeprom_size", "number", []),
-      eepromWrites: mod.cwrap("dct3_web_eeprom_writes", "number", []),
+      eepromWrites: mod.cwrap("dct3_web_eeprom_writes", "number", []), prepareRom6Identity: mod.cwrap("dct3_web_prepare_rom6_identity", "number", ["number"]),
       i2cEepromPtr: mod.cwrap("dct3_web_i2c_eeprom_ptr", "number", []),     // external 24Cxx buffer (5110/…)
       i2cEepromSize: mod.cwrap("dct3_web_i2c_eeprom_size", "number", []),   // 0 = model has no external EEPROM
       i2cEepromWrites: mod.cwrap("dct3_web_i2c_eeprom_writes", "number", []),
@@ -320,7 +323,7 @@
       if (tPrevMs) { const dt = (now - tPrevMs) / 1000;
         if (dt > 0) rate = `  (T0 ${Math.round((t0 - tPrevT0) / dt)}/s, T1 ${((t1 - tPrevT1) / dt).toFixed(1)}/s)`; }
       tPrevT0 = t0; tPrevT1 = t1; tPrevMs = now;
-      let s = `T0 ticks ${t0 | 0}   T1 edges/FIQ5 ${t1 | 0}${rate}\n`
+      let s = `T0 matches/FIQ4 ${t0 | 0}   T1 edges/FIQ5 ${t1 | 0}${rate}\n`
             + `T0ctr ${(C.t0ctr() & 0xffff).toString(16)}  T1ctr ${(C.t1ctr() & 0xffff).toString(16)}`
             + `  FIQ ${C.fiqs() | 0}  IRQ ${C.irqs() | 0}  disp 0x${(C.ram(0x11FD08) & 0xff).toString(16)}`;
       if (tracePcs.length) s += "\n" + tracePcs.map((p, i) => `@${p.toString(16)}×${C.dbgCount(i) | 0}`).join("   ");
@@ -559,6 +562,7 @@
     }
 
     function boot() {
+      let identityOptOut = false; try { const v = new URLSearchParams(location.search).get("rom6identity"); identityOptOut = v === "0" || v === "off"; } catch (e) {}
       const rc = C.boot();
       if (rc !== 0) { status.textContent = "Boot failed (rc=" + rc + ")"; throw new Error("boot " + rc); }
       curFwId = fwIdentity();       // identify the active image so NVRAM is keyed to it
@@ -582,27 +586,14 @@
       // External I2C EEPROM always overlays from localStorage (no user-file path), on top of the
       // baked default the C side eager-loaded — except on a recovery boot. No-op without one.
       if (!skipOverlay) loadI2cEeprom();
-      // The saved SIM mounts AFTER boot but before the run loop hands the firmware its
-      // first APDU — boot() never talks to the card (swSIM builds lazily), so this is
-      // the one safe window. A recovery boot skips it, same as the EEPROM overlays.
+      // Restore the SIM before the first firmware APDU.
       if (!skipOverlay) loadSimCard();
-      eeLastWrites = C.eepromWrites();
-      i2cLastWrites = C.i2cEepromWrites();
-      simLastWrites = C.simWrites ? C.simWrites() : 0;
-      // mad2_init resets the SIM to its defaults (present, PIN 1234) on every boot, so
-      // re-apply whatever the SIM panel shows — otherwise the "SIM inserted" checkbox
-      // (and PIN settings) silently disagree with the model after a (re)boot.
+      if (C.prepareRom6Identity) C.prepareRom6Identity(identityOptOut ? 1 : 0); // after all NVRAM overlays, before step 1
+      eeLastWrites = C.eepromWrites(); i2cLastWrites = C.i2cEepromWrites(); simLastWrites = C.simWrites ? C.simWrites() : 0;
+      // Reapply the SIM controls after the machine reset.
       if (chkSim && C.setSim) C.setSim(chkSim.checked ? 1 : 0);
       if (chkPin && C.setSimPinEnabled) C.setSimPinEnabled(chkPin.checked ? 1 : 0);
       if (inPin && C.setSimPin) { const pv = parseInt(inPin.value, 10); if (!isNaN(pv)) C.setSimPin(pv); }
-      // Auto-recover gate: mad2_init defaults to ON; re-apply the checkbox state so a
-      // user toggle persists across reboots (boot zeroes g_mad2 → recover_enabled = 1).
-      const chkRecover = document.getElementById("chk-recover");
-      if (chkRecover && C.setRecover) C.setRecover(chkRecover.checked ? 1 : 0);
-      // Eager panic-chain intercept (mad2_init defaults to OFF); re-apply so a user
-      // toggle persists across reboots.
-      const chkRebootEarly = document.getElementById("chk-reboot-early");
-      if (chkRebootEarly && C.setRebootEarly) C.setRebootEarly(chkRebootEarly.checked ? 1 : 0);
     }
 
     // Persist only when the firmware actually PROGRAMMED NVRAM this run (eepromWrites
@@ -901,9 +892,6 @@
           pin:    ck('chk-pin'),
           // bypass/spike: REMOVED 2026-07-15 (organic boot needs neither; old
           // bundles carrying them are accepted and the keys ignored).
-          // Auto-recover is intentionally NOT bundled: it's a viewer-side policy choice
-          // (how the recipient wants to handle crashes), not a firmware-state property.
-          // Two recipients of the same bundle may pick different recover settings.
         },
         events,
         context: window.dct3SpinInfo
@@ -956,7 +944,6 @@
       const setChk = (id, v) => { const el = document.getElementById(id); if (el && typeof v === 'boolean') el.checked = v; };
       setChk('chk-sim', cfg.sim);
       setChk('chk-pin', cfg.pin);
-      // Auto-recover (cfg.recover) intentionally NOT applied — viewer's checkbox wins.
       // Cold reboot for a clean step=0 start. boot() re-applies SIM/PIN from the
       // checkboxes we just updated and calls resetReplayLog (which cancels any
       // in-progress replay), so the queue is set AFTER boot() returns.
@@ -1288,9 +1275,7 @@
       if (!booting) pumpType();           // paced character injection (Type text box)
       const step = C.step();
       const h2 = (v) => v.toString(16).toUpperCase().padStart(2, "0");
-      // CCONT shadow RTC region (0x111A58..0x111A5F) — the firmware's RAM copy of the
-      // RTC regs; the displayed clock + "set time" should land here. Shows whether a
-      // set commits a non-zero value, separate from our model's RTC.
+      // The eight shadow bytes show the last RTC state saved by the firmware.
       let shadow = "";
       for (let i = 0x111a58; i < 0x111a60; i++) shadow += h2(C.ram(i) & 0xff);
       if (spinFired) { requestAnimationFrame(frame); return; }   // keep the SPIN/CRASH status visible
@@ -1300,7 +1285,8 @@
           (step / 1e6).toFixed(0) + "M insns · CCmask " + h2(C.ccontMask()) +
           " min#" + C.rtcMinEdges() + " · RTCwr " + C.rtcWrites() +
           " raw " + (C.rtcRaw() >>> 0).toString(16).padStart(8, "0") +
-          " · shadow@A58 " + shadow;
+          " · shadow@A58 " + shadow +
+          (mod._dct3_web_dsp_frontier ? (mod._dct3_web_dsp_frontier() > 0 ? " · DSP worker active" : " · DSP worker inactive") : "");
       requestAnimationFrame(frame);
     }
 
@@ -1320,7 +1306,17 @@
     // (Old wasm without the raw export falls back to the queued-tap path.)
     const KEY_MIN_HOLD_MS = 20;          // ~> one firmware keypad-scan period (~17 ms @13 MHz)
     const keyHeldAt = new Map();         // label -> down timestamp (ms); absent = released
+    // 5510 */# seat (bottom-left narrow, HW truth 2026-10-02): while SHF is
+    // held the seat sends the 'plus' id (raw 36) instead of '*' (raw 37). The
+    // sent label latches at DOWN (resampled only when the seat is up) so a
+    // SHF released mid-press can't split the down/up pair (cf. gui_sdl.c
+    // g_star_down_raw). Other families pass through untouched.
+    let starSentAs = null;               // 'plus'|'*' while the seat is down, else null
     function pressKey(label, down) {
+      if (currentFamily() === 4 && label === '*') {
+        if (down) { if (starSentAs === null) starSentAs = keyHeldAt.has('shift') ? 'plus' : '*'; label = starSentAs; }
+        else { label = starSentAs || '*'; starSentAs = null; }
+      }
       const id = LABEL_KK[label];
       if (id === undefined) return;
       if (window.DCT3_KEYLOG) console.log(`[key] ${down ? "DOWN" : "up  "} ${label} @${C.step().toFixed(0)}`);
@@ -1343,10 +1339,12 @@
     }
 
     // On-screen keypad layout — mirrors the native GUI (tools/gui_sdl.c family_layout):
-    // a unified 3-column grid below the LCD ('' = empty cell), plus (Family A only) the
-    // volume keys stacked to the LEFT of the LCD. Matrix lines come from the profile.
+    // a unified grid below the LCD ('' = empty cell, '=' = wide-key span), plus
+    // (Family A only) the volume keys stacked to the LEFT of the LCD. Matrix lines
+    // come from the profile.
     //   B(3310): [MENU UP ·] [C DN ·] + digits
     //   A/C:     [SL UP SR] [SND DN END] + digits   (A also: V+/V- on the side)
+    //   5510:    13-col wide QWERTY (5+3+5) + bottom-edge music/vol row
     const PAD = {
       0: [ ["soft1", "up", ""], ["soft2", "down", ""],
            ["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["*", "0", "#"] ],
@@ -1354,6 +1352,16 @@
            ["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["*", "0", "#"] ],
       2: [ ["soft1", "up", "soft2"], ["send", "down", "end"],
            ["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["*", "0", "#"] ],
+      // 5510/NPM-5: wide QWERTY board, 5+3+5 (mirrors tools/gui_sdl.c PAD_5510
+      // + BOTTOM_5510, embedded as the last row: music pair then volume pair).
+      // Bottom row is the HW truth: shift/chr/*/space | slash/,/. (no # seat).
+      // Shell artwork is a later lane.
+      4: [ ["1", "2", "3", "4", "5", "soft2", "soft1", "up", "6", "7", "8", "9", "0"],
+           ["Q", "W", "E", "R", "T", "", "down", "", "Y", "U", "I", "O", "P"],
+           ["A", "S", "D", "F", "G", "", "", "", "H", "J", "K", "L", "colon"],
+           ["Z", "X", "C", "V", "B", "", "", "", "N", "M", "question", "", ""],
+           ["shift", "chr", "*", "space", "=", "", "", "", "slash", "comma", "dot", "", ""],
+           ["", "", "", "", "radio", "player", "voldown", "volup", "", "", "", "", ""] ],
       // 7110/NSE-5: Navi Roller replaces up/down — roll up/select/down in the nav column;
       // send/end flank it; no volume keys (the 7110 has none).
       3: [ ["soft1", "wheelup", "soft2"], ["send", "wheelpress", "end"],
@@ -1365,11 +1373,15 @@
     const GLYPH = { "0":"0","1":"1","2":"2","3":"3","4":"4","5":"5","6":"6","7":"7","8":"8","9":"9",
       "*":"*", "#":"#", up:"UP", down:"DN", soft1:"SL", soft2:"SR",
       send:"SND", end:"END", volup:"V+", voldown:"V−",
-      wheelup:"▲", wheelpress:"●", wheeldown:"▼" };   // Navi Roller
+      wheelup:"▲", wheelpress:"●", wheeldown:"▼",   // Navi Roller
+      space:"SPC", shift:"SHF", chr:"CHR", radio:"RDO", player:"PLY",   // 5510 (letters fall through)
+      plus:"+", comma:",", dot:".", colon:";", question:"?", slash:"/" };
     const KEYCLASS = { send:"send", end:"end", volup:"vol", voldown:"vol", up:"nav", down:"nav",
       wheelup:"nav", wheeldown:"nav", wheelpress:"nav" };
     function glyphFor(family, label) {
       if (family === 0) { if (label === "soft1") return "MENU"; if (label === "soft2") return "C"; }
+      if (family === 4) { if (label === "soft1") return "-----"; if (label === "soft2") return "C";
+                          if (label === "*") return "*/#"; }   // bottom-left two-legend seat
       return GLYPH[label] || label;
     }
 
@@ -1382,11 +1394,15 @@
     }
     function makeKey(family, label, extraClass) {
       const b = document.createElement("button");
+      // Soft keys render as a plain line via CSS — except the 5510's right soft
+      // key, whose marked legend is C (the left one stays an unmarked line).
+      const softLine = (label === "soft1" || label === "soft2") &&
+                       !(family === 4 && label === "soft2");
       b.className = "key" + (KEYCLASS[label] ? " " + KEYCLASS[label] : "") +
-                    ((label === "soft1" || label === "soft2") ? " softkey" : "") +
+                    (softLine ? " softkey" : "") +
                     (extraClass ? " " + extraClass : "");
       b.dataset.key = label;
-      if (label === "soft1" || label === "soft2") {
+      if (softLine) {
         // soft keys render as a plain line (---) via CSS — no text
       } else if (label === "send") {
         b.textContent = "📞";                       // call (green)
@@ -1409,12 +1425,28 @@
       const side = document.getElementById("side-vol");
       if (!pad) return;
       pad.innerHTML = ""; if (side) side.innerHTML = "";
-      (PAD[family] || PAD[0]).forEach((rowarr) => {
+      const rows = (PAD[family] || PAD[0]);
+      // Geometry only: wide families widen the grid + phone inline (3-col keeps
+      // the stylesheet defaults exactly — inline props reset to "").
+      const cols = rows.reduce((n, r) => Math.max(n, r.length), 3);
+      const phone = pad.closest ? pad.closest(".phone") : null;
+      if (cols <= 3) {
+        pad.style.gridTemplateColumns = ""; pad.style.width = "";
+        if (phone) phone.style.width = "";
+      } else {
+        pad.style.gridTemplateColumns = "repeat(" + cols + ", 1fr)";
+        pad.style.width = ((cols - 1) * 8 + cols * 52) + "px";
+        if (phone) phone.style.width = "auto";
+      }
+      rows.forEach((rowarr) => {
+        let prev = null;
         rowarr.forEach((label) => {
+          if (label === "=") { if (prev) prev.style.gridColumn = "span 2"; return; }
           const cell = document.createElement("div");
           cell.className = "padcell" + (label ? "" : " empty");
           if (label) cell.appendChild(makeKey(family, label));
           pad.appendChild(cell);
+          prev = cell;
         });
       });
       const vol = SIDE_VOL[family];
@@ -2136,6 +2168,11 @@
       "Enter": "soft1", "Backspace": "soft2",
       "ArrowLeft": "send", "ArrowRight": "end",
     };
+    // 5510-only host keys (family-gated at lookup): host Shift = phone shift,
+    // host Control = phone Chr. Letters stay unmapped (follow-up).
+    const KMAP5510 = { "Shift": "shift", "Control": "chr" };
+    const kmapFor = (key) => KMAP[key] ||
+      (currentFamily() === 4 ? KMAP5510[key] : undefined);
     // Don't steal keys while the user is typing in a config/diagnostics field.
     const inField = (e) => {
       const t = e.target, n = t && t.tagName;
@@ -2155,7 +2192,7 @@
     window.addEventListener("keydown", (e) => {
       if (inField(e)) return;                // let config/diagnostics fields receive typing
       if (editMode && editorKey(e)) return;  // edit mode: arrows nudge the selected zone
-      const m = KMAP[e.key];
+      const m = kmapFor(e.key);
       if (!m) return;
       e.preventDefault();
       if (releaseTimer[e.key]) { clearTimeout(releaseTimer[e.key]); releaseTimer[e.key] = 0; }
@@ -2164,7 +2201,7 @@
       pressKey(m, true);
     });
     window.addEventListener("keyup", (e) => {
-      const m = KMAP[e.key];
+      const m = kmapFor(e.key);
       if (!m) return;
       if (inField(e)) return;
       e.preventDefault();
@@ -2794,27 +2831,6 @@
       const out = document.getElementById("type-out");
       if (out) out.textContent = `queued ${typeQ.length}`;
     });
-    // "Skip security code": neutralise the FuBu v6.39 disp77 FAID lock (checksum
-    // completeness —). Takes effect on next reboot.
-    // Auto-recover crash master gate (mad2 reset-reason recovery; see mad2.c case 0x01).
-    // Takes effect immediately — no reboot needed. The next firmware self-reset will
-    // either recover-in-place (on) or warm-reboot (off).
-    const chkRecover = document.getElementById("chk-recover");
-    if (chkRecover && C.setRecover) chkRecover.addEventListener("change", (e) => {
-      C.setRecover(e.target.checked ? 1 : 0);
-      console.log("[DCT3] auto-recover " + (e.target.checked ? "ON" : "OFF (resets will warm-reboot)"));
-    });
-    // Eager panic-chain intercept (RESET_EARLY equivalent). Takes effect immediately; the
-    // next firmware self-reset is caught at the reboot-fn / fatal-handler ENTRY rather than
-    // at the trailing [0x20001]|=4 write. Off = byte-identical to the existing late catch.
-    const chkRebootEarly = document.getElementById("chk-reboot-early");
-    if (chkRebootEarly && C.setRebootEarly) chkRebootEarly.addEventListener("change", (e) => {
-      C.setRebootEarly(e.target.checked ? 1 : 0);
-      console.log("[DCT3] reboot early-intercept " + (e.target.checked ? "ON (catch at panic entry)" : "OFF (late catch)"));
-    });
-    const chkOneshot = document.getElementById("chk-oneshot");
-    if (chkOneshot) chkOneshot.addEventListener("change", (e) => C.setOneshot(e.target.checked ? 1 : 0));
-
     // Live timing sliders. Key hold = how long (in emulated instructions) a tap
     // is held down before auto-release; lower = fewer repeats on animated menus.
     // Pace = instructions run per animation frame (overall emulated speed).
@@ -2959,6 +2975,13 @@
     }
 
     function updatePeripherals() {
+      if (mod._dct3_web_call_connected && incomingOut) {
+        const connected = !!mod._dct3_web_call_connected();
+        if (connected !== callConnected) {
+          callConnected = connected;
+          incomingOut.textContent = connected ? "Call connected" : "Call ended";
+        }
+      }
       const on = C.buzzerOn(), div = C.buzzerDiv(), vol = C.buzzerVol();
       const chirp = C.buzzerChirp();                    // rising edges (lo byte) + div-at-edge; clears
       const edges = chirp & 0xff, chirpDiv = (chirp >>> 8) & 0xffff;
@@ -3049,6 +3072,11 @@
       C.setCharger(e.target.checked ? CHARGER_PRESENT : 0);
       if (outCharger) outCharger.textContent = e.target.checked ? "(0x" + CHARGER_PRESENT.toString(16) + ")" : "";
     });
+    const chkHeadset = document.getElementById("chk-headset");
+    if (chkHeadset) {
+      chkHeadset.checked = !!C.getHeadset();
+      chkHeadset.addEventListener("change", (e) => C.setHeadset(e.target.checked ? 1 : 0));
+    }
 
     // SIM card present + CHV1 (PIN) controls. The model defaults to a present SIM with
     // CHV1 enabled (PIN 1234). out-sim shows the live APDU count; out-pin shows the
@@ -3064,9 +3092,7 @@
       const v = parseInt(e.target.value, 10); if (!isNaN(v)) C.setSimPin(v);
     });
 
-    // Network-originated services enter rom6's bounded asynchronous queue.
-    // The click only records host intent; the DSP schedules IMSI paging and all
-    // subsequent RF/LAPDm/L3 work from emulated hardware time.
+    let callConnected = false;
     const incomingFrom = document.getElementById("incoming-from");
     const incomingText = document.getElementById("incoming-text");
     const incomingOut = document.getElementById("out-incoming");
@@ -3088,7 +3114,8 @@
       incomingOut.classList.toggle("error", !ok);
       incomingOut.textContent = ok
         ? (kind === "call" ? `Call from ${number} queued` : `SMS from ${number} queued`)
-        : "Not queued — needs a ROM-6 model (rom6 engine), or wait for queue space";
+        : (kind === "call" && mod._dct3_web_call_connected ? "BTS busy — wait for registration and try again"
+          : "Not queued — needs a ROM-6 model (rom6 engine), or wait for queue space");
       if (ok) console.log(`[gsm] incoming ${kind} queued from ${number}`);
     }
     const incomingCallBtn = document.getElementById("btn-incoming-call");

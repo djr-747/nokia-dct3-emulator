@@ -1,0 +1,1 @@
+{"components": [{"exports": [], "forbidden_calls": [], "forbidden_identifiers": [], "id": "comp-a", "may_depend_on": [], "paths": ["src/a/*.c", "src/a/*.h"]}]}

@@ -8,6 +8,7 @@
 
 // Profiles (one translation unit each, under src/models/<model>/).
 extern const ModelProfile model_3310;
+extern const ModelProfile model_3315;   // NHM-5 3310 variant (programmed EEPROM)
 // DCT3_MODEL_3310_ONLY (release/beta build): compile the registry down to just the
 // 3310. This drops the link dependency on every other profile — and, transitively,
 // on the C54x co-sim (only the serial-bus profiles 5110/6110/3210 reference it, under
@@ -39,6 +40,7 @@ extern const ModelProfile model_6210;   // NPE-3 (4 MB, in-flash EEPROM, 96x65)
 extern const ModelProfile model_6250;   // NHM-3 (4 MB, in-flash EEPROM, 96x65 — 6210 sibling)
 extern const ModelProfile model_2100;   // NAM-2 (2 MB, 5210 personality + 3410 LCD)
 extern const ModelProfile model_3210;   // NSE-8 (2 MB, serial-bus, external 24C128 EEPROM; ROM-4 DSP)
+extern const ModelProfile model_3610;   // NAM-1 (3.5 MB; 2100-based scaffold, FwAddrs unresolved)
 #endif
 
 // DCT3_MODEL_3410_ONLY (Android JNI front-end): mirrors DCT3_MODEL_3310_ONLY above —
@@ -57,6 +59,7 @@ static const ModelProfile* const REGISTRY[] = {
 static const ModelProfile* const REGISTRY[] = {
     &model_3310,   // index 0 = default
 #ifndef DCT3_MODEL_3310_ONLY
+    &model_3315,   // NHM-5 3310 variant — after 3310 (shared image detects as 3310)
     &model_8850,
     &model_7110,
     &model_3410,   // 4 MB scaffold — geometry/map only; FwAddrs unresolved (no boot yet)
@@ -90,6 +93,7 @@ static const ModelProfile* const REGISTRY[] = {
     &model_6250,   // 4 MB — NHM-3 (6210 sibling, in-flash EEPROM, 96x65)
     &model_2100,   // 2 MB — NAM-2 (5210 personality + 3410 LCD; scaffold)
     &model_3210,   // 2 MB — NSE-8 (serial-bus, external 24C128 EEPROM; ROM-4 DSP)
+    &model_3610,   // 3.5 MB — NAM-1 (2100-based scaffold; appended last: NAM-1 is unique)
 #endif
 };
 #endif // DCT3_MODEL_3410_ONLY
@@ -191,10 +195,11 @@ void model_resolve(const ModelProfile* prof, const uint8_t* ram, uint32_t ram_ma
     // variants — e.g. reboot_fn with/without the early `bl notify`). Earlier table
     // entries win, so a later variant only fills a field an earlier sig missed.
     size_t done[64]; int ndone = 0;
-    // Walk the shared base table then the optional per-model sigs2, sharing first-hit-wins.
-    const SigResolve* tables[2] = { prof->sigs,   prof->sigs2 };
-    int               counts[2] = { prof->n_sigs, prof->n_sigs2 };
-    for (int t = 0; t < 2; t++) {
+    // Walk the shared base table then the optional per-model sigs2/sigs3,
+    // sharing first-hit-wins.
+    const SigResolve* tables[3] = { prof->sigs,   prof->sigs2,   prof->sigs3 };
+    int               counts[3] = { prof->n_sigs, prof->n_sigs2, prof->n_sigs3 };
+    for (int t = 0; t < 3; t++) {
       const SigResolve* tbl = tables[t]; int ntbl = counts[t];
       if (!tbl) continue;
       for (int i = 0; i < ntbl; i++) {
@@ -238,7 +243,7 @@ void model_resolve(const ModelProfile* prof, const uint8_t* ram, uint32_t ram_ma
     // SIGDUMP: always print which signatures resolved per build (MISS flags the unresolved)
     // so a new firmware image immediately shows what still needs locating. Both tables.
     fprintf(stderr, "[sigdump] %s:", prof->name ? prof->name : "?");
-    for (int t = 0; t < 2; t++) {
+    for (int t = 0; t < 3; t++) {
       const SigResolve* tbl = tables[t]; int ntbl = counts[t];
       if (!tbl) continue;
       for (int i = 0; i < ntbl; i++) {

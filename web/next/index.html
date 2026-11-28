@@ -15,6 +15,7 @@
   <script>document.write('<scr' + 'ipt src="../otasettings.js?v=' + Date.now() + '"></scr' + 'ipt>');</script>
 </head>
 <body>
+  <a class="skip-link" href="#phone">Skip to phone</a>
   <!-- Top-of-page error banner. Shown by main.js when anything throws.
        Always rendered first so even an early init failure has somewhere to land. -->
   <div id="err-banner" class="err-banner" hidden>
@@ -28,7 +29,7 @@
 
   <header class="topbar">
     <h1>Nokia 3310 <small>in your browser</small></h1>
-    <p id="status" class="status">Loading the emulator&hellip;</p>
+    <p id="status" class="status" role="status" aria-live="polite" aria-atomic="true">Loading the emulator&hellip;</p>
   </header>
 
   <main class="stage">
@@ -43,12 +44,11 @@
          the moment the DOM is parsed, regardless of when main.js runs. -->
     <div id="welcome" class="welcome" hidden onclick="window.__dct3OverlayClick &amp;&amp; __dct3OverlayClick(event)">
       <div class="welcome-card" onclick="event.stopPropagation()">
-        <h2>This is a real Nokia 3310 <span class="welcome-tag">v2</span></h2>
-        <p>Every pixel comes from the original firmware running cycle-accurately on an emulated ARM7 core. The boot animation, the menus, Snake &mdash; all of it is the phone's own code executing in your browser.</p>
-        <p class="welcome-press">Press the green key to boot &rarr;</p>
+        <h2>Nokia 3310</h2>
+        <p>Use the keypad on screen or your keyboard. The phone starts when you continue.</p>
         <button id="welcome-dismiss" type="button"
                 onclick="window.__dct3DismissWelcome &amp;&amp; __dct3DismissWelcome()">
-          Got it &mdash; boot the phone
+          Start the phone
         </button>
       </div>
     </div>
@@ -79,26 +79,24 @@
       <p class="hint">Keyboard: 0&ndash;9 * # &nbsp;&middot;&nbsp; &uarr;&darr; &nbsp;&middot;&nbsp; Enter = Menu &nbsp;&middot;&nbsp; Backspace = Names &nbsp;&middot;&nbsp; &larr;&rarr; = Call / End</p>
     </div>
 
-    <!-- ============================ LOAD A GAME (headline feature) ============================ -->
-    <!-- 3410 only: replaces the built-in MIDlet slot with a user-supplied J2ME game,
-         re-serialising the phone's on-flash game store, then reboots. The game appears
-         under Games ▸ More games and runs on the phone's own Java VM. The .jad is
-         optional — main.js synthesizes one from the JAR's manifest (iOS's picker
-         can't select .jad files at all). Uploaded games persist in IndexedDB and are
-         re-playable from the list below. Logic + window.dct3InjectGame live in main.js. -->
-    <section class="game-loader" id="game-loader">
-      <div class="game-loader-inner">
-        <div class="game-loader-copy">
-          <h2>&#127918; Load a real game onto the 3410</h2>
-          <p>Drop in a J2ME MIDlet and it plays on the phone's own Java engine &mdash; find it under <strong>Games &#9656; More games</strong>. Just the <code>.jar</code> is enough (add its <code>.jad</code> too if you have it). Games you upload stay in your browser for next time.</p>
+    <!-- LCD-only view. The live canvas is moved here temporarily; it is not
+         cloned or re-rendered, so leaving the view preserves emulator state. -->
+    <section id="lcd-fullscreen" class="lcd-fullscreen" hidden role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="lcd-fullscreen-title">
+      <div class="lcd-fullscreen-toolbar">
+        <div>
+          <strong id="lcd-fullscreen-title">LCD view</strong>
+          <span class="lcd-fullscreen-subtitle">The phone remains running</span>
         </div>
-        <label class="game-loader-btn" title="Pick the game's .jar (its .jad is optional — one is generated from the JAR manifest)">
-          <span>Choose .jar&hellip;</span>
-          <input type="file" id="game-file" accept=".jar,.jad,application/java-archive,text/vnd.sun.j2me.app-descriptor" multiple>
-        </label>
+        <div class="lcd-fullscreen-actions">
+          <button id="btn-lcd-browser-fullscreen" class="quick-btn" type="button">Enter browser fullscreen</button>
+          <button id="btn-lcd-exit" class="quick-btn" type="button">Exit LCD view</button>
+        </div>
       </div>
-      <p id="game-name" class="game-loader-status" role="status" aria-live="polite"></p>
-      <div id="game-list" class="game-list" hidden></div>
+      <div id="lcd-fullscreen-screen" class="lcd-fullscreen-screen" role="img" aria-label="Large live phone LCD" tabindex="-1"></div>
+      <div class="lcd-fullscreen-controls">
+        <p class="lcd-fullscreen-hint">Keyboard input still works. Touch the compact keypad below.</p>
+        <div id="lcd-fullscreen-pad" class="lcd-fullscreen-pad" aria-label="LCD view keypad"></div>
+      </div>
     </section>
 
     <!-- ============================ QUICK CONTROLS ============================ -->
@@ -123,8 +121,31 @@
            image never leaves the device — see dct3Screenshot() in main.js. -->
       <button id="btn-shot" class="quick-btn" type="button"
               title="Save a picture of the phone — screen and all — to your device. Nothing is uploaded.">&#128247; Screenshot</button>
+      <button id="btn-lcd-fullscreen" class="quick-btn" type="button"
+              aria-controls="lcd-fullscreen" aria-pressed="false" title="Show only the live LCD at the largest crisp pixel scale.">LCD fullscreen</button>
       <button id="btn-devtools" class="quick-btn linkish" type="button">Show developer tools</button>
     </div>
+
+    <!-- ============================ LOAD A JAVA GAME ============================ -->
+    <!-- 3410 only: replaces the built-in MIDlet slot with a user-supplied J2ME game,
+         re-serialising the phone's on-flash game store, then reboots. The game appears
+         under Games ▸ More games. The .jad is optional — main.js synthesizes one from
+         the JAR's manifest. Uploaded games persist in IndexedDB and are re-playable
+         from the list below. Logic + window.dct3InjectGame live in main.js. -->
+    <section class="game-loader" id="game-loader">
+      <div class="game-loader-inner">
+        <div class="game-loader-copy">
+          <h2>Load a Java game onto the 3410</h2>
+          <p>Choose a J2ME <code>.jar</code> and find it under <strong>Games &#9656; More games</strong>. A <code>.jad</code> file is optional. Uploaded games stay in this browser.</p>
+        </div>
+        <label class="game-loader-btn" title="Pick the game's .jar (its .jad is optional — one is generated from the JAR manifest)">
+          <span>Choose .jar&hellip;</span>
+          <input type="file" id="game-file" accept=".jar,.jad,application/java-archive,text/vnd.sun.j2me.app-descriptor" multiple>
+        </label>
+      </div>
+      <p id="game-name" class="game-loader-status" role="status" aria-live="polite"></p>
+      <div id="game-list" class="game-list" hidden></div>
+    </section>
 
     <!-- ============================ DEVELOPER TOOLS ============================ -->
     <!-- Hidden by default. Held inert and visually collapsed via the .dev-open
@@ -136,15 +157,9 @@
       <h2>Developer tools</h2>
 
       <div class="dev-group">
-        <h3>Boot</h3>
-        <!-- Reboot button retired: hold ⏻ Power for 15 s instead (matches the
-             CCONT hardware force-reset behaviour on real devices). -->
-        <label><input type="checkbox" id="chk-recover" checked> Auto-recover from crashes</label>
-      </div>
-
-      <div class="dev-group">
         <h3>Hardware</h3>
         <label><input type="checkbox" id="chk-charger"> Charger connected</label>
+        <label><input type="checkbox" id="chk-headset"> Headset connected</label>
         <label><input type="checkbox" id="chk-sim" checked> SIM inserted</label>
         <label class="dev-range">
           Battery
@@ -236,6 +251,8 @@
       // calls it. Both load failures surface in the error banner via the
       // global onerror handler registered at the top of main.js.
       load("../dct3.js?v=" + v)
+        .then(function () { return load("../macro-runner.js?v=" + v); })
+        .then(function () { return load("../macro-catalog.js?v=" + v); })
         .then(function () { return load("main.js?v=" + v); })
         .catch(function (err) {
           // Fallback if main.js itself didn't load — wire the banner here so

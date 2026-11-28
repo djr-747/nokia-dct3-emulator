@@ -67,4 +67,4 @@ window). The atomic tap-queue is the robust replacement.
 
 When writing nav/repro harnesses, **render the framebuffer before each key
 press** (verify the screen, don't press blind). Reference harnesses:
-`tools/menu_roll.mjs`, `tools/snake_play.mjs`.
+`tools/archive/menu_roll.mjs`, `tools/archive/snake_play.mjs`.

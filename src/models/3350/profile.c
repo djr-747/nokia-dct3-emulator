@@ -68,6 +68,7 @@ const ModelProfile model_3350 = {
         .msid   = { 0x83, 0x6B, 0x0A, 0xD4, 0x80, 0x0D, 0xDE, 0xAE, 0x4D, 0x01, 0xE3, 0x7B, 0xFC },
         .imei14 = "49015420335001",
     },
+    .rom6_identity = 1,
     .battery = {
         // 3310/3410 NiMH wedge-clean defaults; revisit once the 3350 reads its CCONT A/D.
         .vbatt = 0x220, .bsi = 0x100, .temp = 0x200, .charger = 0x000,
@@ -107,11 +108,19 @@ const ModelProfile model_3350 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // Serving cell = camp-grade analog: the CALL_STATUS publisher (base 0x13FC00,
+        // MMCAMP35 sig +0x56) writes 01 at ~6.0M with +0x59=3E/+0x5F=0B — identical
+        // values to 3330's burst shifted +4 (shared record set, drifted struct).
+        // The LU flag [0x13FE6B] (MMFLAG sig) never sets in-emu — dormant.
+        .mmi_serving_state = 0x0013FC56u, .mmi_state = 0, .mmi_serving_value = 1,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
-    .sigs2 = MAD2_SIGS_3310,      // NHM-line verdict + dsp_uploaded self-heal (per-build RAM cells)
-    .n_sigs2 = MAD2_N_SIGS_3310,
+    // Table ORDER (first-hit-wins, same as 3310/3330): camp cell wins serving.
+    .sigs2 = MAD2_SIGS_MMCAMP35,   // camp-publisher serving cell (base +0x56)
+    .n_sigs2 = MAD2_N_SIGS_MMCAMP35,
+    .sigs3 = MAD2_SIGS_3310,      // NHM-line verdict + dsp_uploaded + MM-flag self-heal (per-build RAM cells)
+    .n_sigs3 = MAD2_N_SIGS_3310,
     .boot = {
         // mirror 3410 web default
     },
@@ -120,4 +129,15 @@ const ModelProfile model_3350 = {
         .flash_size = 0x00400000u,   // 4 MB — with NHM-9, unambiguous
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    // Direct teardown identifies the HAGAR RF-IC; 3350 is 3410-family hardware.
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    .dsp_hpi_alias_base = 0x00011000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
 };

@@ -31,10 +31,14 @@
 // record 0x290 (beq FAIL) — verdict bit6 is cleared at 0x233476 (40->C0->C4->84). Reaching the
 // "Security code" lock (like the 5110/5130) needs an nse-2 dump or provisioning records 0x31E/
 // 0x290 in the blob — deferred RE (same class as the NSB judged self-test). So: BOOTS, at CS.
+// FIX: two parts — (1) NSE-2 drives a 2-byte word address
+// (.i2c_two_byte_addr: without it every record read misaligns and the checksum
+// sums garbage); (2) record_cksum_5110i in eeprom_provision.c stores the coherent
+// 0x31E value (rec 0x290 needs no write: blob carries 0x0004, nonzero).
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "mad2/ext_eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
 #include "models/keylines_5110.h"  // shared 5110-family matrix (5110/5110i/5130/5190)
 
 const ModelProfile model_5110i = {
@@ -76,7 +80,7 @@ const ModelProfile model_5110i = {
     },
     .led = {
         // 5110-family EL backlight: PUP_GENIO (I/O 0x20) bit6, latched in ext_eeprom_write.
-        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .no_kbd_led = 1,
+        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
         .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
@@ -107,9 +111,15 @@ const ModelProfile model_5110i = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // MMI registration latch pair (gen_sig-ported from 5110 v5.30 publisher
+        // @0x21FF68: 16-byte head EXACT-UNIQUE @0x224624, base 0x10ABBC from the
+        // ldr pool @0x224654; strb #128 [r4,#29] @0x22465E is the 0x80 publish).
+        .mmi_serving_state = 0x0010ABD9u, .mmi_state = 0x0010ABE3u, .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI_NSE,     // NSE MMI latch overlay (serving +29, state +39)
+    .n_sigs2 = MAD2_N_SIGS_MMI_NSE,
     .boot = {
         },
     .ident = {
@@ -117,7 +127,28 @@ const ModelProfile model_5110i = {
         .flash_size = 0,
     },
     .dsp = &mad2_dsp_rom4,            // ROM-4 HLE on native + web (no 5110-image C54x cosim)
+    .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
+    .rf_topology = DSP54_RF_TOPOLOGY_PLUSSA_CRFU,  // NSE-2 = cost-reduced NSE-1, same CCONT/serial bus as 5110
     // External 24C16 I2C EEPROM — the 5110's NokiX virgin nse-1 blob (no nse-2 image exists).
     .i2c_eeprom_default = EE_NSE1,
     .i2c_eeprom_size    = EE_NSE1_LEN,
+    // NSE-2 v5.53 drives a 2-byte word address (24C32+ protocol) even against this
+    // 2K analogue: without this every calibration/record read misaligns (the extra
+    // address byte is eaten as a data write) so the record self-test sums garbage
+    // and latches CONTACT SERVICE. Same fault class as the NSB-1/NSB-3 5190/6190
+    // (see their profiles); the 5110 v5.30 1-byte path is untouched.
+    .i2c_two_byte_addr  = 1,
+    // Same borrowed NSE-1 blob as the 5110/5130: it ships "security code at
+    // power-up" ON. The NSE-2 record directory moves settings record 0x0702 to
+    // EE 0x04A8 (len 40), so the level byte is 0x04A8+0x1F = 0x04C7 (NOT the
+    // NSE-1 0x02C7). Erase to factory default so the boot lands on standby;
+    // the firmware installs level 0x11 itself and reseals (NSE-2 0x277618).
+    // Full descriptor (not seclevel-only like the 5110): NSE-2's security
+    // validator (0x294586) compares sum16(identity)+level against stored
+    // rec 0x070A @0x04A6, and the borrowed blob carries the donor's value —
+    // so reseal it from the live identity via the shared refresh path.
+    .eeprom_faid = &(const EepromFaid){
+        .identity_off = 0x000C, .secstate_off = 0x04A0, .seclevel_off = 0x04C7,
+    },
 };

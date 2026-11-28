@@ -17,7 +17,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "mad2/ext_eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (== 6110/8210/8850)
 
 const ModelProfile model_6150 = {
@@ -56,7 +56,7 @@ const ModelProfile model_6150 = {
         .imei14 = "49015420615001",
     },
     .led = {
-        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .no_kbd_led = 1,
+        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
         .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
@@ -90,9 +90,16 @@ const ModelProfile model_6150 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // MMI serving lattice (#84-head variant): serving 0x10FF26 (base 0x10FF08
+        // +30, writer @0x21CE66), state +29 (0D->02 observed). Phases advance
+        // in-emu but LU-complete (0x80) never fires through 200M — ROM-4
+        // degradation; gate closed until it does.
+        .mmi_serving_state = 0x0010FF26u, .mmi_state = 0x0010FF25u, .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI_BASE,   // MMI_BASE #N-head lattice (serving +30, state +29)
+    .n_sigs2 = MAD2_N_SIGS_MMI_BASE,
     .boot = {
         },
     .ident = {
@@ -100,6 +107,14 @@ const ModelProfile model_6150 = {
         .flash_size = 0,
     },
     .dsp = &mad2_dsp_rom4,            // ROM-4 HLE on native + web
+    /* The 6150 is a verified ROM-4 target.  Keep its board/synth identity
+     * separate from the shared DSP image; the topology remains unknown until
+     * its RF capture establishes the corresponding board contract. */
+    .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
+    .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
+    .dual_band = 1,                 // NSM-1 dual-band 900/1800: slow initial scan holds service
+    .rf_synth_model = RF_SYNTH_DUAL_IF73_193,
     // External 24C128 (16 KB) I2C EEPROM — the 6150's OWN NokiX virgin nsm-1 blob.
     .i2c_eeprom_default = EE_NSM1,
     .i2c_eeprom_size    = EE_NSM1_LEN,
@@ -113,4 +128,6 @@ const ModelProfile model_6150 = {
     .eeprom_faid = &(const EepromFaid){
         .identity_off = 0x000C, .secstate_off = 0x03CC, .seclevel_off = 0x03F3,
     },
+    // NSM-1 v5.23 ships {70 16} masked with the IMEI-derived pad (measured).
+    .eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 0 },
 };

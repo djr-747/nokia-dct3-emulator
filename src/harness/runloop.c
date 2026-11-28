@@ -7,15 +7,15 @@
 // (the model owns it); this file never reads raw cpu->cycles for a period check.
 
 #include "harness/harness.h"
+#include "machine/machine.h" // 10A-1 transitional machine_from_mad2()
 #include <mgba/internal/arm/arm.h>   // ARM_LR / ARM_SP / ARM_PC
 
-void harness_init(HarnessConfig* cfg, Mad2* m, int recovery,
+void harness_init(HarnessConfig* cfg, Dct3Machine* mach, int recovery,
                   long spin_limit, int64_t wild_pc_after) {
     if (!cfg) return;
-    cfg->recovery_enabled = recovery;
-    // The driver owns the master gate (m->recover_enabled). Mirror the driver's
-    // recovery default onto it so the model's late-catch makes the same decision.
-    if (m) m->recover_enabled = recovery ? 1 : 0;
+    (void)recovery; // ABI-compatible legacy option; reset recovery is retired.
+    cfg->recovery_enabled = 0;
+    if (mach) mach->diag.recover_enabled = 0;
     cfg->wild_pc_armed = 1;                 // wild-PC always armed (fires on sight)
     cfg->wild_pc_after = wild_pc_after;     // 0 = from step 0
     cfg->spin_anchor   = 0xFFFFFFFFu;
@@ -30,56 +30,55 @@ void harness_init(HarnessConfig* cfg, Mad2* m, int recovery,
     cfg->fault_reason  = 0;
 }
 
-HarnessStatus harness_observe(HarnessConfig* cfg, Mad2* m, DCT3Core* core,
+HarnessStatus harness_observe(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core,
                               int64_t step) {
+    Mad2 *m = &mach->mad2;
+    MachineDiag *dg = &mach->diag;
     struct ARMCore* cpu = &core->cpu;
+    // Stamp the MCU-step clock: both runners call once per executed MCU
+    // instruction with the loop counter, so bus/DSP observers can print the
+    // exact join key onto WATCH/SENDLOG lines (which speak MCU steps).
+    m->mcu_steps = step < 0 ? 0u : (uint64_t)step;
     // De-pipe by the T bit — every hook starts here (== boot_trace.c:783 == main.c:694).
     uint32_t pc = (uint32_t)cpu->gprs[15] - (cpu->cpsr.t ? 4u : 8u);
 
-    // Reset-recovery entry hook: snapshot the panic-site state at the EARLIEST point —
-    // before the reboot fn (m->fw.reboot_fn) destroys LR with its first internal bl.
-    // The post-step recover apply picks these up. (Lifted from boot_trace.c:1027-1040.)
+    // Capture diagnostics before the firmware panic handler changes LR.
     if (m->fw.reboot_fn && pc == (m->fw.reboot_fn & ~1u)) {
         uint32_t lr       = (uint32_t)cpu->gprs[ARM_LR];
         uint32_t reason_r = (uint32_t)cpu->gprs[0];
         uint32_t cpsr     = cpu->cpsr.packed;
         uint32_t sp       = (uint32_t)cpu->gprs[ARM_SP];
-        m->reboot_entry_lr     = lr;
-        m->reboot_entry_reason = reason_r;
-        m->reboot_entry_cpsr   = cpsr;
-        m->reboot_entry_sp     = sp;
-        m->reboot_entry_seen   = 1;
-        if (m->reboot_early)
-            mad2_intercept_panic_early(m, reason_r, lr, cpsr, lr, sp, "reboot-entry");
+        dg->reboot_entry_lr     = lr;
+        dg->reboot_entry_reason = reason_r;
+        dg->reboot_entry_cpsr   = cpsr;
+        dg->reboot_entry_sp     = sp;
+        dg->reboot_entry_seen   = 1;
     }
 
     // ARM fatal-handler entry hook (reason 5 = CPU exception). Always-on capture so the
-    // post-mortem can label undef vs SWI vs abort; eager intercept gated on reboot_early.
+    // post-mortem can label undef vs SWI vs abort.
     if (m->fw.fatal_handler && pc == (m->fw.fatal_handler & ~1u) && !cpu->cpsr.t) {
         uint32_t lr_banked   = (uint32_t)cpu->gprs[ARM_LR];
         uint32_t spsr_banked = cpu->spsr.packed;
-        mad2_record_fatal(m, (uint8_t)cpu->cpsr.priv, lr_banked, spsr_banked);
-        if (m->reboot_early)
-            mad2_intercept_panic_early(m, 5u, lr_banked, spsr_banked,
-                                       lr_banked, 0u, "fatal-entry");
+        mad2_record_fatal(mach, (uint8_t)cpu->cpsr.priv, lr_banked, spsr_banked);
     }
 
     // Assertion-log ring (m->fw.assert_log). r0 = code, r1 = data, LR = the caller.
     if (m->fw.assert_log && pc == (m->fw.assert_log & ~1u))
-        mad2_record_assertion(m,
+        mad2_record_assertion(mach,
                               (uint16_t)(cpu->gprs[0] & 0xFFFFu),
                               (uint16_t)(cpu->gprs[1] & 0xFFFFu),
                               (uint32_t)cpu->gprs[ARM_LR]);
 
     // Staged-resets ring (m->fw.reason_setter). r0 = reason staged; LR = the caller.
     if (m->fw.reason_setter && pc == (m->fw.reason_setter & ~1u))
-        mad2_record_stage(m,
+        mad2_record_stage(mach,
                           (uint8_t)(cpu->gprs[0] & 0xFFu),
                           (uint32_t)cpu->gprs[ARM_LR]);
 
     // Heap allocation-failure ring (m->fw.malloc_fail). LR = the waiting caller.
     if (m->fw.malloc_fail && pc == (m->fw.malloc_fail & ~1u))
-        mad2_record_heap_fail(m, (uint32_t)cpu->gprs[ARM_LR]);
+        mad2_record_heap_fail(mach, (uint32_t)cpu->gprs[ARM_LR]);
 
     // D-06 instruments (heap_shadow + telemetry + difftrace). Each is env-armed and
     // OFF by default. PERF: probe the arming set ONCE; when nothing is armed, skip all
@@ -110,21 +109,12 @@ HarnessStatus harness_observe(HarnessConfig* cfg, Mad2* m, DCT3Core* core,
     return harness_classify(cfg, m, core, pc, step);
 }
 
-void harness_post_step(HarnessConfig* cfg, Mad2* m, DCT3Core* core) {
-    // Canonical web ordering (main.c:1022-1043): the driver already ran dct3_step +
-    // mad2_timers_tick BEFORE calling us; we apply a pending recover here, AFTER the
-    // step (so the spinning `b .` runs once) and BEFORE the FIQ/IRQ raise (so the
-    // resume mode sticks). Gated by recovery policy — the model only sets
-    // recover_pending when recover_enabled is on, so this is a no-op when OFF.
-    if (m->recover_pending) {
-        dct3_core_force_pc_cpsr(core, m->recover_pc, m->recover_cpsr, m->recover_sp);
-        m->recover_pending = 0;
-        m->recover_sp      = 0;
-        // Resume in a fresh basic-block window so the spin detector doesn't trip on
-        // the just-redirected PC (the driver-local spin state moved here with fault.c).
-        cfg->spin_anchor = 0xFFFFFFFFu;
-        cfg->spin_count  = 0;
-    }
+void harness_post_step(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core) {
+    Mad2 *m = &mach->mad2;
+    (void)cfg;
+    // The legacy recover_pending fields are inert: CPU state is never rewritten by
+    // host reset policy. R0b consumes reset_request through the shared lifecycle.
+    (void)core;
     // Shadow call stack (D-06.2): update the typed branch ring + return-address
     // stack AFTER the step (the de-piped PC is final for the instruction just run).
     // Gated OFF by default internally — byte-identical when BRANCHRING is unset.
@@ -133,29 +123,32 @@ void harness_post_step(HarnessConfig* cfg, Mad2* m, DCT3Core* core) {
     telemetry_post_branch(m, &core->cpu, 0);
 }
 
-void harness_fault_report(HarnessConfig* cfg, Mad2* m, DCT3Core* core,
+void harness_fault_report(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core,
                           const char* reason) {
+    if (!mach) return;
+    Mad2 *m = &mach->mad2;
+    MachineDiag *dg = &mach->diag;
     (void)cfg;
     (void)core;
     (void)reason;
     // Thin wrapper over the byte-stable post-mortem oracle (Pitfall 2 — do NOT touch
-    // the postmortem body). The model already renders into m->postmortem at the catch
-    // site (the late-catch / early-intercept paths in mad2.c); ensure it is rendered
+    // the postmortem body). The model already renders into dg->postmortem at the catch
+    // site (the late-catch path in bus.c / early-intercept in diag.c); ensure it is rendered
     // here too for fault classes the model didn't already cover (wild-PC / spin), then
-    // the driver prints m->postmortem. The five instrument appends arrive in plan 03.
-    if (m && m->postmortem[0] == '\0') {
+    // the driver prints dg->postmortem. The five instrument appends arrive in plan 03.
+    if (dg->postmortem[0] == '\0') {
         // No model-rendered post-mortem yet (e.g. a wild-PC / spin halt the model
         // didn't catch). Render the current reason snapshot so the driver has a dump.
         struct ARMCore* cpu = &core->cpu;
         uint32_t pc   = (uint32_t)cpu->gprs[15] - (cpu->cpsr.t ? 4u : 8u);
         uint32_t cpsr = cpu->cpsr.packed;
         uint32_t lr   = (uint32_t)cpu->gprs[ARM_LR];
-        mad2_render_postmortem(m, m->reset_last_reason, pc, cpsr, lr,
+        mad2_render_postmortem(mach, dg->reset_last_reason, pc, cpsr, lr,
                                reason ? reason : "harness-fault");
-        // The model's own catch sites fputs(m->postmortem) to stderr; for the classes
+        // The model's own catch sites fputs(dg->postmortem) to stderr; for the classes
         // it didn't render (wild-PC / spin / HEAPGUARD / invariant) we emit it here so
         // the instrument appends below stay attached to the post-mortem block.
-        fputs(m->postmortem, stderr);
+        fputs(dg->postmortem, stderr);
     }
 
     // D-06 instrument appends: APPEND the five instrument dumps AFTER the byte-stable
@@ -164,7 +157,7 @@ void harness_fault_report(HarnessConfig* cfg, Mad2* m, DCT3Core* core,
     // is byte-identical. Append order: allocator shadow / HEAPGUARD live-set first
     // (the heap is the Phase-9 RE target), then the four telemetry instruments
     // (shadow call stack, IRQ/CCONT log, last-writer ring, invariant verdict).
-    if (m && (heap_shadow_armed() || telemetry_armed())) {
+    if (heap_shadow_armed() || telemetry_armed()) {
         fprintf(stderr, "\n=== DEEP-ANALYSIS INSTRUMENTS (D-06) ===\n");
         heap_shadow_dump(m);
         telemetry_dump(m);

@@ -59,7 +59,7 @@
 //                                                #   (use when the wasm can't be rebuilt)
 //
 // ENV:
-//   FW           firmware image (default firmware/Factory Reset 3310 NR1 v5.79.fls)
+//   FW           firmware image (default firmware/3310/NHM-5/v5.79/Factory Reset 3310 NR1 v5.79.fls)
 //   MACRO        the step-keyed replay JSON (default = the canonical two-C-press repro)
 //   STEP_SCALE   multiply every macro step + the budget by this factor (fast smoke runs)
 //   BUDGET       boot_trace instruction budget (default = last macro step + 5% headroom)
@@ -72,9 +72,10 @@
 
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = '/home/dan/projects/nokia-dct3-emu';
-const FW = process.env.FW || `${ROOT}/firmware/Factory Reset 3310 NR1 v5.79.fls`;
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const FW = process.env.FW || `${ROOT}/firmware/3310/NHM-5/v5.79/Factory Reset 3310 NR1 v5.79.fls`;
 const STEP_SCALE = process.env.STEP_SCALE ? parseFloat(process.env.STEP_SCALE) : 1;
 const BOOTTRACE_ONLY = !!process.env.BOOTTRACE_ONLY;
 
@@ -129,9 +130,9 @@ function runBootTrace(label) {
 }
 
 function runNav(label) {
-  console.log(`[run] nav.mjs (${label}) … --sim 0 --recover 0 (no-SIM, honest halt)`);
+  console.log(`[run] nav.mjs (${label}) … --sim 0`);
   return capture('node',
-    [`${ROOT}/tools/nav.mjs`, FW, '--sim', '0', '--recover', '0',
+    [`${ROOT}/tools/nav.mjs`, FW, '--sim', '0',
      '--out', '/tmp/harness_diff_nav', '--replay', macroPath], {});
 }
 

@@ -14,8 +14,10 @@
 // Blank/stuck regression looks like lcd_writes≈2, disp==0.
 
 import { createRequire } from 'module';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
-const webDir = process.argv[2] || new URL('../web', import.meta.url).pathname;
+const webDir = resolve(process.argv[2] || fileURLToPath(new URL('../web', import.meta.url)));
 process.chdir(webDir);
 
 const M = await (require(webDir + '/dct3.js'))();
@@ -31,16 +33,47 @@ if (rc !== 0) { console.error(`FAIL: dct3_web_boot returned ${rc}`); process.exi
 // ~260M cycles ≈ 20 s of phone time at 13 MHz, in browser-sized frames (216667 cyc).
 for (let i = 0; i < 1200; i++) runCyc(216667);
 
+const off = M._dct3_web_powered_off();
 const lcd  = lcdw();
 const disp = ram(0x11FD08);     // 3310 active display dispatcher id (0 = none ran)
 const pc   = pcf();
 const LCD_MIN = 1000;           // good boot draws thousands of LCD bytes; blank ≈ 2
 
 console.log(`web boot: lcd_writes=${lcd} disp=${disp} PC=0x${pc.toString(16)}`);
-if (lcd < LCD_MIN || disp === 0) {
+if (lcd < LCD_MIN || disp === 0 || off) {
     console.error(`FAIL: web 3310 did not reach a live boot ` +
-                  `(lcd_writes=${lcd} < ${LCD_MIN} or disp=${disp}==0). ` +
-                  `Likely a stale/incremental wasm — run \`make clean && make\`.`);
+                  `(lcd_writes=${lcd}, minimum=${LCD_MIN}, disp=${disp}, powered_off=${off}).`);
     process.exit(1);
 }
 console.log('PASS: web 3310 reached a live boot.');
+
+if (M._dct3_web_call_connected) {
+    const frontier = M._dct3_web_dsp_frontier;
+    const bootFrontier = frontier?.();
+    if (frontier && !(bootFrontier > 0)) throw new Error('DSP worker did not advance at boot');
+    const incoming = M.cwrap('dct3_web_incoming_call', 'number', ['string']);
+    if (!incoming('5551234')) throw new Error('BTS rejected the incoming call');
+    const batch = () => runCyc(216667);
+    for (let i = 0; i < 300; i++) batch();
+    M._dct3_web_key(4, 3, 1); // 3310 Navi key
+    for (let i = 0; i < 600 && !M._dct3_web_call_connected(); i++) batch();
+    if (!M._dct3_web_call_connected()) throw new Error('BTS speech bearer never connected');
+
+    // Let ringing and the answer-key tone finish, then measure fresh earpiece samples.
+    for (let i = 0; i < 120; i++) batch();
+    while (M._dct3_web_pcm_read(4096)) {}
+    let total = 0, nonzero = 0;
+    for (let i = 0; i < 120; i++) {
+        batch();
+        const n = M._dct3_web_pcm_read(4096);
+        const base = M._dct3_web_pcm_ptr() >>> 1;
+        for (const sample of M.HEAP16.subarray(base, base + n)) {
+            if (sample !== 0) nonzero++;
+        }
+        total += n;
+    }
+    if (!M._dct3_web_call_connected() || M._dct3_web_powered_off() || !nonzero)
+        throw new Error('Call dropped or earpiece stream remained silent');
+    if (frontier && !(frontier() > bootFrontier)) throw new Error('DSP worker stalled during call');
+    console.log(`PASS: connected call, ${nonzero}/${total} non-zero earpiece samples`);
+}

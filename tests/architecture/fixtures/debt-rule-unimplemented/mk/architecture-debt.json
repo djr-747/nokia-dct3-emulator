@@ -1,0 +1,18 @@
+{
+  "debts": [
+    {
+      "id": "DEBT-TEST-TYPO",
+      "name": "Debt naming a rule with no executable check",
+      "class": "test",
+      "status": "active",
+      "owner": "test-owner",
+      "scope": ["src/a/impl.c"],
+      "rule": "hle-raw-rf-quarentine",
+      "baseline": 1,
+      "risk": "fixture baseline",
+      "containment": "fixture",
+      "exit": "fixture",
+      "target_milestone": "fixture"
+    }
+  ]
+}

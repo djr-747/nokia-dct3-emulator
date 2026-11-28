@@ -31,6 +31,7 @@ static const KeyLine keylines_3330[] = {
 };
 
 const ModelProfile model_3330 = {
+    .flash_pins = { .vpp_port = 0x33, .vpp_mask = 0x01 }, // MADos flashvpp=0
     .name = "3330",
     .description = "Nokia 3330 (NHM-6, MAD2, 84x48 LCD, 4 MB) — 3310 HW, bring-up scaffold",
     .mem = {
@@ -66,6 +67,7 @@ const ModelProfile model_3330 = {
         .msid   = { 0x83, 0x97, 0x38, 0xA4, 0xEB, 0xD3, 0xE1, 0xAB, 0xB5, 0x0D, 0xC9, 0xBE, 0x76 },
         .imei14 = "49015420333001",
     },
+    .rom6_identity = 1,
     .battery = {
         // 3310 NiMH wedge-clean defaults (same HW family as the 3310).
         .vbatt = 0x220, .bsi = 0x100, .temp = 0x200, .charger = 0x000,
@@ -109,11 +111,26 @@ const ModelProfile model_3330 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // MM registered flag (3310 GU2_MM_REGISTERED_FLAG analog): the LU-complete
+        // handler stores 1 at base+0x73 (v4.50 @0x2C080C, v4.16 @0x2C05C0 — same
+        // cells both builds; the MMFLAG sig re-derives per build). Expected value 1.
+        // Serving cell = camp-grade LOGGED_INTO_NETWORK analog: the CALL_STATUS
+        // publisher (probed shape, base 0x13FC00, MMCAMP33 sig +0x52) writes 01
+        // at ~4.8M alongside +0x55=3E/+0x5B=0B — the same record SET as 3310's
+        // camp burst, drifted by one (+0x52 == 3310's +0x51, same value 01), and
+        // 3330 camps early (registered screen by 30M; publisher is the only
+        // state-publish in the window). The LU flag [0x13FE63] (MMFLAG sig) never
+        // sets in-emu — dormant cosim-grade signal, same as 3310's [0x11FF1F].
+        .mmi_serving_state = 0x0013FC52u, .mmi_state = 0, .mmi_serving_value = 1,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
-    .sigs2 = MAD2_SIGS_3310,      // NHM-line verdict + dsp_uploaded self-heal (per-build RAM cells)
-    .n_sigs2 = MAD2_N_SIGS_3310,
+    // Table ORDER (first-hit-wins, same as 3310): sigs2 MMCAMP33 resolves serving
+    // to the camp cell; sigs3's MMFLAG entry for the same field is skipped.
+    .sigs2 = MAD2_SIGS_MMCAMP33,   // camp-publisher serving cell (base +0x52)
+    .n_sigs2 = MAD2_N_SIGS_MMCAMP33,
+    .sigs3 = MAD2_SIGS_3310,      // NHM-line verdict + dsp_uploaded + MM-flag self-heal (per-build RAM cells)
+    .n_sigs3 = MAD2_N_SIGS_3310,
     .boot = {
         // mirror 3310 web default
     },
@@ -127,4 +144,15 @@ const ModelProfile model_3330 = {
         .flash_size = 0x00400000u,   // 4 MB — with NHM-6/NHM-5 + 4 MB, unambiguous
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    // NHM-6 service evidence identifies HAGAR; hardware is 3310-compatible.
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    .dsp_hpi_alias_base = 0x00011000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
 };

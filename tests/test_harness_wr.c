@@ -2,7 +2,7 @@
 //
 // These pin the three Phase-8 instrument-quality defects the Phase-9 plan repairs,
 // so a future edit cannot silently re-introduce them. They are pure-C unit checks
-// against the shared-core instruments (src/harness/heap_shadow.c + telemetry.c),
+// against the shared-core instruments (src/harness/diagnostics/heap_shadow.c + telemetry.c),
 // driven through the public arming APIs + the per-step hooks, with a minimal Mad2 +
 // ARMCore the test owns (no firmware, no mGBA execution).
 //
@@ -27,7 +27,7 @@
 // out of the way for this TU only — we never call it here.
 #include "../src/harness/telemetry.c"
 #define telemetry_backtrace hs_weak_telemetry_backtrace_unused_in_test
-#include "../src/harness/heap_shadow.c"
+#include "../src/harness/diagnostics/heap_shadow.c"
 #undef telemetry_backtrace
 
 static int g_pass, g_fail;
@@ -132,6 +132,9 @@ static void test_wr02_lastwriter_prev_pc(void) {
 static void test_wr04_guard_only_cap_reset(void) {
     printf("[WR-04] heap_shadow_arm(0,1) resets the bad-free cap\n");
     host_reset();
+    // Hook PCs default to 0 (disabled): supply a synthetic free-hook PC via
+    // env — NOT a firmware address, just a nonzero trip point for the trap.
+    setenv("HEAPSHADOW_FREE", "0xF1EE00", 1);
     heap_shadow_arm(0, 1);                           // guard only
     CHECK("guard armed, shadow off", hs_guard_on == 1 && hs_shadow_on == 0);
     CHECK_EQ("cap starts at 0", hs_badfree_n, 0u);
@@ -156,6 +159,7 @@ static void test_wr04_guard_only_cap_reset(void) {
     CHECK_EQ("post-rearm poison-free is counted again", hs_badfree_n, 1u);
 
     unsetenv("HEAPGUARD_NOSTOP");
+    unsetenv("HEAPSHADOW_FREE");
     heap_shadow_arm(0, 0);                           // disarm
 }
 

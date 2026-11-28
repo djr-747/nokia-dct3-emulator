@@ -1,0 +1,15 @@
+OpenSSL linking permission for Dan Richardson's contributions
+
+For code in this repository whose copyright is held by Dan Richardson and
+which he releases under version 2 of the GNU General Public License, he also
+permits linking that code with the OpenSSL library, including versions released
+under the Apache License 2.0, and distributing the resulting combination.
+
+This permission does not remove the GPL's requirements for the covered code
+or the licence requirements for OpenSSL and other dependencies. It does not
+grant permissions on behalf of other copyright holders. Third-party source
+notices and licences remain in force.
+
+Recipients who modify the covered code may retain this additional permission
+for their own contributions, but are not required to do so. They must not claim
+to grant it for material whose copyright they do not control.

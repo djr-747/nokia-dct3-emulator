@@ -34,7 +34,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "mad2/ext_eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
 #include "models/keylines_5110.h"  // shared 5110-family matrix (5110/5130/5190)
 
 const ModelProfile model_5190 = {
@@ -76,7 +76,7 @@ const ModelProfile model_5190 = {
     },
     .led = {
         // 5110-family EL backlight: PUP_GENIO (I/O 0x20) bit6, latched in ext_eeprom_write.
-        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .no_kbd_led = 1,
+        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
         .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
@@ -122,6 +122,12 @@ const ModelProfile model_5190 = {
         .flash_size = 0,
     },
     .dsp = &mad2_dsp_rom4,            // ROM-4 HLE on native + web (no 5110-image C54x cosim)
+    .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
+    .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
+    .default_arfcn = 600,           // NSB-1 single-band PCS1900 lab carrier.
+    .rf_synth_model = RF_SYNTH_NSB, // PCS leg N-6704 over [512,810] under C54x cosim.
+    .serve_defer = 5,               // strict revalidator like its NSB-3 twin.
     // External I2C EEPROM — the 5110's NokiX virgin nse-1 blob (no nsb-1 image exists). The
     // NSB-1 v6.71 firmware drives a 2-byte word address (24C32+ protocol) even though we bake
     // the 2K analogue, so force 2-byte addressing — without it every calibration read misaligns
@@ -138,6 +144,8 @@ const ModelProfile model_5190 = {
     .eeprom_faid = &(const EepromFaid){
         .identity_off = 0x000C, .secstate_off = 0x04A8, .seclevel_off = 0x04CF,
     },
+    // NSB-1 v6.71 ships {70 16} verbatim (measured: transmit == stored, pad nonzero).
+    .eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 1 },
     .i2c_two_byte_addr  = 1,
     // NSB calibration-record checksums (RE'd 2026-07-15 against NSB-1 v6.71). Two self-test
     // result items each read an external-EEPROM calibration checksum: item 12 (gate 0x239FF4)

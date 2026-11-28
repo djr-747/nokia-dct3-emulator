@@ -119,6 +119,6 @@ tuning — out of scope for this change.
 
 `src/web/main.c` deliberately forces `sim_present = 0` for anonymous web visitors.
 Copying that line verbatim into a real-device driver (an early mistake here) means the
-phone shows "Insert SIM card" forever and is unusable — `mad2_init()`'s real default
+phone shows "Insert SIM card" forever and is unusable — `machine_init()`'s real default
 (`sim_present = 1`, synthetic ISO-7816/GSM-11.11 SIM, no PIN) is what a real-device
 build should leave in place.

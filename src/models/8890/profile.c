@@ -47,6 +47,7 @@ const ModelProfile model_8890 = {
         .msid   = { 0x83, 0xF3, 0x58, 0x8D, 0x61, 0x82, 0xAA, 0x46, 0x34, 0x8F, 0xFD, 0x3F, 0xC2 },
         .imei14 = "49015420889001",
     },
+    .rom6_identity = 1,
     .battery = {
         // Shared NSM Li-ion (BLB-2) battery-type window (== 8210/8250/8850/5210).
         .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
@@ -71,6 +72,9 @@ const ModelProfile model_8890 = {
         // dsp_uploaded = 0x134E64: DSP-block-done flag the IRQ4 ISR 0x2C6218 (exact sig match
         // of 8850 0x2CB418) sets to 1 (at 0x2C6250, when reply reg [0x100E4]==0).
         .verdict = 0x0013FDE1u, .sim_gate = 0, .dsp_uploaded = 0x00134E64u,
+        // Resolved from the exact NSB-6 MMI50 serving lattice; zero address
+        // fallback keeps an unrecognised image fail-closed.
+        .mmi_serving_value = 0x80u,
         .get_string = 0, .w_get_string = 0, .dsp_boot_status = 0, .dsp_boot_ready = 0,  // DSP-boot upload handshake differs from 8210/8850 — RE pending
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
@@ -78,6 +82,8 @@ const ModelProfile model_8890 = {
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI8890,
+    .n_sigs2 = MAD2_N_SIGS_MMI8890,
     .boot = {
         },
     .ident = {
@@ -85,4 +91,15 @@ const ModelProfile model_8890 = {
         .flash_size = 0,
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    // NSB-6 service documentation identifies HAGAR and its synth signals.
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    .dsp_hpi_alias_base = 0x00011000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
 };

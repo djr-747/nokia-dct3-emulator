@@ -58,6 +58,22 @@
 
   function setStatus(s) { if (statusEl) statusEl.textContent = s; }
 
+  // Optional, privacy-friendly interaction telemetry. The site already uses
+  // GoatCounter without cookies; these events add only a fixed, allow-listed
+  // path and never include URLs, keys, firmware data, or user input. On the
+  // standalone emulator (or before the async tracker loads) this is a no-op.
+  function trackEvent(name) {
+    name = String(name == null ? "" : name).toLowerCase();
+    if (!/^(game-launch|fullscreen|phone\/select)\/[a-z0-9-]+$/.test(name)) return;
+    try {
+      var gc = window.goatcounter;
+      if (gc && typeof gc.count === "function") {
+        gc.count({ path: "event/" + name, event: true });
+      }
+    } catch (_) {}
+  }
+  window.dct3TrackEvent = trackEvent;
+
   // Tiny wrapper: run fn, log any throw under `label`, return undefined
   // on failure. Use for one-shot init steps where we want the rest of
   // the page to keep loading.
@@ -77,6 +93,12 @@
   // ---------------------------------------------------------------
   var WELCOME_KEY = "dct3.next.welcomed";
   var welcomeEl = document.getElementById("welcome");
+  var requestedMacro = "";
+  var requestedFullscreen = false;
+  try { requestedMacro = new URLSearchParams(window.location.search).get("macro") || ""; }
+  catch (_) { /* older browsers simply use the normal welcome flow */ }
+  try { requestedFullscreen = new URLSearchParams(window.location.search).get("fullscreen") === "1"; }
+  catch (_) { /* older browsers simply use the normal phone view */ }
 
   // Promise the boot path awaits. Resolved when the user dismisses,
   // or immediately if they've dismissed in a prior session.
@@ -111,7 +133,9 @@
     try { seen = localStorage.getItem(WELCOME_KEY) === "1"; }
     catch (_) { /* storage blocked — treat as unseen, never throw */ }
 
-    if (!welcomeEl || seen) {
+    // A named consumer macro is a deliberate deep link. It should start the
+    // phone without making the visitor dismiss a generic welcome card first.
+    if (!welcomeEl || window.DCT3_SKIP_WELCOME === true || seen || requestedMacro || requestedFullscreen) {
       if (welcomeEl) welcomeEl.hidden = true;
       resolve();
       return;
@@ -211,6 +235,7 @@
     try {
       C = {
         boot:        req("dct3_web_boot", "number"),
+        setEnv:      req("dct3_web_setenv", null, ["string", "string"]),
         runCyc:      req("dct3_web_run_cycles", null, ["number"]),
         fb:          req("dct3_web_fb", "number"),
         lcdMode:     req("dct3_web_lcd_mode", "number"),
@@ -225,8 +250,8 @@
 
         // Optional — UI features that depend on these self-disable.
         setKeyHold:     optWrap("dct3_web_set_key_hold", null, ["number"]),
-        setRecover:     optWrap("dct3_web_set_recover", null, ["number"]),
         setCharger:     optWrap("dct3_web_set_charger", null, ["number"]),
+        setHeadset:     optWrap("dct3_web_set_headset", null, ["number"]),
         setSim:         optWrap("dct3_web_set_sim", null, ["number"]),
         setBattery:     optWrap("dct3_web_set_battery", null, ["number"]),
         getBattery:     optWrap("dct3_web_get_battery", "number"),
@@ -274,7 +299,7 @@
         kpFamily: optWrap("dct3_web_kp_family", "number"),
         // Model-aware logical key (KK_*): the shell sends soft1/up/1/… and the active
         // profile maps it to the matrix — so the page never hardcodes a per-model grid.
-        keyLogical: optWrap("dct3_web_key_logical", null, ["number", "number"]),
+        keyLogical: optWrap("dct3_web_key_logical", "number", ["number", "number"]),
         // Faithful variant: drives a REAL matrix edge (set on down / clear on up), no
         // auto-release — the firmware decides tap vs hold, so press-and-hold works
         // (= native GUI). Interactive input routes here; keyLogical is the fallback.
@@ -337,13 +362,13 @@
       try { setter(value ? 1 : 0); }
       catch (e) { showError("toggle", e); }
     }
-    var chkRecover    = document.getElementById("chk-recover");
     var chkCharger    = document.getElementById("chk-charger");
+    var chkHeadset    = document.getElementById("chk-headset");
     var chkSim        = document.getElementById("chk-sim");
-    if (chkRecover) { applyToggle(C.setRecover, chkRecover.checked);
-                      chkRecover.addEventListener("change", function () { applyToggle(C.setRecover, chkRecover.checked); }); }
     if (chkCharger) { applyToggle(C.setCharger, chkCharger.checked);
                       chkCharger.addEventListener("change", function () { applyToggle(C.setCharger, chkCharger.checked); }); }
+    if (chkHeadset) { applyToggle(C.setHeadset, chkHeadset.checked);
+                      chkHeadset.addEventListener("change", function () { applyToggle(C.setHeadset, chkHeadset.checked); }); }
     if (chkSim)     { applyToggle(C.setSim, chkSim.checked);
                       chkSim.addEventListener("change", function () { applyToggle(C.setSim, chkSim.checked); }); }
 
@@ -364,7 +389,7 @@
     // boot →") and the user doesn't see a phone already running.
     //
     // Some emulator state is RESET by C.boot() (mad2_init zeroes
-    // g_mad2 — SIM defaults to PRESENT, recover defaults to ON).
+    // g_mad2 and defaults the SIM to present).
     // We must re-apply UI toggles AFTER boot so the visible checkbox
     // state actually matches what the model sees. Without this the
     // phone boots SIM-present even when the box is unchecked, sending
@@ -374,7 +399,7 @@
       flushPCM();                     // clear stale audio from the previous model/boot
       if (chkSim && C.setSim)         applyToggle(C.setSim, chkSim.checked);
       if (chkCharger && C.setCharger) applyToggle(C.setCharger, chkCharger.checked);
-      if (chkRecover && C.setRecover) applyToggle(C.setRecover, chkRecover.checked);
+      if (chkHeadset && C.setHeadset) applyToggle(C.setHeadset, chkHeadset.checked);
       if (slBattery && C.setBattery) {
         var v = parseInt(slBattery.value, 10) | 0;
         tryDo("setBattery-postboot", function () { C.setBattery(v); });
@@ -656,6 +681,28 @@
     var btnEeReset = document.getElementById("btn-ee-reset");
     if (btnEeReset) btnEeReset.addEventListener("click", function () { window.dct3ResetEeprom(); });
 
+    // Consumer macros are data-driven and share their vocabulary/timing with
+    // tools/nav.mjs. The promise resolves after the normal fast boot has
+    // reached the live OS, not merely after C.boot() has allocated state.
+    var macroLib = window.DCT3Macro || null;
+    var macroCatalog = window.DCT3_MACRO_CATALOG || null;
+    var macroRunner = null;
+    var macroPendingName = requestedMacro || "";
+    var macroBootReady = false;
+    var macroReadyResolve = null;
+    var macroReady = new Promise(function (resolve) { macroReadyResolve = resolve; });
+    var leaveLcdFullscreen = function () {};
+    var fullscreenAutoStarted = false;
+    window.dct3Ready = macroReady;
+
+    function resetMacroBootState() {
+      if (macroRunner) macroRunner.cancel();
+      macroRunner = null;
+      macroBootReady = false;
+      macroReady = new Promise(function (resolve) { macroReadyResolve = resolve; });
+      window.dct3Ready = macroReady;
+    }
+
     // -------------------------------------------------------------
     // Central (re)boot path. Every boot — first boot, reboot, firmware swap,
     // game injection, force reset — funnels through here so the sequencing is
@@ -666,8 +713,17 @@
     // `afterSave` (optional) runs between the outgoing save and the boot+overlay —
     // the game injector uses it to patch the saved snapshot (see dct3InjectGame).
     function doBoot(afterSave) {
+      leaveLcdFullscreen();
+      resetMacroBootState();
       saveNvram();                  // keep the outgoing session's settings
       if (typeof afterSave === "function") afterSave();
+      // /next (and retro-phone, which ships this runner) explicitly opts into
+      // host-local RTC initialization. Refresh it for every boot/firmware swap;
+      // the shared core stays deterministic at 00:00 unless this flag is present.
+      var hostNow = new Date();
+      C.setEnv("RTC_SYSTEM_TIME", "1");
+      C.setEnv("RTC_SYSTEM_TIME_SECONDS", String(
+        hostNow.getHours() * 3600 + hostNow.getMinutes() * 60 + hostNow.getSeconds()));
       C.boot();
       curFwId = fwIdentity();
       loadEeprom();
@@ -686,8 +742,8 @@
     }
 
     // -------------------------------------------------------------
-    // Operator name (SPN). The emulated network is always PLMN 208-01, which
-    // the firmware's built-in table names "Orange F". The SIM's Service
+    // Operator name (SPN). The emulated network is always PLMN 505-01, which
+    // the firmware's built-in table names "Telstra". The SIM's Service
     // Provider Name (EF_SPN, 6F46) takes precedence on the home network, and
     // swSIM's filesystem is a plain JSON file in MEMFS — so we patch it there
     // before boot (swSIM re-reads the file on every dct3_web_boot). This is a
@@ -846,6 +902,7 @@
         var bg = rgbStr(base);
         if (shellLitState !== bg) { shellLcdEl.style.background = bg; shellLitState = bg; }
       }
+      if (fullscreenScreen) fullscreenScreen.style.background = rgbStr(base);
       if (shellRoot) shellRoot.style.setProperty("--light-on", frontLit ? "1" : "0");
       var d = img.data;
       var o = 0;
@@ -1076,11 +1133,37 @@
           var dt = (now - lastT) / 1000;
           lastT = now;
           if (dt > MAX_FRAME_DT) dt = MAX_FRAME_DT;
-          if (dt > 0) {
+        if (dt > 0) {
             var cycles = Math.round(TARGET_HZ * speedMul * dt);
             if (cycles > 0) C.runCyc(cycles);
           }
         }
+
+        // Release the consumer macro gate only after the same OS-ready
+        // threshold used by the normal runner. A deep link therefore starts
+        // from a live phone, never from an arbitrary boot-cycle offset.
+        var live = !(C.step && C.step() < BOOT_INSN_TGT);
+        if (live && !macroBootReady) {
+          macroBootReady = true;
+          if (macroReadyResolve) {
+            var resolveReady = macroReadyResolve;
+            macroReadyResolve = null;
+            resolveReady();
+          }
+        if (macroPendingName) {
+            var initialMacro = macroPendingName;
+            macroPendingName = "";
+            runMacroNow(initialMacro);
+          }
+        }
+        if (requestedFullscreen && !fullscreenAutoStarted) {
+          fullscreenAutoStarted = true;
+          // Deep-link navigation is not a user gesture. Show the LCD view as
+          // a fixed overlay first; its button can then request native browser
+          // fullscreen from an actual click.
+          enterLcdFullscreen(false);
+        }
+        if (macroRunner) macroRunner.pump(now);
         pumpWapGw();                        // hand a parked WAP request to the host bridge
         render();
         syncVibra();
@@ -1194,17 +1277,282 @@
     // routed through the model-aware logical-key API (so no per-model matrix is
     // hardcoded). Falls back to the .chassis grid when no shell is registered.
     // -------------------------------------------------------------
-    var KK = { "0":1,"1":2,"2":3,"3":4,"4":5,"5":6,"6":7,"7":8,"8":9,"9":10,
+    var KK = (window.DCT3Macro && window.DCT3Macro.KEY_IDS) ||
+             { "0":1,"1":2,"2":3,"3":4,"4":5,"5":6,"6":7,"7":8,"8":9,"9":10,
                "*":11,"#":12, up:13, down:14, soft1:15, soft2:16, send:17, end:18,
                volup:19, voldown:20, pwr:21,
                // 7110 Navi Roller — the profile maps these to the optical-encoder
                // rotate/press, NOT to matrix up/down (see keylines_7110).
                wheelup:22, wheeldown:23, wheelpress:24 };
+
+    function macroDefinition(name) {
+      var table = macroCatalog && macroCatalog.macros;
+      return table && table[String(name)] || null;
+    }
+
+    function pressMacroKey(label) {
+      var id = macroLib && macroLib.KEY_IDS && macroLib.KEY_IDS[label];
+      if (id == null || !C.keyLogical) throw new Error("Macro key is unavailable: " + label);
+      // Macros use the same queued logical tap as tools/nav.mjs. Interactive
+      // input continues to use keyLogicalRaw so press-and-hold remains native.
+      C.keyLogical(id, 1);
+    }
+
+    function runMacroNow(name) {
+      var definition = macroDefinition(name);
+      if (!definition) {
+        showError("macro", new Error("Unknown macro: " + name));
+        return null;
+      }
+      if (!macroLib || !macroLib.createTimedRunner) {
+        showError("macro", new Error("Shared macro runner is not loaded."));
+        return null;
+      }
+      var actual = C.model ? String(C.model() || "") : "";
+      if (definition.model && actual && actual.indexOf(definition.model) < 0 && definition.model.indexOf(actual) < 0) {
+        setStatus("This launch is for the Nokia " + definition.model + ".");
+        showError("macro", new Error("Macro " + name + " requires " + definition.model + "; current phone is " + actual + "."));
+        return null;
+      }
+      if (macroRunner) macroRunner.cancel();
+      macroRunner = macroLib.createTimedRunner(definition.steps, {
+        defaultFrames: (macroCatalog.defaults && macroCatalog.defaults.perFrames) || macroLib.DEFAULT_FRAMES,
+        startDelayFrames: definition.startupFrames || 0,
+        press: pressMacroKey,
+        onComplete: function () {
+          setStatus(definition.label + " ready — controls returned to you.");
+        }
+      });
+      trackEvent("game-launch/" + String(name).toLowerCase().replace(/[^a-z0-9-]+/g, "-"));
+      setStatus("Launching " + (definition.label || name) + "…");
+      macroRunner.start(performance.now());
+      return macroRunner;
+    }
+
+    function queueMacro(name) {
+      name = String(name == null ? "" : name);
+      if (!name) {
+        showError("macro", new Error("A macro name is required."));
+        return null;
+      }
+      if (!macroDefinition(name)) {
+        showError("macro", new Error("Unknown macro: " + name));
+        return null;
+      }
+      macroPendingName = name;
+      if (macroBootReady) {
+        macroPendingName = "";
+        return runMacroNow(name);
+      }
+      return macroReady.then(function () {
+        if (macroPendingName !== name) return macroRunner;
+        macroPendingName = "";
+        return runMacroNow(name);
+      });
+    }
+
+    // Public launch surface for landing pages, bookmarks, and the console.
+    window.dct3RunMacro = queueMacro;
+    window.run = queueMacro;
     var SHELLS = window.DCT3_SHELLS || {};
     var ASSET = function (p) { return (window.DCT3_SHELL_PREFIX || "") + p; };
     var shellHost = document.getElementById("shell");
     var lcdHome   = canvas.parentElement;     // .chassis — the canvas's fallback home
     var SHELL_MAX_W = 300;
+
+    // -------------------------------------------------------------
+    // LCD-focused fullscreen view. This moves the one live canvas into a
+    // temporary host; it never clones the framebuffer or starts another
+    // render loop. Escape, the close button, and model reboot paths all put
+    // the canvas back in the exact parent it came from.
+    // -------------------------------------------------------------
+    var fullscreenHost = document.getElementById("lcd-fullscreen");
+    var fullscreenScreen = document.getElementById("lcd-fullscreen-screen");
+    var fullscreenPad = document.getElementById("lcd-fullscreen-pad");
+    var btnLcdFullscreen = document.getElementById("btn-lcd-fullscreen");
+    var btnLcdBrowserFullscreen = document.getElementById("btn-lcd-browser-fullscreen");
+    var btnLcdExit = document.getElementById("btn-lcd-exit");
+    var fullscreenActive = false;
+    var fullscreenNative = false;
+    var fullscreenParent = null;
+    var fullscreenNextSibling = null;
+    var fullscreenWidth = "";
+    var fullscreenHeight = "";
+    var fullscreenFocus = null;
+
+    function fullscreenElement() {
+      return document.fullscreenElement || document.webkitFullscreenElement || null;
+    }
+    function fullscreenRequest() {
+      if (!fullscreenHost) return null;
+      return fullscreenHost.requestFullscreen || fullscreenHost.webkitRequestFullscreen || null;
+    }
+    function fullscreenExit() {
+      return document.exitFullscreen || document.webkitExitFullscreen || null;
+    }
+    function syncFullscreenButtons() {
+      var request = fullscreenRequest();
+      if (btnLcdBrowserFullscreen) {
+        btnLcdBrowserFullscreen.hidden = fullscreenNative;
+        btnLcdBrowserFullscreen.disabled = !request;
+        btnLcdBrowserFullscreen.textContent = request ? "Enter browser fullscreen" : "Fullscreen unavailable";
+      }
+      if (btnLcdFullscreen) {
+        btnLcdFullscreen.textContent = fullscreenActive ? "Exit LCD fullscreen" : "LCD fullscreen";
+        btnLcdFullscreen.setAttribute("aria-pressed", fullscreenActive ? "true" : "false");
+      }
+    }
+    function sizeFullscreenLcd() {
+      if (!fullscreenActive || !fullscreenScreen) return;
+      var w = LCDW || canvas.width || 84;
+      var h = LCDH || canvas.height || 48;
+      var availableW = fullscreenScreen.clientWidth || window.innerWidth || w;
+      var availableH = fullscreenScreen.clientHeight || window.innerHeight || h;
+      var scale = Math.floor(Math.min(availableW / w, availableH / h));
+      if (!Number.isFinite(scale) || scale < 1) scale = 1;
+      canvas.style.width = (w * scale) + "px";
+      canvas.style.height = (h * scale) + "px";
+    }
+    function buildFullscreenPad() {
+      if (!fullscreenPad) return;
+      fullscreenPad.innerHTML = "";
+      (PAD[currentFamily] || PAD[0]).forEach(function (rowarr) {
+        var row = document.createElement("div");
+        row.className = "lcd-fullscreen-row";
+        rowarr.forEach(function (label) {
+          var cell = document.createElement("div");
+          cell.className = "lcd-fullscreen-cell";
+          if (label) {
+            var key = makeKey(currentFamily, label);
+            key.classList.add("lcd-fullscreen-key");
+            cell.appendChild(key);
+          }
+          row.appendChild(cell);
+        });
+        fullscreenPad.appendChild(row);
+      });
+    }
+    function restoreLcdFromFullscreen() {
+      if (!fullscreenActive) return;
+      trackEvent("fullscreen/exit");
+      fullscreenActive = false;
+      fullscreenNative = false;
+      var parent = fullscreenParent && fullscreenParent.isConnected ? fullscreenParent : lcdHome;
+      if (parent) {
+        if (fullscreenNextSibling && fullscreenNextSibling.parentNode === parent) parent.insertBefore(canvas, fullscreenNextSibling);
+        else if (parent === lcdHome && padHost && padHost.parentNode === lcdHome) lcdHome.insertBefore(canvas, padHost);
+        else parent.appendChild(canvas);
+      }
+      canvas.style.width = fullscreenWidth;
+      canvas.style.height = fullscreenHeight;
+      fullscreenParent = null;
+      fullscreenNextSibling = null;
+      fullscreenHost.classList.remove("lcd-fullscreen-fallback");
+      fullscreenHost.hidden = true;
+      fullscreenHost.setAttribute("aria-hidden", "true");
+      document.body.classList.remove("lcd-fullscreen-open");
+      syncFullscreenButtons();
+      if (fullscreenFocus && fullscreenFocus.isConnected) {
+        try { fullscreenFocus.focus(); } catch (_) {}
+      }
+      fullscreenFocus = null;
+    }
+    function exitLcdFullscreen() {
+      if (!fullscreenActive) return;
+      var current = fullscreenElement();
+      var exit = fullscreenExit();
+      if (current === fullscreenHost && exit) {
+        try {
+          var result = exit.call(document);
+          if (result && result.catch) result.catch(restoreLcdFromFullscreen);
+        } catch (_) { restoreLcdFromFullscreen(); }
+      } else restoreLcdFromFullscreen();
+    }
+    function enterLcdFullscreen(allowNative) {
+      if (!fullscreenHost || !fullscreenScreen) return false;
+      if (allowNative === undefined) allowNative = true;
+      if (fullscreenActive) {
+        var requestAgain = fullscreenRequest();
+        if (allowNative && !fullscreenElement() && requestAgain) {
+          try {
+            var retry = requestAgain.call(fullscreenHost);
+            if (retry && retry.catch) retry.catch(function () { fullscreenHost.classList.add("lcd-fullscreen-fallback"); });
+          } catch (_) { fullscreenHost.classList.add("lcd-fullscreen-fallback"); }
+        }
+        return true;
+      }
+      fullscreenActive = true;
+      fullscreenNative = false;
+      trackEvent("fullscreen/open");
+      fullscreenParent = canvas.parentNode;
+      fullscreenNextSibling = canvas.nextSibling;
+      fullscreenWidth = canvas.style.width;
+      fullscreenHeight = canvas.style.height;
+      fullscreenFocus = document.activeElement;
+      buildFullscreenPad();
+      fullscreenHost.hidden = false;
+      fullscreenHost.setAttribute("aria-hidden", "false");
+      fullscreenHost.classList.add("lcd-fullscreen-fallback");
+      document.body.classList.add("lcd-fullscreen-open");
+      fullscreenScreen.appendChild(canvas);
+      sizeFullscreenLcd();
+      syncFullscreenButtons();
+      setTimeout(function () {
+        if (!fullscreenActive) return;
+        var target = btnLcdExit || btnLcdBrowserFullscreen || fullscreenHost;
+        try { if (target && target.focus) target.focus(); } catch (_) {}
+      }, 0);
+
+      var request = fullscreenRequest();
+      if (allowNative && request) {
+        try {
+          var promise = request.call(fullscreenHost);
+          if (promise && promise.catch) promise.catch(function () {
+            // A deep link cannot grant native fullscreen without a fresh user
+            // gesture. Keep the LCD view open as a fixed-position fallback.
+            fullscreenHost.classList.add("lcd-fullscreen-fallback");
+            syncFullscreenButtons();
+          });
+        } catch (_) { fullscreenHost.classList.add("lcd-fullscreen-fallback"); }
+      }
+      return true;
+    }
+    function onFullscreenChange() {
+      var current = fullscreenElement();
+      if (fullscreenActive && current === fullscreenHost) {
+        fullscreenNative = true;
+        trackEvent("fullscreen/native");
+        fullscreenHost.classList.remove("lcd-fullscreen-fallback");
+        syncFullscreenButtons();
+        sizeFullscreenLcd();
+      } else if (fullscreenActive && fullscreenNative) {
+        // Escape or the browser's own fullscreen control ended native mode.
+        restoreLcdFromFullscreen();
+      }
+    }
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", onFullscreenChange);
+    window.addEventListener("resize", function () { sizeFullscreenLcd(); });
+    window.addEventListener("keydown", function (e) {
+      if (fullscreenActive && e.key === "Escape") {
+        e.preventDefault();
+        exitLcdFullscreen();
+      }
+    }, true);
+    if (btnLcdFullscreen) btnLcdFullscreen.addEventListener("click", function () {
+      if (fullscreenActive) exitLcdFullscreen(); else enterLcdFullscreen();
+    });
+    if (btnLcdBrowserFullscreen) btnLcdBrowserFullscreen.addEventListener("click", function () {
+      enterLcdFullscreen(true);
+    });
+    if (btnLcdExit) btnLcdExit.addEventListener("click", exitLcdFullscreen);
+    syncFullscreenButtons();
+    leaveLcdFullscreen = exitLcdFullscreen;
+    window.dct3EnterLcdFullscreen = enterLcdFullscreen;
+    window.dct3ExitLcdFullscreen = exitLcdFullscreen;
+    window.dct3LcdFullscreenState = function () {
+      return { active: fullscreenActive, native: fullscreenNative, element: fullscreenElement() === fullscreenHost };
+    };
 
     function hexRgba(h) {
       h = h.replace("#", ""); if (h.length === 3) h = h.split("").map(function (c) { return c + c; }).join("");
@@ -1379,9 +1727,14 @@
     }
     // Pick shell vs grid for the active model + size the canvas. Call after each boot
     // (the firmware — hence the model — may have changed via the picker).
+    var lastAppliedModel = "";
     function applyModel() {
       syncLcdGeometry();
-      var model = (C.model && C.model()) || "3310";
+      var model = String((C.model && C.model()) || "3310");
+      if (lastAppliedModel && lastAppliedModel !== model) {
+        trackEvent("phone/select/" + model.toLowerCase().replace(/[^a-z0-9-]+/g, "-"));
+      }
+      lastAppliedModel = model;
       // Keep the page heading honest: the static HTML says 3310, but the booted
       // image decides the model (retro-phone opens on a 3410 and can switch at
       // runtime). Host pages (model menus) listen for dct3modelchange to sync

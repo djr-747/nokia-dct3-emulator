@@ -20,8 +20,8 @@
 // self-test transfer itself is complete and correct. Rests at CONTACT SERVICE until then.
 //
 // Flash layout scan: f0f0 param headers at 0x5FA000/0x5FC000 (the generic
-// top-64K parameter blocks, same as the 6210) + one at 0x534000; content dense to ~0x5A0000.
-// eeprom_base below stays the 6210's ESTIMATE — verify against a dump map during bring-up.
+// top-64K parameter blocks, same as the 6210) + one at 0x534000. The canonical partition map
+// places the 6250 EEPROM/PMM at 0x5A0000..0x5FFFFF, containing those top parameter blocks.
 //
 // STATE (2026-07-14 first boot): detects and boots into the MMI to CONTACT SERVICE (the
 // 6210-class resting state). Two barriers cleared on the way:
@@ -47,10 +47,9 @@ const ModelProfile model_6250 = {
         .io_hi       = 0x00100000u,
         .mmio_base   = 0x00020000u,
         .mmio_size   = 0x00000100u,
-        // In-flash EEPROM/NVRAM partition — the 6210's ESTIMATE, carried over (same top-64K
-        // param blocks + same dense-to-0x5A0000 shape in the v5.00 image). Verify vs a dump map.
-        .eeprom_base = 0x00580000u,
-        .eeprom_size = 0x00080000u,
+        // Canonical 4 MB layout: EEPROM/PMM is 0x5A0000..0x5FFFFF.
+        .eeprom_base = 0x005A0000u,
+        .eeprom_size = 0x00060000u,
     },
     .lcd = {
         // 96x65 graphic display (6210/3410/7110 class), PCD8544-compatible decode over the
@@ -75,7 +74,11 @@ const ModelProfile model_6250 = {
         .msid   = { 0x83, 0x4E, 0xF9, 0xD1, 0xE5, 0xC9, 0xFC, 0x60, 0x26, 0x34, 0x2C, 0x94, 0xB0 },
         .imei14 = "49015420625001",
     },
-    .led = { .lcd_rgb = 0x55C955, .kbd_rgb = 0x55C955 },
+    .rom6_identity = 1,
+    // Split controls, independently observed in an organic v5.00 boot trace:
+    // I/O 0x20 bit3 and UIF_CTRL3_LED2 (I/O 0x33 bit5).
+    .led = { .lcd_rgb = 0x55C955, .kbd_rgb = 0x55C955,
+             .lcd_mask = 0x08, .kbd_mask = 0x20 },
     .battery = {
         // Standard MAD2 CCONT A/D wiring assumed (== 6210 v5.56, verified there); the 6250
         // shares the 6210 board family. Values sit inside the 6210's accept windows.
@@ -126,9 +129,19 @@ const ModelProfile model_6250 = {
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0,
         .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // mmi_serving_state: NHM-3 serving lattice (base 0x16E17C +29 —
+        // same 0x80 convention as the 5210/6210, drifted by one). SIM-vs-noSIM
+        // differential @60M: +29 reads 0x80 with SIM (0x02 without), +27 reads
+        // 00/01. Writer @0x2E415E (mov#128; strb +29) fires camp-grade @37.1M
+        // + @45.5M behind the PLMN-carrying op=0x80 MDI receive. MMI6250 sig
+        // re-derives per build (single-hit v5.00 @0x2E4130).
+        .mmi_serving_state = 0x0016E199u, .mmi_state = 0x0016E197u,
+        .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI6250,   // NHM-3 serving lattice (base +29/+27)
+    .n_sigs2 = MAD2_N_SIGS_MMI6250,
     .boot = {
         },
     .ident = {
@@ -136,6 +149,17 @@ const ModelProfile model_6250 = {
         .flash_size = 0x00400000u,
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    // NHM-3 service/troubleshooting material identifies the HAGAR RF can.
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    .dsp_hpi_alias_base = 0x00011000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
     // Repair this v5.00 library image's inconsistent RF-calibration checksum: the self-test at
     // 0x304520 recomputes sum(EEPROM calib 0x120..0x133) = 0x6D57 and compares it to the stored
     // checksum record (EEPROM offset 0x254) = 0x7095 — mismatch clears verdict bit6. The FFS entry

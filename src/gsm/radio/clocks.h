@@ -1,0 +1,74 @@
+// Typed clocks (refactor Phase 6).
+//
+// Distinct domains for the four times in play: BTS frame/timeslot/
+// quarter-symbol air time, handset-local CTSI time, MCU cycles, and DSP
+// cycles.  Raw uint64_t timestamps flowed freely between these domains, so a
+// mistyped divisor silently rephased the radio.  The conversions below mirror
+// the exact arithmetic used today (13 MHz master, cycle/12 per
+// quarter-symbol, 5000 qs per frame, 625 qs per timeslot, FN modulus
+// 2715648); they add types, not new math.  Rephase/early/late/missed-event
+// outcomes and the CTSI/DSP conversion service arrive with the radio
+// components (Phase 9); CTSI and DSP domains are declared here so call sites
+// can already name what they mean.
+//
+// Pure header: stdint only, no hardware/DSP/env/host-I/O/global dependency.
+
+#ifndef DCT3_GSM_RADIO_CLOCKS_H
+#define DCT3_GSM_RADIO_CLOCKS_H
+
+#include <stdint.h>
+
+#define GSM_MCU_HZ            13000000ull  // rtc_mono domain (DCT3 13 MHz)
+#define GSM_QS_PER_MCU_CYCLE  12u          // 13 MHz / 12 = one quarter-symbol
+#define GSM_QS_PER_FRAME      5000u        // 1250 symbols x 4
+#define GSM_QS_PER_SLOT       625u         // 8 timeslots per frame
+#define GSM_SLOTS_PER_FRAME   8u
+#define GSM_FN_MODULUS        2715648u     // hyperframe length in frames
+
+typedef struct { uint64_t cyc; } McuCycles;  // rtc_mono domain
+typedef struct { uint64_t qs; } GsmQs;       // quarter-symbol air time
+typedef struct { uint32_t fn; } GsmFn;       // frame number, already modulo
+typedef struct { uint8_t tn; } GsmTn;        // timeslot 0..7
+typedef struct { uint64_t t; } CtsiTime;     // handset-local CTSI time
+typedef struct { uint64_t cyc; } DspCycles;  // DSP clock domain
+
+/* Finite receive-transfer coordinates, independent of board/port encoding. */
+typedef struct GsmRadioCaptureGeometry {
+    unsigned ordinary_lead_qs;
+    unsigned assigned_lead_qs;
+    /* Round absolute capture start upward to this QS lattice after lead
+     * subtraction; 0/1 imposes no additional quantization. */
+    unsigned start_alignment_qs;
+} GsmRadioCaptureGeometry;
+
+static inline GsmQs mcu_to_air_qs(McuCycles m) {
+    GsmQs q;
+    q.qs = m.cyc / GSM_QS_PER_MCU_CYCLE;
+    return q;
+}
+
+static inline McuCycles air_qs_to_mcu_floor(GsmQs q) {
+    McuCycles m;
+    m.cyc = q.qs * GSM_QS_PER_MCU_CYCLE;
+    return m;
+}
+
+static inline GsmFn air_qs_to_fn(GsmQs q) {
+    GsmFn f;
+    f.fn = (uint32_t)((q.qs / GSM_QS_PER_FRAME) % GSM_FN_MODULUS);
+    return f;
+}
+
+static inline GsmTn air_qs_to_tn(GsmQs q) {
+    GsmTn t;
+    t.tn = (uint8_t)((q.qs % GSM_QS_PER_FRAME) / GSM_QS_PER_SLOT);
+    return t;
+}
+
+static inline GsmFn gsm_fn_add(GsmFn f, uint32_t delta_fn) {
+    GsmFn out;
+    out.fn = (f.fn + delta_fn) % GSM_FN_MODULUS;
+    return out;
+}
+
+#endif // DCT3_GSM_RADIO_CLOCKS_H

@@ -1,0 +1,59 @@
+/* Value-only DSP54 image and RF contract shared by model selection and
+ * backend composition.  This header deliberately carries no ModelProfile
+ * layout or host/file-system concerns. */
+#ifndef DCT3_DSP54_MODEL_CONTRACT_H
+#define DCT3_DSP54_MODEL_CONTRACT_H
+
+#include <stdint.h>
+
+typedef enum RfSynthModel {
+    RF_SYNTH_LEGACY = 0,
+    RF_SYNTH_DUAL_IF71_187,
+    RF_SYNTH_DUAL_IF73_193,
+    RF_SYNTH_NSK,   /* NSK-1/NSK-3 single-band DCS1800 (5130/6130): DCS leg
+                     * N-6079 over [512,885] on P0C bit4 clear, historical
+                     * blanket decode elsewhere (no GSM900 ROM evidence). */
+    RF_SYNTH_NSB,   /* NSB-1/NSB-3 single-band PCS1900 (5190/6190): PCS leg
+                     * N-6704 over [512,810] on P0C bit4 clear, historical
+                     * blanket decode elsewhere (no GSM900 ROM evidence). */
+} RfSynthModel;
+
+/* DSP RF-port protocol belongs to the selected DSP image; board wiring belongs
+ * to the handset profile. Keep them explicit instead of inferring either from
+ * a DspOps pointer or backend display name. ROM3/ROM5 remain unsupported until
+ * their port contracts are established. */
+typedef enum Dsp54RfProtocol {
+    DSP54_RF_PROTOCOL_UNKNOWN = 0,
+    DSP54_RF_PROTOCOL_ROM3,
+    DSP54_RF_PROTOCOL_ROM4,
+    DSP54_RF_PROTOCOL_ROM5,
+    DSP54_RF_PROTOCOL_ROM6,
+} Dsp54RfProtocol;
+
+typedef uint32_t Dsp54RfProtocolMask;
+
+#define DSP54_RF_PROTOCOL_MASK(protocol) \
+    (UINT32_C(1) << (unsigned)(protocol))
+
+/* Stable catalog identity for the program selected by a ModelProfile. The
+ * image catalog owns status, paths and geometry; the profile owns its default
+ * image and the protocols/topology it is verified to accept. */
+typedef enum Dsp54ImageId {
+    DSP54_IMAGE_UNKNOWN = 0,
+    DSP54_IMAGE_ROM3_UNSUPPORTED,
+    DSP54_IMAGE_ROM4_PROGRAM,
+    DSP54_IMAGE_ROM5_UNSUPPORTED,
+    /* Retain the old numeric slot as a rejected source-id for snapshot/API
+     * compatibility; it has no runtime path or catalog-selectable bytes. */
+    DSP54_IMAGE_ROM6_SOURCE_LEGACY,
+    DSP54_IMAGE_ROM6_PROGRAM,
+    DSP54_IMAGE_COUNT,
+} Dsp54ImageId;
+
+typedef enum Dsp54RfTopology {
+    DSP54_RF_TOPOLOGY_UNKNOWN = 0,
+    DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
+    DSP54_RF_TOPOLOGY_HAGAR,
+} Dsp54RfTopology;
+
+#endif /* DCT3_DSP54_MODEL_CONTRACT_H */

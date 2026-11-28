@@ -1,0 +1,96 @@
+/* CPU-facing warm-reset orchestration. Kept separate from machine.c so
+ * lightweight MAD2 tests retain their CPU-free link closure. */
+#include "machine/machine.h"
+#include "machine/dsp_domain.h"
+#include "machine/warm_reset_internal.h"
+#include "dsp/c54x/mad2_dsp_c54x.h"
+#include "dsp/mdi/mdi_trace.h"
+#include "harness/d2m_observe.h"
+
+#include <string.h>
+
+MachineWarmResetResult machine_warm_reset(DCT3Core *core, Dct3Machine *mach,
+                                          const MachineWarmResetHooks *hooks) {
+    MachineWarmResetCapsule capsule;
+    const ModelProfile *profile;
+    const DspOps *dsp;
+    void *backend;
+
+    if (!core || !core->ram || !mach) return MACHINE_WARM_RESET_INVALID;
+    if (!mach->mad2.reset_request) return MACHINE_WARM_RESET_NONE;
+    /* T5d-2: a windowed worker must be fully caught up before any
+     * reset rebuild touches domain state. */
+    if (dsp_domain_sync_reason(mach, DSP_SYNC_WARM_RESET) != 0) return MACHINE_WARM_RESET_INVALID;
+    if (!mach->mad2.model || !mach->mad2.model->mem.flash_base ||
+        mach->mad2.model->mem.flash_base > DCT3_RAM_SIZE ||
+        mach->mad2.model->mem.flash_size >
+            DCT3_RAM_SIZE - mach->mad2.model->mem.flash_base ||
+        mach->mad2.model->mem.boot_entry >= DCT3_RAM_SIZE)
+        return MACHINE_WARM_RESET_INVALID;
+
+    profile = mach->mad2.model;
+    dsp = machine_active_dsp(mach);
+    backend = mach->mad2.dsp_backend;
+#if DCT3_HAS_C54X
+    if (dsp == &mad2_dsp_c54x &&
+        !mad2_dsp_c54x_can_warm_reset(backend))
+        return MACHINE_WARM_RESET_INVALID;
+#endif
+
+    memcpy(capsule.i2c_eeprom, mach->mad2.i2c_eeprom,
+           sizeof capsule.i2c_eeprom);
+    capsule.i2c_loaded = mach->mad2.i2c_loaded;
+    capsule.i2c_src_file = mach->mad2.i2c_src_file;
+    capsule.i2c_family_pending = mach->mad2.i2c_family_pending;
+    capsule.i2c_eeprom_writes = mach->mad2.i2c_eeprom_writes;
+    capsule.sim = mach->mad2.sim;
+    capsule.diag = mach->diag;
+    capsule.runtime_identity = mach->runtime_identity;
+    capsule.fw = mach->mad2.fw;
+    /* This boundary rebuilds MAD2 and resets its DSP. ExtSysResetX also
+     * resets the external flash; preserve its persistent array and OTP. */
+    if (flash_set_reset(&mach->mad2.flash, core->ram, DCT3_RAM_MASK,
+                         mach->mad2.rtc_mono, 1) != 0)
+        return MACHINE_WARM_RESET_INVALID;
+    capsule.flash = mach->mad2.flash;
+    if (flash_rebase_time(&capsule.flash, 0) != 0)
+        return MACHINE_WARM_RESET_INVALID;
+
+    /* Consume before callbacks so reentrant/polled frontends cannot double
+     * apply this reset. Preserve flash and all RAM at/above flash_base. */
+    mach->mad2.reset_request = 0;
+    dct3_core_reset(core);
+    memset(core->ram, 0, profile->mem.flash_base);
+    core->last_swi = core->last_stub = core->last_illegal = 0;
+    core->swi_count = core->stub_count = core->illegal_count = 0;
+    machine_warm_reset_rebuild(mach, backend, &capsule);
+#if DCT3_HAS_C54X
+    if (dsp == &mad2_dsp_c54x) {
+        DspTickServices tick_services = machine_dsp_tick_services(mach);
+        Dsp54MachineStamp stamp = {mach->mad2.rtc_mono,
+                                   mach->mad2.dsp_steps};
+        native_d2m_observer_invalidate_snapshot(mach);
+        mad2_dsp_c54x_warm_reset(backend, &tick_services, stamp, 0xFF80u);
+    }
+#endif
+    /* The NATIVE_JOIN subscription is run-scoped, not reset-scoped: preserve
+     * the composition choice across the observer rebuild. */
+    int d2m_poll_enabled = mach->native_d2m.poll_enabled;
+    native_d2m_observer_reset(&mach->native_d2m);
+    mach->native_d2m.poll_enabled = d2m_poll_enabled;
+    mdi_gsm_reset(&mach->mdi_gsm);
+    mach->mad2.mem = core->ram;
+    mach->mad2.mem_mask = DCT3_RAM_MASK;
+    dct3_set_io_hooks(core, mach, profile->mem.io_lo, profile->mem.io_hi,
+                      mad2_read, mad2_write);
+    dct3_set_io_range2(core, profile->mem.flash_base,
+                       profile->mem.flash_base + profile->mem.flash_size);
+    dct3_set_io2_fetch_hook(core, mach, machine_flash_fetch_words);
+    dct3_boot_at(core, profile->mem.boot_entry);
+#if DCT3_HAS_C54X
+    if (dsp == &mad2_dsp_c54x) machine_project_dsp_tick_services(mach);
+#endif
+    if (hooks && hooks->new_boot) hooks->new_boot(hooks->opaque);
+    if (hooks && hooks->rebind) hooks->rebind(hooks->opaque, core, mach);
+    return MACHINE_WARM_RESET_DONE;
+}

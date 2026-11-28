@@ -1,5 +1,6 @@
-/* Spike stub for calypso_debug.h — cdbg_env maps to getenv so the core's
- * env-gated debug probes still work; cdbg() logging is a no-op. */
+/* Spike stub for calypso_debug.h — cdbg_env is memoized by the native C54x
+ * stubs so env-gated debug probes do not scan the environment in hot loops;
+ * cdbg() logging remains a no-op. */
 #ifndef HW_ARM_CALYPSO_DEBUG_H
 #define HW_ARM_CALYPSO_DEBUG_H
 

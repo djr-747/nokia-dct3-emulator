@@ -1,7 +1,7 @@
 // eeprom_provision — external-EEPROM factory-provisioning service.
 //
 // A separate service (NOT part of the MAD2 platform) that the external-EEPROM load path
-// (src/mad2/ext_eeprom.c) invokes once, immediately after the raw 24Cxx blob is loaded into
+// (src/hw/eeprom/ext_eeprom.c) invokes once, immediately after the raw 24Cxx blob is loaded into
 // m->i2c_eeprom. It applies everything a factory-calibrated phone would already carry so the
 // firmware's own startup checks resolve organically:
 //   - the per-revision integrity checksums the boot self-test validates (tune/calibration),
@@ -21,6 +21,9 @@
 struct Mad2;
 
 // Provision m->i2c_eeprom in place. Called from ext_eeprom.c after the blob is loaded.
-void eeprom_provision(struct Mad2* m);
+// from_file is nonzero when the blob came from a user EE5110=<file> (possibly live
+// saved state) rather than the baked factory template: erased-identity invention and
+// the security-level reset are skipped, everything else is a fixed point.
+void eeprom_provision(struct Mad2* m, int from_file);
 
 #endif // DCT3_EEPROM_PROVISION_H

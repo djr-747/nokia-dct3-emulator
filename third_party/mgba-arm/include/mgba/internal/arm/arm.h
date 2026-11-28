@@ -126,6 +126,14 @@ struct ARMMemory {
 
 	const uint32_t* activeRegion;
 	uint32_t activeMask;
+	/* DCT3: optional mode-dependent external fetch image. The ordinary
+	 * activeRegion stays direct; each prefetch, including branch refills,
+	 * selects this cached image only inside its word-aligned range. */
+	const uint32_t* fetchOverride;
+	uint32_t fetchOverrideMask;
+	uint32_t fetchOverrideLo, fetchOverrideHi;
+	uint32_t (*fetchOverrideRead)(void*, uint32_t, int);
+	void* fetchOverrideCtx;
 	uint32_t activeSeqCycles32;
 	uint32_t activeSeqCycles16;
 	uint32_t activeNonseqCycles32;

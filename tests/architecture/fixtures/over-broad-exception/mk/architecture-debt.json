@@ -1,0 +1,18 @@
+{
+  "debts": [
+    {
+      "id": "DEBT-TEST-001",
+      "name": "Test debt with repository-wide scope",
+      "class": "test",
+      "status": "active",
+      "owner": "test-owner",
+      "scope": ["**"],
+      "rule": "some-future-rule",
+      "baseline": 1,
+      "risk": "r",
+      "containment": "c",
+      "exit": "e",
+      "target_milestone": "m"
+    }
+  ]
+}

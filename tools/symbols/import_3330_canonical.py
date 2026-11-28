@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 import_3330_canonical.py — bulk-import the canonical symbol vocabulary
-from re/3330/symbols/ into tools/symbols/<build>.canonical.yaml.
+from re/3330/symbols/ into firmware/<model>/.../symbols/<build>.canonical.yaml.
 
 The 3330 source has ~1500 named OS objects (tasks, timers, mailboxes, event
 ids, APPL states, etc.) extracted from debug-trace strings + lookup tables.
@@ -28,6 +28,8 @@ from datetime import datetime
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
+sys.path.insert(0, str(HERE))
+from store import store_dir  # noqa: E402
 SRC  = REPO / "re" / "3330" / "symbols"
 
 # File → category. None = skip (not symbol names — printf templates, English text, etc.).
@@ -67,8 +69,9 @@ ADDR_LINE_RE = re.compile(
 def existing_named(build: str) -> set:
     """Names already addressed in overlay.yaml or nokix.yaml — skip on import."""
     out = set()
+    sdir = store_dir(build)
     for suffix in ("nokix", "overlay"):
-        path = HERE / f"{build}.{suffix}.yaml"
+        path = sdir / f"{build}.{suffix}.yaml"
         if not path.exists():
             continue
         for line in path.read_text().splitlines():
@@ -80,7 +83,7 @@ def existing_named(build: str) -> set:
 
 def main():
     build = sys.argv[1] if len(sys.argv) > 1 else "3310-v579"
-    out_path = HERE / f"{build}.canonical.yaml"
+    out_path = store_dir(build) / f"{build}.canonical.yaml"
 
     already = existing_named(build)
     by_category = {}  # category -> set of names

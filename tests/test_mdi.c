@@ -1,8 +1,8 @@
-// Unit tests for the shared MDI ring/frame helpers (src/mad2/dsp/mdi.h).
+// Unit tests for the shared MDI ring/frame helpers (src/dsp/mdi/mdi.h).
 // Pure arithmetic — encodes the campaign's corrected d2m ring + frame byte order.
 #include <stdio.h>
 #include <assert.h>
-#include "mad2/dsp/mdi.h"
+#include "dsp/mdi/mdi.h"
 
 int main(void) {
     // Frame word: LOW = opcode, HIGH = length.

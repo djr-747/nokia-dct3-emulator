@@ -1,0 +1,29 @@
+name: Firmware-free web build
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned Emscripten SDK
+        shell: bash
+        run: |
+          git init "$RUNNER_TEMP/dct3-emsdk"
+          git -C "$RUNNER_TEMP/dct3-emsdk" remote add origin https://github.com/emscripten-core/emsdk.git
+          git -C "$RUNNER_TEMP/dct3-emsdk" fetch --depth 1 origin 0dfff153dc3c596948ac088b8853006c570f2609
+          git -C "$RUNNER_TEMP/dct3-emsdk" checkout --detach FETCH_HEAD
+          "$RUNNER_TEMP/dct3-emsdk/emsdk" install 5.0.7
+          "$RUNNER_TEMP/dct3-emsdk/emsdk" activate 5.0.7
+      - name: Build with no handset or DSP payload
+        shell: bash
+        run: |
+          source "$RUNNER_TEMP/dct3-emsdk/emsdk_env.sh"
+          make -j2 WEB_FW= WEB_COSIM=0 all
+          node tools/check_web_release.mjs
+          test ! -e web/dct3.data

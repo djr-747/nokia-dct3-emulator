@@ -28,6 +28,7 @@
 #include "models/keylines_nsm_a.h"  // shared NSM Family-A keypad matrix (== 5210/8850)
 
 const ModelProfile model_2100 = {
+    .flash_pins = { .vpp_port = 0x33, .vpp_mask = 0x01 }, // MADos flashvpp=0
     .name = "2100",
     .description = "Nokia 2100 (NAM-2, MAD2, 2 MB) — SCAFFOLD (5210 personality, 3410 LCD)",
     .mem = {
@@ -43,6 +44,28 @@ const ModelProfile model_2100 = {
         // generic MAD2 top-boot default (top 64 KB = 8x 8 KB parameter blocks) applies.
         .eeprom_base = 0x003F0000u,
         .eeprom_size = 0x00010000u,   // 0x3F0000..0x400000
+    },
+    // Curated NAM-2 v5.84 reports Sharp LRS13A11 (JEDEC 00B0/00EA).
+    // The user OTP words mirror the pinned factory image: the MCU-side
+    // m2d 0x70/0x15 IMEI/security payload copies the protection register
+    // (flash ID offsets 0x10A-0x111) verbatim into the upload stream, and
+    // the DSP accepts the stream only when words 0x87-0x88 match the
+    // factory block ({0x2100,0x01FF}, cf. EEPROM 0x3FE038). Earlier
+    // algebraically-derived bytes ({0x2171,0x1679}) failed coherence and
+    // parked registration. Factory words 0x81-0x84 unknown/blank.
+    .flash_id = {
+        .manufacturer = 0x00B0u,
+        .device = 0x00EAu,
+        .protection = {
+            .enabled = 1,
+            .bytes = {
+                0xFF, 0xFD,                         // PR-LOCK: user segment locked
+                0xFF, 0xFF, 0xFF, 0xFF,             // factory words 0x81-0x82
+                0xFF, 0xFF, 0xFF, 0xFF,             // factory words 0x83-0x84
+                0x49, 0x01, 0x54, 0x20,             // user OTP words 0x85-0x86
+                0x21, 0x00, 0x01, 0xFF,             // user OTP words 0x87-0x88 (= factory)
+            },
+        },
     },
     .lcd = {
         // 3410 graphical display: 96x65 visible, 102x72 controller RAM. PCD8544-
@@ -71,6 +94,7 @@ const ModelProfile model_2100 = {
         .msid   = { 0x83, 0xAA, 0x03, 0xDE, 0x51, 0x65, 0x57, 0xE0, 0xC1, 0xC8, 0x2D, 0xE6, 0x57 },
         .imei14 = "49015420210001",
     },
+    .rom6_identity = 1,
     .battery = {
         // NSM Li-ion (BLB-2) battery-type window — SHARED across the NSM family
         // (5210 / 8210 / 8250 / 8850). Mid-window values give a valid battery type so
@@ -145,12 +169,22 @@ const ModelProfile model_2100 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // mmi_serving_state: MM procedure-state byte [0x13FBFB] (low byte of
+        // the FBFA/FBFB halfword the MM cluster gates on: 0x2A2E8C reads
+        // [0x13FBFA]==0 as not-started; writers 0x2A29FC (00->01), 0x2A2E98
+        // (01->02), 0x2A28A0 (02->00, strh) cycle it per LU attempt — full
+        // 0->1->2->0 cycles at 21.5M + 22.9M (rejected), final cycle stops
+        // at 02 at 45.6M and HOLDS to 60M through the Telstra standby
+        // (REG-BTS COMPLETE 46.7M). Value 2 = accepted/latched.
+        .mmi_serving_state = 0x0013FBFBu, .mmi_state = 0, .mmi_serving_value = 2,
     },
     // Shared MAD2 RTOS signatures locate the per-build addresses over the 2100's own
     // flash region (sig hits OVERRIDE the 0 fallbacks in .fw above). The [sigdump] line
     // at boot reports which resolved (MISS = still needs locating).
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_2100,
+    .n_sigs2 = MAD2_N_SIGS_2100,
     .boot = {
         // mirror 3310/3410/5210 web default
     },
@@ -159,4 +193,15 @@ const ModelProfile model_2100 = {
         .flash_size = 0x00200000u,   // 2 MB
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    // NAM-2 system-module evidence identifies the HAGAR RF-IC.
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    .dsp_hpi_alias_base = 0x00011000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
 };

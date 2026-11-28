@@ -1,0 +1,10 @@
+/* Diagnostic bindings registered in tools/dsp/rom6_symbols.yaml. */
+#ifndef DSP54_ROM6_REQUEST_SYMBOLS_H
+#define DSP54_ROM6_REQUEST_SYMBOLS_H
+enum {
+    DSP54_ROM6_RX_INITIAL_RAW_FILL_BLOCK_COUNT = 0x022Au,
+    DSP54_ROM6_RX_REQUEST_KIND_FLAGS = 0x022Cu,
+    DSP54_ROM6_RX_REQUEST_PARAMETER = 0x022Du,
+    DSP54_ROM6_RX_OPAQUE_PROCESSING_WORK = 0x022Fu
+};
+#endif

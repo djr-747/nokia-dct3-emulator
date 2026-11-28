@@ -36,6 +36,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from lookup import load  # noqa: E402
+from store import store_dir  # noqa: E402
 
 # Names whose `id` field encodes a *reason byte* (passed as r0 to REBOOT_FN /
 # REASON_SETTER) rather than a msg id. Split them out so disfw can attach
@@ -46,7 +47,7 @@ REASON_PREFIX = "REASON_"
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("build", help="Build tag (e.g. 3310-v579)")
-    ap.add_argument("--out", help="Output path (default: tools/symbols/<build>.symbols.txt)")
+    ap.add_argument("--out", help="Output path (default: firmware/<model>/.../symbols/<build>.symbols.txt)")
     args = ap.parse_args()
 
     addrs, msgs, _ = load(args.build)
@@ -55,8 +56,9 @@ def main():
 
     # Pull fw-id from the .nokix.yaml header (overlay should agree).
     fw_id = ""
+    sdir = store_dir(args.build)
     for suffix in ("overlay", "nokix"):
-        p = HERE / f"{args.build}.{suffix}.yaml"
+        p = sdir / f"{args.build}.{suffix}.yaml"
         if not p.exists():
             continue
         for line in p.read_text().splitlines():
@@ -115,7 +117,7 @@ def main():
     for name, e in sorted(rsn_entries, key=lambda kv: kv[1]["id"]):
         lines.append(f"0x{e['id']:02X} {name}")
 
-    out = Path(args.out) if args.out else HERE / f"{args.build}.symbols.txt"
+    out = Path(args.out) if args.out else store_dir(args.build) / f"{args.build}.symbols.txt"
     out.write_text("\n".join(lines) + "\n")
     print(f"[gen_symbols_txt] wrote {out}  "
           f"({sum(1 for n, e in addrs.items() if e['addr'] >= 0x10000)} addresses, "

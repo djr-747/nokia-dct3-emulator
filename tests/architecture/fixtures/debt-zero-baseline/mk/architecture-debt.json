@@ -1,0 +1,1 @@
+{"debts": [{"baseline": 0, "class": "test", "containment": "c", "exit": "e", "id": "DEBT-TEST-ZERO", "name": "Test zero baseline", "owner": "test-owner", "risk": "r", "rule": "frontend-env-parsing", "scope": ["src/a/impl.c"], "status": "active", "target_milestone": "m"}]}

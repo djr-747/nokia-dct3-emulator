@@ -70,12 +70,42 @@
 #define ARM_STUB cpu->irqh.hitStub(cpu, opcode)
 #define ARM_ILL cpu->irqh.hitIllegal(cpu, opcode)
 
+static inline uint32_t ARMFetch32(struct ARMCore* cpu, uint32_t address) {
+	const uint32_t* region = cpu->memory.activeRegion;
+	uint32_t mask = cpu->memory.activeMask;
+	if (cpu->memory.fetchOverride && address >= cpu->memory.fetchOverrideLo &&
+	    address < cpu->memory.fetchOverrideHi) {
+		if (cpu->memory.fetchOverrideRead)
+			return cpu->memory.fetchOverrideRead(cpu->memory.fetchOverrideCtx, address, 4);
+		region = cpu->memory.fetchOverride;
+		mask = cpu->memory.fetchOverrideMask;
+	}
+	uint32_t value;
+	LOAD_32(value, address & mask, region);
+	return value;
+}
+
+static inline uint16_t ARMFetch16(struct ARMCore* cpu, uint32_t address) {
+	const uint32_t* region = cpu->memory.activeRegion;
+	uint32_t mask = cpu->memory.activeMask;
+	if (cpu->memory.fetchOverride && address >= cpu->memory.fetchOverrideLo &&
+	    address < cpu->memory.fetchOverrideHi) {
+		if (cpu->memory.fetchOverrideRead)
+			return cpu->memory.fetchOverrideRead(cpu->memory.fetchOverrideCtx, address, 2);
+		region = cpu->memory.fetchOverride;
+		mask = cpu->memory.fetchOverrideMask;
+	}
+	uint16_t value;
+	LOAD_16(value, address & mask, region);
+	return value;
+}
+
 static inline int32_t ARMWritePC(struct ARMCore* cpu) {
 	uint32_t pc = cpu->gprs[ARM_PC] & -WORD_SIZE_THUMB;
 	cpu->memory.setActiveRegion(cpu, pc);
-	LOAD_32(cpu->prefetch[0], pc & cpu->memory.activeMask, cpu->memory.activeRegion);
+	cpu->prefetch[0] = ARMFetch32(cpu, pc);
 	pc += WORD_SIZE_ARM;
-	LOAD_32(cpu->prefetch[1], pc & cpu->memory.activeMask, cpu->memory.activeRegion);
+	cpu->prefetch[1] = ARMFetch32(cpu, pc);
 	cpu->gprs[ARM_PC] = pc;
 	// DCT3 fork: ARM7TDMI branch / PC-write = 2S+1N. The per-instruction prefetch base
 	// is already charged by the caller (ARM_PREFETCH_CYCLES), so the pipeline-refill
@@ -86,9 +116,9 @@ static inline int32_t ARMWritePC(struct ARMCore* cpu) {
 static inline int32_t ThumbWritePC(struct ARMCore* cpu) {
 	uint32_t pc = cpu->gprs[ARM_PC] & -WORD_SIZE_THUMB;
 	cpu->memory.setActiveRegion(cpu, pc);
-	LOAD_16(cpu->prefetch[0], pc & cpu->memory.activeMask, cpu->memory.activeRegion);
+	cpu->prefetch[0] = ARMFetch16(cpu, pc);
 	pc += WORD_SIZE_THUMB;
-	LOAD_16(cpu->prefetch[1], pc & cpu->memory.activeMask, cpu->memory.activeRegion);
+	cpu->prefetch[1] = ARMFetch16(cpu, pc);
 	cpu->gprs[ARM_PC] = pc;
 	// DCT3 fork: see ARMWritePC — refill constant 1 (was 2) so a taken Thumb branch is
 	// 2S+1N = 3 cycles, not 4.

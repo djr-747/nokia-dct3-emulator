@@ -1,0 +1,43 @@
+// Typed-clock conversion characterization (refactor Phase 6).
+//
+// Pins the exact time arithmetic the radio uses today (13 MHz master,
+// cycle/12 quarter-symbols, 5000 qs frames, 625 qs slots, FN modulus
+// 2715648) through the new domain types, so the coming radio components
+// and the single BTS clock mapping cannot silently rephase it.
+
+#include <assert.h>
+#include <stdio.h>
+
+#include "gsm/radio/clocks.h"
+
+int main(void) {
+    McuCycles m0 = { 0u };
+    assert(mcu_to_air_qs(m0).qs == 0u);
+    McuCycles m11 = { 11u };
+    assert(mcu_to_air_qs(m11).qs == 0u);
+    McuCycles m12 = { 12u };
+    assert(mcu_to_air_qs(m12).qs == 1u);
+    GsmQs q1 = { 1u };
+    assert(air_qs_to_mcu_floor(q1).cyc == 12u);
+
+    GsmQs q0 = { 0u };
+    assert(air_qs_to_fn(q0).fn == 0u);
+    assert(air_qs_to_tn(q0).tn == 0u);
+    GsmQs q4999 = { 4999u };
+    assert(air_qs_to_fn(q4999).fn == 0u);
+    assert(air_qs_to_tn(q4999).tn == 7u);
+    GsmQs q5000 = { 5000u };
+    assert(air_qs_to_fn(q5000).fn == 1u);
+    assert(air_qs_to_tn(q5000).tn == 0u);
+    GsmQs q625 = { 625u };
+    assert(air_qs_to_tn(q625).tn == 1u);
+
+    GsmFn fmax = { GSM_FN_MODULUS - 1u };
+    assert(gsm_fn_add(fmax, 1u).fn == 0u);
+    GsmFn f0 = { 0u };
+    assert(gsm_fn_add(f0, GSM_FN_MODULUS).fn == 0u);
+    assert(gsm_fn_add(f0, 51u).fn == 51u);
+
+    puts("gsm clocks: domains/conversions PASS");
+    return 0;
+}

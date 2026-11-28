@@ -25,6 +25,15 @@
 // io_write observes stores. Both may be NULL. `pc` is the faulting instruction.
 typedef uint32_t (*dct3_io_read_fn)(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram_value);
 typedef void     (*dct3_io_write_fn)(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value);
+/* Optional direct fetch image for the device-owned second range. NULL uses
+ * the array. A supplied image is word aligned, big-endian, and repeats under
+ * a power-of-two mask >=3 and a word-aligned range. Its contents may change
+ * at owner event boundaries. */
+/* A reader handles sparse modes such as per-block identifier registers.
+ * It is called only inside an active device override. */
+typedef uint32_t (*dct3_io2_fetch_read_fn)(void* ctx, uint32_t address, int size);
+typedef const uint32_t* (*dct3_io2_fetch_fn)(void* ctx, uint32_t* mask,
+                                           dct3_io2_fetch_read_fn* read);
 
 typedef struct DCT3Core {
     struct ARMCore cpu;   // MUST be first: vtable callbacks cast ARMCore* -> DCT3Core*
@@ -49,6 +58,8 @@ typedef struct DCT3Core {
     // whose command writes must not hit the array). Reads are still RAM-backed and
     // passed to io_read so the handler can override (e.g. status-register reads).
     uint32_t io2_lo, io2_hi;
+    void* io2_fetch_ctx;
+    dct3_io2_fetch_fn io2_fetch;
 
     // Memory access trace hook (harness/debug; zero-initialised = disabled). Fired on
     // every store with the pre-write value (old) and the stored value (new); also on
@@ -84,6 +95,9 @@ void dct3_set_io_hooks(DCT3Core* core, void* ctx, uint32_t lo, uint32_t hi,
                        dct3_io_read_fn read, dct3_io_write_fn write);
 // Set the device-owned second range (e.g. flash). Uses the same io_read/io_write.
 void dct3_set_io_range2(DCT3Core* core, uint32_t lo, uint32_t hi);
+void dct3_set_io2_fetch_hook(DCT3Core* core, void* ctx, dct3_io2_fetch_fn fetch);
+/* Cold mode/lifecycle change; does not discard already prefetched words. */
+void dct3_refresh_io2_fetch(DCT3Core* core);
 // Install the memory access trace hook (NULL cb = disabled). reads != 0 also traces loads.
 void dct3_set_mem_trace(DCT3Core* core, void* ctx,
                         void (*cb)(void*, uint32_t, uint32_t, int, uint32_t, uint32_t, int),

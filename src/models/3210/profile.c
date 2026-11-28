@@ -1,4 +1,4 @@
-// Nokia 3210 model profile — NSE-8 (v6.00), an early MAD2 DCT3 (1999), same
+// Nokia 3210 model profile — NSE-8 (v6.00), an early-MAD2 DCT3 (1999), same
 // peripheral attachment family as the 5110 (NSE-1) and 6110 (NSE-3): the CCONT power ASIC
 // and an EXTERNAL serial-bus EEPROM hang off a BIT-BANGED SERIAL bus (mad2_bus_serial), not
 // the later memory-mapped GENSIO + in-flash EEPROM. "hw is 5110, but may differ;
@@ -14,13 +14,10 @@
 //      code: `b530 1c02…`), so model_detect falls back to a whole-image string search, like
 //      the 5110/6110. "NSE-8" is unambiguous.
 //
-// DSP: ROM-4 (NSE generation), same revision as the 5110/6110. Uses the revision-correct
-// ROM-4 HLE responder (mad2_dsp_rom4) on BOTH native and web — NOT the C54x co-sim backend:
-// mad2_dsp_c54x loads the *5110's* recovered DSP image (re/dsp-5110/raw/dsp_full.bin), but the
-// 3210 uploads its OWN DSP code blocks from its own flash, so co-sim drives that static image
-// into a degenerate PC=0x0000 bootstub loop and never produces the boot reply. Same call the
-// 6110 makes. (A faithful 3210 co-sim would need the 3210's own
-// recovered ROM-4 image — out of scope for bring-up.)
+// DSP: ROM-4 (NSE generation), same resident revision as the 5110/6110. The ROM-4 HLE remains
+// the default on native and web. Native `DSP54_COSIM=1` selects the shared recovered resident
+// ROM while the 3210 uploads its own product-specific code blocks through the normal demand-page
+// protocol.
 //
 // The DCT3 RTOS/MMI core is shared with the 3310/5110/6110, so MAD2_SIGS resolves the
 // per-build firmware addresses over the 3210 flash. The build-specific .fw fallbacks below
@@ -30,7 +27,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "mad2/ext_eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
 
 // 3210 keypad — candybar Family B (Menu / Names-C / up / down / digits): same PHYSICAL keys
 // as the 3310, but the matrix wiring is the 3210's own. RE'd 2026-07-14 from the firmware
@@ -103,7 +100,7 @@ const ModelProfile model_3210 = {
     .led = {
         // Green EL backlight = PUP_GENIO (I/O 0x20) bit6 (0x40), like the 5110. Vibrates via
         // an accessory vibra battery pack on the 3310's channel (I/O 0x15 bit4), no internal motor.
-        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .no_kbd_led = 1,
+        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
         // CCONT A/D readings (live: fed to the fw via mad2_ccont + .adc_route below). The 3210 uses a
@@ -141,6 +138,9 @@ const ModelProfile model_3210 = {
     .bus = &mad2_bus_serial,
     .asic = {
         .irq_sources = 8,
+        // DSP_TABLE_SELECTOR selects the ROM4 block table for ASIC family 0x6.
+        // This is the ASIC identity paired with the modeled DSP ROM4.
+        .asic_version = 0x60,
     },
     .fw = {
         // Build-specific RAM/code cells — START as the 6110/5110 fallbacks; MAD2_SIGS resolves the
@@ -185,9 +185,20 @@ const ModelProfile model_3210 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // mmi_serving_state: NSE-8 serving lattice (base 0x10FCA8 +30 — the
+        // shared MMI_BASE #N-head table; #80 head here, #84 on the 6150).
+        // Writer @0x222352 (mov#128; strb +30) fires camp-grade @62.1M +
+        // @77.5M + @79.7M, gated behind the PLMN-carrying op=0x80 MDI
+        // (last: step 62,102,979, fire 18k later @62,120,707). @150M the cell
+        // reads +30=0x80/+29=00 (60M pre-camp reads in both SIM and noSIM).
+        // MMI_BASE sig re-derives per build (single-hit v6.00 @0x222318).
+        .mmi_serving_state = 0x0010FCC6u, .mmi_state = 0x0010FCC5u,
+        .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI_BASE,   // MMI_BASE #N-head lattice (base +30/+29)
+    .n_sigs2 = MAD2_N_SIGS_MMI_BASE,
     .boot = {
         },
     .ident = {
@@ -195,10 +206,16 @@ const ModelProfile model_3210 = {
         .match = "NSE-8",
         .flash_size = 0,
     },
-    // The available native C54x image is 5110-specific; selecting it here makes
-    // a 3210 run the wrong recovered DSP ROM. Use the revision-correct ROM-4 HLE
-    // backend on every host until a 3210 image exists.
+    // Keep HLE as the normal backend; native DSP54_COSIM explicitly selects the
+    // shared recovered ROM-4 and retains this firmware's uploaded demand pages.
     .dsp = &mad2_dsp_rom4,
+    .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
+    .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
+    .dual_band = 1,                 // NSE-8 dual-band 900/1800: slow initial scan holds service
+    .rf_synth_model = RF_SYNTH_DUAL_IF71_187,
+    .rf_offchannel_noise = 1,      // NSE-8 scan calibration needs off-channel noise, not the
+                                // exact-zero floor (else 7 SEARCH rounds + excursion drop)
     // External 24C128 (16 KB) I2C EEPROM — NokiX virgin nse-8, baked in (firmware/nse-8.bin).
     .i2c_eeprom_default = EE_NSE8,
     .i2c_eeprom_size    = EE_NSE8_LEN,
@@ -219,6 +236,9 @@ const ModelProfile model_3210 = {
         // on standby directly — pinned by EEPROM bisection vs bitplane's virgin image.
         .seclevel_off = 0x06EE,
     },
+    // NSE-8 v6.00 ships {70 16} verbatim (measured: transmit == stored, pad nonzero).
+    .eeprom_lowrec = &(const EepromLowRec){
+        .verbatim_simlock = 1, .simlock_pairs = 10, .checksum_in_faid = 1 },
     // 3210 oddball: its DSP bulk code-upload window is aliased +0x1000 (firmware writes
     // loader1/blocks to MCU 0x11xxx, e.g. loader1 -> 0x11E00 = DSP word 0xF00), while the
     // control/mailbox cells stay at 0x100xx like every other DCT3. The C54x co-sim window
@@ -226,7 +246,8 @@ const ModelProfile model_3210 = {
     // accesses back into the 0x10000 window. (NATIVE cosim only; see model.h.)
     .dsp_hpi_alias_base = 0x00011000u,
     // 3210 oddball #2: its external-EEPROM I2C clock is bit-banged on I/O 0x20 bit3, not the
-    // early-MAD2 default bit2 (RE'd: bit-bang routine 0x2B0332 sets bit3 as SCL; bit2 is held high).
+    // early-MAD2 serial-bus default bit2 (RE'd: bit-bang routine 0x2B0332 sets bit3 as SCL;
+    // bit2 is held high).
     // With the default bit2 reader the FSM saw a constant clock-high → 53k START/STOP, zero
     // reads → the EEPROM never provisioned. SDA stays bit0. (5110/6110 keep SCL=bit2.)
     .i2c_sda_bit = 0,

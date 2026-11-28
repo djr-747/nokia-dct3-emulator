@@ -26,8 +26,7 @@
 
 #include "services/identity_provision.h"
 #include "services/dct3_calcul.h"
-#include "mad2/mad2.h"
-#include "mad2/mad2_internal.h"   // mbus_rx_push, mbus_tx_out_pop, mbus_rx_count
+#include "hw/mad2/mad2.h"
 #include "models/model.h"
 
 #include <stdio.h>
@@ -423,7 +422,7 @@ static void on_reply(struct Mad2* m, const uint8_t* p, unsigned n) {
 // Drain the phone's TX ring into our assembly buffer, then consume every XOR-valid frame.
 static void pump_rx(struct Mad2* m) {
     int b;
-    while ((b = mbus_tx_out_pop(m)) >= 0) {
+    while ((b = mbus_tx_out_pop(&m->mbus)) >= 0) {
         // The phone is driving the single wire: hold off our own transmission until it has
         // been quiet for a turnaround. Re-armed on EVERY received byte, so a multi-byte
         // reply keeps pushing our next transmission out until the frame is complete.
@@ -485,10 +484,10 @@ static void pump_rx(struct Mad2* m) {
 static void pump_tx(struct Mad2* m) {
     if (G.tx_head == G.tx_tail) return;
     if (m->rtc_mono < G.tx_next) return;                   // hold the inter-FRAME gap
-    if (!(m->mbus_ctrl & 0x40)) return;                    // receiver disabled
-    if (mbus_rx_count(m) != 0) return;                     // FIFO not drained yet
+    if (!mbus_rx_enabled(&m->mbus)) return;                  // receiver disabled
+    if (mbus_rx_count(&m->mbus) != 0) return;               // FIFO not drained yet
     uint8_t b = G.tx[G.tx_head % TX_STAGE_SZ];
-    if (mbus_rx_push(m, b)) {
+    if (mbus_rx_push(&m->mbus, &m->fiq_pending, b)) {
         G.tx_head++;
         if (G.fe_head != G.fe_tail && G.tx_head == G.frame_end[G.fe_head % 16u]) {
             G.fe_head++;                                   // frame complete -> hold the gap
@@ -576,7 +575,7 @@ void identity_provision_tick(struct Mad2* m) {
         return;
     }
 
-    if (m->mbus_ctrl & 0x40) G.rx_ctrl_seen++;
+    if (mbus_rx_enabled(&m->mbus)) G.rx_ctrl_seen++;
     pump_tx(m);
     pump_rx(m);
 

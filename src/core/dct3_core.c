@@ -73,8 +73,10 @@ static inline uint32_t io_rd(DCT3Core* c, uint32_t addr, int size, uint32_t v) {
     return v;
 }
 static inline void io_wr(DCT3Core* c, uint32_t addr, int size, uint32_t v) {
-    if (c->io_write && in_io(c, addr))
+    if (c->io_write && in_io(c, addr)) {
         c->io_write(c->io_ctx, instr_pc(&c->cpu), addr, size, v);
+        if (in_io2(c, addr) && c->io2_fetch) dct3_refresh_io2_fetch(c);
+    }
 }
 
 // Fire the read trace hook (loads only, opt-in) with the delivered value.
@@ -111,13 +113,6 @@ static void mem_store32(struct ARMCore* cpu, uint32_t address, int32_t value, in
                     // the non-sequential access, so adding a store cycle here over-counted
                     // (STR was 3 cycles; now the correct 2). Loads keep their +1 (LDR = 3).
     DCT3Core* c = CORE(cpu);
-    // VALWATCH=0xVAL (TEMP diag): log the first stores of a specific 32-bit VALUE anywhere
-    // (find where a pointer is parked). Cheap cached gate; default OFF.
-    { static long vw = -2; static int vn = 0;
-      if (vw == -2) { const char* e = getenv("VALWATCH"); vw = e ? (long)strtoul(e, 0, 0) : -1; }
-      if (vw >= 0 && (uint32_t)value == (uint32_t)vw && vn < 80) {
-          fprintf(stderr, "[valw] str32 [%08X]=%08X pc=%06X\n",
-                  address, (uint32_t)value, instr_pc(&c->cpu) & 0xFFFFFF); vn++; } }
     if (c->mem_trace)
         c->mem_trace(c->mem_trace_ctx, instr_pc(&c->cpu), address, 4,
                      ram_rd32(c, address), (uint32_t)value, 1);
@@ -166,7 +161,12 @@ static uint32_t mem_loadMultiple(struct ARMCore* cpu, uint32_t base, int mask,
     uint32_t addr = lsm_start(base, count, dir);
     for (int i = 0; i < 16; ++i) {
         if (mask & (1 << i)) {
-            cpu->gprs[i] = (int32_t)ram_rd32(c, addr);  // PC reload handled by the ISA's POST_BODY
+            // Each block word uses the device/read-observer path, like LDR.
+            // Keep LDM's aligned backing read (no scalar-LDR rotation) and
+            // trace before assigning PC; the ISA's POST_BODY reloads it.
+            uint32_t value = io_rd(c, addr, 4, ram_rd32(c, addr));
+            trace_rd(c, addr, 4, value);
+            cpu->gprs[i] = (int32_t)value;
             addr += 4;
             if (cycles) *cycles += 1;
         }
@@ -187,6 +187,11 @@ static uint32_t mem_storeMultiple(struct ARMCore* cpu, uint32_t base, int mask,
             // MCU's 32-bit STM upload of the DSP loader into the HPI window (PC 0x2936F4
             // `stmia r1!,{r3-r12}` → 0x10E00): the bytes hit raw RAM, not the DSP DARAM the window
             // maps to. (STR/STRH already dispatched, which is why only the STM-staged loader was lost.)
+            // Keep optional memory observers equivalent to STR as well. In particular, a disabled
+            // observer must add no RAM reads or callback work to the normal store path.
+            if (c->mem_trace)
+                c->mem_trace(c->mem_trace_ctx, instr_pc(&c->cpu), addr, 4,
+                             ram_rd32(c, addr), (uint32_t)cpu->gprs[i], 1);
             if (!in_io2(c, addr)) ram_wr32(c, addr, (uint32_t)cpu->gprs[i]);
             io_wr(c, addr, 4, (uint32_t)cpu->gprs[i]);
             addr += 4;
@@ -202,7 +207,7 @@ static int32_t mem_stall(struct ARMCore* cpu, int32_t wait) {
 }
 
 static void mem_setActiveRegion(struct ARMCore* cpu, uint32_t address) {
-    (void)address;  // single region covers the whole space
+    (void)address;
     DCT3Core* c = CORE(cpu);
     cpu->memory.activeRegion = (const uint32_t*)c->ram;  // byte base for LOAD_* macros
     cpu->memory.activeMask = DCT3_RAM_MASK;              // bit1 set so Thumb fetch works
@@ -252,9 +257,16 @@ static void irq_processEvents(struct ARMCore* cpu) {
     if (cpu->cycles >= DCT3_EVENT_SLICE) cpu->cycles -= DCT3_EVENT_SLICE;
     cpu->nextEvent = cpu->cycles + DCT3_EVENT_SLICE;
 }
-static void irq_swi16(struct ARMCore* cpu, int imm)        { CORE(cpu)->last_swi = (uint32_t)imm; CORE(cpu)->swi_count++; }
-static void irq_swi32(struct ARMCore* cpu, int imm)        { CORE(cpu)->last_swi = (uint32_t)imm; CORE(cpu)->swi_count++; }
-static void irq_hitIllegal(struct ARMCore* cpu, uint32_t op){ CORE(cpu)->last_illegal = op; CORE(cpu)->illegal_count++; }
+static void irq_swi(struct ARMCore* cpu, int imm) {
+    CORE(cpu)->last_swi = (uint32_t)imm;
+    CORE(cpu)->swi_count++;
+    ARMRaiseSWI(cpu);
+}
+static void irq_hitIllegal(struct ARMCore* cpu, uint32_t op) {
+    CORE(cpu)->last_illegal = op;
+    CORE(cpu)->illegal_count++;
+    ARMRaiseUndefined(cpu);
+}
 static void irq_bkpt16(struct ARMCore* cpu, int imm)       { (void)cpu; (void)imm; }
 static void irq_bkpt32(struct ARMCore* cpu, int imm)       { (void)cpu; (void)imm; }
 static void irq_readCPSR(struct ARMCore* cpu)              { (void)cpu; }
@@ -289,8 +301,8 @@ DCT3Core* dct3_core_create(void) {
 
     cpu->irqh.reset = irq_reset;
     cpu->irqh.processEvents = irq_processEvents;
-    cpu->irqh.swi16 = irq_swi16;
-    cpu->irqh.swi32 = irq_swi32;
+    cpu->irqh.swi16 = irq_swi;
+    cpu->irqh.swi32 = irq_swi;
     cpu->irqh.hitIllegal = irq_hitIllegal;
     cpu->irqh.bkpt16 = irq_bkpt16;
     cpu->irqh.bkpt32 = irq_bkpt32;
@@ -405,6 +417,28 @@ void dct3_set_io_hooks(DCT3Core* core, void* ctx, uint32_t lo, uint32_t hi,
 void dct3_set_io_range2(DCT3Core* core, uint32_t lo, uint32_t hi) {
     core->io2_lo = lo;
     core->io2_hi = hi;
+}
+
+void dct3_refresh_io2_fetch(DCT3Core* core) {
+    uint32_t mask = 0;
+    dct3_io2_fetch_read_fn read = NULL;
+    const uint32_t* words = core->io2_fetch
+        ? core->io2_fetch(core->io2_fetch_ctx, &mask, &read) : NULL;
+    if (words && (mask < 3u || (mask & (mask + 1u)) || ((uintptr_t)words & 3u) ||
+                  ((core->io2_lo | core->io2_hi) & 3u) || core->io2_hi <= core->io2_lo))
+        abort(); /* an invalid direct image cannot be exposed to CPU fetches */
+    core->cpu.memory.fetchOverride = words;
+    core->cpu.memory.fetchOverrideMask = mask;
+    core->cpu.memory.fetchOverrideLo = core->io2_lo;
+    core->cpu.memory.fetchOverrideHi = core->io2_hi;
+    core->cpu.memory.fetchOverrideRead = words ? read : NULL;
+    core->cpu.memory.fetchOverrideCtx = core->io2_fetch_ctx;
+}
+
+void dct3_set_io2_fetch_hook(DCT3Core* core, void* ctx, dct3_io2_fetch_fn fetch) {
+    core->io2_fetch_ctx = ctx;
+    core->io2_fetch = fetch;
+    dct3_refresh_io2_fetch(core);
 }
 
 void dct3_set_mem_trace(DCT3Core* core, void* ctx,

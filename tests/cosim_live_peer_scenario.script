@@ -1,0 +1,7 @@
+# Native live-peer action script. Values are rtc_mono 13 MHz machine cycles,
+# not ARM instruction steps. MT actions due at 100M wait for model-neutral RF
+# lock/BSIC plus a physically delivered LU Accept before entering the adapter.
+0 status
+100000000 audio echo
+100000000 mt-call +61412345678
+160000000 status

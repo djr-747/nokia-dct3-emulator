@@ -20,7 +20,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "mad2/ext_eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
 #include "models/keylines_5110.h"  // shared 5110-family matrix (5110/5130/5190)
 
 const ModelProfile model_5130 = {
@@ -62,7 +62,7 @@ const ModelProfile model_5130 = {
     },
     .led = {
         // 5110-family EL backlight: PUP_GENIO (I/O 0x20) bit6, latched in ext_eeprom_write.
-        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .no_kbd_led = 1,
+        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
         .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
@@ -98,9 +98,17 @@ const ModelProfile model_5130 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // MMI serving byte 0x10A8F9 (base 0x10A8E0 +25, sig-located @0x221EC6):
+        // gen_sig of the 5110 v5.30 publish head (0x21FF68) → 87% fuzzy, unique
+        // hit, same bl-twin + mov #128 / strb tail. Compares use #72 (not #76):
+        // the NSK MMI struct packs four tighter, hence +25 not +29. State cell
+        // unlocated (0) — same gap as the 6110 NSE-3 line.
+        .mmi_serving_state = 0x0010A8F9u, .mmi_state = 0, .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI_NSK,   // NSK serving lattice (serving +25)
+    .n_sigs2 = MAD2_N_SIGS_MMI_NSK,
     .boot = {
         },
     .ident = {
@@ -108,6 +116,12 @@ const ModelProfile model_5130 = {
         .flash_size = 0,
     },
     .dsp = &mad2_dsp_rom4,            // ROM-4 HLE on native + web (no 5110-image C54x cosim)
+    .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
+    .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
+    // NSK-1 is single-band (GSM1800): fast initial scan like its 5110 cousin.
+    .default_arfcn = 600,           // DCS1800 lab carrier (never tunes GSM 900).
+    .rf_synth_model = RF_SYNTH_NSK, // DCS leg N-6079 over [512,885] under C54x cosim.
     // External 24C16 I2C EEPROM — the 5110's NokiX virgin nse-1 blob (no nsk-1 image exists).
     .i2c_eeprom_default = EE_NSE1,
     .i2c_eeprom_size    = EE_NSE1_LEN,
@@ -115,4 +129,6 @@ const ModelProfile model_5130 = {
     // (0x02C7 = 0x00). NSK-1 v5.30's own record directory puts settings record 0x0702 at the
     // same 0x02A8, and the sweep confirms 0x02C7 — clearing it boots to standby.
     .eeprom_faid = &(const EepromFaid){ .seclevel_off = 0x02C7 },
+    // NSK-1 v5.30 ships {70 16} verbatim (measured: transmit == stored, pad nonzero).
+    .eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 1 },
 };

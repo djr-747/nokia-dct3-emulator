@@ -18,7 +18,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SRC_DIRS = ["firmware", "firmware/custom", "flash"];  // scanned for *.fls (top level + custom-FW dir)
+const SRC_DIRS = ["firmware", "flash"];  // scanned RECURSIVELY for *.fls
+// (per-model version dirs, custom/* variants, archive — relocated 2026-10-23;
+// was top-level scan of firmware/ + firmware/custom/ + flash/)
 const WEB = path.join(ROOT, "web");
 const FW_LINK_DIR = path.join(WEB, "fw");         // web/fw/<name>.fls → ../../<src>
 const MANIFEST = path.join(WEB, "firmware-manifest.json");
@@ -82,28 +84,40 @@ async function main() {
   await fs.rm(FW_LINK_DIR, { recursive: true, force: true });
   await fs.mkdir(FW_LINK_DIR, { recursive: true });
 
+  // Recursive *.fls collector (sorted for a stable manifest).
+  async function collectFls(abs) {
+    const out = [];
+    let entries;
+    try { entries = await fs.readdir(abs, { withFileTypes: true }); } catch { return out; }
+    for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const p = path.join(abs, e.name);
+      if (e.isDirectory()) out.push(...await collectFls(p));
+      else if (e.isFile() && e.name.toLowerCase().endsWith(".fls") &&
+               !e.name.toLowerCase().endsWith(".patched.fls")) out.push(p);
+    }
+    return out;
+  }
+
   const items = [];
   const usedLinks = new Map();
   for (const dir of SRC_DIRS) {
     const abs = path.join(ROOT, dir);
     if (!existsSync(abs)) continue;
-    let entries;
-    try { entries = await fs.readdir(abs); } catch { continue; }
-    for (const fname of entries.sort()) {
-      if (!fname.toLowerCase().endsWith(".fls")) continue;
-      if (fname.toLowerCase().endsWith(".patched.fls")) continue;   // diagnostic, transient
-      const rel = path.join(dir, fname);
+    for (const full of await collectFls(abs)) {
+      const fname = path.basename(full);
+      const rel = path.relative(ROOT, full);
       let size;
-      try { size = (await fs.stat(path.join(abs, fname))).size; } catch { continue; }
+      try { size = (await fs.stat(full)).size; } catch { continue; }
       const stem = fname.replace(/\.fls$/i, "");
       const f = parseName(stem);
 
-      // Symlink name: basename, de-duplicated across the two source dirs.
+      // Symlink name: basename, de-duplicated across the whole tree.
       let linkName = fname;
-      if (usedLinks.has(linkName)) linkName = `${dir}__${fname}`;
+      if (usedLinks.has(linkName))
+        linkName = rel.replace(/[^A-Za-z0-9.]+/g, "__");
       usedLinks.set(linkName, true);
       const linkPath = path.join(FW_LINK_DIR, linkName);
-      const target = path.relative(FW_LINK_DIR, path.join(abs, fname));   // ../../firmware/X.fls
+      const target = path.relative(FW_LINK_DIR, full);   // ../../firmware/<model>/…/X.fls
       await fs.symlink(target, linkPath);
 
       items.push({

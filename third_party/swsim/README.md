@@ -92,11 +92,21 @@ This is a **source snapshot**, not a submodule (recovered/re-vendored from the p
    - `swsim_backend_snapshot(&buf, &len)` — `swicc_disk_save()` the LIVE mounted disk
      to the staging path, then hand the bytes back. Pure read of the FS: it never
      touches the T=0 FSM or the current selection, so it is safe at any point in a run.
+     The returned buffer is backend-owned and remains valid only until the next
+     snapshot call; callers must copy it if they need a longer lifetime and must not
+     free it.
    - `swsim_backend_restore(buf, len)` — stage the bytes and re-enter `swsim_init()`
      with `path_json = NULL`, which makes it **load** the `.swiccfs` instead of parsing
      `gsm.json`. Must run before the firmware's first APDU. Any failure leaves the card
      un-inited so `swsim_ensure()` rebuilds it from the JSON — a corrupt or stale
      snapshot costs the saved data, never the boot.
+   - `swsim_backend_card_restore(buf, len)` — mount only the persistent card media
+     with a fresh cold T=0/selection runtime. Unlike the legacy browser restore path,
+     it preserves every EF, including `EF_LOCI` and `EF_SMS`; native `SWSIM_IN=<file>`
+     uses this operation for a real process-boundary card reload. `SWSIM_OUT=<file>`
+     saves atomically through a sibling temporary file. Card-only input is rejected
+     together with `SNAPSHOT_IN`, because a whole-machine image already carries an
+     exact mid-APDU SIM runtime.
    - `swsim_backend_write_ef(df, fid, data, len)` — SELECT-path + UPDATE BINARY on the
      live card. The host uses it to re-apply EF_SPN (`7F20`/`6F46`) after a restore:
      the operator name is a page setting, so it must beat the snapshot's copy.

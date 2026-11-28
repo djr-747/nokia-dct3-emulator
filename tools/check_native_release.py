@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Build and check the documented firmware-free native release surface.
+
+Run inside tools/safe_run.sh on the development host. Full device/firmware
+tests and native call/SMS qualification are separate, required release evidence;
+this command never claims to run them without their user-supplied images.
+"""
+import argparse
+import os
+from pathlib import Path
+import platform
+import subprocess
+
+from check_public_release import check_empty_firmware_layout
+
+ROOT = Path(__file__).resolve().parents[1]
+UNITS = ('dsp_domain_worker', 'gsm_link_wire', 'gsm_link_agent')
+PYTHON_CHECKS = (
+    'test_link_acceptance_config.py', 'test_generated_audio.py',
+    'test_quic_address_format.py', 'test_gui_pgo_selection.py',
+    'test_link_sms_acceptance.py', 'test_link_sms_voice_recovery.py',
+)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--make', default='gmake' if platform.system() == 'Darwin' else 'make')
+    args = parser.parse_args()
+    if (ROOT/'flash').exists() or (ROOT/'flash').is_symlink():
+        parser.error('remove the flash directory before running the firmware-free check')
+    try:
+        check_empty_firmware_layout(ROOT)
+    except ValueError as error:
+        parser.error(str(error))
+    targets = ['gui', 'build/dct3_link_peer', 'build/dct3_link_sms_peer',
+               *('build/dct3_test_'+unit for unit in UNITS)]
+    subprocess.run([args.make, '-j2', *targets], cwd=ROOT, check=True)
+    # Runtime checks must not inherit diagnostic/mutation settings or user
+    # firmware overrides from a shell or systemd service manager.
+    env = {key: os.environ[key] for key in ('HOME', 'PATH', 'LANG', 'TMPDIR') if key in os.environ}
+    for unit in UNITS:
+        subprocess.run([ROOT/'build'/('dct3_test_'+unit)], cwd=ROOT, env=env, check=True)
+    for check in PYTHON_CHECKS:
+        subprocess.run(['python3', ROOT/'tests'/check], cwd=ROOT, env=env, check=True)
+    print('Native firmware-free release checks passed; handset boot/call/SMS qualification is separate.')
+
+
+if __name__ == '__main__':
+    main()

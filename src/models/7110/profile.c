@@ -76,6 +76,8 @@ const ModelProfile model_7110 = {
         .msid   = { 0x82, 0x7D, 0xCF, 0x26, 0xCD, 0x8C, 0x49, 0xD4, 0x3B, 0xB1, 0x94, 0x15, 0x7E },
         .imei14 = "49015420711001",
     },
+    // Two light channels: firmware SET_LIGHTS selects DSP/COBBA commands 47/49.
+    .led = { .lcd_rgb = 0x55C955, .kbd_rgb = 0x55C955 },
     .battery = {
         // 7110 self-test ADC gate (fn 0x49F5C0, latch [0x16BC7C], firmware/My 7110 v5.00):
         // reads CCONT A/D ch3 (BSI, = adc[3]) and ch4 (BTEMP, = adc[4]) via the bit-banged
@@ -141,9 +143,20 @@ const ModelProfile model_7110 = {
         // responder clears by posting the group-0x74 sub-13 self-test-complete ack (handler 0x30E0EA
         // `and #0xFB`), exactly like the sibling models' cmd-13. See src/models/7110/dsp_7110.c.
         .sim_gate = 0, .dsp_uploaded = 0x00167030u,
-        .get_string = 0, .w_get_string = 0, },
+        .get_string = 0, .w_get_string = 0,
+        // mmi_serving_state: NSE-5 serving lattice (base 0x161F10 +30 — the
+        // shared MMI_BASE #N-head table; #80 head here, #84 on the 6150). Writer
+        // @0x2D8D46 (mov#128; strb +30) fires camp-grade @80.2M + @95.6M +
+        // @97.7M, gated behind the PLMN-carrying op=0x80 MDI (last: step
+        // 80,136,632, fire 16k later @80,152,314). @150M the cell reads
+        // +30=0x80/+29=00 (60M pre-camp reads in both SIM and noSIM).
+        // MMI_BASE sig re-derives per build (single-hit v5.01 @0x2D8D0C).
+        .mmi_serving_state = 0x00161F2Eu, .mmi_state = 0x00161F2Du,
+        .mmi_serving_value = 0x80u, },
     .sigs = MAD2_SIGS,      // shared MAD2 RTOS signatures — resolves the reboot/fatal
     .n_sigs = MAD2_N_SIGS,  // chain so mad2 EARLY-intercepts firmware self-resets
+    .sigs2 = MAD2_SIGS_MMI_BASE,   // MMI_BASE #N-head lattice (base +30/+29)
+    .n_sigs2 = MAD2_N_SIGS_MMI_BASE,
                             // (without this, a reset is only caught at the [0x20001]
                             // reset-request write, after the fw runs its full reboot path)
     .boot = {
@@ -155,7 +168,7 @@ const ModelProfile model_7110 = {
     // 7110 DSP is ROM-4 (verified, tools/dsp/rom_fingerprint.py /:
     // F073 PROM-target range 0x0926-0xF870, ~0% related to the 3310's ROM-6). So it gets the ROM-4
     // wiring, identical in shape to the 5110: native = the real C54x co-sim (DSP54_COSIM=1; the 7110
-    // uploads its OWN ROM-4 blocks onto the shared ROM-4 PROM via DSP54_REALUP — proven 2026-06-17),
+    // uploads its OWN ROM-4 blocks onto the shared ROM-4 PROM via the reset-gated co-sim boot — proven 2026-06-17),
     // pass-through to the HLE otherwise; wasm = the ROM-4 HLE (no C54x core). Was mis-bound to
     // the shared ROM-6 HLE of the day (now the rom6 engine).
     // The native C54x co-sim CANNOT boot the 7110 DSP: it runs the 5110's resident PROM
@@ -176,4 +189,9 @@ const ModelProfile model_7110 = {
     // consolidation (which retired the 7110's own responder) and contradicted the comment
     // above it; the bug was first recorded 2026-06-17.
     .dsp = &mad2_dsp_rom4,           // ROM-4 faithful engine (src/mad2/dsp/dsp_rom4.c)
+    .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
+    .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
+    .dual_band = 1,                 // NSE-5 dual-band 900/1800: slow initial scan holds service
+    .rf_synth_model = RF_SYNTH_DUAL_IF71_187,
 };

@@ -10,7 +10,7 @@
  * (correct on the DCT3 ARM target). A host harness overrides them to route at a device model
  * so the SAME source can be exercised off-target — see tools/dbgcon/dbgcon_selftest.c.
  *
- * The port contract mirrors src/mad2/mad2.h (DCT3_DBGCON_*) exactly.
+ * The port contract mirrors src/hw/mad2/mad2.h (DCT3_DBGCON_*) exactly.
  *
  * TWO-LAYER GATING:
  *   compile-time  DBGCON_ENABLE (default 1). Build a PRODUCTION / real-hardware flash with

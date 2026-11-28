@@ -5,18 +5,13 @@
 # invocation with `./run <model> <scenario> [steps] [extra args/env...]`.
 #
 # It only RESOLVES the firmware path + the right knob combo per scenario, then
-# execs the existing binary. The 168 debug env-knobs still work — set any of
-# them inline (`WRWATCH=0x101C8 ./run 3410 boot`) and they pass straight through.
+# execs the existing binary and forwards environment overrides.
 #
 #   ./run                       # list models + scenarios
 #   ./run 3410 gui-reset        # boot the 3410 GUI, force a warm reset, recover
 #   ./run 3310 boot             # headless boot + post-mortem
-#   ./run 3410 reset-recover    # observe the real sim-present 0x73 self-reset + recovery
+#   ./run 3410 reset-recover    # trace and observe firmware warm resets
 #   TRACE=sim,dsp ./run 8850 boot 120000000
-#
-# Base config: reset-recovery + early intercept (RESET_EARLY+RESET_RECOVER) are
-# ON by default — every scenario catches a firmware self-reset at reboot-entry
-# and recovers in place. Disable with --no-recover (or RECOVER=0 env).
 #
 # Footguns handled here: a GUI scenario with no $DISPLAY fails fast with the
 # headless alternatives (the GUI loop is wall-clock-paced, so dummy-video runs
@@ -27,57 +22,101 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # ── model → firmware image ────────────────────────────────────────────────
-# Two tiers, so `./run <model>` works for EVERY model in the firmware library,
-# even ones the emulator has no ModelProfile for yet:
-#   1. CURATED — the tested/canonical image for each of the 8 profiled models
-#      (src/models/model.c). These win.
-#   2. LIBRARY fallback — any other model number resolves to the NEWEST matching
-#      flat image built by tools/build_fls_library.py:
-#         firmware/Nokia <model> <TYPE> v<ver> <PPM>.fls
-#      so `./run 8210 boot` runs even with no 8210 profile — the binary
-#      auto-detects the header and falls back. (firmware/ is gitignored; the
-#      preflight prints the one-line rebuild when nothing matches.)
-PROFILED="3310 3310v6 3330 3350 3410 5110 5210 5510 7110 8850"
+# Two tiers, so `./run <model>` works for EVERY profiled model:
+#   1. CURATED — the tested/canonical image for each profiled model
+#      (src/models/model.c). These win. Every profiled model has a pin;
+#      nothing profiled resolves via fallback.
+#   2. LIBRARY fallback — only for unprofiled future models: newest image
+#      under that model's version dirs (firmware/<model>/*/v*/*.fls).
+#      (firmware/ is gitignored; the preflight prints the one-line rebuild
+#      when nothing matches.)
+PROFILED="2100 3210 3310 3315 3310v6 3330 3350 3410 3610 5110 5110i 5130 5190 5210 5510 6110 6130 6150 6190 6210 6250 7110 8210 8250 8290 8810 8850 8855 8890"
 
 fw_curated() {
   case "$1" in
-    3310)   echo "firmware/Factory Reset 3310 NR1 v5.79.fls" ;;
-    3310v6) echo "firmware/FuBu3310 v6.39 (PPM B).fls" ;;
-    3330)   echo "firmware/Nokia 3330 NHM-6 v4.16 A.fls" ;;
-    # The bare v5.22 A image stops at CONTACT SERVICE — its EEPROM records don't satisfy
-    # the firmware's startup checks. The EEPROM-graft variant is the one that boots.
-    3350)   echo "firmware/Nokia 3350 NHM-9 v5.22 A (EEPROM graft).fls" ;;
-    3410)   echo "firmware/Nokia 3410 NHM-2 v5.46 (FAID off, cksum fixed).fls" ;;
-    5110)   echo "firmware/Nokia 5110 NSE-1 v5.30 A.fls" ;;
-    5210)   echo "firmware/Nokia 5210 NSM-5 v5.40 A (EEPROM).fls" ;;
-    5510)   echo "firmware/Nokia 5510 NPM-5 v3.50 A.fls" ;;
-    # v5.01 A boots to REGISTERED standby. "My 7110 v5.00.fls" (the old curated pick) has an
-    # unset clock in its FFS, so it stops on the modal "Heure" set-time dialog and never reaches
-    # standby — the radio registers behind it either way, but the screen hides it.
-    7110)   echo "firmware/Nokia 7110 NSE-5 v5.01 A.fls" ;;
-    8850)   echo "firmware/FuBu8850 v5.31 (PPM C).fls" ;;
+    2100)   echo "firmware/2100/NAM-2/v5.84/Nokia 2100 NAM-2 v5.84 A (registered EEPROM).fls" ;;
+    3210)   echo "firmware/3210/NSE-8/v6.00/Nokia 3210 NSE-8 v6.00 A.fls" ;;
+    3310)   echo "firmware/3310/NHM-5/v5.79/Factory Reset 3310 NR1 v5.79.fls" ;;
+    # 3315 = 3310 v5.79 firmware + 3315 programmed EEPROM sidecar (wired below
+    # via MODEL=/EEPROM= knobs; see firmware/3315/NHM-5/v5.79/NOTE.md).
+    3315)   echo "firmware/3310/NHM-5/v5.79/Factory Reset 3310 NR1 v5.79.fls" ;;
+    # Custom: full-backup image, not a genuine release. Kept for diagnostics.
+    3310v6) echo "firmware/custom/FuBu3310-v6.39-PPM-B.fls/FuBu3310 v6.39 (PPM B).fls" ;;
+    3330)   echo "firmware/3330/NHM-6/v4.50/Nokia 3330 NHM-6 v4.50 A (EEPROM).fls" ;;
+    # Stock v5.22 MCU+PPM with the archived virgin 0x5F0000 EEPROM block in its
+    # correct address. Runtime identity provisioning then reaches Telstra standby;
+    # the former serving image depended on captured live NVRAM and did not register.
+    3350)   echo "firmware/3350/NHM-9/v5.22/Nokia 3350 NHM-9 v5.22 A (virgin EEPROM).fls" ;;
+    # Stock WinTesla MCU+PPM with virgin EEPROM and the required pre-EEPROM
+    # trailer seed.  The former FAID-off image erased that seed and stopped at
+    # "SIM not valid" before RF identity/registration could begin.
+    3410)   echo "firmware/3410/NHM-2/v5.46/Nokia 3410 NHM-2 v5.46 (assembled).fls" ;;
+    # Raw v5.11 MCU+PPM dump (no 3610 EEPROM survives). Stock form is
+    # geometry-gated (spins the reason-1 loop); the CONTACT SERVICE baseline
+    # is the padded.tmp derivation (recipe in),
+    # not this file. Standby needs record provisioning on top of that.
+    3610)   echo "firmware/3610/NAM-1/v5.11/Nokia 3610 NAM-1 v5.11 A.fls" ;;
+    5110)   echo "firmware/5110/NSE-1/v5.30/Nokia 5110 NSE-1 v5.30 A.fls" ;;
+    5110i)  echo "firmware/5110i/NSE-2/v5.53/Nokia 5110i NSE-2 v5.53 A.fls" ;;
+    5130)   echo "firmware/5130/NSK-1/v5.30/Nokia 5130 NSK-1 v5.30 A.fls" ;;
+    5190)   echo "firmware/5190/NSB-1/v6.71/Nokia 5190 NSB-1 v6.71 A.fls" ;;
+    5210)   echo "firmware/5210/NSM-5/v5.40/Nokia 5210 NSM-5 v5.40 A (EEPROM).fls" ;;
+    5510)   echo "firmware/5510/NPM-5/v3.50/Nokia 5510 NPM-5 v3.50 A.fls" ;;
+    6110)   echo "firmware/6110/NSE-3/v5.48/Nokia 6110 NSE-3 v5.48 A.fls" ;;
+    6130)   echo "firmware/6130/NSK-3/v5.61/Nokia 6130 NSK-3 v5.61 A.fls" ;;
+    6150)   echo "firmware/6150/NSM-1/v5.23/Nokia 6150 NSM-1 v5.23 A.fls" ;;
+    6190)   echo "firmware/6190/NSB-3/v6.13/Nokia 6190 NSB-3 v6.13 A.fls" ;;
+    6210)   echo "firmware/6210/NPE-3/v5.56/Nokia 6210 NPE-3 v5.56 A.fls" ;;
+    6250)   echo "firmware/6250/NHM-3/v5.00/Nokia 6250 NHM-3 v5.00 A.fls" ;;
+    # v5.01 A carries the selected stock MCU/PPM; co-sim may add the verified ROM-4 NVRAM
+    # sidecar below. "My 7110 v5.00.fls" (the old curated pick) has an unset clock in its FFS,
+    # so it stops on the modal "Heure" set-time dialog and never reaches standby.
+    7110)   echo "firmware/7110/NSE-5/v5.01/Nokia 7110 NSE-5 v5.01 A.fls" ;;
+    8210)   echo "firmware/8210/NSM-3/v5.31/Nokia 8210 NSM-3 v5.31 A (EEPROM).fls" ;;
+    8250)   echo "firmware/8250/NSM-3D/v6.02/Nokia 8250 NSM-3D v6.02 J.fls" ;;
+    8290)   echo "firmware/8290/NSB-7/v5.22/Nokia 8290 NSB-7 v5.22 A.fls" ;;
+    8810)   echo "firmware/8810/NSE-6/v6.02/Nokia 8810 NSE-6 v6.02 A.fls" ;;
+    # Registering pick: the (EEPROM) variant reaches REGISTERED (bts=9);
+    # the FuBu full-backup parks at the clock prompt with op56 all-FF.
+    8850)   echo "firmware/8850/NSM-2/v5.31/Nokia 8850 NSM-2 v5.31 A (EEPROM).fls" ;;
+    8855)   echo "firmware/8855/NSM-4/v5.13/Nokia 8855 NSM-4 v5.13 P (EEPROM).fls" ;;
+    8890)   echo "firmware/8890/NSB-6/v12.16/Nokia 8890 NSB-6 v12.16 A.fls" ;;
     *)      return 1 ;;
   esac
 }
 
-# Newest library build for a bare model number (filenames may contain spaces).
+# Newest version-dir image for an UNPROFILED model number (filenames may
+# contain spaces). Profiled models never reach here — they have curated pins.
 fw_library() {
-  shopt -s nullglob
-  local matches=( "firmware/Nokia $1 "*.fls )
-  shopt -u nullglob
-  [ ${#matches[@]} -eq 0 ] && return 1
-  printf '%s\n' "${matches[@]}" | sort -V | tail -1
+  local m
+  m=$(find "firmware/$1" -path "*/v*/*.fls" 2>/dev/null | sort -V | tail -1)
+  [ -n "$m" ] && printf '%s\n' "$m" || return 1
 }
 
-fw_for() { fw_curated "$1" || fw_library "$1"; }
+# Explicit version tree for a model (VER= override): newest .fls under
+# firmware/<model>/*/v<VER>/. Fails when the tree is absent.
+fw_versioned() {
+  local m
+  m=$(find "firmware/$1" -path "*/v${FW_VER:-}/*.fls" 2>/dev/null | sort -V | tail -1)
+  [ -n "$m" ] && printf '%s\n' "$m" || return 1
+}
 
-# All resolvable model keys: profiled + every model number found in firmware/.
+fw_for() {
+  if [ -n "${FW_VER:-}" ]; then fw_versioned "$1";
+  else fw_curated "$1" || fw_library "$1"; fi
+}
+
+# All resolvable model keys: profiled pins plus any unprofiled model dir
+# that actually holds version-dir images (archive/custom/dsp never list).
 all_models() {
   { printf '%s\n' $PROFILED
-    shopt -s nullglob
-    local f
-    for f in firmware/Nokia\ *\ v*.fls; do basename "$f" | awk '{print $2}'; done
-    shopt -u nullglob
+    local d
+    for d in firmware/*/; do
+      [ -d "$d" ] || continue
+      if find "$d" -mindepth 2 -maxdepth 2 -name "v*" -type d 2>/dev/null | grep -q .; then
+        basename "$d"
+      fi
+    done
   } | sort -uV | tr '\n' ' '
 }
 MODELS="$(all_models)"
@@ -89,31 +128,34 @@ scenario() {
   case "$1" in
     boot)
       DESC="headless boot → idle + post-mortem on any halt" ;;
-    gui)
+    gui|camp)
       BIN=build/dct3_boot_trace_gui; STEPS=400000000; KNOBS="GUI=1"
       DESC="live SDL GUI (auto-dummy video when headless)" ;;
-    camp)
-      BIN=build/dct3_boot_trace_gui; STEPS=400000000; KNOBS="GUI=1 ROM6NEW=1"
-      DESC="live GUI, faithful ROM6NEW radio-camp engine + swSIM software SIM (3310)" ;;
+    gui-pgo)
+      BIN=build/pgo/gui/lean/dct3_boot_trace_gui_pgo_use; STEPS=400000000; KNOBS="GUI=1"
+      DESC="profile-guided SDL GUI (build with make pgo-gui-use)" ;;
     gui-reset)
       BIN=build/dct3_boot_trace_gui; STEPS=60000000
       KNOBS="GUI=1 GUIKEYLOG=1 GUIREBOOTAT=30000000"
       DESC="boot GUI, force one warm reset @30M, recover + keep running" ;;
     reset-recover)
       STEPS=320000000; KNOBS="TRACE=sim,dsp"
-      DESC="boot with sim+dsp trace to watch the self-reset intercept + recovery" ;;
+      DESC="boot with SIM and DSP tracing across firmware warm resets" ;;
     nosim)
       KNOBS="SIMABSENT=1"
       DESC="boot with an empty SIM tray" ;;
     faid-bake)
-      # /MAD2: boot with the external 24C16, then persist it (EE5110SAVE) so a
+      # 5110 (early MAD2): boot with the external 24C16, then persist it (EE5110SAVE) so a
       # one-time FAID/calibration provisioning is captured for re-load via EE5110=.
-      STEPS=40000000; KNOBS="EE5110SAVE=firmware/nse-1-faid.bin"
+      STEPS=40000000; KNOBS="EE5110SAVE=firmware/5110/NSE-1/archive/nse-1-faid.bin"
       DESC="5110: boot + persist the external EEPROM (FAID/calibration bake)" ;;
+    link)
+      KNOBS="GSM_LINK=1"
+      DESC="boot with the internet handset link enabled (start build/dct3_link_relayd first; set GSM_LINK_DEVICE_ID GSM_LINK_CRED_ID GSM_LINK_SECRET_FILE GSM_LINK_CA in env)" ;;
     *) return 1 ;;
   esac
 }
-SCENARIOS="boot gui camp gui-reset reset-recover nosim faid-bake"
+SCENARIOS="boot gui gui-pgo gui-reset reset-recover nosim faid-bake link"
 
 # ── usage ─────────────────────────────────────────────────────────────────
 usage() {
@@ -122,18 +164,15 @@ dct3 launcher — ./run <model> <scenario> [steps] [extra passthrough args]
 
   models:     $MODELS
     profiled (known-good): $PROFILED
-    others resolve to the newest firmware/Nokia <model> … .fls (build with
+    others resolve to the newest firmware/<model>/*/v*/*.fls (build with
     tools/build_fls_library.py --go) and run experimentally — the emulator
     has no ModelProfile yet, so it auto-detects the header and falls back.
+  versions:   every model dir holds all genuine versions (firmware/<model>/*/vX.XX/);
+    the pin above is canonical — VER=x.yy boots another: ./run 8210 boot VER=5.27
   scenarios:
 EOF
   for s in $SCENARIOS; do scenario "$s"; printf "    %-14s %s\n" "$s" "$DESC"; done
   cat <<EOF
-
-  base config: reset-recovery + early intercept are ON by default (every
-    scenario catches a firmware self-reset at reboot-entry and recovers).
-    turn off:  ./run 3410 boot --no-recover     (or RECOVER=0 ./run ...)
-    keep recovery, drop eager intercept:  ./run 3410 boot --no-early
 
   mbus service tools (phone GUI + tool over the tty0tty modem comport, one cmd):
     ./run 5110 noktool      # also: eeprom | faid | koci | nfree | rolis
@@ -143,10 +182,9 @@ EOF
     ./run 3410 gui-reset
     ./run 3310 boot
     ./run 3410 reset-recover
-    ./run 3410 boot --no-recover              # honest halt — post-mortem on a self-reset
     TRACE=sim,dsp ./run 8850 boot 120000000   # extra knobs pass through
 
-  the 168 debug env-knobs still work — either inline (WRWATCH=0x101C8 ./run …)
+  environment overrides work either inline (WRWATCH=0x101C8 ./run …)
     or as a trailing VAR=VAL (./run 3310 boot WRWATCH=0x101C8); both reach the binary.
 EOF
 }
@@ -155,12 +193,29 @@ EOF
 
 MODEL="$1"; SCEN="$2"; shift 2
 
+# VER= override: boot a non-pinned version tree (./run 8210 boot VER=5.27).
+# Parsed before fw_for so the pin resolves to the version dir; swallowed below
+# so it never reaches the binary env.
+FW_VER=""
+for _a in "$@"; do case "$_a" in VER=*) FW_VER="${_a#VER=}";; esac; done
+[ -n "$FW_VER" ] && case "$FW_VER" in *[!0-9.]*) echo "run: bad VER='$FW_VER'" >&2; exit 2;; esac
+
 # ── MBUS service-tool shortcut: `./run <model> <tool>` ────────────────────
 # One command launches the phone GUI + a Windows service tool (NokTool/EepromTools/
 # faid/Koci/NFREE) over the tty0tty MODEM comport (real DTR/RTS/DCD — no shim).
 # Delegates to the orchestrator ($MBUS_TOOL_LAUNCHER, default ~/fresh-start.sh): it
 # tears down stale procs, loads tty0tty, wires wine COM3 → /dev/tnt1, and starts both.
 # The phone boots powered OFF — tap 'p' in the GUI to power on.
+# FW override for the tool branch: it execs the launcher below, before the
+# binary arg scan. Hoist the explicit FW choice here and export it — the
+# launcher passes its environment through to its own `./run <model> gui`,
+# which picks the override up the same way (no launcher change needed).
+# Presence (even empty) counts as explicit, matching the scan below: an
+# empty FW= fails loudly in the inner run instead of silently booting the pin.
+_FW_TOOL_REQ=""; _FW_TOOL_SET=0
+[ "${FW+x}" ] && { _FW_TOOL_REQ="$FW"; _FW_TOOL_SET=1; }
+for _a in "$@"; do case "$_a" in FW=*) _FW_TOOL_REQ="${_a#FW=}"; _FW_TOOL_SET=1;; esac; done
+[ "$_FW_TOOL_SET" = 1 ] && export FW="$_FW_TOOL_REQ"
 case "$SCEN" in
   noktool|eeprom|faid|koci|nfree|rolis)
     LAUNCHER="${MBUS_TOOL_LAUNCHER:-$HOME/fresh-start.sh}"
@@ -170,16 +225,22 @@ case "$SCEN" in
     exec "$LAUNCHER" "$MODEL" "$SCEN" ;;
 esac
 
+# Snapshot an inherited FW override BEFORE fw_for assigns FW unconditionally:
+# the MBUS-tool path exports the caller's FW= through the launcher's
+# environment, and without the snapshot the pin below would clobber it
+# (making env-passed FW silently lose — the FW=... arg form is unaffected).
+FW_INHERITED=""; FW_INHERITED_SET=0
+[ "${FW+x}" ] && { FW_INHERITED="$FW"; FW_INHERITED_SET=1; }
 FW="$(fw_for "$MODEL")" || { echo "run: unknown model '$MODEL' (have: $MODELS)" >&2; exit 2; }
 scenario "$SCEN"        || { echo "run: unknown scenario '$SCEN' (have: $SCENARIOS  |  tools: noktool eeprom faid koci nfree rolis)" >&2; exit 2; }
 
 # ── model-specific knobs (appended to the scenario's KNOBS) ───────────────
-# 5110 (NSE-1, MAD2 V1-DCT3) — THE CANONICAL CONFIG:
+# 5110 (NSE-1, early-MAD2 V1-DCT3) — THE CANONICAL CONFIG:
 #   * DSP54_COSIM=1 is the WHOLE faithful recipe: real C54x core + real MCU upload, and
 #     every faithful sub-knob (COBBA codec model incl. BSP loopback + frame clock,
 #     CMDLEVEL, …) defaults ON under it. No other knobs. DSP54_X=0 opts a single
 #     sub-knob out for A/B.
-#   * EEPROM: prefers the baked firmware/nse-1-faid.bin (./run 5110 faid-bake) and falls
+#   * EEPROM: prefers the baked firmware/5110/NSE-1/archive/nse-1-faid.bin (./run 5110 faid-bake) and falls
 #     back to the virgin NokiX blob. EITHER is made good at load (ext_eeprom.c finalize):
 #     tune checksum @0x11E recomputed + the DSP-fault latch rec 0x607 @0x29E provisioned
 #     (virgin 0xFF would trip the legacy reason-0x68 watchdog reset ~283M). EE5110_RAW=1
@@ -197,7 +258,7 @@ case "$MODEL" in
     # global KEY=VAL arg loop below (and DSP54_COSIM=0 is dropped there, staying on ROM-4).
     # EEPROM: use the SAME source the 5110 guard uses — the baked virgin NokiX blob
     # (EE_NSE1) + load-time eeprom_provision finalize, NO EE5110= override. (The old
-    # auto-pickup of firmware/nse-1-faid.bin diverged from the guard and never cleared
+    # auto-pickup of firmware/5110/NSE-1/archive/nse-1-faid.bin diverged from the guard and never cleared
     # the FAID gate anyway.) EE5110SAVE bakes still honour their own note.
     EE_NOTE="virgin NokiX blob + load-time finalize (tune cksum + DSP-fault latch 0x607)"
     case " $KNOBS " in *EE5110SAVE=*)
@@ -211,57 +272,173 @@ case "$MODEL" in
     # 7110 (NSE-5) DSP is ROM-4 (tools/dsp/rom_fingerprint.py — F073 range 0x0926-0xF870,
     #), same family as the 5110, so the real C54x co-sim CAN
     # run it (proven 2026-06-17) — but, exactly as for the 5110, it is now OPT-IN: pass
-    # DSP54_COSIM=1 (forwarded by the global KEY=VAL arg loop below). The old force-on here
-    # made a bare `./run 7110 boot` measure the co-sim path, which lands on CONTACT SERVICE,
-    # and hid the fact that the DEFAULT ROM-4 network engine registers: it walks the full
-    # transaction set through location_update_accept into a steady serving_bcch camp
-    # (ROM4_LOG=1 to see the phases). Nothing else in the repo relied on the force-on.
+    # DSP54_COSIM=1 (forwarded by the global KEY=VAL arg loop below). Co-sim uses the
+    # verified ROM-4 NVRAM sidecar when present; the default HLE path remains unchanged.
     : ;;
 esac
 
-# ── base config: reset-recovery + early intercept ON by default ──────────
-# The launcher's baseline is RESET_EARLY + RESET_RECOVER (catch a firmware
-# self-reset at reboot-entry AND recover in place). Turn off with --no-recover
-# (or RECOVER=0 env); drop just the eager intercept with --no-early.
-RECOVER="${RECOVER:-1}"; EARLY="${EARLY:-1}"
-# Scan ALL remaining args (order-independent): pull out the recovery flags and an
-# optional numeric step-count override; everything else is binary passthrough.
-PASS=(); ENVK=()
+# Scan launcher arguments; unclaimed arguments reach the emulator.
+PASS=(); ENVK=(); STEPS_EXPLICIT=0
+COSIM_ENABLED=0
+COSIM_FORCED_OFF=0
+EEPROM_EXPLICIT=0
+IMAGE_EXPLICIT=0
+FW_EXPLICIT=0
+FW_REQ=""
+[ "${EEPROM+x}" ] && EEPROM_EXPLICIT=1
+[ "${DSP54_IMAGE+x}" ] && IMAGE_EXPLICIT=1
+[ "$FW_INHERITED_SET" = 1 ] && { FW_EXPLICIT=1; FW_REQ="$FW_INHERITED"; }
 for a in "$@"; do
   case "$a" in
-    --no-recover|--norecover) RECOVER=0 ;;
-    --recover)                RECOVER=1 ;;
-    --no-early)               EARLY=0   ;;
-    DSP54_COSIM=0)            : ;;   # presence-check knob: drop entirely so cosim is truly OFF
+    VER=*)                    : ;;   # consumed pre-fw_for; never reaches the binary
+    FW=*)                     FW_EXPLICIT=1; FW_REQ="${a#FW=}" ;;  # explicit image override (not passed through)
+    DSP54_COSIM=*)            export DSP54_COSIM="${a#*=}" ;;
     *)
-      if   [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then ENVK+=("$a")    # VAR=VAL → debug knob (env)
-      elif [[ "$a" =~ ^[0-9]+$ ]];                 then STEPS="$a"      # numeric → step override
+      if   [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+        ENVK+=("$a")                                      # VAR=VAL → debug knob (env)
+        [[ "$a" == EEPROM=* ]] && EEPROM_EXPLICIT=1
+        [[ "$a" == DSP54_IMAGE=* ]] && IMAGE_EXPLICIT=1
+      elif [[ "$a" =~ ^[0-9]+$ ]];                 then STEPS="$a"; STEPS_EXPLICIT=1 # numeric → step override
       else PASS+=("$a"); fi ;;
   esac
 done
 set -- ${PASS[@]+"${PASS[@]}"}
 
-BASE_KNOBS=""; RECOVER_NOTE="OFF (honest halt: post-mortem on a self-reset)"
-if [ "$RECOVER" = 1 ]; then
-  BASE_KNOBS="RESET_RECOVER=1"; RECOVER_NOTE="ON (RESET_RECOVER"
-  if [ "$EARLY" = 1 ]; then BASE_KNOBS="RESET_EARLY=1 $BASE_KNOBS"; RECOVER_NOTE="ON (RESET_EARLY+RESET_RECOVER"; fi
-  RECOVER_NOTE="$RECOVER_NOTE) — disable with --no-recover"
+# The emulator tests co-simulation by presence. Apply the final caller value,
+# including a trailing override of an inherited setting.
+if [ "${DSP54_COSIM+x}" = x ]; then
+  if [[ $DSP54_COSIM == 0 ]]; then
+    unset DSP54_COSIM
+    COSIM_FORCED_OFF=1
+  else
+    COSIM_ENABLED=1
+    ENVK+=("DSP54_COSIM=$DSP54_COSIM")
+  fi
+fi
+
+# 7110's selected stock image has an in-flash EEPROM partition.  The verified
+# ROM-4 co-sim pairing supplies that partition as a sidecar; HLE keeps the
+# stock image and its existing EEPROM behavior.  Never synthesize or overwrite
+# a caller's explicit EEPROM choice, including an intentional empty value.
+# Explicit image override (derived .tmp images, grafts, test variants).
+# Fails loudly on a missing file — an explicit choice must never silently
+# fall back to the curated pin.
+if [ "$FW_EXPLICIT" = 1 ]; then
+  if [ -f "$FW_REQ" ]; then FW="$FW_REQ"; FW_NOTE="override";
+  else echo "run: FW image missing: $FW_REQ" >&2; exit 2; fi
+fi
+if [ "$MODEL" = 7110 ] && [ "$COSIM_ENABLED" = 1 ] &&
+   [ "$EEPROM_EXPLICIT" = 0 ] &&
+   [ -f firmware/7110/NSE-5/nvram/nse-5-rom4-nvram.bin ]; then
+  ENVK+=("EEPROM=firmware/7110/NSE-5/nvram/nse-5-rom4-nvram.bin")
+fi
+
+# 8290/8890 (NSB US-band pair) only clear CONTACT SERVICE under the faithful
+# C54x co-sim DSP: the HLE DSP never completes the MCU code-upload handshake
+# (dsp_uploaded stays 0, verdict bit6 cleared → MMI parks on CONTACT SERVICE).
+# Auto-engage the Oct-20 recipe (stitched ROM6 image + 7:2 ratio) unless the
+# caller explicitly set DSP54_COSIM/DSP54_IMAGE (DSP54_COSIM=0 opts out).
+if { [ "$MODEL" = 3610 ] || [ "$MODEL" = 8290 ] || [ "$MODEL" = 8890 ]; } && [ "$COSIM_ENABLED" = 0 ] && [ "$COSIM_FORCED_OFF" = 0 ]; then
+  COSIM_ENABLED=1
+  ENVK+=("DSP54_COSIM=1")
+  COSIM_NOTE="faithful C54x co-sim (upload handshake; clears CONTACT SERVICE)"
+  if [ "$IMAGE_EXPLICIT" = 0 ] && [ -f build/rom6_full_stitched.bin ]; then
+    ENVK+=("DSP54_IMAGE=build/rom6_full_stitched.bin")
+  fi
+  if { [ "$MODEL" = 8290 ] || [ "$MODEL" = 8890 ]; } && [ -z "${DSP54_RATIO_NUM+x}" ] && [ -z "${DSP54_RATIO_DEN+x}" ]; then
+    ENVK+=("DSP54_RATIO_NUM=7" "DSP54_RATIO_DEN=2")
+  fi
+fi
+
+# 5110i under co-sim: the recovered 5110 DSP image decodes the SIMlock set
+# with the COBBA serial from its hardware regs. The 5110i records are bound to
+# its pinned COBBA 00511043 (reg5 0x511/reg6 0x043); the 00160010 modeling
+# defaults decode them to noise → "SIM card not accepted". Pin the regs when
+# co-sim was explicitly requested and the caller did not set them. HLE-only
+# boots keep the defaults (the DSP self-test validator range-checks them).
+if [ "$MODEL" = 5110i ] && [ "$COSIM_ENABLED" = 1 ]; then
+  if [ -z "${DSP54_COBBA_REG5+x}" ] && [ -z "${DSP54_COBBA_REG6+x}" ]; then
+    ENVK+=("DSP54_COBBA_REG5=1297" "DSP54_COBBA_REG6=67")
+  fi
+fi
+
+# 3315 runs the 3310 v5.79 image with its own programmed EEPROM overlaid via
+# the EEPROM= knob (the 3310 image's embedded partition is the 3310's, not the
+# 3315's — ~39k bytes differ). Whole-image auto-detect would first-match the
+# 3310 profile, so select the 3315 profile explicitly. Never override an
+# explicit caller choice.
+if [ "$MODEL" = 3315 ]; then
+  ENVK+=("MODEL=3315")
+  EE_NOTE="shared 3310 v5.79 image + 3315 virgin EEPROM sidecar (MODEL=3315 explicit)"
+  if [ "$EEPROM_EXPLICIT" = 0 ] &&
+     [ -f "firmware/3315/NHM-5/nvram/3315 virgin eeprom 003D0000.fls" ]; then
+    ENVK+=("EEPROM=firmware/3315/NHM-5/nvram/3315 virgin eeprom 003D0000.fls")
+  fi
+fi
+
+# 3610 has no surviving EEPROM: default to the borrowed 2100 base carried in
+# the 3610 tree (provenance + hands-off-the-original rules in that dir's
+#). Never override an explicit caller choice.
+if [ "$MODEL" = 3610 ]; then
+  ENVK+=("MODEL=3610")
+  if [ "$EEPROM_EXPLICIT" = 0 ] &&
+     [ -f "firmware/3610/NAM-1/nvram/3610 NAM-1 EEPROM base (borrowed 2100 NAM-2).bin" ]; then
+    ENVK+=("EEPROM=firmware/3610/NAM-1/nvram/3610 NAM-1 EEPROM base (borrowed 2100 NAM-2).bin")
+    EE_NOTE="borrowed 2100 EEPROM base (no 3610 EEPROM survives)"
+  elif [ "$EEPROM_EXPLICIT" = 1 ]; then
+    EE_NOTE="caller-provided (self-contained flash needs no sidecar)"
+  fi
+fi
+
+if [[ $COSIM_ENABLED == 1 &&
+      ( $BIN == build/dct3_boot_trace_gui || $SCEN == gui-pgo ) ]]; then
+  # Inherited knob values take precedence over these defaults; trailing
+  # NAME=VALUE arguments are applied last through ENVK.
+  for setting in DSP54_EXEC=threaded DSP54_THREAD_SCHED=parallel DSP54_THREAD_WINDOW=64 \
+                 DSP54_C16_INTRINSIC=1 DSP54_JIT=0 GUIVSYNC=0 GUI_RENDER_HZ=15; do
+    name=${setting%%=*}
+    if [ -z "${!name+x}" ]; then KNOBS+=" $setting"; fi
+  done
+fi
+
+# Prefer a validated current-source PGO build for ordinary GUI scenarios.
+# Missing/stale optimized artifacts retain the normal build without changing
+# any emulator setting. Explicit gui-pgo keeps its existing binary choice.
+if [[ "$BIN" == build/dct3_boot_trace_gui ]] &&
+   [ -f tools/perf/gui_binary.py ] && command -v python3 >/dev/null; then
+  BIN=$(python3 tools/perf/gui_binary.py select)
+fi
+
+# GUI binaries deliberately run until close, but an explicit numeric budget is
+# a caller-requested termination boundary.  Thread it through the existing
+# absolute ARM-step quit seam; this stops only the host loop and never changes
+# emulated clocks, DSP service, BTS FN, or RF phase.  A caller-provided
+# GUIQUITAT (environment or trailing KEY=VALUE) retains final precedence.
+GUI_BUDGET_KNOB=""
+if [ "$STEPS_EXPLICIT" = 1 ] &&
+   [[ "$BIN" == build/dct3_boot_trace_gui || "$BIN" == build/pgo/gui/*/dct3_boot_trace_gui_pgo_use ]] &&
+   [ -z "${GUIQUITAT+x}" ]; then
+  GUI_BUDGET_KNOB="GUIQUITAT=$STEPS"
 fi
 
 # ── preflight: firmware + binary present ─────────────────────────────────
 if [ ! -f "$FW" ]; then
   echo "run: firmware image missing: $FW" >&2
   case "$MODEL" in
-    3410) echo " rebuild: tools/fls_assemble.py -o \"$FW\" <MCU> <PPM> <eeprom>" >&2;;
+    3410) echo " rebuild: tools/fls_assemble.py -o \"$FW\" <MCU> <PPM> <eeprom> (see docs/archive/3410-)" >&2;;
     *)    case "$FW" in
-            firmware/Nokia*) echo "     rebuild the library:  tools/build_fls_library.py --model $MODEL --go" >&2 ;;
+            firmware/[0-9]*) echo "     rebuild the library:  tools/build_fls_library.py --model $MODEL --go" >&2 ;;
           esac ;;
   esac
   exit 1
 fi
 if [ ! -x "$BIN" ]; then
   echo "run: binary missing: $BIN" >&2
-  echo "     build:  make $([ "$BIN" = build/dct3_boot_trace_gui ] && echo gui || echo trace)" >&2
+  case "$BIN" in
+    build/dct3_boot_trace_gui) echo "     build:  make gui" >&2 ;;
+    build/pgo/gui/*/dct3_boot_trace_gui_pgo_use) echo "     build:  make pgo-gui-use" >&2 ;;
+    *) echo "     build:  make trace" >&2 ;;
+  esac
   exit 1
 fi
 # Staleness check — a stale binary silently lies (a dct3_boot_trace_gui
@@ -277,7 +454,7 @@ fi
 # under SDL_VIDEODRIVER=dummy it launches but never practically finishes. Fail
 # fast with the headless alternatives instead of silently grinding forever.
 VIDEO_NOTE=""
-if [ "$BIN" = build/dct3_boot_trace_gui ] && [ -z "${DISPLAY:-}" ]; then
+if [[ "$BIN" == build/dct3_boot_trace_gui || "$BIN" == build/pgo/gui/*/dct3_boot_trace_gui_pgo_use ]] && [[ $OSTYPE != darwin* && -z "${DISPLAY:-}" ]]; then
   if [ -z "${SDL_VIDEODRIVER:-}" ]; then
     echo "run: scenario '$SCEN' needs a real display (\$DISPLAY is unset)." >&2
     echo "     headless? use a non-GUI scenario:  ./run $MODEL boot   |   ./run $MODEL reset-recover" >&2
@@ -290,24 +467,25 @@ fi
 # ── resolved-config banner (so a typo is visible, not mistaken for a fault) ─
 echo    "┌─ dct3 run ───────────────────────────────────────────"
 printf  "│  model     %s\n" "$MODEL"
+[ -n "${FW_VER:-}" ] && printf "│  version   %s (override of canonical pin)\n" "$FW_VER"
 case " $PROFILED " in
   *" $MODEL "*) ;;
   *) printf "│  note      no ModelProfile yet — emulator auto-detects/falls back (experimental)\n" ;;
 esac
 printf  "│  scenario  %s — %s\n" "$SCEN" "$DESC"
-printf  "│  firmware  %s\n" "$FW"
+printf  "│  firmware  %s%s\n" "$FW" "${FW_NOTE:+  ($FW_NOTE)}"
 printf  "│  binary    %s%s\n" "$BIN" "${STALE_NOTE:+  $STALE_NOTE}"
 printf  "│  steps     %s\n" "$STEPS"
+[ -n "$GUI_BUDGET_KNOB" ] && printf "│  gui exit  %s\n" "$GUI_BUDGET_KNOB"
 [ -n "${EE_NOTE:-}" ] && printf "│  eeprom    %s\n" "$EE_NOTE"
-printf  "│  recovery  %s\n" "$RECOVER_NOTE"
+[ -n "${COSIM_NOTE:-}" ] && printf "│  dsp       %s\n" "$COSIM_NOTE"
 printf  "│  knobs     %s\n" "${KNOBS:-(none)}"
 [ ${#ENVK[@]} -gt 0 ] && printf "│  user      %s\n" "${ENVK[*]}"
 [ -n "$VIDEO_NOTE" ] && printf "│  video     %s\n" "$VIDEO_NOTE"
 [ $# -gt 0 ] && printf "│  extra     %s\n" "$*"
 echo    "└──────────────────────────────────────────────────────"
 
-# env-assignment order = precedence (last wins): base recovery, then scenario
-# knobs, then user VAR=VAL knobs override both. BASE_KNOBS/KNOBS word-split on
-# purpose; ENVK passed as discrete array words.
+# User overrides take precedence over scenario settings and the GUI budget.
+# ENVK is an array so arguments can contain spaces.
 # shellcheck disable=SC2086
-exec env $BASE_KNOBS $KNOBS ${ENVK[@]+"${ENVK[@]}"} "$BIN" "$FW" "$STEPS" "$@"
+exec env $KNOBS $GUI_BUDGET_KNOB ${ENVK[@]+"${ENVK[@]}"} "$BIN" "$FW" "$STEPS" "$@"

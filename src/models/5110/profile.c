@@ -11,11 +11,11 @@
 //
 // The DCT3 RTOS/MMI core is shared with the 3310 (the sigs resolve), so our ARM core runs
 // it; RAM is shifted ~0x10000 down vs the 3310 (sim_gate 0x10FD22 vs ~0x11Fxxx). Boots to
-// "Security code" under DSP54_COSIM=1 (tools/check_5110_boot.sh;).
+// "Security code" under DSP54_COSIM=1 (tools/guards/cosim_boot.sh;).
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "mad2/ext_eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
 #include "models/keylines_5110.h"  // shared 5110-family matrix (5110/5130/5190)
 
 // Family B (3310-style) keypad matrix — the RE'd lines live in keylines_5110.h (shared
@@ -79,10 +79,11 @@ const ModelProfile model_5110 = {
         // earlier bit5 mapping was wrong). I/O 0x20 is muxed with the I2C bit-bang, so led_lcd
         // is latched in ext_eeprom_write (the serial 0x20 handler), not mad2_bus case 0x20
         // (which never runs for the serial family). Off at idle, lit on user activity.
-        // The serial-keypad 5110 has NO separate keypad LED. It DOES vibrate — via an
+        // The serial-keypad 5110 has no separate keypad control: this one EL supply lights
+        // both the display and keypad. It DOES vibrate — via an
         // accessory vibra BATTERY pack (not an internal motor), on the same channel as the
         // 3310 (I/O 0x15 bit4 -> vibra_on); the firmware drives it, so model it (no no_vibra).
-        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .no_kbd_led = 1,
+        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
         // Placeholder — the serial-bus battery A/D is read over the serial CCONT, not the MAD2
@@ -145,9 +146,14 @@ const ModelProfile model_5110 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // MMI registration latch pair (RAMWATCH-confirmed on v5.30): serving 02->80 @0x21FFA0,
+        // state 28->2D @0x22205A. The sigs re-derive both per build (base+29/+39).
+        .mmi_serving_state = 0x00109B7Du, .mmi_state = 0x00109B87u, .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,            // shared DCT3 RTOS sigs still resolve over the 5110 flash
     .n_sigs = MAD2_N_SIGS,        // (enables the post-mortem labelling)
+    .sigs2 = MAD2_SIGS_MMI_NSE,     // NSE-1 MMI latch overlay (serving +29, state +39)
+    .n_sigs2 = MAD2_N_SIGS_MMI_NSE,
     .boot = {
         },
     .ident = {
@@ -157,14 +163,21 @@ const ModelProfile model_5110 = {
         .match = "NSE-1",
         .flash_size = 0,
     },
-    // Real C54x co-sim backend natively (runs re/dsp-5110/raw/dsp_full.bin alongside the
-    // MCU; pass-through to the legacy model unless DSP54_COSIM=1 — see third_party/c54x/).
-    // The wasm build has no C54x core, so it keeps the shared default.
-#ifndef __EMSCRIPTEN__
-    .dsp = &mad2_dsp_c54x,           // native: real C54x co-sim (falls through to ROM-4 HLE)
+    // Native and co-sim Wasm builds include the C54x backend. The ordinary
+    // browser build uses the ROM4 responder.
+#if DCT3_HAS_C54X
+    .dsp = &mad2_dsp_c54x,
 #else
-    .dsp = &mad2_dsp_rom4,           // wasm (no C54x core): ROM-4 HLE responder
+    .dsp = &mad2_dsp_rom4,
 #endif
+    /* A1 image binding: the 5110 default is the shared ROM4 program. Its
+     * verified dual compatibility keeps an explicit ROM3 image visible as
+     * unsupported instead of silently selecting ROM4. */
+    .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM3) |
+                            DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
+    .rf_topology = DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
+    .dsp_c54x_capable = 1,
     // External 24C16 I2C EEPROM — the NokiX virgin nse-1 image, baked in (auto-selected here).
     // ext_eeprom.c loads this into m->i2c_eeprom (or an EE5110= file override); the web build has
     // no MEMFS file, so the baked blob is what makes the web 5110 boot past CONTACT SERVICE.

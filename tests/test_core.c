@@ -124,6 +124,141 @@ static void test_ldmstm(void) {
     dct3_core_destroy(c);
 }
 
+typedef struct LdmIoProbe {
+    unsigned io_count, trace_count;
+    uint32_t io_addr[3], io_pc[3], io_raw[3];
+    uint32_t trace_addr[3], trace_pc[3], trace_value[3];
+} LdmIoProbe;
+
+static uint32_t ldm_io_read(void* opaque, uint32_t pc, uint32_t addr,
+                            int size, uint32_t raw) {
+    LdmIoProbe* p = opaque;
+    unsigned i = p->io_count++;
+    CHECK_EQ("LDM device width", size, 4);
+    CHECK("bounded device probe", i < 3);
+    if (i < 3) {
+        p->io_addr[i] = addr;
+        p->io_pc[i] = pc;
+        p->io_raw[i] = raw;
+    }
+    return raw ^ 0xA55A0000u;
+}
+
+static void ldm_read_trace(void* opaque, uint32_t pc, uint32_t addr,
+                            int size, uint32_t oldv, uint32_t value,
+                            int is_write) {
+    LdmIoProbe* p = opaque;
+    unsigned i = p->trace_count++;
+    CHECK_EQ("LDM trace is read", is_write, 0);
+    CHECK_EQ("LDM trace width", size, 4);
+    CHECK_EQ("LDM trace old == delivered", oldv, value);
+    CHECK("bounded read probe", i < 3);
+    if (i < 3) {
+        p->trace_addr[i] = addr;
+        p->trace_pc[i] = pc;
+        p->trace_value[i] = value;
+    }
+}
+
+static void test_ldm_io(void) {
+    printf("[lsm-io] all block modes, mixed RAM/device ranges, read tracing\n");
+    static const struct { uint32_t opcode, base, writeback; } cases[] = {
+        {0xE8B0001A, 0x400, 0x40C}, // ldmia r0!, {r1,r3,r4}
+        {0xE9B0001A, 0x3FC, 0x408}, // ldmib r0!, {r1,r3,r4}
+        {0xE830001A, 0x408, 0x3FC}, // ldmda r0!, {r1,r3,r4}
+        {0xE930001A, 0x40C, 0x400}, // ldmdb r0!, {r1,r3,r4}
+    };
+    static const uint32_t raw[] = {0x11223344, 0x55667788, 0x99AABBCC};
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        for (int reads = 0; reads <= 1; ++reads) {
+            DCT3Core* c = dct3_core_create();
+            LdmIoProbe p = {0};
+            uint32_t prog[] = {cases[mode].opcode, 0xEAFFFFFE};
+            load_arm(c, prog, 2, 0);
+            for (unsigned i = 0; i < 3; ++i)
+                dct3_write32(c, 0x400 + i * 4, raw[i]);
+            dct3_core_reset(c);
+            c->cpu.gprs[0] = cases[mode].base;
+            dct3_set_io_hooks(c, &p, 0x404, 0x408, ldm_io_read, NULL);
+            dct3_set_io_range2(c, 0x408, 0x40C);
+            dct3_set_mem_trace(c, &p, ldm_read_trace, reads);
+            dct3_step(c);
+            CHECK_EQ("LDM writeback", dct3_reg(c, 0), cases[mode].writeback);
+            CHECK_EQ("LDM RAM word", dct3_reg(c, 1), raw[0]);
+            CHECK_EQ("LDM primary device", dct3_reg(c, 3), raw[1] ^ 0xA55A0000u);
+            CHECK_EQ("LDM secondary device", dct3_reg(c, 4), raw[2] ^ 0xA55A0000u);
+            CHECK_EQ("LDM exactly two device reads", p.io_count, 2);
+            for (unsigned i = 0; i < p.io_count && i < 2; ++i) {
+                CHECK_EQ("LDM device address order", p.io_addr[i], 0x404 + i * 4);
+                CHECK_EQ("LDM device faulting PC", p.io_pc[i], 0);
+                CHECK_EQ("LDM device backing word", p.io_raw[i], raw[i + 1]);
+            }
+            CHECK_EQ("LDM read subscription", p.trace_count, reads ? 3 : 0);
+            for (unsigned i = 0; i < p.trace_count && i < 3; ++i) {
+                CHECK_EQ("LDM trace address order", p.trace_addr[i], 0x400 + i * 4);
+                CHECK_EQ("LDM trace faulting PC", p.trace_pc[i], 0);
+                CHECK_EQ("LDM trace delivered value", p.trace_value[i],
+                         raw[i] ^ (i ? 0xA55A0000u : 0));
+            }
+            dct3_set_io_hooks(c, NULL, 0, 0, NULL, NULL);
+            dct3_set_mem_trace(c, NULL, NULL, 0);
+            int cycles = 7;
+            uint32_t wb = c->cpu.memory.loadMultiple(&c->cpu, 0x401, 2,
+                                                     LSM_IA, &cycles);
+            CHECK_EQ("unaligned LDM does not rotate", dct3_reg(c, 1), raw[0]);
+            CHECK_EQ("LDM single memory cycle", cycles, 8);
+            CHECK_EQ("unaligned LDM writeback", wb, 0x405);
+            dct3_core_destroy(c);
+        }
+    }
+
+    {
+        DCT3Core* c = dct3_core_create();
+        LdmIoProbe p = {0};
+        uint32_t setup[] = {0xE28F6001, 0xE12FFF16}; // add r6,pc,#1; bx r6
+        load_arm(c, setup, 2, 0);
+        dct3_write16(c, 8, 0xC81A); // Thumb ldmia r0!, {r1,r3,r4}
+        dct3_write16(c, 10, 0xE7FE);
+        for (unsigned i = 0; i < 3; ++i)
+            dct3_write32(c, 0x400 + i * 4, raw[i]);
+        dct3_core_reset(c);
+        c->cpu.gprs[0] = 0x400;
+        dct3_set_io_hooks(c, &p, 0x404, 0x408, ldm_io_read, NULL);
+        dct3_set_io_range2(c, 0x408, 0x40C);
+        dct3_set_mem_trace(c, &p, ldm_read_trace, 1);
+        dct3_run(c, 3);
+        CHECK("LDM ran in Thumb", c->cpu.cpsr.t);
+        CHECK_EQ("Thumb LDM writeback", dct3_reg(c, 0), 0x40C);
+        CHECK_EQ("Thumb LDM RAM word", dct3_reg(c, 1), raw[0]);
+        CHECK_EQ("Thumb LDM primary device", dct3_reg(c, 3), raw[1] ^ 0xA55A0000u);
+        CHECK_EQ("Thumb LDM secondary device", dct3_reg(c, 4), raw[2] ^ 0xA55A0000u);
+        CHECK_EQ("Thumb LDM device count", p.io_count, 2);
+        CHECK_EQ("Thumb LDM trace count", p.trace_count, 3);
+        CHECK_EQ("Thumb LDM device PC", p.io_pc[0], 8);
+        CHECK_EQ("Thumb LDM trace PC", p.trace_pc[2], 8);
+        dct3_core_destroy(c);
+    }
+
+    DCT3Core* c = dct3_core_create();
+    LdmIoProbe p = {0};
+    uint32_t prog[] = {0xE8B08002, 0xEAFFFFFE}; // ldmia r0!, {r1,pc}
+    load_arm(c, prog, 2, 0);
+    dct3_write32(c, 0x80, 0xEAFFFFFE);
+    dct3_write32(c, 0x400, raw[0]);
+    dct3_write32(c, 0x404, 0xA55A0080); // device delivers PC=0x80
+    dct3_core_reset(c);
+    c->cpu.gprs[0] = 0x400;
+    dct3_set_io_hooks(c, &p, 0x404, 0x408, ldm_io_read, NULL);
+    dct3_set_mem_trace(c, &p, ldm_read_trace, 1);
+    dct3_step(c);
+    CHECK_EQ("LDM PC device read", p.io_count, 1);
+    CHECK_EQ("LDM PC trace count", p.trace_count, 2);
+    CHECK_EQ("LDM PC trace before reload", p.trace_pc[1], 0);
+    CHECK_EQ("LDM PC delivered target", p.trace_value[1], 0x80);
+    CHECK("LDM PC pipeline reload", dct3_reg(c, 15) >= 0x80 && dct3_reg(c, 15) <= 0x88);
+    dct3_core_destroy(c);
+}
+
 // --- Status registers + SP banking across mode switches ----------------------
 static void test_psr(void) {
     printf("[psr] mrs/msr + SP banking\n");
@@ -223,14 +358,67 @@ static void test_thumb(void) {
     dct3_core_destroy(c);
 }
 
+static void test_software_exception(int thumb, int illegal) {
+    printf("[exception] %s %s entry and return\n",
+           thumb ? "Thumb" : "ARM", illegal ? "undefined" : "SWI");
+    DCT3Core *c = dct3_core_create();
+    const uint32_t setup[] = {
+        0xE321F01F, // msr cpsr_c, #0x1F -> SYSTEM, IRQ/FIQ enabled
+        0xE3A0D080, // mov sp, #0x80
+        0xE3A0E044, // mov lr, #0x44
+    };
+    uint32_t vector = illegal ? 0x04u : 0x08u;
+    uint32_t resume = thumb ? 0x116u : 0x110u;
+    dct3_write32(c, 0, 0xEA00003Eu); // b 0x100
+    load_arm(c, setup, 3, 0x100u);
+    dct3_write32(c, vector, 0xE3A0205Au); // mov r2, #0x5A
+    dct3_write32(c, vector + 4u, 0xE1B0F00Eu); // movs pc, lr
+    if (thumb) {
+        dct3_write32(c, 0x10Cu, 0xE28F1001u); // add r1, pc, #1
+        dct3_write32(c, 0x110u, 0xE12FFF11u); // bx r1 -> 0x114 Thumb
+        dct3_write16(c, 0x114u, illegal ? 0xDE00u : 0xDF35u);
+        dct3_write16(c, resume, 0x2042u); // movs r0, #0x42
+    } else {
+        dct3_write32(c, 0x10Cu, illegal ? 0xE7F000F0u : 0xEF000035u);
+        dct3_write32(c, resume, 0xE3A00042u); // mov r0, #0x42
+    }
+    dct3_core_reset(c);
+    dct3_run(c, thumb ? 6 : 4);
+    uint32_t before = dct3_cpsr(c);
+    CHECK_EQ("caller SYSTEM", dct3_mode(c), 0x1Fu);
+    CHECK_EQ("caller SP", dct3_reg(c, 13), 0x80u);
+    dct3_step(c);
+    CHECK_EQ("exception mode", dct3_mode(c), illegal ? 0x1Bu : 0x13u);
+    CHECK_EQ("exception LR", dct3_reg(c, 14), resume);
+    CHECK_EQ("exception SPSR", c->cpu.spsr.packed, before);
+    CHECK_EQ("exception ARM state", dct3_cpsr(c) & 0x20u, 0u);
+    CHECK_EQ("exception IRQ masked", dct3_cpsr(c) & 0x80u, 0x80u);
+    CHECK_EQ("FIQ mask preserved", dct3_cpsr(c) & 0x40u, before & 0x40u);
+    CHECK_EQ("banked SP", dct3_reg(c, 13), 0u);
+    CHECK_EQ("instruction recorded", illegal ? c->illegal_count : c->swi_count, 1u);
+    dct3_run(c, 2); // handler body and exception return
+    CHECK_EQ("handler executed", dct3_reg(c, 2), 0x5Au);
+    CHECK_EQ("CPSR restored", dct3_cpsr(c), before);
+    CHECK_EQ("caller SP restored", dct3_reg(c, 13), 0x80u);
+    CHECK_EQ("caller LR restored", dct3_reg(c, 14), 0x44u);
+    dct3_step(c);
+    CHECK_EQ("resumed after exception", dct3_reg(c, 0), 0x42u);
+    dct3_core_destroy(c);
+}
+
 int main(void) {
     printf("DCT3 core — Phase 1 validation\n\n");
     test_alu();
     test_ldrstr();
     test_ldmstm();
+    test_ldm_io();
     test_psr();
     test_irq();
     test_thumb();
+    test_software_exception(0, 0);
+    test_software_exception(1, 0);
+    test_software_exception(0, 1);
+    test_software_exception(1, 1);
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

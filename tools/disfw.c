@@ -20,7 +20,7 @@
 //   build: see Makefile target `disfw`
 //
 #include <ctype.h>
-#include <dirent.h>
+#include <glob.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1061,39 +1061,32 @@ static void peephole_annot(const char *line, char *out, size_t out_n) {
 // ---------- main ----------
 
 static const char *auto_locate_sidecar(uint32_t fw_id) {
-    // Glob `tools/symbols/*.symbols.txt` and match by `# fw-id: <id>` header, so every
-    // model's store auto-registers (no hardcoded list — a new bring-up's sidecar is
-    // picked up the moment gen_symbols_txt.py writes it). Returns a static buf; NULL if
-    // none. SYMDIR overrides the directory.
+    // Match per-model sidecars (`firmware/<model>/<type>/symbols/*.symbols.txt`)
+    // by `# fw-id: <id>` header, so every model's store auto-registers (no
+    // hardcoded list). SYMDIR swaps the glob's directory (legacy flat layout).
     static char found[1024];
-    char target[16];
+    char target[16], pat[1024], line[256];
     snprintf(target, sizeof target, "%08x", fw_id);
     const char *dir = getenv("SYMDIR");
-    if (!dir || !*dir) dir = "tools/symbols";
-    DIR *d = opendir(dir);
-    if (!d) return NULL;
-    struct dirent *de;
-    while ((de = readdir(d))) {
-        size_t n = strlen(de->d_name);
-        if (n < 12 || strcmp(de->d_name + n - 12, ".symbols.txt") != 0) continue;
-        char path[1024];
-        snprintf(path, sizeof path, "%s/%s", dir, de->d_name);
-        FILE *f = fopen(path, "r");
+    snprintf(pat, sizeof pat, "%s/*.symbols.txt", (dir && *dir) ? dir : "firmware/*/*/symbols");
+    glob_t g;
+    if (glob(pat, GLOB_NOSORT, NULL, &g) != 0) return NULL;  // first header match wins
+    const char *hit = NULL;
+    for (size_t i = 0; i < g.gl_pathc && !hit; i++) {
+        FILE *f = fopen(g.gl_pathv[i], "r");
         if (!f) continue;
-        char line[256];
         while (fgets(line, sizeof line, f)) {
             if (strstr(line, "# fw-id:") && strstr(line, target)) {
-                fclose(f);
-                closedir(d);
-                snprintf(found, sizeof found, "%s", path);
-                return found;
+                snprintf(found, sizeof found, "%s", g.gl_pathv[i]);
+                hit = found;
+                break;
             }
             if (line[0] != '#' && line[0] != '\n' && line[0] != '[') break;  // past header
         }
         fclose(f);
     }
-    closedir(d);
-    return NULL;
+    globfree(&g);
+    return hit;
 }
 
 int main(int argc, char **argv) {

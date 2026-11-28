@@ -1,0 +1,18 @@
+{
+  "debts": [
+    {
+      "id": "DEBT-DSP-001-HLE",
+      "name": "HLE consumers of the raw RF escape hatch",
+      "class": "capability-leak",
+      "status": "quarantined",
+      "owner": "dsp-radio-boundary",
+      "scope": ["src/dsp/hle/evil.c"],
+      "rule": "hle-raw-rf-quarantine",
+      "baseline": 1,
+      "risk": "fixture baseline",
+      "containment": "fixture",
+      "exit": "fixture",
+      "target_milestone": "fixture"
+    }
+  ]
+}

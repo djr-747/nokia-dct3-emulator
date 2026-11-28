@@ -1,0 +1,18 @@
+{
+  "debts": [
+    {
+      "id": "DEBT-DSP-002",
+      "name": "C54x owner backreferences",
+      "class": "ownership",
+      "status": "active",
+      "owner": "dsp-c54x-boundary",
+      "scope": ["src/dsp/c54x/bridge.c"],
+      "rule": "c54x-owner-backreference",
+      "baseline": 4,
+      "risk": "fixture baseline",
+      "containment": "fixture",
+      "exit": "fixture",
+      "target_milestone": "fixture"
+    }
+  ]
+}

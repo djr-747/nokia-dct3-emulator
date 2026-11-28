@@ -22,6 +22,7 @@ static const KeyLine keylines_3310[] = {
 const ModelProfile model_3310 = {
     .name = "3310",
     .description = "Nokia 3310 (NHM-5, MAD2, PCD8544 84x48)",
+    .flash_pins = { .vpp_port = 0x33, .vpp_mask = 0x01 }, // MADos flashvpp=0
     .mem = {
         .flash_base  = 0x00200000u,
         .flash_size  = 0x00200000u,   // 2 MB
@@ -50,6 +51,7 @@ const ModelProfile model_3310 = {
         .msid   = { 0x83, 0xFE, 0x93, 0xA2, 0x8E, 0x7F, 0x04, 0x0B, 0xE2, 0x4A, 0x9B, 0xD4, 0xA5 },
         .imei14 = "49015420331001",
     },
+    .rom6_identity = 1,
     .battery = {
         // Must sit in a narrow wedge-clean window: <=0x210 enters the firmware's
         // low-battery path which corrupts the soft-timer queue (head [0x11182C])
@@ -72,8 +74,8 @@ const ModelProfile model_3310 = {
     },
     .asic = {
         .irq_sources = 8,
-       .asic_version = 0xA1,   // MAD2 ASIC version @0x20000 — real-HW confirmed
-       .dsp_reset_running = 0x53,  // I/O 0x20002 read-back after DSP release — real-HW
+        .asic_version = 0xA1,   // MAD2 ASIC version @0x20000 — real-HW confirmed
+        .dsp_reset_running = 0x53,  // I/O 0x20002 read-back after DSP release — real-HW
     },
     .fw = {
         // Boot/self-test scratch (per-build; signatures may override).
@@ -108,11 +110,28 @@ const ModelProfile model_3310 = {
         // Task-14 cancel state (READ-ONLY by the DSP keep-alive; sig-first via STATE_FANOUT).
         .task14_state  = 0x0010AE61u,   // task-14 state byte ([0x10AE58]+9)
         .task14_status = 0x0010B1FCu,   // per-state status table base
+        // Serving cell = GU2_LOGGED_INTO_NETWORK (tools/symbols/3310-v579 overlay):
+        // the CALL_STATUS publisher sets it to 1 at camp (RAMWATCH 00->01
+        // @~29.5M HLE on v5.79 + both v6.39 files incl. run's FuBu3310 (PPM B);
+        // value table is flash-resident constants,
+        // and 17 firmware call-path sites read-guard on it). The MMCAMP sig
+        // (sigs3) re-derives the CALL_STATUS base per build +0x51; both known
+        // builds share base 0x11FCB8. The stricter LU-complete flag
+        // GU2_MM_REGISTERED_FLAG [0x11FF1F] (MMFLAG sig) is NOT observed set
+        // in-emu through 250M (LU doesn't complete) — it stays the cosim-grade
+        // signal; the gate uses the camp-grade one.
+        .mmi_serving_state = 0x0011FD09u, .mmi_state = 0, .mmi_serving_value = 1,
     },
     .sigs = MAD2_SIGS,            // shared MAD2 RTOS signatures (src/models/mad2_sigs.c)
     .n_sigs = MAD2_N_SIGS,
-    .sigs2 = MAD2_SIGS_3310,      // NHM-5 verdict + dsp_uploaded self-heal (per-build RAM cells)
-    .n_sigs2 = MAD2_N_SIGS_3310,
+    // Table ORDER matters here (first-hit-wins per field): sigs2 MMCAMP resolves
+    // mmi_serving_state to the camp-grade cell; sigs3's MMFLAG entry for the same
+    // field is then skipped, keeping the dormant LU flag out of the gate while its
+    // verdict/dsp_uploaded entries still resolve.
+    .sigs2 = MAD2_SIGS_MMCAMP,      // camp-publisher serving cell (per-build CALL_STATUS base +0x0B)
+    .n_sigs2 = MAD2_N_SIGS_MMCAMP,
+    .sigs3 = MAD2_SIGS_3310,      // NHM-5 verdict + dsp_uploaded + MM-flag self-heal (per-build RAM cells)
+    .n_sigs3 = MAD2_N_SIGS_3310,
     .boot = {
         // web default ("FAID Pass" on)
     },
@@ -125,4 +144,21 @@ const ModelProfile model_3310 = {
         .flash_size = 0x00200000u,   // 2 MB
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    /* A1 image binding: ROM6 is shared across compatible handsets; the
+     * acquisition provenance in the catalog is 8210, not a handset lock. */
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    // Bulk-upload window is aliased 0x1000 high like the 3210/8210 (measured:
+    // loader1 lands at MCU 0x11E00; folded back by c54x_hpi_norm).
+    .dsp_hpi_alias_base = 0x00011000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
+    // Pre-boot identity block: the 0x38-byte record set at EEPROM + 0x26
+    // (file 0x1D0026 on the 2 MB image). Measured off the Factory Reset dump.
+    .rom6_identity_off = 0x26u,
 };

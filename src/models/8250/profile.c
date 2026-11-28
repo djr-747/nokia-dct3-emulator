@@ -44,6 +44,7 @@ const ModelProfile model_8250 = {
         .msid   = { 0x83, 0x8B, 0xB8, 0xDA, 0x8D, 0xFC, 0x83, 0xD3, 0x77, 0x87, 0x56, 0x22, 0x25 },
         .imei14 = "49015420825001",
     },
+    .rom6_identity = 1,
     // Period-correct backlight: the blue glow. 0xRRGGBB,
     // consumed by the harness tints (web palette / gui_sdl LCD bg).
     .led = { .lcd_rgb = 0x6FA8FF, .kbd_rgb = 0x6FA8FF },
@@ -78,13 +79,26 @@ const ModelProfile model_8250 = {
         // mad2-default 0x10002 boot slot — DSP acks already fire — so no dsp_boot_status
         // override is needed, unlike the 8210/8850 v5.31 which park 0x10004.)
         .verdict = 0x0013FDD9u, .sim_gate = 0, .dsp_uploaded = 0x0012F33Cu,
+        // OrigIMEI FFS mirror slot (MBUS 0x40 record 0x1CC service offset;
+        // live-tool + poke ground truth 0x13C). 0 = leave the record alone.
+        .origimei_slot = 0x13Cu,
         .get_string = 0, .w_get_string = 0, .dsp_boot_status = 0, .dsp_boot_ready = 0,
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // mmi_serving_state: NSM-3D serving lattice (base 0x12F46C +28 —
+        // third offset variant: readers +26/+28, clear +26, publish +28).
+        // SIM dump @60M: +28=02/+26=01 (unregistered). Live camp UNOBSERVED —
+        // registration is identity-blocked (see 8850 note); 0x80 value by
+        // sibling homology + entry-gate cmp#128. Fail-safe wiring (reads 02).
+        // MMI8250 sig re-derives per build (single-hit v6.02 @0x22288C).
+        .mmi_serving_state = 0x0012F488u, .mmi_state = 0x0012F486u,
+        .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI8250,   // NSM-3D serving lattice (base +28/+26)
+    .n_sigs2 = MAD2_N_SIGS_MMI8250,
     .boot = {
         },
     .ident = {
@@ -93,4 +107,15 @@ const ModelProfile model_8250 = {
                                      // String-only match (like 8850).
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    // NSM-3D technical documentation identifies the HAGAR RF-IC.
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    .dsp_hpi_alias_base = 0x00011000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
 };

@@ -1,0 +1,53 @@
+/* MBUS UART peripheral (refactor Phase 10): opaque state + register logic.
+ *
+ * Owns the MBUS transmit engine (0x18 control / 0x19 status / 0x1A data) and
+ * the receive FIFO. The machine holds one MbusState by value inside Mad2 and
+ * passes it plus the live FIQ-pending byte; this package never names Mad2.
+ * FIQ2 is the MBUS event line (RX in RECEIVE mode, per-byte TX completion).
+ */
+#ifndef HW_MBUS_MBUS_H
+#define HW_MBUS_MBUS_H
+
+#include <stdint.h>
+
+typedef struct MbusState {
+    uint8_t  ctrl;              // 0x18 shadow (bit5 = TX enable/start, bit6 = RX enable)
+    uint8_t  txe;               // TX byte shifted out -> status bit4 (TX register empty)
+    uint64_t tx_deadline_cyc;   // rtc_mono deadline for loaded TX byte (0 = inactive)
+    uint8_t  tx_byte;           // 0x1A latched byte, shifting out
+    uint8_t  tx_pending;        // a latched byte is mid-shift (emit on completion)
+    uint8_t  tx_out[64];        // shifted-out TX byte ring (host bridge drains)
+    uint8_t  tx_out_head, tx_out_tail;
+    uint64_t tx_bytes;          // diagnostic: bytes the phone shifted out of MBUS TX
+    uint8_t  rx[16];            // received-byte FIFO (empty = no accessory talking)
+    uint8_t  rx_head, rx_tail;
+    uint8_t  rxdrdy;            // status bit5 (RXDRDY): a received byte is waiting
+    uint64_t rx_bytes;          // diagnostic: bytes the firmware read from MBUS RX
+    // Opaque per-model MBUS-peer storage (e.g. the 5510 EXT-UI daughterboard,
+    // src/hw/extui/extui.c). Owned + interpreted by the peer, never by
+    // mbus.c; zero at reset, snapshot-transparent (MbusState is snapshotted
+    // wholesale). Peers must fit + be zero-init valid (static-assert it).
+    uint8_t  peer_priv[64];
+} MbusState;
+
+// --- Receive FIFO ----------------------------------------------------------
+int     mbus_rx_count(const MbusState *st);
+uint8_t mbus_rx_pop(MbusState *st, uint8_t *fiq_pending);
+void    mbus_rx_signal(MbusState *st, uint8_t *fiq_pending);   // accessory injection
+int     mbus_rx_push(MbusState *st, uint8_t *fiq_pending, uint8_t b);  // host bridge feed
+int     mbus_tx_out_pop(MbusState *st);   // host bridge drain (-1 empty)
+
+// --- Register/dispatch side (bus + timers until hw/mad2 + machine land) ----
+uint8_t  mbus_status(const MbusState *st);   // 0x19 status byte
+void     mbus_ctrl_write(MbusState *st, uint8_t value,
+                         uint8_t *fiq_pending);   // 0x18 control write
+void     mbus_tx_latch(MbusState *st, uint8_t value, uint64_t rtc_mono,
+                       uint8_t *fiq_pending);  // 0x1A TX write
+void     mbus_tx_tick(MbusState *st, uint64_t rtc_mono,
+                      uint8_t *fiq_pending);  // shift-completion on deadline
+uint64_t mbus_tx_deadline(const MbusState *st);
+int      mbus_rx_enabled(const MbusState *st);    // control bit6 (RX enable)
+int      mbus_tx_enabled(const MbusState *st);    // control bit5 (TX enable/start)
+int      mbus_fiq2_level(const MbusState *st);    // level-triggered FIQ2 source predicate
+
+#endif // HW_MBUS_MBUS_H

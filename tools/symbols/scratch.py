@@ -4,7 +4,7 @@ scratch.py — session RE scratchpad: append findings during a session, promote
 to overlay.yaml when ready.
 
 The scratchpad is a single plain-text file per build at
-    tools/symbols/<build>.scratch.txt
+    firmware/<model>/.../symbols/<build>.scratch.txt
 
 Format — same `<hex_addr> <NAME>  [# note]` shape as symbols.txt's [addresses]
 section, so disfw can load it directly. Lines starting with `#` are comments.
@@ -37,25 +37,27 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
+sys.path.insert(0, str(HERE))
+from store import store_dir  # noqa: E402
 
 # `<hex> <NAME> [# note]`  — note runs from `#` to end of line.
 ENTRY = re.compile(r"^\s*(0x[0-9A-Fa-f]+)\s+([A-Za-z_][A-Za-z_0-9]*)\s*(?:#\s*(.*))?\s*$")
 
 
 def scratch_path(build: str) -> Path:
-    return HERE / f"{build}.scratch.txt"
+    return store_dir(build) / f"{build}.scratch.txt"
 
 
 def archive_path(build: str) -> Path:
-    return HERE / f"{build}.scratch.archive.txt"
+    return store_dir(build) / f"{build}.scratch.archive.txt"
 
 
 def overlay_path(build: str) -> Path:
-    return HERE / f"{build}.overlay.yaml"
+    return store_dir(build) / f"{build}.overlay.yaml"
 
 
 def canonical_path(build: str) -> Path:
-    return HERE / f"{build}.canonical.yaml"
+    return store_dir(build) / f"{build}.canonical.yaml"
 
 
 # `<name>: { category: <cat> }` — canonical entries (address-less stubs).

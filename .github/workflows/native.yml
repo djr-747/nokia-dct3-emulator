@@ -1,0 +1,29 @@
+name: Firmware-free native builds
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Linux development dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libsdl2-dev libssl-dev libgsm1
+      - name: macOS development dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install make coreutils sdl2 pkg-config openssl@3 libgsm
+          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: Build and check the firmware-free native release
+        run: python3 tools/check_native_release.py
+      - name: Inspect actual versioned contents
+        run: python3 tools/check_public_release.py --policy .public-release-policy.json

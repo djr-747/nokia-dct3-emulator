@@ -33,9 +33,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-// --- composed-invariant targets (symbol store) -------------------------------
-#define TLM_ACCT_USED   0x0010484Cu   // heap accounting used-bytes (BE u32) = 0x104844 + 8
-#define TLM_FREELIST     0x0011182Cu   // freelist / soft-timer list head (invariant target)
+// --- OPT-IN fw-pinned invariant target --------------------------------------
+// The freelist / soft-timer head cell is a firmware address that MUST be updated
+// for the actual firmware under test (was 3310 v5.79 0x0011182C, kept commented
+// as the verified example — confirm against the symbol store). Defaults to 0
+// (DISABLED): supply TLM_FREELIST in the environment; with no override the head
+// sanity check is skipped so a foreign firmware can never false-trip it.
+static uint32_t tlm_freelist_addr = 0u;   // set from TLM_FREELIST in tlm_probe()
+#define TLM_FREELIST     tlm_freelist_addr
 #define TLM_FLASH_LO     0x00200000u   // flash code window
 #define TLM_FLASH_HI     0x00400000u   // wild-PC bound (PC must stay below this)
 #define TLM_RAM_LO       0x00100000u   // approximate stack/RAM band (SP-in-bounds heuristic)
@@ -132,9 +137,17 @@ static int      tlm_inv_tripped = 0;
 static char     tlm_inv_msg[160];
 
 // --- env probe (gated-OFF idiom, once) ---------------------------------------
+/* PERF: one probed latch instead of four per-call static compares — the
+ * per-step harness path calls this on every ARM step, so the steady state
+ * must be a single load + branch.  The individual -2 sentinels below still
+ * arm exactly once (nothing armed before probe == after probe). */
+static int tlm_probed = 0;
 static void tlm_probe(void) {
+    if (tlm_probed) return;
+    tlm_probed = 1;
     if (tlm_branch_on == -2) tlm_branch_on = getenv("BRANCHRING") ? 1 : 0;
     if (tlm_inv_on == -2)    tlm_inv_on    = getenv("INVARIANT")  ? 1 : 0;
+    if (getenv("TLM_FREELIST")) tlm_freelist_addr = (uint32_t)strtoul(getenv("TLM_FREELIST"), NULL, 0);
     if (tlm_ev_on == -2)     tlm_ev_on     = getenv("EVENTLOG")   ? 1 : 0;
     if (tlm_lw_on == -2) {
         const char* e = getenv("LASTWRITER");
@@ -269,7 +282,7 @@ void telemetry_event_irq(Mad2* m, int irq_n, int is_fiq, int64_t step) {
     TlmEvent* e = &tlm_ev_ring[tlm_ev_w & TLM_EV_MASK];
     e->cyc = m->rtc_mono; e->step_lo = (uint32_t)step;
     e->irq_n = (uint8_t)irq_n; e->is_fiq = (uint8_t)(is_fiq ? 1 : 0);
-    e->cc_lines = m->cc_int_lines; e->cc_mask = m->cc_int_mask; e->power_off = m->power_off;
+    e->cc_lines = m->ccont.int_lines; e->cc_mask = m->ccont.int_mask; e->power_off = m->power_off;
     tlm_ev_w++;
 }
 
@@ -330,13 +343,13 @@ int telemetry_step(Mad2* m, struct ARMCore* cpu, uint32_t pc, int64_t step) {
             }
             // (c) Soft-timer / freelist head sanity: the head pointer, when set, must
             // point into the RAM band — a head poisoned to flash/garbage is corruption
-            // onset (heap-acct [0x10484C] is read for context).
-            else {
+            // onset.
+            else if (TLM_FREELIST) {
                 uint32_t head = tlm_rd32(m, TLM_FREELIST);
                 if (head != 0 && (head < TLM_RAM_LO || head >= TLM_FLASH_HI)) {
                     snprintf(tlm_inv_msg, sizeof(tlm_inv_msg),
-                             "freelist/soft-timer head [0x11182C]=0x%08X out of RAM "
-                             "(heap used=0x%X)", head, tlm_rd32(m, TLM_ACCT_USED));
+                             "freelist/soft-timer head [0x%08X]=0x%08X out of RAM",
+                             (unsigned)TLM_FREELIST, head);
                     tlm_inv_tripped = 1;
                 }
             }

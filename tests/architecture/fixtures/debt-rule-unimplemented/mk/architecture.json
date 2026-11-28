@@ -1,0 +1,12 @@
+{
+  "components": [
+    {
+      "id": "comp-a",
+      "paths": ["src/a/*.c", "src/a/*.h"],
+      "exports": ["src/a/pub.h"],
+      "may_depend_on": [],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    }
+  ]
+}

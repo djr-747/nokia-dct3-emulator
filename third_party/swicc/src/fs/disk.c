@@ -1,3 +1,4 @@
+#include <endian.h>
 #include "swicc/fs/common.h"
 #include <stdio.h>
 #include <stdlib.h>

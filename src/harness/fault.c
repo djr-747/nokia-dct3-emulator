@@ -11,11 +11,7 @@
 //                                                      bounded loops, so wild-PC and spin
 //                                                      are SEPARATE here)
 //   spin (64-byte block held > spin_limit steps)    -> FAULT_HALT  (sample-gated)
-//   reset caught with recovery OFF (reset_request)  -> FAULT_HALT  (D-10 honest halt:
-//                                                      the firmware self-reset, the model
-//                                                      rendered the post-mortem, we stop
-//                                                      instead of silently continuing)
-//   CCONT-reset = WDT starvation lapse (wdt_tripped)-> FAULT_HALT  (D-08/D-09: the 49 s
+//   CCONT-reset = WDT starvation lapse (wdt.tripped)-> FAULT_HALT  (D-08/D-09: the 49 s
 //                                                      window lapsed with no kick)
 //   deliberate clean power-off (power_off latch)    -> POWERED_OFF (graceful, NO dump)
 //
@@ -25,6 +21,7 @@
 // READS the latch the model raises.
 
 #include "harness/harness.h"
+#include "machine/machine.h" // 10A-1 transitional machine_from_mad2()
 
 HarnessStatus harness_classify(HarnessConfig* cfg, Mad2* m, DCT3Core* core,
                                uint32_t pc, int64_t step) {
@@ -52,8 +49,8 @@ HarnessStatus harness_classify(HarnessConfig* cfg, Mad2* m, DCT3Core* core,
 
     // (3) Spin: the PC has been stuck in one 64-byte basic-block for > spin_limit
     // steps. Sample-gated (the counter only trips after a long dwell) so legitimate
-    // bounded loops don't false-fire. The window resets on a recover / IRQ raise in
-    // harness_post_step / the driver's interrupt raise.
+    // bounded loops don't false-fire. A reset lifecycle reinitializes this window;
+    // IRQ delivery remains the driver's interrupt boundary.
     uint32_t block = pc & ~0x3Fu;
     if (block == cfg->spin_anchor) {
         if (++cfg->spin_count > cfg->spin_limit) {
@@ -68,18 +65,14 @@ HarnessStatus harness_classify(HarnessConfig* cfg, Mad2* m, DCT3Core* core,
     // (4) CCONT-reset: the CCONT watchdog starvation window (49 s on rtc_mono, RE-
     // confirmed in plan 01) lapsed with no kick AND the trip is armed (WDTRESET). The
     // model raises wdt_tripped; we classify it as a deep-analysis FAULT_HALT (D-08).
-    if (m->wdt_tripped) {
+    if (m->wdt.tripped) {
         cfg->fault_reason = "CCONT-RESET (WDT starvation)";
         return HARNESS_FAULT_HALT;
     }
 
-    // (5) A firmware self-reset was caught and NOT recovered (recovery OFF by default
-    // in the CLI — D-10). The model already rendered the post-mortem to m->postmortem
-    // on the catch; we halt honestly instead of running silently to budget.
-    if (m->reset_request) {
-        cfg->fault_reason = "RESET (caught, recovery off)";
-        return HARNESS_FAULT_HALT;
-    }
-
+    // Firmware reset requests are consumed by the frontend immediately after the
+    // instruction that latched MAD2/CCONT reset_request. They are deliberately not a
+    // terminal harness status: machine_warm_reset() owns the CPU/device lifecycle and
+    // invokes the frontend rebind hooks after the successful reset.
     return HARNESS_CONTINUE;
 }

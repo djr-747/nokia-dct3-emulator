@@ -25,7 +25,7 @@ ourselves, fns like task_4_dispatcher that don't have a LOCATE macro).
 
 Usage:
     tools/symbols/dump_nokix.py <firmware.fls> [--model MODEL]
-        [--out tools/symbols/<model>-<ver>.nokix.yaml]
+        [--out firmware/<model>/.../symbols/<model>-<ver>.nokix.yaml]
         [--names PATH]          # override the auto-derived name list
         [--workers N]           # parallel nokix processes (default 8)
         [--limit N]             # only the first N names — useful for smoke tests
@@ -66,10 +66,11 @@ TEXT_OR_META = {
 }
 
 # Default free-flash pool base for 3310 v5.79 (auto-detected by nokix as the
-# longest 0xFF run; ~240 KB at this address). Any locate() that returns this
-# address is a `create`-allocated stub, NOT a real firmware symbol — filter it
-# out. Other builds may have a different pool base; the wrapper's -v flag is the
-# fastest way to discover it for a new fw (look for "[nokix] free flash pool …").
+# longest 0xFF run; ~240 KB at this address). Any locate() that returns an
+# address from this base through the end of the image is a `create`-allocated
+# stub, NOT a real firmware symbol — filter it out. Other builds may have a
+# different pool base; the wrapper's -v flag is the fastest way to discover it
+# for a new fw (look for "[nokix] create-pool: …").
 DEFAULT_FREE_POOL = 0x00393EC0
 
 
@@ -101,7 +102,7 @@ def fw_build_id(fw_bytes: bytes) -> int:
     flash offset 0x1FC, NOT the whole file. The EEPROM/FFS partition at the
     tail mutates per session, so a whole-file hash gives the same code-identical
     firmware different ids (e.g. flash/My ... vs firmware/Factory Reset ...).
-    MAD2 puts the header at 0x1FC; the V1/MAD2 family (5110/6110/8810/...) has no 0x1FC
+    MAD2 puts the header at 0x1FC; the V1/MAD1 family (5110/6110/8810/...) has no 0x1FC
     header — its version header lives in the PPM/content block at a 64 KB-block boundary +4
     (0xN0004), so scan boundaries before the whole-file last resort.
     Matches the algorithm in tools/disfw.c (fw_build_id) and tools/nokix/nokix.c.
@@ -122,7 +123,7 @@ def fw_build_id(fw_bytes: bytes) -> int:
     return fnv1a32(fw_bytes)                              # last resort
 
 
-def run_one(fw, model, name, free_pool, timeout=10):
+def run_one(fw, model, name, free_pool, flash_end, timeout=10):
     """Spawn nokix for a single locator. Returns (name, addr_int, reason).
 
     Suppresses the patched-flash write by redirecting `-o` to /dev/null — some
@@ -151,8 +152,12 @@ def run_one(fw, model, name, free_pool, timeout=10):
             addr = int(v.strip())
         except ValueError:
             return name, None, "parse"
-        if addr == free_pool:
+        if free_pool <= addr < flash_end:
             return name, None, "stub-allocated"
+        # A mismatched data locator can return a literal mask/sentinel.
+        # Neither is an address in a supported DCT3 model's symbol map.
+        if addr in (0x7FFFFFFF, 0xFFFFFFFF) or addr < 0:
+            return name, None, "not-address"
         return name, addr, None
     return name, None, "nooutput"
 
@@ -161,7 +166,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("firmware", help="Path to .fls image")
     ap.add_argument("--model", default="3310")
-    ap.add_argument("--out", help="Output YAML path (default: tools/symbols/<model>-<ver>.nokix.yaml)")
+    ap.add_argument("--out", help="Output YAML path (default: firmware/<model>/.../symbols/<model>-<ver>.nokix.yaml)")
     ap.add_argument("--names", help="File with one name per line (override the LOCATE_*.rx harvest)")
     ap.add_argument("--workers", "-j", type=int, default=8)
     ap.add_argument("--limit", type=int, default=0, help="Process only the first N names")
@@ -193,8 +198,13 @@ def main():
     results = {}
     skipped = {}    # name -> reason
     t0 = time.time()
+    # DCT3 MCU flash is mapped at 0x200000. NokiX's create pool is a trailing
+    # free-flash range, so locators may return offsets beyond its first byte
+    # after creating dependency stubs. Filter that whole range, not only the
+    # exact base address.
+    flash_end = 0x00200000 + len(fw_bytes)
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futures = [pool.submit(run_one, fw, args.model, n, args.free_pool) for n in names]
+        futures = [pool.submit(run_one, fw, args.model, n, args.free_pool, flash_end) for n in names]
         for i, f in enumerate(concurrent.futures.as_completed(futures), 1):
             name, addr, reason = f.result()
             if addr is not None:
@@ -227,7 +237,8 @@ def main():
     if not out:
         # Drop the leading zero so "05.79" -> "v579" (matches our doc conventions).
         ver_tag = f"v{fw_str.replace('.', '').lstrip('0')}" if fw_str else fw_id[:6]
-        out = REPO / "tools" / "symbols" / f"{args.model}-{ver_tag}.nokix.yaml"
+        from store import store_dir
+        out = store_dir(f"{args.model}-{ver_tag}") / f"{args.model}-{ver_tag}.nokix.yaml"
     out = Path(out)
 
     # Hand-roll YAML (no PyYAML dependency).

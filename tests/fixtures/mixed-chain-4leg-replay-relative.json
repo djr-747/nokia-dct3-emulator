@@ -1,0 +1,224 @@
+[
+  {
+    "leg": "mt-call-1",
+    "after": 60000000,
+    "key": "soft1",
+    "hold": 6500000
+  },
+  {
+    "leg": "mt-call-1",
+    "after": 185000000,
+    "key": "soft1",
+    "hold": 6500000
+  },
+  {
+    "leg": "mt-call-1",
+    "after": 260000000,
+    "key": "soft1",
+    "hold": 6500000
+  },
+  {
+    "leg": "mo-call-1",
+    "after": 10000000,
+    "key": "1",
+    "hold": 6500000
+  },
+  {
+    "leg": "mo-call-1",
+    "after": 20000000,
+    "key": "2",
+    "hold": 6500000
+  },
+  {
+    "leg": "mo-call-1",
+    "after": 30000000,
+    "key": "3",
+    "hold": 6500000
+  },
+  {
+    "leg": "mo-call-1",
+    "after": 40000000,
+    "key": "4",
+    "hold": 6500000
+  },
+  {
+    "leg": "mo-call-1",
+    "after": 50000000,
+    "key": "5",
+    "hold": 6500000
+  },
+  {
+    "leg": "mo-call-1",
+    "after": 70000000,
+    "key": "soft1",
+    "hold": 6500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 10000000,
+    "key": "c",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 20000000,
+    "key": "menu",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 26500010,
+    "key": "down",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 33000020,
+    "key": "soft1",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 39500030,
+    "key": "down",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 46000040,
+    "key": "down",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 52500050,
+    "key": "soft1",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 65500070,
+    "key": "4",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 70916745,
+    "key": "4",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 76333420,
+    "key": "3",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 81750095,
+    "key": "3",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 87166770,
+    "key": "5",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 92583445,
+    "key": "5",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 98000120,
+    "key": "5",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 125083495,
+    "key": "5",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 130500170,
+    "key": "5",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 135916845,
+    "key": "5",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 154333540,
+    "key": "6",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 159750215,
+    "key": "6",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 165166890,
+    "key": "6",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 183583585,
+    "key": "soft1",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 190083595,
+    "key": "soft1",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 196583605,
+    "key": "1",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 203083615,
+    "key": "2",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 209583625,
+    "key": "3",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 216083635,
+    "key": "4",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 222583645,
+    "key": "5",
+    "hold": 1500000
+  },
+  {
+    "leg": "mo-sms-1",
+    "after": 229083655,
+    "key": "soft1",
+    "hold": 1500000
+  }
+]

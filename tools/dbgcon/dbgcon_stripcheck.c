@@ -2,7 +2,7 @@
  * when pointed at a LIVE emulator Mad2, a stripped build touches the port ZERO times: the
  * calls (and their strings) vanish at compile time. Linked into the selftest; the assertion
  * lives there. Kept in its own TU because DBGCON_ENABLE is a per-translation-unit choice. */
-#include "mad2/mad2.h"
+#include "hw/mad2/mad2.h"
 
 #define DBGCON_ENABLE 0
 #include "dbgcon/dbgcon.h"

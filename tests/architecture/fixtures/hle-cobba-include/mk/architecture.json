@@ -1,0 +1,20 @@
+{
+  "components": [
+    {
+      "id": "dsp-hle",
+      "paths": ["src/dsp/hle/*.c", "src/dsp/hle/*.h"],
+      "exports": ["src/dsp/hle/rom.h"],
+      "may_depend_on": [],
+      "forbidden_identifiers": ["Mad2", "Dct3Machine", "CobbaRfState"],
+      "forbidden_calls": ["getenv", "fprintf"]
+    },
+    {
+      "id": "hw-cobba",
+      "paths": ["src/hw/cobba/*.c", "src/hw/cobba/*.h"],
+      "exports": [],
+      "may_depend_on": [],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    }
+  ]
+}

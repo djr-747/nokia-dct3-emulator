@@ -1,17 +1,25 @@
 # --- Firmware: copyrighted, NEVER commit (bring-your-own) ---
-*.fls
-*.mcu
-*.ppm
-*.pmm
-flash/
-firmware/
+/*.fls
+/*.mcu
+/*.ppm
+/*.pmm
+/flash/
+/firmware/**
+!/firmware/**/
+!/firmware/**/.gitkeep
 web/dct3.data
 web/fw/
 web/fiasco/
 web/fiasco
 
+# Private firmware-derived RE and DSP ROM material is never part of the
+# generated release, even when a contributor has a local copy in the worktree.
+/re/
+spike/dsp54/
+
 # --- Build artifacts ---
 build/
+/tmp/
 *.o
 *.bc
 *.wasm.map

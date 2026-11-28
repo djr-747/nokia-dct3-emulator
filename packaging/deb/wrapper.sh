@@ -34,6 +34,5 @@ Supply a .fls dump one of two ways:
     exit 1
 fi
 
-# GUI on, harness recovery on (auto-recover firmware self-resets). All other
-# debug/co-sim knobs are compiled out of this build.
-exec env GUI=1 RESET_RECOVER=1 "$BIN" "$FW" "$STEPS" "$@"
+# Start the SDL interface.
+exec env GUI=1 "$BIN" "$FW" "$STEPS" "$@"

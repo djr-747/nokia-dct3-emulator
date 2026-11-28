@@ -29,6 +29,13 @@ enum {
     CALCUL_MODE_IMEI   = 3,   // IMEI record
 };
 
+// Mint a 13-byte MSID from its plaintext fields (inverse of the decode below;
+// the DSP's live {74 34} reply is minted per session from the downloaded seed).
+// Returns 1 on success.
+int calcul_mint_msid(uint8_t algo, const uint8_t flash_crc[4],
+                     const uint8_t cobba[4], const uint8_t hash[4],
+                     uint8_t out[13]);
+
 // Decode a 13-byte MSID into its three 4-byte fields. `flash_crc`, `cobba` and `hash` may
 // each be NULL if not wanted. Returns 0 if msid[0] is not a known selector (0x81/82/83).
 int calcul_decode_msid(const uint8_t msid[13], uint8_t flash_crc[4],
@@ -37,6 +44,13 @@ int calcul_decode_msid(const uint8_t msid[13], uint8_t flash_crc[4],
 // Encode a 12-byte plaintext into a 12-byte EE record. `cobba` is the 4-byte COBBA serial
 // (the codec pads it to 12 internally). Returns 0 on a bad selector/mode.
 int calcul_encode(const uint8_t plain[12], uint8_t algo, int mode,
+                  const uint8_t cobba[4], uint8_t out[12]);
+
+// Decode a 12-byte EE record back to its plaintext: the inverse of calcul_encode
+// (codec_n_inv with the SAME key schedule — see tools/dct3_calcul.py decode()).
+// The pre-boot identity decoder uses it to test record coherence under candidate
+// COBBA keys. Returns 0 on a bad selector/mode.
+int calcul_decode(const uint8_t record[12], uint8_t algo, int mode,
                   const uint8_t cobba[4], uint8_t out[12]);
 
 // The FLASH-ID plaintext transform: un-mask the stored flash CRC, byte-complement it into

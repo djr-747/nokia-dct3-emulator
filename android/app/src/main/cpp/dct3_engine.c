@@ -16,10 +16,14 @@
 #include <string.h>
 
 #include "core/dct3_core.h"
-#include "mad2/mad2.h"
-#include "mad2/emu_host.h"
+#include "hw/mad2/mad2.h"
+#include "machine/machine.h"   // Dct3Machine owns the whole handset (Phase 10.5)
+#include "host/audio.h"   // EmuHost — the shared HAL observation/input contract
 #include "models/model.h"
 #include "harness/harness.h"
+#include "harness/dsp_image_request.h"
+#include "services/cobba_serial.h"
+#include "services/rom6_identity.h"
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -41,18 +45,18 @@ void ARMRaiseFIQ(struct ARMCore* cpu);
 // here when summing true elapsed cycles. Same constant the web driver uses.
 #define DCT3_CYCLE_REBASE 0x20000000
 
-// The power key is held from mad2_init() (models the user holding PWR through a cold
+// The power key is held from machine_init() (models the user holding PWR through a cold
 // boot) so the power-on-reason gate sees it; auto-release after the gate has settled,
 // same window + rationale as src/web/main.c's PWR_RELEASE_STEP.
 #define PWR_RELEASE_STEP 12000000LL
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
-// --- PCM audio (mad2's shared HAL pcm_sink -> a ring the UI thread drains) --------
-// mad2/emu_audio.c's unified mixer renders the PWM buzzer + the DSP HLE tone (keypad
+// --- PCM audio (the shared HAL pcm_sink -> a ring the UI thread drains) --------
+// src/host/audio.c's unified mixer renders the PWM buzzer + the DSP HLE tone (keypad
 // beeps, ringtones — the 3410 has no C54x codec, so this is the only audio source)
 // into ch1 (earpiece) samples at EMU_AUDIO_HZ (48 kHz), driven off m->rtc_mono, which
-// mad2_timers_tick already advances every step. All ring access here happens either
+// the MAD2 timer tick already advances every step. All ring access here happens either
 // from inside a g_lock-held region (the producer, called from step_once) or takes
 // g_lock itself (the consumer), so no separate lock is needed.
 #define AUDIO_RING_SZ  16384u          // power of two; ~0.34 s at 48 kHz
@@ -70,7 +74,7 @@ static void pcm_sink_cb(struct Mad2* m, int ch, int16_t sample) {
 }
 
 static DCT3Core*            g_core   = NULL;
-static Mad2                 g_mad2;
+static Dct3Machine          g_mach;   // whole handset; device model at g_mach.mad2
 static const ModelProfile*  g_model  = NULL;
 static HarnessConfig        g_hc;
 static uint64_t             g_cycles64 = 0;
@@ -80,10 +84,15 @@ static int                  g_faulted  = 0;
 static int                  g_pwr_auto     = 1;
 static int                  g_pwr_released = 0;
 
+static void rom6_identity_log(void* ctx, const char* text) {
+    (void)ctx;
+    if (text) LOGI("%s", text);
+}
+
 // True once the firmware has cleanly powered off AND we're past the boot-settle
 // window — mirrors src/web/main.c's web_parked(). Caller must hold g_lock.
 static int engine_parked(void) {
-    return g_mad2.power_off && g_step > PWR_RELEASE_STEP;
+    return g_mach.mad2.power_off && g_step > PWR_RELEASE_STEP;
 }
 
 // One emulated instruction plus per-step housekeeping (timer tick, FIQ/IRQ delivery,
@@ -92,10 +101,10 @@ static int engine_parked(void) {
 static void step_once(void) {
     struct ARMCore* cpu = &g_core->cpu;
 
-    HarnessStatus hs = harness_observe(&g_hc, &g_mad2, g_core, g_step);
+    HarnessStatus hs = harness_observe(&g_hc, &g_mach, g_core, g_step);
     if (hs == HARNESS_FAULT_HALT) {
-        harness_fault_report(&g_hc, &g_mad2, g_core, g_hc.fault_reason);
-        LOGE("FAULT HALT: %s\n%s", g_hc.fault_reason ? g_hc.fault_reason : "?", g_mad2.postmortem);
+        harness_fault_report(&g_hc, &g_mach, g_core, g_hc.fault_reason);
+        LOGE("FAULT HALT: %s\n%s", g_hc.fault_reason ? g_hc.fault_reason : "?", g_mach.diag.postmortem);
         g_faulted = 1;
         return;
     }
@@ -105,25 +114,25 @@ static void step_once(void) {
     int32_t cyc_delta = cpu->cycles - cyc_before;
     if (cyc_delta < 0) cyc_delta += DCT3_CYCLE_REBASE;   // undo the periodic rebase
     g_cycles64 += (uint32_t)cyc_delta;
-    mad2_timers_tick(&g_mad2, (uint32_t)cpu->cycles);
+    machine_tick(&g_mach, (uint32_t)cpu->cycles);
 
     // Canonical ordering (converged on in src/web/main.c): apply a pending recover
     // AFTER the step + tick, BEFORE the FIQ/IRQ raise.
-    harness_post_step(&g_hc, &g_mad2, g_core);
+    harness_post_step(&g_hc, &g_mach, g_core);
 
     int raised = 0;
     if (!cpu->cpsr.f) {
-        int fiq = mad2_fiq_poll(&g_mad2);
-        if (fiq >= 0) { ARMRaiseFIQ(cpu); g_mad2.fiqs_raised++; raised = 1; }
+        int fiq = mad2_fiq_poll(&g_mach.mad2);
+        if (fiq >= 0) { ARMRaiseFIQ(cpu); g_mach.mad2.fiqs_raised++; raised = 1; }
     }
     if (!raised && !cpu->cpsr.i) {
-        int irq = mad2_irq_poll(&g_mad2);
-        if (irq >= 0) { ARMRaiseIRQ(cpu); g_mad2.irqs_raised++; }
+        int irq = mad2_irq_poll(&g_mach.mad2);
+        if (irq >= 0) { ARMRaiseIRQ(cpu); g_mach.mad2.irqs_raised++; }
     }
 
     if (g_pwr_auto && !g_pwr_released && g_step >= PWR_RELEASE_STEP) {
-        g_mad2.kbd_special_cols = 0;   // release the held power key
-        g_mad2.irq_pending |= 0x01;    // keypad IRQ so the up-edge is seen
+        g_mach.mad2.keypad.special_cols = 0;   // release the held power key
+        g_mach.mad2.irq_pending |= 0x01;    // keypad IRQ so the up-edge is seen
         g_pwr_released = 1;
     }
     g_step++;
@@ -153,25 +162,68 @@ int dct3and_boot(const char* path) {
     fclose(f);
 
     g_model = model_default();   // DCT3_MODEL_3410_ONLY registry -> always the 3410
+    Rom6IdentityReport identity_report;
+    memset(&identity_report, 0, sizeof identity_report);
+    int have_runtime_identity = 0;
+    // Android currently loads one complete .fls image: its in-flash EEPROM is
+    // already present and there is no later JNI/NVRAM overlay. Prepare identity
+    // against those final bytes before copying them into emulated flash or
+    // constructing the machine. The profile flag is the opt-in descriptor; the
+    // selector is carried by identity.msid[0] and validated by the service.
+    if (g_model && g_model->rom6_identity &&
+        g_model->mem.eeprom_base >= g_model->mem.flash_base) {
+        size_t eeprom_off = (size_t)(g_model->mem.eeprom_base -
+                                     g_model->mem.flash_base);
+        if (eeprom_off < (size_t)n) {
+            size_t eeprom_len = g_model->mem.eeprom_size;
+            if (eeprom_len > (size_t)n - eeprom_off)
+                eeprom_len = (size_t)n - eeprom_off;
+
+            Rom6IdentityConfig identity_cfg;
+            memset(&identity_cfg, 0, sizeof identity_cfg);
+            identity_cfg.key_lo = ROM6_ID_KEY_LO_DEFAULT;
+            identity_cfg.key_hi = ROM6_ID_KEY_HI_DEFAULT;
+            identity_cfg.emit = rom6_identity_log;
+            // The modeled/default DSP key is the COBBA encoded by the profile's
+            // pinned MSID. Runtime identity from the loaded records supersedes
+            // this only after machine construction and before its first step.
+            cobba_serial_resolve_msid(g_model->identity.msid,
+                                      identity_cfg.dsp_key);
+            int identity_code = rom6_identity_prepare(
+                b, (size_t)n, eeprom_off, eeprom_len,
+                g_model->identity.msid, g_model->identity.imei14,
+                &identity_cfg, &identity_report);
+            have_runtime_identity = identity_code == ROM6_ID_CONSISTENT ||
+                                    identity_code == ROM6_ID_BAKED;
+        }
+    }
     dct3_write_bytes(g_core, g_model->mem.flash_base, b, (size_t)n);
     free(b);
     dct3_fix_mcu_checksum(g_core);
 
-    memset(&g_mad2, 0, sizeof g_mad2);
-    mad2_init(&g_mad2, g_model);
-    // mad2_init() already defaults sim_present=1 with a synthetic ISO-7816/GSM-11.11
-    // SIM (genuine ATR, SELECT/GET_RESPONSE/READ, A3/A8 auth — see src/mad2/mad2_sim.c)
+    memset(&g_mach.mad2, 0, sizeof g_mach.mad2);
+    {
+        Dsp54ImageRequest image_request;
+        dsp54_image_request_from_env(g_model, &image_request);
+        machine_init_with_image_request(&g_mach, g_model, &image_request);
+    }
+    if (have_runtime_identity)
+        machine_set_runtime_identity(&g_mach, identity_report.msid,
+                                    identity_report.have_msid,
+                                    identity_report.cobba, 1);
+    // machine_init() already defaults sim_present=1 with a synthetic ISO-7816/GSM-11.11
+    // SIM (genuine ATR, SELECT/GET_RESPONSE/READ, A3/A8 auth — see src/hw/sim/sim.c)
     // and sim_pin_enabled=0 (no PIN prompt) — leave that alone so the phone actually
     // reaches standby/menus. (Only src/web/main.c's browser driver forces sim_present=0
     // for anonymous first-time visitors; that choice doesn't apply to a real device.)
-    g_mad2.mem = g_core->ram;
-    g_mad2.mem_mask = DCT3_RAM_MASK;
-    g_mad2.pcm_sink = pcm_sink_cb;
+    g_mach.mad2.mem = g_core->ram;
+    g_mach.mad2.mem_mask = DCT3_RAM_MASK;
+    g_mach.mad2.pcm_sink = pcm_sink_cb;
     g_audio_head = g_audio_tail = 0;
 
-    model_resolve(g_model, g_core->ram, DCT3_RAM_MASK, &g_mad2.fw);
+    model_resolve(g_model, g_core->ram, DCT3_RAM_MASK, &g_mach.mad2.fw);
 
-    dct3_set_io_hooks(g_core, &g_mad2, g_model->mem.io_lo, g_model->mem.io_hi, mad2_read, mad2_write);
+    dct3_set_io_hooks(g_core, &g_mach, g_model->mem.io_lo, g_model->mem.io_hi, mad2_read, mad2_write);
     dct3_set_io_range2(g_core, g_model->mem.flash_base,
                        g_model->mem.flash_base + g_model->mem.flash_size);
     dct3_boot_at(g_core, g_model->mem.boot_entry);
@@ -186,7 +238,7 @@ int dct3and_boot(const char* path) {
     // recovery=1 (mirrors the web default — the phone is a live device here, so it
     // should warm-recover a recoverable reset rather than halting); wild_pc_after=16
     // steps (the boot-ROM HLE de-pipe warmup, same as every other driver).
-    harness_init(&g_hc, &g_mad2, /*recovery=*/1, /*spin_limit=*/0, /*wild_pc_after=*/16);
+    harness_init(&g_hc, &g_mach, /*recovery=*/1, /*spin_limit=*/0, /*wild_pc_after=*/16);
 
     g_booted = 1;
     LOGI("booted model=%s flash=%ld bytes lcd=%dx%d", g_model->name, n,
@@ -209,7 +261,7 @@ void dct3and_run_cycles(int n_cycles) {
     // dct3_web_run_cycles calling emu_audio_render once per batch — the buzzer's own
     // onset is already sample-accurate from being flushed at every register write
     // inside mad2, this just catches a tone that's still playing).
-    emu_audio_render(&g_mad2);
+    emu_audio_render(&g_mach.mad2, machine_active_dsp(&g_mach));
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -248,7 +300,7 @@ void dct3and_render_pixels(uint32_t* out, int out_len, uint32_t on_argb, uint32_
     if (out_len < w * h) { pthread_mutex_unlock(&g_lock); return; }
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
-            out[y * w + x] = mad2_lcd_px(&g_mad2, x, y) ? on_argb : off_argb;
+            out[y * w + x] = mad2_lcd_px(&g_mach.mad2.display, x, y) ? on_argb : off_argb;
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -258,12 +310,12 @@ int dct3and_key_event(int key_id, int down) {
     const KeyLine* k = emu_keyline(g_model, key_id);
     if (!k) { pthread_mutex_unlock(&g_lock); return 0; }   // key not present on the 3410
     if (k->special) {
-        emu_key_special(&g_mad2, k->special, down);   // PWR-class special-scan
+        emu_key_special(&g_mach.mad2, k->special, down);   // PWR-class special-scan
     } else {
         int row = k->row & 7, col = k->col & 7;
-        if (down) g_mad2.kbd_norm_cols[row] |=  (uint8_t)(1u << col);
-        else      g_mad2.kbd_norm_cols[row] &= (uint8_t)~(1u << col);
-        mad2_keypad_irq(&g_mad2);
+        if (down) g_mach.mad2.keypad.norm_cols[row] |=  (uint8_t)(1u << col);
+        else      g_mach.mad2.keypad.norm_cols[row] &= (uint8_t)~(1u << col);
+        mad2_keypad_irq(&g_mach.mad2.keypad, g_mach.mad2.mem, g_mach.mad2.mem_mask, g_mach.mad2.model ? g_mach.mad2.model->mem.mmio_base : 0, &g_mach.mad2.irq_pending);
     }
     pthread_mutex_unlock(&g_lock);
     return 1;

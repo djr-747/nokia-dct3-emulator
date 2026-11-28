@@ -1,0 +1,72 @@
+{
+  "scope": "BTS-only native 3310 MO training facts; no private handset observation",
+  "source_capture": "pgo-audio-retrain-20261127/qualification-1hqa2s9e/train-network/network-mo/capture.phase.jsonl",
+  "source_sha256": "b89a3416c8704dc7caf79ef2e2bdd885f228d7c9b2062ad5fa0a45264127ec57",
+  "schema_mapping": "latest.config_epoch is the frozen BTS receiver configuration epoch; assignment_generation is separate (abc790a6)",
+  "facts": {
+    "bts_on": 1,
+    "frozen": 1,
+    "epoch": 1,
+    "resets": 0,
+    "decoded": 1534,
+    "sequence": 1534,
+    "errors": [
+      0,
+      0,
+      0
+    ],
+    "overflow": 0,
+    "assignment_generation": 7535,
+    "lu": {
+      "delivered": 1,
+      "history_valid": 1,
+      "seq": 1,
+      "source_seq": 1,
+      "cfg_epoch": 1
+    },
+    "assignment": {
+      "valid": 1,
+      "locked": 1,
+      "config_frozen": 1,
+      "channel_type": 1,
+      "generation": 7535,
+      "config_epoch": 1,
+      "source_seq": 20,
+      "transaction_seq": 20,
+      "tn": 1,
+      "subslot": 0,
+      "tsc": 5,
+      "bsic": 5,
+      "arfcn": 1
+    },
+    "latest": {
+      "seq": 1534,
+      "assignment_generation": 7535,
+      "source_generation": 1535,
+      "tn": 1,
+      "subslot": 0,
+      "tsc": 5,
+      "bsic": 5,
+      "arfcn": 1,
+      "tx_config_epoch": 1
+    },
+    "peer": {
+      "state": 3,
+      "mo_owner": 1,
+      "audio_connected": 1,
+      "mo_state": 8,
+      "mo_active": 1,
+      "mo_assigned": 1,
+      "mo_traffic_assigned": 1,
+      "mo_sacch": 1,
+      "mo_connect_delivered": 1,
+      "mo_connect_rr_delivered": 1,
+      "mo_connect_ack_seen": 1,
+      "mt_state": 0,
+      "mt_assigned": 0,
+      "mt_sacch": 0,
+      "mt_ack_pending": 0,
+      "mt_ack_source_seq": 0
+    }
+  }
+}

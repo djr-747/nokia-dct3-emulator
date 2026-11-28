@@ -49,6 +49,7 @@ const ModelProfile model_8855 = {
         .msid   = { 0x83, 0xD9, 0xEB, 0x7C, 0x8F, 0x4E, 0x0E, 0x69, 0x29, 0x30, 0xA2, 0x2C, 0x87 },
         .imei14 = "49015420885501",
     },
+    .rom6_identity = 1,
     .battery = {
         // Shared NSM Li-ion (BLB-2) battery-type window (== 8850/5210).
         .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
@@ -74,6 +75,9 @@ const ModelProfile model_8855 = {
         // 0x33D578 (98% fuzzy of 8850 0x2CB418) sets to 1 (at 0x33D5B0, when [0x100E4]==0).
         // The 8855's DSP upload completes natively (DSP acks ~3589) so no dsp_boot_status override.
         .verdict = 0x0017FDE5u, .sim_gate = 0, .dsp_uploaded = 0x0013A210u,
+        // Resolved from the exact NSM-4 MMI50 serving lattice; zero address
+        // fallback keeps an unrecognised image fail-closed.
+        .mmi_serving_value = 0x80u,
         .get_string = 0, .w_get_string = 0, .dsp_boot_status = 0, .dsp_boot_ready = 0,
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
@@ -81,6 +85,8 @@ const ModelProfile model_8855 = {
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI8855,
+    .n_sigs2 = MAD2_N_SIGS_MMI8855,
     .boot = {
         },
     .ident = {
@@ -88,4 +94,15 @@ const ModelProfile model_8855 = {
         .flash_size = 0x00400000u,   // 4 MB
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
+    .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    // Project hardware authority confirms all ROM6 devices, including 8855, use HAGAR.
+    .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
+    // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
+    .dsp_ovly_end = 0x2000u,
+    .dsp_hpi_alias_base = 0x00011000u,
+    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
+    // PC-only — see model.h).
+    .dsp_c542 = 1,
 };

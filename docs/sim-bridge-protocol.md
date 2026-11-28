@@ -1,17 +1,12 @@
 # SIM-card bridge — emulator ↔ ESP32 ↔ real GSM SIM
 
-> **Firmware note:** the SIM reader is now one role of the unified `dct3uni` sketch
-> (MBus + FBus + SIM). `dct3uni` boots into the
-> exact framed protocol below, so everything here is unchanged; the standalone
-> `esp32/simbridge` is kept only as the SIM-only reference.
+The [SIM-only ESP32 sketch](../esp32/simbridge/simbridge.ino) implements the
+framed serial protocol described here.
 
-> **Context:** 3310 v5.79 (`firmware/Factory Reset 3310 NR1 v5.79.fls`). mad2 SIM
-> model lives in `src/mad2/mad2.c` (SIMI regs `0x20036–0x2003F`, `sim_run_apdu`,
-> `sim_process_apdu`, `sim_deliver_atr`). This bridge lets the emulator talk to a
-> **real physical SIM** on an ESP32 instead of the synthetic in-memory EF tree —
-> so we can (a) capture/validate the real APDU protocol, (b) boot with the card's
-> real ICCID/IMSI, and (c) pass `RUN GSM ALGORITHM` (0x88) through to the card's
-> real Ki (today stubbed `0x98 0x04`).
+The reference handset is the Nokia 3310 NHM-5 with firmware v5.79.
+The native SIM handlers live in `src/hw/sim/sim.c`. The bridge connects
+those handlers to a physical SIM and supports comparison of card and
+software SIM responses.
 
 ## Architecture
 
@@ -24,7 +19,7 @@ ESP32** + host owns T=0.
   │ sim_run_apdu()         │────────────▶│ tools/sim_bridge │──USB────▶ │ "thin   │──CLK/IO──▶ │ GSM    │
   │ sim_deliver_atr()      │◀────────────│ .c (TPDU SM)     │◀──serial──│  reader"│◀──RST/VCC─ │ SIM    │
   └────────────────────────┘  data+SW    └──────────────────┘  (115200) └──────────┘            └────────┘
-       (Phase C, deferred)        ▲
+                                 ▲
                                   │
                           tools/simprobe.c  ← bench bring-up, no emulator
 ```
@@ -36,12 +31,10 @@ ESP32** + host owns T=0.
 - **Host (`tools/sim_bridge.c`) = T=0 TPDU state machine.** Procedure bytes, the
   `0x60` NULL, single-byte vs all-remaining ACK, SW1/SW2. POSIX `termios`; built
   only into native targets (never the wasm glob).
-- **Tap point = APDU boundary.** mad2 already assembles whole APDUs in `sim_asm`
-  (`sim_run_apdu`, `mad2.c:1489`). Phase C reroutes that one dispatch to the bridge
-  and pushes the real `data + SW1 SW2` back into the RX FIFO in the *same* framing
-  `sim_process_apdu` uses — the firmware can't tell. The emulator's clock is not
-  wall-clock-paced, so crossing to the real-time card once per APDU (a few ms,
-  bursty at boot) is robust; forwarding raw UART bytes would fight T=0 etu timing.
+- **APDU boundary.** The SIM model assembles a complete APDU before sending
+  it to the card. The bridge feeds the returned data and status bytes into
+  the same receive FIFO as the software SIM. The host driver handles the
+  card's T=0 timing.
 
 ## Host ↔ ESP32 wire protocol
 
@@ -115,17 +108,15 @@ make simprobe
 Validate the captured exchange against the synthetic model: run the emulator with
 `SIMLOG=1` and diff the APDU traces.
 
-## Phase C — wiring into mad2 (deferred until hardware is proven)
+## Use the reader with the emulator
 
-Gated behind `SIMBRIDGE=/dev/ttyUSB0`; compiled out of the wasm build
-(`#ifndef __EMSCRIPTEN__`). Two touch-points only:
+Set `SIMBRIDGE` to the serial device when starting the native emulator.
 
-1. `sim_deliver_atr()` (`mad2.c:1526`) — when the bridge is open, push the **real**
-   ATR instead of the canned `3B 60 00 00`.
-2. `sim_run_apdu()` (`mad2.c:1489`) — when a full APDU is assembled, call
-   `sim_bridge_apdu()` and push the real `data + SW1 SW2` using the same RX-FIFO
-   framing as `sim_process_apdu`. Per-INS fallback to the synthetic model stays
-   available (e.g. if the card is absent).
+```sh
+SIMBRIDGE=/dev/ttyUSB0 ./run 3310 gui
+```
 
-`tools/sim_bridge.c` is added to `TRACE_SRCS`/`GUI_SRCS` explicitly (native lists
-are explicit; the wasm build globs `src/` and must not pick up `termios`).
+The handset receives the card's ATR and the real response to each APDU by
+default. For comparison testing, `SIMBRIDGE_FEED=synth` gives the handset
+the software SIM's replies while the bridge logs both results. The bridge
+and the probe use the native serial interface.

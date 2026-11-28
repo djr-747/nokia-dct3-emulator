@@ -4,12 +4,13 @@
 // command (0x90) the device returns its JEDEC identifiers — manufacturer ID at word
 // offset 0, device ID at offset 2, block-lock/ext at offset 4 — until a read-array
 // reset (0xFF/0xF0). This is real silicon behaviour that BOTH the platform flash model
-// (src/mad2/mad2_flash.c) and the bootstrap-capture bridge (tools/lpt_realphone.c) must
+// (src/mad2/mad2_flash.c) and the bootstrap-capture bridge (tools/archive/lpt_realphone.c) must
 // honour, so it lives here as the single source of truth (header-only, no state owned).
 //
 // Modes match mad2_flash.c's flash_mode: 0 = read-array, 1 = read-status, 2 = read-id.
-// We answer Intel mfr 0x0089 + device 0x8890 (the type-1 Intel entry the 3410's flash
-// detector matches at FLASH_ID_LOOKUP 0x3F12B0; the 3310 answers the same on real HW).
+// Unspecified mapped parts select an emulated Intel B3 for their capacity;
+// this is not a claim about every manufactured board. Explicit profiles can
+// select another fitted part. Unknown geometry retains the type-1 fallback.
 #ifndef DCT3_FLASH_ID_H
 #define DCT3_FLASH_ID_H
 
@@ -18,15 +19,55 @@
 #define DCT3_FLASH_MFR_INTEL  0x0089u   // JEDEC manufacturer: Intel
 #define DCT3_FLASH_DEV_TYPE1  0x8890u   // device id (type-1 Intel CFI part)
 
+/* Intel 290580-016, table 5: x16 B3 top-boot device IDs. byte_size is
+ * the mapped capacity. Partial unit fixtures retain the unknown-size fallback. */
+static inline uint16_t dct3_flash_b3_top_device(uint32_t byte_size) {
+    switch (byte_size) {
+        case 0x100000u: return 0x8892u; /* 28F800B3 */
+        case 0x200000u: return 0x8890u; /* 28F160B3 */
+        case 0x400000u: return 0x8896u; /* 28F320B3 */
+        case 0x800000u: return 0x8898u; /* 28F640B3 */
+        default: return DCT3_FLASH_DEV_TYPE1;
+    }
+}
+
+// Optional 18-byte x16 protection-register image, addressed at byte offsets
+// 0x100..0x111: lock word, four factory words, then four user OTP words.
+// A zero `enabled` leaves the profile on the ordinary shared-ID behavior.
+typedef struct Dct3FlashProtection {
+    uint8_t enabled;
+    uint8_t bytes[18];
+} Dct3FlashProtection;
+
 // Returns the autoselect/read-id word for `addr` when the chip is in read-id mode
 // (flash_mode == 2). For any other offset (or non-id reads) the caller's array value
 // (`ram_value`) is returned unchanged. `size` is the access width in bytes (>=2 => 16-bit).
-static inline uint32_t dct3_flash_id_read(int flash_mode, uint32_t addr, int size, uint32_t ram_value) {
+static inline uint32_t dct3_flash_id_read(int flash_mode, uint32_t addr, int size,
+                                          uint32_t ram_value, uint16_t manufacturer,
+                                          uint16_t device,
+                                          const Dct3FlashProtection *protection) {
     if (flash_mode != 2) return ram_value;          // read-array / read-status: caller's data
-    switch (addr & 0x6u) {
-        case 0x0: return size >= 2 ? DCT3_FLASH_MFR_INTEL : ((addr & 1u) ? 0x89u : 0x00u);
-        case 0x2: return size >= 2 ? DCT3_FLASH_DEV_TYPE1 : ((addr & 1u) ? 0x90u : 0x88u);
-        case 0x4: return size >= 2 ? 0xFFFFu : 0xFFu;       // block-lock / ext
+    if (!manufacturer) manufacturer = DCT3_FLASH_MFR_INTEL;
+    if (!device) device = DCT3_FLASH_DEV_TYPE1;
+    if (protection && protection->enabled && addr >= 0x100u && addr <= 0x111u) {
+        uint32_t i = addr - 0x100u;
+        if (size >= 2) {
+            uint32_t even = i & ~1u;
+            return ((uint32_t)protection->bytes[even] << 8) |
+                   protection->bytes[even + 1u];
+        }
+        return protection->bytes[i];
+    }
+    // Autoselect identifiers occupy full byte offsets 0 and 2. Do not alias
+    // higher addresses with addr&6: C3-compatible parts expose PR at 0x100+.
+    switch (addr) {
+        // The device exposes byte reads in big-endian word order, matching the
+        // original shared 0089/8890 contract: high byte at the even offset.
+        case 0x0: return size >= 2 ? manufacturer : (manufacturer >> 8);
+        case 0x1: return size >= 2 ? manufacturer : (manufacturer & 0xFFu);
+        case 0x2: return size >= 2 ? device : (device >> 8);
+        case 0x3: return size >= 2 ? device : (device & 0xFFu);
+        case 0x4: case 0x5: return size >= 2 ? 0xFFFFu : 0xFFu; // block-lock/ext
         default:  return ram_value;
     }
 }

@@ -1,0 +1,12 @@
+{
+  "components": [
+    {
+      "id": "dsp-c54x",
+      "paths": ["src/dsp/c54x/*.c", "src/dsp/c54x/*.h"],
+      "exports": ["src/dsp/c54x/bridge.h"],
+      "may_depend_on": [],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    }
+  ]
+}

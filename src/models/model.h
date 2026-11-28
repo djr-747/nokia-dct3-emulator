@@ -14,6 +14,10 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "core/dct3_flash_id.h"
+#include "dsp/host/dsp_services.h"   // DspHostServices: every hook's second parameter (10C flip)
+#include "models/dsp54_model_contract.h"
+#include "models/model_eeprom.h"
 
 // LCD framebuffer is a static array sized to the largest geometry we support, so a
 // runtime-variable LCD needs no heap. The active region is profile->lcd.{width,banks}.
@@ -100,7 +104,7 @@ typedef struct {
     // loader 0x271AF4 requires [0x10004]==[0x10006] before it builds the DSP branch table
     // and sets the dsp_uploaded flag; without a matching second word the table is malformed
     // and "DSP ROM MISMATCH" persists). mad2 returns dsp_boot_ready for it too. 0 = unused
-    // (3310/8850 loaders have no such cross-check).
+    // (3310/8850 loaders have no such cross-check). See docs/archive/5110-dsp/dsp-.
     uint32_t dsp_boot_status2; // second ready word (5110 = 0x10006); 0 = none
     // Reset/reboot path (mad2 catches [0x20001]|=4 and discriminates by reason; see
     //). All three addresses are sig-located so the
@@ -176,6 +180,36 @@ typedef struct {
     // gives a model-agnostic MMI message monitor (SENDLOG default). 3310 v5.79 = 0x2E8A1A,
     // 3410 v5.46 = 0x39FF9C, 8850 v5.31 = 0x301564.
     uint32_t mmi_send;        // MMI message poster / send_message
+    // MMI registration latch pair (the firmware-owned bytes the call/SMS harness
+    // gates on: serving == 0x80 means registered). The MMI core keeps a state
+    // struct whose base the serving-publish fn loads (`ldr r4,=base`); the struct
+    // LAYOUT drifts per build (5110 v5.30: serving = base+29, state = base+39;
+    // 6110 v5.48: serving = base+28), so each model line carries its own sigs2
+    // with its own addends over the shared MMI_BASE shape. 0 = unlocated for this
+    // build → harness gates fail closed (never report registered).
+    uint32_t mmi_serving_state; // registered-latch byte (5110 = 0x109B7D, 6110 = 0x10AAD0,
+                                // 3310 = 0x11FF1F, 3330 = 0x13FE63)
+    uint32_t mmi_state;         // setup progression      (5110 = 0x109B87)
+    uint32_t mmi_serving_value; // byte value meaning registered (NSE-1/NSE-3 MMI = 0x80;
+                                // 3310/3330 MM LU-complete flag = 1)
+    // FAID (Flash Authenticity ID) boot gate — the Security-code prompt's
+    // upstream compare. These cells are signature-located from the check
+    // shape; zero means unresolved for this build.
+    uint32_t faid_check;
+    uint32_t faid_expected;
+    uint32_t faid_addend;
+    // OrigIMEI record slot in the ACTIVE_EEPROM_BLOCK+0x24 mirror namespace
+    // (NOT a flash address — the fill base is per image). The MBUS 0x40
+    // record 0x1CC is served from this slot (5210 = 0x15C, 8250 = 0x13C);
+    // 0 = not RE'd for this model (provisioner leaves the record alone).
+    uint32_t origimei_slot;
+    // Self-test chunk descriptors ({stored u32, len u32, tag[4]} each,
+    // flash runtime addresses). The firmware's chunk walker (3610 check2
+    // 0x3DA6E6) warm-resets on a stale stored sum (donor PPM, factory
+    // rewrite); the provisioner recomputes each at load. 3610 = TEXT
+    // 0x4C4B34 (+ MCU slot when RE'd); zero entries are unused, and a
+    // model with all zeros skips the step entirely.
+    uint32_t chunk_descs[4];
 } FwAddrs;
 
 // Table-driven signature → FwAddrs field. model_resolve() walks the profile's sigs[]
@@ -204,7 +238,7 @@ typedef struct {
     // Boot-block (top-boot Intel) parameter region: the high-churn FFS/PMM records rotate
     // through SMALL erase blocks at the TOP of the device, while the bulk array uses 64 KB
     // main blocks. This is the SHARED DCT3 MAD2 chip family — the generic default (applied
-    // when param_base==0, see mad2_flash.c flash_erase_blk) is the top 64 KB = 8x 8 KB
+    // when param_base==0, see hw/flash/flash.c flash_erase_blk) is the top 64 KB = 8x 8 KB
     // parameter blocks, verified in-image on 3310/3410/8850 (f0f0/"PMM" headers at every
     // 8 KB boundary). Modelling this is REQUIRED for a faithful warm reboot: the firmware's
     // FFS garbage-collector erases ONE param block, and a too-coarse 64 KB erase would wipe
@@ -281,6 +315,21 @@ typedef enum {
     // RE item). APPEND-ONLY here: web/main.js hardcodes the
     // KK numbering — never renumber existing ids.
     KK_WHEEL_UP, KK_WHEEL_DOWN, KK_WHEEL_PRESS,
+    // Nokia 5510 (NPM-5) full-QWERTY board (KP_FAMILY_5510): 26 letters, space,
+    // shift, chr(=alt), radio + mp3-player music keys, and the 5 QWERTY
+    // punctuation keys (+ , . : ?). The 5510's digits/nav/soft/vol reuse the
+    // shared ids above; it has NO send/end (no PICKUP/HANGUP producer in the
+    // key dispatchers) and NO hash (no '#' producer — KK_HASH stays unmapped).
+    // Raw daughterboard codes in src/models/5510/keymap.c (DEBT D4).
+    KK_A, KK_B, KK_C, KK_D, KK_E, KK_F, KK_G, KK_H, KK_I, KK_J, KK_K, KK_L, KK_M,
+    KK_N, KK_O, KK_P, KK_Q, KK_R, KK_S, KK_T, KK_U, KK_V, KK_W, KK_X, KK_Y, KK_Z,
+    KK_SPACE, KK_SHIFT, KK_CHR, KK_RADIO, KK_PLAYER,
+    KK_PLUS, KK_COMMA, KK_DOT, KK_COLON, KK_QUESTION,
+    // Bottom-row truth (user HW, 2026-10-02): bottom-left narrow is the */+
+    // two-legend key (KK_STAR seat, shift-aware raw 37/36), bottom-right is
+    // # / , . — KK_SLASH is the / seat (dead: no single-raw producer; / is
+    // typed Shift+(*/+) via the firmware shifted map — see keymap.c).
+    KK_SLASH,
     KK_COUNT
 } KeyId;
 
@@ -301,6 +350,10 @@ typedef enum {
     KP_FAMILY_3410 = 2,  // C: 2 soft keys, up/down, send/end, digits, * #  (no vol)
     KP_FAMILY_7110 = 3,  // 7110/NSE-5: 2 soft keys, send/end, digits, * #, Navi ROLLER
                          // (scroll up/down + press-select) + slide; NO up/down or vol keys.
+    KP_FAMILY_5510 = 4,  // 5510/NPM-5: full QWERTY (letters + space/shift/chr/radio/
+                         // player/punct), Menu/Names, up/down, digits, * (no #/send/end).
+                         // Matrix lines are daughterboard-bridge placeholders (see the
+                         // 5510 keymap); the shells render the QWERTY grid from these ids.
 } KeypadFamily;
 
 // Matrix scan style — honest hardware capability, not a model flag. The scan
@@ -368,10 +421,16 @@ typedef struct {
     // is the EL backlight — off at the idle screen, lit on a keypress. (bit5/0x20 =
     // PUP_GENIO_DISP, the LCD-module power line, NOT the backlight.) 0 = the MAD2 default
     // (mask 0x08); set per-model to relocate the bit (5110 = 0x40, latched in ext_eeprom).
-    uint8_t  lcd_mask;  // backlight bit mask within I/O 0x20 (0 -> MAD2 default 0x08)
-    // Per-model output-device ABSENCE (the serial-keypad 5110 has neither). When set, the
+    uint8_t  lcd_mask;  // backlight bit mask within control_port (0 -> MAD2 default 0x08)
+    uint8_t  kbd_mask;  // keypad-light bit mask within I/O 0x33 (0 -> MAD2 default 0x02)
+    uint8_t  control_port; // shared/LCD control I/O offset (0 -> 0x20; 6210 family = 0x33)
+    // Early phones use one physical backlight supply for both the LCD and keypad.
+    // When set, lcd_mask is the sole control and the renderer mirrors its state to
+    // both surfaces; writes to any later keypad-only line are ignored.
+    uint8_t  single_backlight;
+    // Per-model output-device absence. When set, the
     // GUI hides the corresponding indicator glyph so it can't show a dead/always-off tile.
-    uint8_t  no_kbd_led; // 1 = model has no keypad LED  (5110: kpd_led=0 in MADos)
+    uint8_t  no_kbd_led; // 1 = model genuinely has no keypad illumination
     uint8_t  no_vibra;   // 1 = model has no vibra motor (5110 NSE-1: no internal vibra)
 } LedSpec;
 
@@ -383,19 +442,20 @@ typedef struct {
 // anywhere, it is derived from the MSID, and every security record (FLASH ID / SIMlock /
 // IMEI) is encoded with tables XOR-ed against that COBBA. One MSID, one coherent identity.
 //
-// Our HLE DSP responder cannot derive a real MSID: the 13 bytes come from the undumped
-// SIML crypto ROM, so it can only echo the MCU's 4-byte seed zero-padded. That echo is
-// rejected by real service tools (a genuine MSID starts 0x81/0x82/0x83) and, worse, it is
-// UNSTABLE — it follows whatever the MCU happened to send, so the identity a tool reads
-// changes between runs. Pinning a minted MSID per model fixes both, and because the COBBA
-// falls out of the MSID, pinning the MSID pins the COBBA.
+// Our HLE DSP responder mints the {74 34} MSID live per session (see
+// dsp_mint_34_msid): flash_crc = the MCU's downloaded seed, COBBA = decoded
+// from the pinned MSID, hash = A8A9AA60 — verified byte-for-byte against the 6110 +
+// 5110 cosim responders. The pinned MSID stays as the stable fallback (and
+// the identity service tools read); because the COBBA falls out of the MSID,
+// pinning the MSID pins the COBBA. A valid decoded persistent identity on a
+// ROM6 profile is installed at the machine edge and takes runtime precedence.
 //
 // MINTED, not captured: these are example identities for an emulated handset, generated
 // and documented by tools/dct3_identity.py (`check-c` verifies these literals still match
 // it).
 typedef struct {
     uint8_t     msid[13];   // 13-byte MSID for the {74 34} reply. ALL-ZERO = none pinned
-                            // -> the DSP keeps its byte-for-byte seed echo (the default
+                            // -> the DSP mints live from the downloaded seed (the default
                             // for every model that has not been minted one).
     const char* imei14;     // first 14 IMEI digits (the 15th is the Luhn check digit).
                             // NULL = none pinned. The IMEI lives in an EEPROM record, so
@@ -408,7 +468,7 @@ typedef struct {
 // MAD2 (memory-mapped GENSIO) vs serial-bus (bit-banged serial). The chip model
 // (mad2_ccont.c) is the same silicon; only WHERE it's addressed varies, so the
 // ports are profile DATA (: addressing as data, principle 3).
-// 0 = the MAD2 default (IO_GENSIO_* in mad2_internal.h). Collisions across
+// 0 = the MAD2 default (IO_GENSIO_* in hw/mad2/mmio.h). Collisions across
 // models are resolved by ACCESS DIRECTION: e.g. 0x2D is the MAD2 START (write)
 // but the serial-bus ccont_r (read) — ccont_r is matched on reads, start on writes.
 // (The GENSIO STATUS port stays in the dispatcher: its read VALUE differs per
@@ -454,43 +514,13 @@ typedef struct {
     uint32_t    flash_size;// expected dump/flash size (0 = don't care)
 } FwIdent;
 
-// --- Per-model DSP behaviour --------------------------------------------------
-// The DSP boot/runtime handshake (HPI mailbox protocol, code-block upload, IRQ4
-// generation, message injection) differs per model, and editing the shared mad2
-// code risks the byte-identical 3310 boot. So the DSP behaviour is a per-model
-// vtable: mad2_read/mad2_write/mad2_tick dispatch to the profile's `dsp` ops.
-// The engines are per-ROM-revision (mad2_dsp_rom4 / mad2_dsp_rom6); a model with a
-// genuinely different DSP boot supplies its own ops (e.g. src/models/8850/dsp.c).
-struct Mad2;   // opaque here; the ops cast it back (defined in src/mad2/mad2.h)
-typedef struct DspOps {
-    const char* name;
-    // DSP-region READ: set *out and return 1 if handled, else 0 (fall through to
-    // the normal mad2 read path). Called for every non-flash read.
-    int  (*read)(struct Mad2* m, uint32_t addr, int size, uint32_t ram_value, uint32_t* out);
-    // DSP-region WRITE: return 1 if handled (stop further mad2_write processing),
-    // else 0. The core already RAM-backs non-MMIO writes, so this is a side-effect hook.
-    int  (*write)(struct Mad2* m, uint32_t addr, int size, uint32_t value);
-    // Per-step DSP pump: mailbox acks, IRQ4 generation, self-test/boot-msg injection.
-    void (*tick)(struct Mad2* m);
-    // Optional asynchronous runtime scheduler. `sync_cycle` updates the backend's
-    // clock view without performing work. `next_wake` returns the next monotonic
-    // rtc_mono cycle at which the backend has protocol work to do, or UINT64_MAX when
-    // idle. `advance_to` is called only when that deadline is reached.  Boot/mailbox
-    // mechanics remain in tick; RF/GSM backends must not synthesize elapsed time there.
-    void (*sync_cycle)(struct Mad2* m, uint64_t cycles);
-    uint64_t (*next_wake)(struct Mad2* m);
-    void (*advance_to)(struct Mad2* m, uint64_t cycles);
-    // Optional HLE tone report: for backends that do NOT emit real codec PCM, report the
-    // tone the MCU has commanded via the COBBA HPI registers so emu_audio can synthesize it
-    // into the shared PCM stream. Return 1 and fill *f1_hz (osc1 / plain beep) + *f2_hz (osc2
-    // / DTMF pair, 0 if none) when a tone is active, else 0. NULL for the cosim backend — the
-    // real C54x plays the tone itself through the codec (DXR tap), so the mixer must NOT.
-    int  (*hle_tone)(struct Mad2* m, int* f1_hz, int* f2_hz);
-} DspOps;
-// Shared HLE tone reader (src/mad2/dsp/dsp_tone.c): reads the model-invariant COBBA tone
+// --- Per-model DSP engine selection -----------------------------------------
+// Model profiles choose a DspOps implementation from the host/backend
+// contract. ROM-specific implementations remain shared by compatible models.
+// Shared HLE tone reader (src/dsp/hle/tone.c): reads the model-invariant COBBA tone
 // registers (DCT3_TONE_*). Every HLE DSP backend points .hle_tone at this; the cosim leaves
 // it NULL. Kept in the DSP layer (not the mixer) because tone generation is a DSP function.
-int dsp_hle_tone(struct Mad2* m, int* f1_hz, int* f2_hz);
+int dsp_hle_tone(const DspHostServices* svc, int* f1_hz, int* f2_hz);
 // HLE DSP engines are organised BY Nokia DSP ROM revision: ROM 4 = 5110/6110/
 // 3210 + variants (src/mad2/dsp/dsp_rom4.c, cosim-grounded), ROM 6 = the faithful engine
 // (src/mad2/dsp/dsp_rom6.c) for the whole v6 family incl. 7110 and 6210/6250. Distinct TUs so
@@ -501,12 +531,22 @@ extern const DspOps mad2_dsp_rom6;      // ROM-6 faithful engine (also declared 
 // (The former per-model responders mad2_dsp_7110 / mad2_dsp_6210 and the legacy shared
 // mad2_dsp_default were retired 2026-07-24: the whole ROM-6 family — incl. 7110 and
 // 6210/6250 — runs the faithful rom6 engine, whose own SIML + self-test paths cover them.)
-// Real TMS320C54x co-sim backend (third_party/c54x/mad2_dsp_c54x.c). NATIVE-ONLY: the
-// 635 KB C54x interpreter is excluded from the wasm build, so the symbol exists only in
-// the native link. Reference it under #ifndef __EMSCRIPTEN__ (the wasm build keeps the
-// default backend). + third_party/c54x/.
-#ifndef __EMSCRIPTEN__
+// The native and opt-in browser compositions include the C54x backend.
+struct Mad2; // opaque platform type used by bus hooks on native and wasm
+#if !defined(__EMSCRIPTEN__) || defined(DCT3_WEB_COSIM)
+#define DCT3_HAS_C54X 1
+#else
+#define DCT3_HAS_C54X 0
+#endif
+
+#if DCT3_HAS_C54X
 extern const DspOps mad2_dsp_c54x;
+// Composition-edge owner bind (10C flip, F-B3): c54x init allocates ownerless;
+// machine_init attaches the Mad2* owner link right after storing the context.
+void mad2_dsp_c54x_bind_owner(void* ctx, struct Mad2* m);
+/* Composition-edge hot-view install: copies value-only clock/radio services
+ * before direct C54x lazy-init paths can run. */
+void dsp54_install_tick_services(void *ctx, const DspTickServices *svc);
 #endif
 
 // --- Per-model bus transport --------------------------------------------------
@@ -524,62 +564,18 @@ typedef struct BusOps {
 } BusOps;
 extern const BusOps mad2_bus_serial;   // early-MAD2 serial-attached EEPROM + bus status
 
-// --- FAID / factory-identity provisioning (external-EEPROM models) -------------
-// A factory-fresh external EEPROM ships an ERASED identity block, so the firmware's
-// identity comparison fails and it presents "Security code" on every boot (regardless of the
-// phone-lock setting), and the integrity-checksum mismatch clears the service-present bit used
-// by startup — which blocks network registration. When a model carries this descriptor, the
-// eeprom_provision service (src/services/eeprom_provision.c) writes a coherent identity +
-// derived security state and finalizes the two integrity checksums so the identity comparison
-// passes and service-present stays set. RE + algorithm for the 3210: Gareth Davidson (bitplane),
-// github.com/bitplane/nokia-dct3-re (, tools/make_eeprom_profile.py).
-// Offsets are per firmware build; 0 fields are skipped. This is a per-model contract so every
-// external-EEPROM profile can opt in as its identity block is reverse-engineered.
-typedef struct EepromFaid {
-    uint16_t identity_off;      // 14 IMEI digits, high-nibble-first BCD  (3210 v6.00 = 0x000C;
-                                // the same slot on every external-EEPROM ROM-4 model)
-    uint16_t seccode_off;       // 5-digit phone security code, BCD        (3210 = 0x0110)
-    uint16_t secstate_off;      // derived 8-byte identity/security state — record 0x0701, whose
-                                // bytes 6-7 are the BE16 security-settings checksum the boot
-                                // validator compares (3210 = 0x06C8; per model, straight out of
-                                // the record directory). Declaring it WITHOUT imei_prefix means
-                                // "the blob already holds a real factory identity — only
-                                // re-derive that checksum from it" (see eeprom_provision.c).
-    uint16_t tunesec_cksum_off; // BE32 tune/security checksum store        (3210 = 0x011C)
-    uint16_t tunesec_sum_end;   // tune/security sum range end (exclusive)  (3210 = 0x011E)
-    uint16_t config_start;      // contact/config sum range start           (3210 = 0x0120)
-    uint16_t config_cksum_off;  // BE16 contact/config checksum store        (3210 = 0x0244)
-    uint16_t config_corr0;      // correction byte excluded from config sum  (3210 = 0x0154)
-    uint16_t config_corr1;      // second correction byte                    (3210 = 0x0155)
-    const char* imei_prefix;    // 14-digit IMEI prefix to provision (NULL -> identity untouched)
-    const char* security_code;  // 5-digit security code (NULL -> "12345")
-    uint16_t seclevel_off;      // stored security-level user setting; provisioning erases it to
-                                // 0xFF = factory default (off). 0x00 = "ask for the security
-                                // code at power-up" — a dumped blob may carry the previous
-                                // owner's setting; 0 = leave untouched.
-                                // The byte lives inside the 44-byte MMI settings record 0x0702
-                                // (the record directory is a static flash table: 8-byte group
-                                // entries {u32 array ptr, u16 max index} -> 8-byte descriptors
-                                // {u32 id, u16 EEPROM offset, u16 len}; 5110 v5.30 @0x2A6438,
-                                // lookup 0x289138 / resolver 0x2893FE / read 0x2894C8). The
-                                // byte INDEX inside 0x0702 is not stable across builds, so each
-                                // model's offset is pinned by a single-byte EEPROM sweep against
-                                // the boot screen, not by arithmetic:
-                                //   3210 v6.00  = 0x06EE   (rec 0x0702 @0x06D0 +0x1E)
-                                //   5110 v5.30  = 0x02C7   (rec 0x0702 @0x02A8 +0x1F)
-                                //   5130 v5.30  = 0x02C7   (same NSE-1 layout)
-                                //   6110 v5.48  = 0x03A7   (rec 0x0702 @0x0388 +0x1F)
-                                //   6130 v5.61  = 0x03D7   (rec 0x0702 @0x03B8 +0x1F)
-                                //   6150 v5.23  = 0x03F3   (rec 0x0702 @0x03D4 +0x1F)
-                                //   5190 v6.71  = 0x04CF   (rec 0x0702 @0x04B0 +0x1F)
-                                //   8810 v6.02  = 0x181B   (rec 0x0702 @0x17FC +0x1F)
-} EepromFaid;
-
-// --- The profile --------------------------------------------------------------
 typedef struct ModelProfile {
     const char*    name;          // "3310", "8850", "7110"
     const char*    description;
     MemMap         mem;
+    struct {
+        uint16_t manufacturer; // JEDEC flash ID; zero fields use the shared Intel default
+        uint16_t device;
+        Dct3FlashProtection protection; // optional C3-compatible PR/OTP register image
+    } flash_id;
+    struct {
+        uint8_t vpp_port, vpp_mask; // board voltage control; zero = unbound compatibility supply
+    } flash_pins;
     LcdSpec        lcd;
     KeypadSpec     keypad;
     BatterySpec    battery;
@@ -599,12 +595,41 @@ typedef struct ModelProfile {
     // model). See src/models/mad2_sigs.c MAD2_SIGS_5210.
     const SigResolve* sigs2;
     int            n_sigs2;
+    // Optional THIRD sig table, layered after `sigs2` (same first-hit-wins walk).
+    // For a model that needs TWO overlays at once (3310: the NHM-line table for
+    // verdict/dsp_uploaded/MM-flag plus its own camp-publisher table for the
+    // serving cell) — one pointer can't hold both. NULL/0 = unused.
+    const SigResolve* sigs3;
+    int            n_sigs3;
     BootConfig     boot;
     FwIdent        ident;
     const DspOps*  dsp;           // per-model DSP behaviour (NULL = no DSP hooks)
+    uint8_t      dual_band;     // Dual-band RF (3210/6150/7110): the ROM-4 HLE
+                                // paces the initial scan slow so that firmware
+                                // holds full service; single-band models (5110/
+                                // 5130/6110/6130/8810) camp fast. 0 = fast.
+    Dsp54ImageId        dsp_image_default;
+    Dsp54RfProtocolMask dsp_rf_protocol_mask;
+    Dsp54RfTopology      rf_topology;
+    uint8_t              dsp_c54x_capable; // native C54x composition edge (5110)
+    uint16_t     default_arfcn;   // lab-cell carrier this model camps on (0 = legacy
+                                // ARFCN 1): single-band 1800 handsets (5130/6130)
+                                // need a DCS1800 carrier (512..885). Loses to the
+                                // BTS_ARFCN env override, feeds the BTS install
+                                // and the HLE ROM serving-cell fields together.
+    RfSynthModel rf_synth_model;  // P31/P32 divider decoding model
+    uint8_t      rf_offchannel_noise; // off-channel dwells hear noise, not the
+                                // exact-zero floor (3210: zeros corrupt the
+                                // ROM scan calibration — 7 SEARCH rounds +
+                                // excursion drop; other ROM4s depend on the
+                                // zero floor, so default 0, opt in per model)
+    uint8_t      serve_defer;     // serving-cycle report pacing in frames (0 = legacy
+                                // 51): strict revalidators (8810/6130/6190) need
+                                // the COSIM-dense 5-frame stream or they drop
+                                // serving at the revalidation timer.
     const BusOps*  bus;           // per-model bus transport (NULL = memory-mapped MAD2)
     // External I2C-EEPROM (24Cxx) baked default for early-MAD2 serial-bus models (5110/6110/…):
-    // the NokiX virgin blob, auto-selected per model from src/mad2/ext_eeprom_blobs.h. NULL = the
+    // the NokiX virgin blob, auto-selected per model from src/models/eeprom_blobs.h. NULL = the
     // model has no external I2C EEPROM (in-flash-EEPROM models, e.g. 3310). ext_eeprom.c loads this
     // (or an EE5110 file override) into m->i2c_eeprom; the web build relies on it (no MEMFS file).
     const uint8_t* i2c_eeprom_default;
@@ -612,25 +637,42 @@ typedef struct ModelProfile {
     // FAID / factory-identity provisioning for this model's external EEPROM (see EepromFaid
     // above). NULL = no identity provisioning (the model's other checksum fix-ups still run).
     const EepromFaid* eeprom_faid;
+    // ROM-4 low-record provisioning (IMEI @0x00, FLASH-ID @0x14, SIMlock @0x20/0x2C,
+    // sum @0x3E — the set the MCU ships to the DSP as {70 15}/{70 14}/{70 16}).
+    // Non-NULL opts into the generic offline family in eeprom_provision.c, which binds
+    // the whole set to the loaded firmware's footer seed, the EEPROM's plain identity
+    // and the modeled COBBA serial. NULL = legacy path (5110/5110i record-derive).
+    const EepromLowRec* eeprom_lowrec;
+    // ROM-6 in-flash-EEPROM identity block: legacy fixed payload offset retained
+    // for the current boot-trace edge until its scan migration lands. New code
+    // should use rom6_identity below and locate the active block from image bytes.
+    uint32_t       rom6_identity_off;
+    // Scan-located ROM6 identity opt-in. Verified models set this nonzero;
+    // unverified models remain fail-closed. The identity service never derives
+    // a block address from this flag.
+    int             rom6_identity;
+    const EepromAudioDefaults* flash_audio_defaults; // NULL: no verified factory audio baseline
     // DSP HPI bulk code-upload window alias (C54x co-sim only; NATIVE). Most DCT3 map the
     // DSP DARAM upload window at the SAME MCU base as the control/mailbox cells (0x10000),
     // so the firmware writes uploaded DSP code into 0x10000-0x10FFF (DSP word = 0x800 + k).
-    // The 3210 (NSE-8) is the oddball: its control/mailbox cells stay at 0x100xx, but its
-    // BULK code-upload window is aliased 0x1000 higher — the firmware writes loader1/blocks
-    // to 0x11xxx (measured: loader1 lands at MCU 0x11E00, not 0x10E00; same DSP word 0xF00).
-    // The cosim's window logic is anchored at 0x10000, so set this to the alias base (0x11000
-    // for the 3210) and the backend normalises a [base, base+0x1000) access down to the
-    // 0x10000 window before mapping it to the DSP. 0 = no alias (every other model — the
-    // upload window already coincides with the control window, so behaviour is unchanged).
+    // Bulk-upload window alias: on some models the control/mailbox cells stay at
+    // 0x100xx but the BULK code-upload window is aliased 0x1000 higher — the
+    // firmware writes loader1/blocks to 0x11xxx (swept 2026-10-11: every ROM-6
+    // model plus the 3210 lands loader1 at MCU 0x11E00, not 0x10E00; same DSP
+    // word 0xF00).
+    // The cosim's window logic is anchored at 0x10000, so set this to the alias base
+    // (0x11000) and the backend normalises a [base, base+0x1000) access down to the
+    // 0x10000 window before mapping it to the DSP. 0 = no alias (the upload window
+    // already coincides with the control window, so behaviour is unchanged).
     uint32_t       dsp_hpi_alias_base;
     // Early-MAD serial-bus external-EEPROM I2C bit-bang pin positions within I/O 0x20
-    // (PUP_GENIO). The early-MAD2 default (5110/6110) is SDA=bit0, SCL=bit2. The 3210 (oddball)
+    // (PUP_GENIO). The early-MAD2 serial-bus default (5110/6110) is SDA=bit0, SCL=bit2. The 3210 (oddball)
     // keeps SDA=bit0 but drives SCL on bit3 (RE'd: its bit-bang routine 0x2B0332 sets bit3
     // as the clock; bit2 is held high there, so a fixed bit2-SCL reader sees a constant
     // "clock high" and never advances the I2C FSM → the EEPROM never reads). 0 values =
-    // the early-MAD2 default (sda_bit 0 = bit0; scl_bit 0 = bit2). ext_eeprom.c reads these.
+    // the early-MAD2 serial-bus default (sda_bit 0 = bit0; scl_bit 0 = bit2). ext_eeprom.c reads these.
     uint8_t        i2c_sda_bit;   // SDA bit in I/O 0x20 (0 = bit0)
-    uint8_t        i2c_scl_bit;   // SCL bit in I/O 0x20 (0 = early-MAD2 default bit2)
+    uint8_t        i2c_scl_bit;   // SCL bit in I/O 0x20 (0 = early-MAD2 serial-bus default bit2)
     uint8_t        i2c_two_byte_addr; // 1 = firmware drives a 2-byte word address even on a
                                   // 2K device (NSB-1/NSB-3 v6.x); 0 = infer from size (>2K).
     // NSB calibration-record checksum finalize (ext_eeprom.c). Distinct from the fixed-value
@@ -679,7 +721,7 @@ typedef struct ModelProfile {
     // loaded flash before the self-test reads it. calib_cksum_off is the FLASH DEVICE ADDRESS of
     // the 2-byte checksum value (the value half of the {offset:2,value:2} FFS entry) and
     // calib_cksum_val is the correct BE halfword. 0 = no repair (every other model). Applied once,
-    // early, by the SHARED platform tick (mad2_timers.c) so it is reusable by ANY model regardless
+    // early, by the SHARED platform tick (machine/scheduler.c) so it is reusable by ANY model regardless
     // of its DSP responder (m->mem isn't set at mad2_init, but is by the first tick). See the 6250
     // (NHM-3 v5.00): FFS entry {EEPROM off 0x254, 0x7095} @ flash 0x5FAAEE, correct sum = 0x6D57.
     //
@@ -693,7 +735,33 @@ typedef struct ModelProfile {
     uint32_t       calib_cksum_off;  // checksum location: flash device addr (i2c=0) or i2c offset (i2c=1)
     uint16_t       calib_cksum_val;  // correct checksum value (BE halfword)
     uint8_t        calib_cksum_i2c;  // 0 = target in-flash EEPROM (m->mem); 1 = external I2C (m->i2c_eeprom)
+    // C54x DSP OVLY window end (program-space upper bound; window is [0x80, end)).
+    // Silicon differs per DSP mask: the 5110/ROM4 LEAD maps DARAM up to 0x2800
+    // (its ROM holds ~500 static F-block refs into program-[0x2000,0x2800), e.g.
+    // MVPD-source 0x2523 from 0x0B25/0x0B4B/0x0B8F/0x0C49, plus the 0x23C4 branch
+    // table and the 0x241A RTOS-tick dispatcher — all DARAM-backed fetches), while
+    // the 8210/ROM6 bench proves DARAM ends at 0x2000 (razor edge 0x1FFF->0x2000;
+    // [0x2000,0x2800) is mask ROM). 0 = legacy default 0x2800 (current behavior).
+    uint16_t       dsp_ovly_end;
+    // C54x DSP single-page (C542-class) mode. Silicon differs per DSP mask:
+    // the ROM6 DSP is single-page (fetch ignores XPC; far CALLs push PC-only,
+    // FRET pops PC-only), while ROM4 keeps the banked 0x8000-0xDFFF window +
+    // 2-word far frames. 0 = legacy banked behavior (current; ROM4 profiles
+    // leave this unset), nonzero = single-page. See c542 in calypso_c54x.h.
+    uint8_t        dsp_c542;
 } ModelProfile;
+
+// Effective C54x OVLY program-window end for a profile: the profile's bound,
+// or the legacy 0x2800 when the profile leaves it unset. NULL-safe.
+static inline uint16_t model_dsp_ovly_end(const ModelProfile* prof) {
+    return (prof && prof->dsp_ovly_end) ? prof->dsp_ovly_end : 0x2800u;
+}
+
+// C542-class single-page mode for a profile: nonzero when the profile opts
+// in (ROM6), 0 for unset/NULL (ROM4 legacy banked behavior). NULL-safe.
+static inline int model_dsp_c542(const ModelProfile* prof) {
+    return (prof && prof->dsp_c542) ? 1 : 0;
+}
 
 // Registry / selection.
 const ModelProfile* model_default(void);                  // 3310

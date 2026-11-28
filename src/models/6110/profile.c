@@ -4,9 +4,9 @@
 // different keypad." So this is a near-clone of src/models/5110/profile.c with three changes:
 //
 //   1. Ident "NSE-3" (header not at flash 0x1FC; whole-image string match, like the 5110).
-//   2. ROM-4 HLE DSP on BOTH native and web — the C54x co-sim backend (mad2_dsp_c54x) loads the
-//      *5110's* recovered DSP image (re/dsp-5110), which is wrong for the 6110, so the 6110 uses
-//      the revision-correct ROM-4 HLE responder (mad2_dsp_rom4).
+//   2. ROM-4 HLE DSP by default on native and web. The recovered resident ROM-4 image is shared;
+//      native `DSP54_COSIM=1` selects it and the 6110 supplies its own product overlays through
+//      the ordinary demand-page upload path.
 //   3. External EEPROM = the NokiX virgin **nse-3** image — an **8 KB 24C64** (2-byte word
 //      addressing), vs the 5110's 2 KB 24C16. (firmware/nse-3.bin, baked as EE_NSE3.)
 //
@@ -18,7 +18,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "mad2/ext_eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (== 8210/8850)
 
 // 6110 keypad — shares the 5110's serial-bus scan HW LINES but the
@@ -68,7 +68,7 @@ const ModelProfile model_6110 = {
     .led = {
         // Vibrates via an accessory vibra BATTERY pack (not an internal motor), same
         // channel as the 3310 (I/O 0x15 bit4 -> vibra_on).
-        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .no_kbd_led = 1,
+        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
         .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
@@ -103,16 +103,30 @@ const ModelProfile model_6110 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // MMI serving byte: 0x10AAD0 (base 0x10AAB4 +28, sig-located @0x218A1E;
+        // RAM-confirmed 02->80 at MCU PC 0x218A50, step 43,434,032 — see
+        // docs/research/rom4-. State cell
+        // unlocated (0) — the NSE-3 struct drifts by one vs NSE-1, no entry yet.
+        .mmi_serving_state = 0x0010AAD0u, .mmi_state = 0, .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI61,     // NSE-3 MMI latch overlay (serving +28)
+    .n_sigs2 = MAD2_N_SIGS_MMI61,
     .boot = {
         },
     .ident = {
         .match = "NSE-3",
         .flash_size = 0,
     },
-    .dsp = &mad2_dsp_rom4,            // ROM-4 HLE on native + web (no 5110-image C54x cosim)
+    .dsp = &mad2_dsp_rom4,            // HLE default; native DSP54_COSIM selects shared ROM-4
+    /* A1 image binding: 6110 can carry ROM3 or ROM4, with the recovered ROM4
+     * program as its current default. The NSE-3 service manual identifies
+     * PLUSSA PLL and CRFU_1a receiver on the UP8T RF module. */
+    .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM3) |
+                            DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
+    .rf_topology = DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
     // External 24C64 (8 KB) I2C EEPROM — NokiX virgin nse-3, baked in (firmware/nse-3.bin).
     .i2c_eeprom_default = EE_NSE3,
     .i2c_eeprom_size    = EE_NSE3_LEN,
@@ -126,4 +140,6 @@ const ModelProfile model_6110 = {
     .eeprom_faid = &(const EepromFaid){
         .identity_off = 0x000C, .secstate_off = 0x0380, .seclevel_off = 0x03A7,
     },
+    // NSE-3 v5.48 ships {70 16} masked with the IMEI-derived pad (measured).
+    .eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 0 },
 };

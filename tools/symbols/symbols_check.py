@@ -37,6 +37,7 @@ REPO = HERE.parent.parent
 # Reuse lookup.py's parser by importing it as a sibling module
 sys.path.insert(0, str(HERE))
 from lookup import load, ADDR_LINE  # noqa: E402
+from store import store_dir, builds as store_builds  # noqa: E402
 
 # Header parsing for the `firmware:` block.
 HEADER_KEYS = ("id", "file", "model", "version", "type")
@@ -70,7 +71,7 @@ def fnv1a32(data: bytes) -> int:
 
 def fw_build_id(fw_bytes: bytes) -> int:
     """Stable firmware id: hash the canonical 32-byte MCU version header, NOT the whole
-    file. MAD2 puts it at flash 0x1FC; the V1/MAD2 family (5110/6110/8810/...) has no
+    file. MAD2 puts it at flash 0x1FC; the V1/MAD1 family (5110/6110/8810/...) has no
     0x1FC header — its version header lives in the PPM/content block at a 64 KB-block
     boundary +4 (0xN0004). Mirrors disfw/nokix/dump_nokix."""
     HDR_LEN = 32
@@ -91,7 +92,11 @@ def fw_build_id(fw_bytes: bytes) -> int:
 
 # Per-model memory map (matches src/models/<model>/profile.c MemMap).
 MEM_MAPS = {
+    "5110": {"flash": (0x00200000, 0x00300000), "ram": (0x00100000, 0x00200000),
+             "io":    (0x00010000, 0x00100000), "mmio": (0x00020000, 0x00020100)},
     "3310": {"flash": (0x00200000, 0x00400000), "ram": (0x00100000, 0x00200000),
+             "io":    (0x00010000, 0x00100000), "mmio": (0x00020000, 0x00020100)},
+    "3410": {"flash": (0x00200000, 0x00600000), "ram": (0x00100000, 0x00200000),
              "io":    (0x00010000, 0x00100000), "mmio": (0x00020000, 0x00020100)},
     "8850": {"flash": (0x00200000, 0x00400000), "ram": (0x00100000, 0x00200000),
              "io":    (0x00010000, 0x00100000), "mmio": (0x00020000, 0x00020100)},
@@ -137,8 +142,9 @@ def check_flash_byte(flash: bytes, addr: int, flash_base: int) -> str:
 def check_one(build_tag: str, verbose: bool) -> int:
     """Validate one build's YAMLs. Returns number of failures."""
     fails = 0
-    nokix_path   = HERE / f"{build_tag}.nokix.yaml"
-    overlay_path = HERE / f"{build_tag}.overlay.yaml"
+    sdir = store_dir(build_tag)
+    nokix_path   = sdir / f"{build_tag}.nokix.yaml"
+    overlay_path = sdir / f"{build_tag}.overlay.yaml"
     if not nokix_path.exists() and not overlay_path.exists():
         print(f"  [skip] {build_tag}: no YAMLs", file=sys.stderr)
         return 0
@@ -214,22 +220,17 @@ def check_one(build_tag: str, verbose: bool) -> int:
 def main():
     import argparse
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("build", nargs="?", help="Build tag (e.g. 3310-v579). Omitted = all in tools/symbols/")
+    ap.add_argument("build", nargs="?", help="Build tag (e.g. 3310-v579). Omitted = all in the firmware store")
     ap.add_argument("-v", "--verbose", action="store_true", help="Also report warnings + passes")
     args = ap.parse_args()
 
     if args.build:
         builds = [args.build]
     else:
-        # Auto-enumerate: tools/symbols/<build>.nokix.yaml (overlay-only is also valid)
-        builds = set()
-        for p in HERE.glob("*.nokix.yaml"):
-            builds.add(p.name.replace(".nokix.yaml", ""))
-        for p in HERE.glob("*.overlay.yaml"):
-            builds.add(p.name.replace(".overlay.yaml", ""))
-        builds = sorted(builds)
+        # Auto-enumerate every build stored under firmware/<model>/.../symbols/
+        builds = store_builds()
         if not builds:
-            sys.exit("no YAMLs found in tools/symbols/")
+            sys.exit("no YAMLs found under firmware/*/*/symbols/")
 
     total_fails = 0
     for b in builds:

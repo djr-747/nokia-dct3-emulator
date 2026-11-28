@@ -35,4 +35,10 @@ void mbus_bridge_poll(struct Mad2* m, int fd);
 
 void mbus_bridge_close(int fd);
 
+// Warm reboot: the bridge fd stays open (closing would hang up the tool's end
+// of the pair — tty0tty HUP on last close — and kill win98-era tools that can't
+// handle a line drop). Drain bytes staged for the dead session instead; the
+// rebooted firmware starts with a clean line and the tool never sees a drop.
+void mbus_bridge_reboot(void);
+
 #endif // DCT3_MBUS_BRIDGE_H

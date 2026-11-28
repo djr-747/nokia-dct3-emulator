@@ -24,6 +24,8 @@
 /* DSP start address (after boot) */
 #define C54X_DSP_START   0x7000
 
+#include "calypso_c54x_host_diag.h"
+
 /* MMR addresses (data memory 0x00-0x1F) */
 #define MMR_IMR   0x00
 #define MMR_IFR   0x01
@@ -67,6 +69,12 @@
 #define TCR_SOFT       (1 << 10)
 #define TCR_FREE       (1 << 11)
 
+/* Standard C54x serial-port control registers. */
+#define SPC0_ADDR 0x0022
+#define SPC1_ADDR 0x0032
+#define SPC_XRST  (1u << 6)
+#define SPC_RRST  (1u << 7)
+
 /* ST0 bit positions */
 #define ST0_DP_MASK  0x01FF  /* bits 8-0: data page pointer */
 #define ST0_OVB      (1 << 9)
@@ -86,7 +94,8 @@
 #define ST1_INTM     (1 << 11)
 #define ST1_HM       (1 << 12)
 #define ST1_XF       (1 << 13)
-#define ST1_BRAF     (1 << 14)
+#define ST1_CPL      (1 << 14)
+#define ST1_BRAF     (1 << 15)
 
 /* PMST bit positions (per SPRU131: SST=0 SMUL=1 CLKOFF=2 DROM=3 APTS=4 OVLY=5 MP/MC=6) */
 #define PMST_SST     (1 << 0)
@@ -127,6 +136,32 @@
 #define C54X_INT_FRAME_BIT   3   /* IMR bit 3 */
 #define C54X_NUM_INTS        16
 
+/* Default-off DSP-edge observation hook (tape capture scaffold). The core
+ * calls it after each committed program-fetch, data-read, or data-store
+ * edge; space/access name the address space and direction. */
+enum {
+    C54X_EDGE_SPACE_PROG = 0,
+    C54X_EDGE_SPACE_DATA = 1
+};
+enum {
+    C54X_EDGE_ACCESS_READ = 0,
+    C54X_EDGE_ACCESS_WRITE = 1
+};
+typedef void (*C54xEdgeHook)(void *opaque, int space, int access,
+                             uint32_t addr, uint16_t value);
+/* Optional observer for interrupts raised by core peripherals (for example
+ * the on-chip timer).  NULL is inert and leaves the architectural path
+ * unchanged. */
+typedef void (*C54xCoreIntHook)(void *opaque, int vec);
+/* Per-instance Nokia port hooks (T2): preferred over the legacy global
+ * nokia_port_*_hook pair, which remains as the fallback for users that
+ * never install instance hooks. */
+typedef uint16_t (*C54xPortReadHook)(void *opaque, uint16_t pa, uint16_t pc);
+typedef void (*C54xPortWriteHook)(void *opaque, uint16_t pa, uint16_t val,
+                                  uint16_t pc);
+
+#include "calypso_c54x_irq_contract.h"
+
 typedef struct C54xState {
     /* Accumulators (40-bit) stored as int64 for convenience */
     int64_t a;   /* A accumulator: bits 39-0 */
@@ -151,7 +186,8 @@ typedef struct C54xState {
 
     /* Interrupt registers */
     uint16_t imr;
-    uint16_t ifr;
+    uint16_t ifr;          /* definite-one interrupt flags */
+    uint16_t ifr_unknown;  /* possible flags; disjoint from ifr */
 
     /* Optional reset-state override loaded from calypso_dsp.Registers.bin via
      * `-M calypso,dsp-registers=<path>` (default-wired by run.sh, like the
@@ -182,6 +218,22 @@ typedef struct C54xState {
      * one word there and "return" into a zero page. Off by default (legacy
      * Calypso behavior); the 5110 MAD1 LEAD sets it. */
     bool     no_xpc;
+    /* Legacy ROM6 profile: ROM protections, low-vector restoration and the
+     * historical flat fetch map. Far calls still use two-word frames.
+     * program_page1 independently enables the recovered extended domain;
+     * c542 remains set so selecting that domain cannot remove ROM protection. */
+    bool     c542;
+    /* Selected image contains both captured program pages. Default false;
+     * preserved by CPU reset. This is image geometry, not an environment knob.
+     * Only pages 0/1 are supported by this opt-in map. */
+    bool     program_page1;
+    /* Pre-plant stash of prog[0..0x80): c54x_reset (c542 clear) saves the
+     * live words here before planting the RET/FRET stub, and c54x_set_c542
+     * restores them on the 0->1 transition (the bridge sets c542 AFTER
+     * dsp54_create's internal reset, so the gate alone cannot save the
+     * image's TRUE low bytes). Bootcopy-precedent shape, ROM4 untouched. */
+    uint16_t prog_low_stash[0x80];
+    bool     prog_low_stash_valid;
 
     /* DMA sub-register bank (6 channels × 4 regs) */
     uint16_t dma_subaddr;
@@ -199,7 +251,7 @@ typedef struct C54xState {
     uint16_t par;        /* Program Address Register (for READA/WRITA/MACD/MACP) */
     bool     par_set;
     bool     lk_used;    /* resolve_smem consumed extra word for lk */
-    uint16_t mvpd_src;   /* MVPD auto-increment source address during RPT */
+    uint32_t mvpd_src;   /* PAR: current-page MVPD or absolute READA RPT source */
     bool     dmad_set;   /* MVDK/MVKD/MVDM/MVMD: dmad already seeded this repeat */
     uint16_t mvdk_dmad;  /* ...and its auto-incrementing dmad during RPT */
 
@@ -207,19 +259,51 @@ typedef struct C54xState {
     bool     rptb_active;
 
     /* Delayed-branch state (CALLD/RETD/BD/CCD/...): when set, the next
-     * `delay_slots` instructions execute normally, then PC is forced to
+     * `delay_slots` program words execute normally, then PC is forced to
      * `delayed_pc`. */
     uint16_t delayed_pc;
     uint8_t  delay_slots;
-    /* XC n,cond: instructions still under the XC's control. Per SPRU172C an
-     * interrupt arriving between XC and the instruction(s) it controls is NOT
-     * processed until after them — same rule as branch delay slots. Counted
-     * down per executed instruction; interrupt entry is blocked while nonzero. */
+    uint8_t  delay_xpc; /* caller fetch page retained through delayed transfers */
+    /* XC n,cond: program words still under the XC's control. Per SPRU172C an
+     * interrupt arriving between XC and the instruction word(s) it controls is
+     * NOT processed until after them — same rule as branch delay slots. The
+     * counter is in program words, not decoded-instruction count: XC 2 covers
+     * either one two-word instruction or two one-word instructions. */
     uint8_t  xc_guard;
+    /* RSBX/SSBX INTM plus the following instruction are interrupt-atomic. */
+    uint8_t  intm_guard;
+    /* Last two post-instruction snapshots for the optional XC pipeline audit.
+     * C54x conditions are sampled two full cycles before XC executes; keeping
+     * the snapshots in state makes the diagnostic deterministic across
+     * c54x_run() chunk boundaries without changing the default execution path. */
+    struct {
+        int64_t a, b;
+        uint16_t st0, st1, pc, op;
+        uint32_t insn;
+    } xc_hist[2];
+    uint8_t xc_hist_valid;
+    /* Optional cycle-aware XC condition audit.  The TI manual defines the
+     * condition sample as two full instruction cycles before XC executes;
+     * this separate history is diagnostic-only and does not affect the live
+     * condition path. */
+    uint64_t xc_cycle_cursor;
+    struct {
+        uint64_t end_cycle;
+        int64_t a, b;
+        uint16_t st0, st1, pc, op;
+    } xc_cycle_hist[8];
+    uint8_t xc_cycle_hist_valid;
 
     /* Memory */
     uint16_t prog[C54X_PROG_SIZE];   /* Program memory */
     uint16_t data[C54X_DATA_SIZE];   /* Data memory */
+    /* Mask ROM's optional data-space view is an overlay, not writable
+     * DARAM.  Keep its bytes separate so a DATA store to the same numeric
+     * address updates the underlying backing without corrupting the ROM
+     * word selected by PMST.DROM. */
+    uint16_t drom[C54X_DATA_SIZE];
+    uint16_t drom_base;
+    uint32_t drom_words;
 
     /* API RAM pointer (shared with ARM calypso_trx.c) */
     uint16_t *api_ram;  /* points into ARM's dsp_ram[] */
@@ -232,20 +316,30 @@ typedef struct C54xState {
      * See docs/dsp-c54x-memory-model.md. Set by DSP54_UNIDARAM via c54x_set_ovly_unified(). */
     int ovly_unified;
 
+    /* OVLY program-window end (exclusive upper bound; window is [0x80, ovly_end)).
+     * Per-mask silicon geometry: the ROM4 LEAD maps DARAM to 0x2800, the ROM6 DSP
+     * only to 0x2000 ([0x2000,0x2800) is mask ROM there — bench-verified). Applies
+     * to PROGRAM-space routing only (prog_fetch/prog_read/prog_write + the fetch-
+     * mirroring diagnostics); DATA-space routing is untouched. Set by the model
+     * profile via c54x_set_ovly_end(); c54x_init() defaults it to
+     * C54X_OVLY_END_DEFAULT so models without the field keep legacy behavior. */
+    uint16_t ovly_end;
+
     /* DSP → ARM notify hook: called whenever the DSP writes to api_ram. */
     void (*api_write_cb)(void *opaque, uint16_t woff, uint16_t val);
     void  *api_write_cb_opaque;
 
-    /* PERF (cosim window-dirty gate): set whenever ANY agent writes the low DSP window
-     * (woff < 0x800 = mailbox / MDISND+MDIRCV rings / pointer / cmd cells) — by the DSP
-     * core's api_ram store (data_write) and by the MCU-side dct3 write helpers. Lets the
-     * per-MCU-tick monitors (cmdlevel_eval + RINGFIQ in mad2_dsp_c54x.c) skip their window
-     * peeks on quiescent ticks: when no signal cell changed since the last eval, the eval is
-     * a no-op (level/pointers unchanged -> no edge/FIQ). Read+cleared once per tick via
-     * dsp54_window_dirty_clear(). Conservative: a superset of writes sets it, so it can never
-     * skip a real change (the determinism oracle is `make guard` byte-identical). */
-    int win_dirty;
-
+    /* Read-only data-store observation seam.  This is deliberately below the
+     * API-specific hook: consumers can filter the complete logical DSP data
+     * write stream by address and retain the old/new words without inspecting
+     * the executing PC, opcode, or firmware payload. */
+    void (*data_write_cb)(void *opaque, uint16_t addr,
+                          uint16_t old_val, uint16_t new_val);
+    void  *data_write_cb_opaque;
+    /* Per-instance Nokia port hooks; see the typedefs above. */
+    C54xPortReadHook  port_read_hook;
+    C54xPortWriteHook port_write_hook;
+    void *port_hook_opaque;
     /* State */
     bool     running;
     bool     idle;       /* IDLE instruction executed */
@@ -277,7 +371,80 @@ typedef struct C54xState {
      * which path is responsible for stray writes to MMR (addr<=0x1F).
      * Reset to WK_UNKNOWN at the top of c54x_exec_one. */
     uint8_t  writer_kind;
+
+    /* Optional exact address admission bitmap for data_write_cb.  Keep this
+     * append-only field at the end so the immediately preceding core-snapshot
+     * layout remains a compatible prefix.  The caller owns the 1024-word
+     * table and must keep it immutable while this state is live.  NULL
+     * preserves the historical generic contract: every logical data store
+     * reaches data_write_cb. */
+    const uint64_t *data_write_interest;
+    /* Default-off edge hook (NULL = inert). Installed via
+     * c54x_set_edge_hook; kept last so the snapshot prefix above is
+     * undisturbed. */
+    C54xEdgeHook edge_hook;
+    void *edge_opaque;
+    /* Default-off core-peripheral interrupt observer.  Like edge_hook this
+     * is runtime wiring, not architectural state. */
+    C54xCoreIntHook core_int_hook;
+    void *core_int_opaque;
+    /* HPI conflict-observer gate (0 = off, nonzero = recording).  Per-state
+     * runtime wiring like edge_hook: the touch ring + counters are
+     * file-static in calypso_c54x.c (single DSP instance) and reset on
+     * enable.  When 0 the data_read/data_write taps cost one predictable
+     * branch and write nothing. */
+    int hpi_obs_on;
+    /* A2: detailed HPI recording (ring address/direction + per-address
+     * histograms) is gated separately from the timing record.  The
+     * stall detector needs only cycle presence (c54x_hpi_obs_touched);
+     * address/direction detail is collected only while a reporting
+     * subscription is active.  Hardware stall behavior is identical
+     * either way. */
+    int hpi_obs_detail;
+    C54xIrqContractFaultHook irq_contract_fault_hook;
+    void *irq_contract_fault_opaque;
 } C54xState;
+
+/* Replay any interrupt that fired while INTM=1.
+ * c54x_interrupt_ex sets IFR but does nothing else when INTM=1;
+ * the real C54x re-evaluates pending interrupts every cycle, so
+ * as soon as INTM clears (via RETE or RSBX INTM) a pending
+ * BRINT0/TINT0/... must dispatch. Without this, a BRINT0 that
+ * arrived inside another ISR is lost and the FB correlator never
+ * receives its I/Q samples (d_fb_det stays 0). */
+/* ...but only at an instruction boundary the ISA allows: NOT between a
+ * delayed branch and its slots, not inside a repeat, not between XC and
+ * the instructions it controls. This replay runs every instruction, so
+ * deferring costs nothing — the interrupt is taken as soon as the atomic
+ * sequence finishes. Without the guard this path vectored mid-delay-window
+ * and the vector's own prologue (`BD isr; pshm st0; pshm st1`) armed AND
+ * committed in one iteration: the word-countdown saw ds_before=2, consumed
+ * the BD's 2 words immediately and jumped with ZERO slots executed, so the
+ * ST0/ST1 context save never happened and the ISR's matching pops corrupted
+ * the return frame. MEASURED on the 5110: vec20 (COBBA codec frame) at
+ * 0xFFD0 committing to 0x3416 with ds_before=2, leading to RETE -> PC=2. */
+static inline bool c54x_maskable_interrupt_ready(const C54xState *s)
+{
+    return !(s->st1 & ST1_INTM) && !s->delay_slots && !s->xc_guard &&
+           !s->intm_guard && !s->rpt_active && !s->rpt_arming;
+}
+
+static inline void c54x_retire_intm_guard(C54xState *s)
+{
+    /* SPRU131G 6.10.7 protects RSBX/SSBX INTM and the next instruction.
+     * An already-pending enabled request must also wake a just-retired
+     * IDLE (6.11); it needs no second edge. INTM controls vectoring, not
+     * wakeup, so normal pending replay handles service on the next turn. */
+    if (s->intm_guard)
+        --s->intm_guard;
+    if (!s->intm_guard && s->idle)
+        c54x_irq_require_known(s, s->imr, C54X_IRQ_CONTRACT_IDLE);
+    if (!s->intm_guard && s->idle && (s->ifr & s->imr)) {
+        s->idle = false;
+        s->pc = (s->pc + 1u) & 0xFFFFu;
+    }
+}
+
 
 /* writer_kind enum — keep small, extend as needed */
 enum {
@@ -302,21 +469,99 @@ C54xState *c54x_init(void);
 
 /* Link API RAM (shared memory with ARM) */
 void c54x_set_api_ram(C54xState *s, uint16_t *api_ram);
+int c54x_install_drom(C54xState *s, uint16_t base, uint32_t words,
+                      const uint16_t *values);
+uint16_t c54x_data_peek(const C54xState *s, uint16_t addr);
 void c54x_set_ovly_unified(C54xState *s, int on);
+/* Legacy OVLY program-window end (models without a per-mask bound). */
+#define C54X_OVLY_END_DEFAULT 0x2800u
+/* OVLY=0 program-space law, bench-measured on ROM6/MAD2 silicon (MVPD
+ * program-bus probe, 896/896 dense + span spots, 0 deviations): [0x80,
+ * C54X_OVLY0_LAW_END) is an EXACT 64-word periodic function of (a&0x3F)
+ * (00-1B:0001, 1C-2D:0000, 2E-2F:0001, 30-33:00BB, 34-3F:0000) — driven
+ * folded structure, NOT flat open-bus; [C54X_OVLY0_LAW_END,
+ * C54X_OVLY0_ROM_BASE) reads C54X_OVLY0_UPPER_BUS (pullup-or-denied,
+ * OVLY-gated: the PROM0 window is NOT visible with OVLY=0); [0xE000, +)
+ * stays mask ROM. Served ONLY on C542-class cores (the measured mask);
+ * non-C542 serves its prog[] image across [0x80, 0xE000) (legacy —
+ * external program memory / unit-test plant). No ROM4 OVLY=0 read has
+ * been bench-probed; the old both-masks reading of the upper window was
+ * analogy. ROM4 ground truth needs its own bench round before any
+ * re-extension (cf. the ED20-EDFF reserved precedent). */
+#define C54X_OVLY0_LAW_END  0x2000u
+#define C54X_OVLY0_ROM_BASE 0xE000u
+#define C54X_OVLY0_UPPER_BUS 0xFFFFu
+/* Cumulative count of OVLY=0 off-chip program-space reads served the bus
+ * law above (fetch + READA, both regions). Always compiled (lean
+ * included) so a full-boot run can prove a zero count. Never reset by
+ * c54x_reset. */
+uint64_t c54x_ovly0_bus_count(void);
+void c54x_set_ovly_end(C54xState *s, uint16_t end);
+void c54x_set_data_write_cb(C54xState *s,
+                            void (*cb)(void *opaque, uint16_t addr,
+                                       uint16_t old_val, uint16_t new_val),
+                            void *opaque);
+void c54x_set_edge_hook(C54xState *s, C54xEdgeHook fn, void *opaque);
+void c54x_set_core_int_hook(C54xState *s, C54xCoreIntHook fn, void *opaque);
+void c54x_set_port_hooks(C54xState *s, C54xPortReadHook rd,
+                         C54xPortWriteHook wr, void *opaque);
+/* HPI conflict observer (measurement only, default off).  Records every
+ * DSP-side DATA-space access (read or write) to the HPI-shared window as
+ * seen DSP-side — DSP data words 0x0800..0x0FFF, the empirically correlated
+ * host-visible range (dct3_dsp54.h: "the MCU accesses DSP data words
+ * 0x0800..0x0FFF through MCU 0x10000..0x10FFF"; dsp54_hpi_shared_dsp_addr).
+ * Each record carries the executing instruction's DSP cycle stamp
+ * (s->insn_count, which retires at instruction end, so the stamp read
+ * inside data_read/data_write IS the executing cycle) + addr + R/W.
+ * Coverage = the edge_hook funnels (one event per committed access on
+ * every fast/slow path); all architectural data accesses route through
+ * data_read/data_write (verified: direct s->data[] uses are diagnostics,
+ * MMR internals, or host-side pokes).  The observer writes only its own
+ * ring/counters — never timing, memory, or registers.
+ * Cross-reference rule (applied by the Dsp54 wrapper, not here): a host
+ * HPI write lands at DSP-cycle boundary B (insn_count with no instruction
+ * executing, strictly between insns B-1 and B); TI SPRS039C HPI
+ * shared-access mode: "in case of conflict, the host has access priority
+ * and the DSP device waits one cycle" — a conflict is a host HPI access +
+ * DSP HPI-memory access in the same DSP cycle, so the boundary write is a
+ * TRUE conflict iff the DSP touched HPI RAM during insn B-1 or insn B. */
+#define C54X_HPI_OBS_LO 0x0800u
+#define C54X_HPI_OBS_HI 0x0FFFu
+void c54x_hpi_observe_enable(C54xState *s, int on); /* on: reset ring+counters, arm this state */
+void c54x_hpi_obs_detail_enable(C54xState *s, int on); /* A2: gate addr/dir + histogram detail (timing record unaffected) */
+int  c54x_hpi_obs_touched(uint32_t cycle); /* 1=touched during cycle, 0=not, -1=evicted(unknown) */
+uint64_t c54x_hpi_obs_touches_total(void); /* DSP-side HPI-RAM accesses recorded */
+uint64_t c54x_hpi_obs_touch_cycles(void);  /* distinct DSP cycles with >=1 touch */
+uint64_t c54x_hpi_obs_reads_at(unsigned k);  /* read touches of DSP word 0x800+k (k<0x800) */
+uint64_t c54x_hpi_obs_writes_at(unsigned k); /* write touches of DSP word 0x800+k */
+int  c54x_hpi_obs_last(uint32_t *cycle, uint16_t *addr, int *is_write); /* newest record, 0 if empty */
+int  c54x_hpi_obs_at(unsigned idx, uint32_t *cycle, uint16_t *addr, int *is_write); /* idx 0=oldest */
+/* Install an optional caller-owned 65536-bit data-store admission bitmap
+ * (1024 uint64_t words).  Passing NULL restores callback-on-every-store. */
+void c54x_set_data_write_interest(C54xState *s, const uint64_t *bitmap);
 
 /* Snapshot the whole core (regs + prog[] + data[] + api_ram window) to a flat
  * file and reload it for fast standalone replay (see tools/dsp/dsp_replay.c). */
 int c54x_snapshot_save(const C54xState *s, const uint16_t *api_ram, const char *path);
 int c54x_snapshot_load(C54xState *s, uint16_t *api_ram_buf, const char *path);
+int c54x_sch_preprocess_active(void);
 
 /* Reset the DSP */
 void c54x_reset(C54xState *s);
 
 /* Execute N instructions (returns actual count executed) */
 int c54x_run(C54xState *s, int n_insns);
+/* Slice 2c: try one JIT block at the state's current pc.  Returns 1
+ * after retiring records (caller `continue`s its loop), 0 when the
+ * interpreter must take this iteration (caller falls through to
+ * c54x_exec_one with its fresh fetch — zero records retired), and -1
+ * when the run must end now (caller returns *executed). */
+int c54x_jit_try_block(C54xState *s, int *executed, int n_insns,
+                       int timer_idle_cycles);
 /* Register a 0x10000-entry PC histogram filled per executed instruction (NULL=off, default).
  * Reliable at any DSP:MCU ratio (counts inside the run loop, not once per MCU tick). */
 void c54x_set_pc_histogram(uint32_t *h);
+uint32_t *c54x_get_pc_histogram(void);
 /* Zero the registered histogram in place (keeps the buffer). Called at the
  * loader1->run-mode warm reset so a dump shows run-mode, not the cold-upload CRC. */
 void c54x_reset_pc_histogram(void);
@@ -330,14 +575,9 @@ void c54x_set_halt_sp(uint16_t floor);
 /* Dump the SP-event ring (last 64 push/pop events with PC/op/delta) to a FILE* (passed as void*). */
 void c54x_dump_sp_ring(void *f);
 
-/* Raise an interrupt */
-/* Send interrupt: vec = vector number (for PC), imr_bit = bit in IMR/IFR */
-void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit);
-void c54x_set_timer_enabled(C54xState *s, int on);
 void c54x_set_no_xpc(C54xState *s, int on);
-
-/* Wake from IDLE */
-void c54x_wake(C54xState *s);
+void c54x_set_c542(C54xState *s, int on);
+void c54x_set_program_page1(C54xState *s, int on);
 
 /* Mark the core as past a warm-boot (post-upload release #2). Gates the
  * SPUNDER stack-underflow probe so it only watches run-mode, not phase-1. */

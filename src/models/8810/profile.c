@@ -21,7 +21,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "mad2/ext_eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (== 6110/8210/8850)
 
 const ModelProfile model_8810 = {
@@ -65,7 +65,10 @@ const ModelProfile model_8810 = {
         .imei14 = "49015420881001",
     },
     .led = {
-        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .no_kbd_led = 1,
+        // 8810 is the ROM-4-era anomaly. NSE-6 v6.02 SET_LIGHTS @0x2D653C
+        // programs PUP direction at I/O 0x24 bit6 and the output at I/O 0x20
+        // bit6, while also issuing the model-specific command-7 light path.
+        .lcd_rgb = 0x55C955, .kbd_rgb = 0x55C955, .lcd_mask = 0x40,
     },
     .battery = {
         .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
@@ -99,9 +102,15 @@ const ModelProfile model_8810 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
+        // MMI serving lattice (NSE MMI core, same shape as 5110): serving 02->80
+        // @0x218EE4 step 53,349,336 (cosim), state 28->13->2D->22 progression.
+        // Sigs re-derive both per build (base+29/+39; v6.02 base 0x11F2F8).
+        .mmi_serving_state = 0x0011F315u, .mmi_state = 0x0011F31Fu, .mmi_serving_value = 0x80u,
     },
     .sigs = MAD2_SIGS,
     .n_sigs = MAD2_N_SIGS,
+    .sigs2 = MAD2_SIGS_MMI_NSE,   // NSE MMI lattice (serving +29, state +39)
+    .n_sigs2 = MAD2_N_SIGS_MMI_NSE,
     .boot = {
         },
     .ident = {
@@ -109,6 +118,13 @@ const ModelProfile model_8810 = {
         .flash_size = 0,
     },
     .dsp = &mad2_dsp_rom4,            // ROM-4 HLE on native + web
+    .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
+    .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
+    // NSE-6 is single-band GSM 900: fast initial scan like the 5110
+    // family. Strict serving revalidator: the COSIM-dense 5-frame serving
+    // stream holds the meter; the legacy 51-frame stream drops it.
+    .serve_defer = 5,
     // External 24C256 (32 KB) I2C EEPROM — the 8810's OWN NokiX virgin nse-6 blob (fills the
     // Mad2 i2c_eeprom buffer exactly; see mad2.h).
     .i2c_eeprom_default = EE_NSE6,
@@ -123,4 +139,6 @@ const ModelProfile model_8810 = {
     .eeprom_faid = &(const EepromFaid){
         .identity_off = 0x000C, .secstate_off = 0x17F4, .seclevel_off = 0x181B,
     },
+    // NSE-6 v6.02 ships {70 16} verbatim (measured: transmit == stored, pad nonzero).
+    .eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 1 },
 };
