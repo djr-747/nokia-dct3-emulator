@@ -308,6 +308,14 @@ the guest clock at normal handset speed when the host can keep up.
   for native co-simulation.
 - **macOS.** Runtime testing is still pending.
 
+## Acknowledgements
+
+- **Jumar Macato** — direct contributor. His phone-side DSP reference
+  and event-driven DSP work informed the emulator's HLE implementation,
+  including GSM registration, SMS and incoming calls. [jmacato](https://github.com/jmacato)
+- **bbaranoff and the QEMU Calypso project** — the TMS320C54x interpreter
+  used as the basis for native DSP co-simulation. [C54x core provenance](third_party/c54x/README.md)
+
 ## Licensing
 
 Project code retains GPLv2 with the owner-granted OpenSSL exception. The
