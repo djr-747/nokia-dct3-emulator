@@ -39,6 +39,10 @@ Coming from the July 2026 version? See the [upgrade notes](docs/upgrading-from-j
   and ROM6 3330 v4.50. The 7110 replay uses A5/1 on the radio leg.
 - Verified a Link call between two stock 3310 v5.79 handsets with
   independent A5/1 radio legs, reciprocal audio and normal release.
+- Added native GSM Cell Broadcast for the 3310's **Cell info** display.
+  With Cell info enabled, stock v5.79 shows `retro-phone` below Telstra.
+- Bundled the local WAP content gateway with the native emulator. A
+  stock 7110 followed a link and rendered the origin page over A5/1 CSD.
 
 ## Screenshots
 
@@ -236,6 +240,13 @@ Set `GSM_BTS_CIPHER=A5/1` before running the client to enable radio
 ciphering with the software SIM. `GSM_BTS_CIPHER=A5/0` is the default.
 The setting applies to the radio link between the handset and its
 local BTS. QUIC/TLS protects each client-to-relay connection in either mode.
+
+## Native WAP browsing
+
+Set `WAPGW=1` when launching the native app to enable local WAP browsing.
+The gateway uses Node.js and curl to fetch pages directly from their
+origins and compile the replies locally. Set `WAPGW` to a URL to choose
+a custom home page. With `WAPGW` unset, the built-in demo deck works offline.
 
 ## Browser build
 

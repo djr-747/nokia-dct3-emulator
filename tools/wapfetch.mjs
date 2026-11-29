@@ -1,7 +1,7 @@
 // Host side of the emulated WAP gateway: fetch a real URL and hand the phone
 // something its 2002 browser can render.
 //
-// The gateway inside the emulator (src/mad2/dsp/wap.c) cannot open sockets from
+// The gateway inside the emulator (src/host/wap.c) cannot open sockets from
 // wasm, so when the browser asks for a URL the gateway parks the WTP
 // transaction and exposes the URI here. We fetch it, transcode whatever comes
 // back into WML 1.1, compile that to WBXML, and hand the bytes back. This is
@@ -11,10 +11,7 @@
 // Scope: enough transcoding to browse simple pages — headings, paragraphs,
 // links, list items. Not a full HTML renderer, and deliberately not one.
 
-import { execFileSync } from 'child_process';
-import { readFileSync, unlinkSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
+import { spawnSync } from 'child_process';
 import { compileWml } from './wmlc.mjs';
 import { gifToWbmp } from './wbmp.mjs';
 
@@ -200,9 +197,6 @@ export function htmlToNodes(html, baseUrl, maxChars = 1400) {
 export function fetchForPhone(uri, log = () => {}) {
   let url = uri;
   if (!/^https?:\/\//i.test(url)) url = 'http://' + url.replace(/^\/+/, '');
-  const hdrFile = join(tmpdir(), `wapgw-${process.pid}.hdr`);
-  const bodyFile = join(tmpdir(), `wapgw-${process.pid}.bin`);
-  let headers = '', buf = Buffer.alloc(0);
   // Ask for the least demanding thing a server is willing to give us:
   //  - a period User-Agent and the phone's real UAProf URL, which is the
   //    signal WAP-aware sites and transcoding proxies key on;
@@ -212,7 +206,9 @@ export function fetchForPhone(uri, log = () => {}) {
   // proxy at 176.103.221.33:3132, which hands back real WML 1.1 (already
   // paginated) instead of a modern page we would have to strip ourselves.
   const via = process.env.WAPGW_VIA || '';
-  const args = ['-sL', '--max-time', via ? '25' : '10',
+  const args = ['-q', '--silent', '--location', '--fail', '--max-time', via ? '25' : '10',
+                '--proto', '=http,https', '--proto-redir', '=http,https',
+                '--write-out', '%{stderr}%{response_code}\n%{url_effective}\n%{content_type}\n',
                 '-A', 'Nokia3410/1.0 (05.46) UP.Link/1.0',
                 '-H', 'Accept: text/vnd.wap.wml;q=1.0, application/vnd.wap.wmlc;q=1.0, ' +
                       'text/plain;q=0.8, text/html;q=0.5, */*;q=0.1',
@@ -220,19 +216,18 @@ export function fetchForPhone(uri, log = () => {}) {
                 '-H', 'Save-Data: on',
                 '-H', 'Accept-Charset: utf-8, iso-8859-1'];
   if (via) args.push('-x', via);
-  try {
-    execFileSync('curl', [...args, '-D', hdrFile, '-o', bodyFile, url], { stdio: 'ignore' });
-    headers = readFileSync(hdrFile, 'latin1');
-    buf = readFileSync(bodyFile);
-  } catch (e) {
-    log(`[wapgw] fetch failed for ${url}: ${e.message}`);
+  const result = spawnSync('curl', [...args, '--', url], {
+    maxBuffer: 4 * 1024 * 1024,
+    timeout: via ? 26000 : 11000,
+  });
+  if (result.error || result.status !== 0) {
+    log(`[wapgw] fetch failed for ${url}: ${result.error?.message || result.status}`);
     return { ct: WSP_CT_WMLC, body: null };
-  } finally {
-    for (const f of [hdrFile, bodyFile]) { try { unlinkSync(f); } catch { /* already gone */ } }
   }
-  const status = (headers.match(/HTTP\/[\d.]+ (\d+)/g) || []).pop() || '???';
-  const ctM = headers.match(/^content-type:\s*([^\r\n]+)/im);
-  const ct = (ctM ? ctM[1] : '').toLowerCase();
+  const [status, effectiveUrl, contentType = ''] = result.stderr.toString().split('\n');
+  const ct = contentType.trim().toLowerCase();
+  const buf = result.stdout;
+  url = effectiveUrl || url;
   log(`[wapgw] ${status} ${ct || 'no content-type'} ${buf.length}B <- ${url}`);
   if (!buf.length) return { ct: WSP_CT_WMLC, body: null };
   // Already-compiled WBXML from a real WAP site: pass it straight through.

@@ -10,8 +10,8 @@
 // network, so the phone's WTP retransmit budget cannot expire.
 //
 // Enabled by environment, off unless asked for:
-//   WAPGW=<url>   serve the phone's home request from <url> (or WAPGW=1 for the
-//                 built-in deck's URLs as-is), transcoding and paginating
+//   WAPGW=1        fetch and compile pages locally, with a local home deck
+//   WAPGW=<url>    use the given URL as the home page instead
 //   WAPPROXY=host:port   relay raw datagrams to a real WAP gateway instead
 #include "host/wap.h"
 
@@ -63,32 +63,24 @@ static unsigned wap_run(const char* cmd, uint8_t* out, unsigned max) {
 // Read the bridge configuration once per call setup.
 int wap_host_configure(WapGw* g) {
     if (getenv("WAPPROXY")) { wap_set_host_bridge(g, 2); return 2; }
-    if (getenv("WAPGW"))    { wap_set_host_bridge(g, 1); return 1; }
+    const char* home = getenv("WAPGW");
+    if (home && *home) {
+        wap_set_host_bridge(g, 1);
+        return 1;
+    }
     wap_set_host_bridge(g, 0);
     return 0;
 }
 
 static void wap_host_fetch(WapGw* g, const char* uri) {
-    const char* home = getenv("WAPGW");
-    // The phone's configured home points at a gateway that is long gone, so
-    // WAPGW=<url> stands in for it (including our "#wpN" continuations).
-    char target[WAP_MAX_URI * 2];
-    int isHome = (strncmp(uri, "http://a.com", 12) == 0);
-    if (home && *home && strcmp(home, "1") != 0 && isHome) {
-        // Carry a "?wpg=N" pagination continuation across the substitution.
-        // (A "#fragment" would never get here — WML treats one as a card inside
-        // the current deck, so the browser resolves it without asking us.)
-        const char* pg = strstr(uri, "wpg=");
-        if (pg) snprintf(target, sizeof target, "%s%c%s",
-                         home, strchr(home, '?') ? '&' : '?', pg);
-        else    snprintf(target, sizeof target, "%s", home);
-    } else {
-        snprintf(target, sizeof target, "%s", uri);
+    char q[WAP_MAX_URI * 4 + 3], helper[1024];
+    if (!wap_shell_quote(uri, q, sizeof q) ||
+        !wap_shell_quote(wap_tools_dir(), helper, sizeof helper)) {
+        wap_deliver(g, 0x14, 0, 0, 1);
+        return;
     }
-
-    char q[WAP_MAX_URI * 3], cmd[WAP_MAX_URI * 4];
-    if (!wap_shell_quote(target, q, sizeof q)) { wap_deliver(g, 0x14, 0, 0, 1); return; }
-    snprintf(cmd, sizeof cmd, "node %s/wapgw-cli.mjs %s 2>/dev/null", wap_tools_dir(), q);
+    char cmd[sizeof helper + sizeof q + 40];
+    snprintf(cmd, sizeof cmd, "node %s/wapgw-cli.mjs %s 2>/dev/null", helper, q);
 
     static uint8_t body[WAP_HOST_MAX_OUT];
     unsigned n = wap_run(cmd, body, sizeof body);
@@ -111,6 +103,16 @@ static void wap_host_fetch(WapGw* g, const char* uri) {
         }
     }
     if (!n) { wap_deliver(g, 0x14, 0, 0, 1); return; }   // 500
+    // Replies use a one-byte WSP code when the media type has one.
+    // The helper also supports text media types for vendor content.
+    if (strncmp(ct, "0x", 2) == 0) {
+        char* end;
+        unsigned long code = strtoul(ct + 2, &end, 16);
+        if (end == ct + 4 && *end == '\0' && code <= 0x7f) {
+            wap_deliver(g, (uint8_t)code, body + off, n - off, 1);
+            return;
+        }
+    }
     wap_deliver_ct(g, ct, body + off, n - off, 1);
 }
 

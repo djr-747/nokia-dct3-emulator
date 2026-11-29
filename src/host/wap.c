@@ -206,7 +206,8 @@ void wap_deliver(WapGw* g, uint8_t ct, const uint8_t* body, unsigned len, int lo
     g->pending = 0;
     uint8_t wsp[WAP_MAX_DGRAM];
     unsigned n = 0;
-    if (!len || 4u + len > sizeof wsp) {           // nothing usable came back
+    // Leave room for the IPv4, UDP and WTP headers around the WSP reply.
+    if (!len || len > sizeof wsp - 28u - 3u - 4u) {
         wsp[n++] = WSP_REPLY;
         wsp[n++] = 0x60u;                          // 500 Internal Server Error
         n += wap_uintvar(wsp + n, 1);
@@ -254,7 +255,10 @@ void wap_deliver_ct(WapGw* g, const char* ct, const uint8_t* body, unsigned len,
     else { hdr[hn++] = 0x1Fu; hn += wap_uintvar(hdr + hn, ctn); }
 
     // 2 PDU bytes + headers-length uintvar + the field itself + the body.
-    if (!len || 4u + hn + ctn + len > WAP_MAX_DGRAM) { wap_deliver(g, WSP_CT_WMLC, 0, 0, log); return; }
+    if (!len || 28u + 3u + 4u + hn + ctn + len > WAP_MAX_DGRAM) {
+        wap_deliver(g, WSP_CT_WMLC, 0, 0, log);
+        return;
+    }
 
     g->pending = 0;
     uint8_t wsp[WAP_MAX_DGRAM];
