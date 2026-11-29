@@ -6,6 +6,84 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Keep the P0F GSM event bank on its own fixed 5000-qs phase lattice.  The
+ * visible P10 counter remains programmable through P0E and may temporarily
+ * run with another terminal; this companion phase is advanced only by whole
+ * crystal qsteps and therefore cannot inherit a modulo fold from that
+ * transient terminal. */
+
+uint32_t dsp54_ctsi_p0f_phasebank_value(Dsp54BridgeCtx *c,
+                                        Dsp54MachineStamp now)
+{
+    Dsp54CtsiP0fPhaseBank *bank;
+    uint64_t scale, ticks;
+
+    if (!c)
+        return 0u;
+    bank = &c->ctsi_p0f_phasebank;
+    if (!bank->valid)
+        return bank->phase_qs % 5000u;
+    scale = c->slottimer_scale > 0 ? (uint64_t)c->slottimer_scale : 12u;
+    if (now.mono_cycles < bank->tick_cycle)
+        return bank->phase_qs % 5000u;
+    ticks = (now.mono_cycles - bank->tick_cycle) / scale;
+    if (!ticks)
+        return bank->phase_qs % 5000u;
+    bank->tick_cycle += ticks * scale;
+    bank->phase_qs = (uint32_t)((bank->phase_qs + ticks) % 5000u);
+    return bank->phase_qs;
+}
+
+uint32_t dsp54_ctsi_p0f_phase_delta(uint32_t phase_qs,
+                                    uint16_t target_qs)
+{
+    uint32_t phase = phase_qs % 5000u;
+    uint32_t delta = (target_qs % 5000u + 5000u - phase) % 5000u;
+    return delta ? delta : 5000u;
+}
+
+uint32_t dsp54_ctsi_p0f_phasebank_delta(Dsp54BridgeCtx *c,
+                                        Dsp54MachineStamp now,
+                                        uint16_t target_qs)
+{
+    return dsp54_ctsi_p0f_phase_delta(
+        dsp54_ctsi_p0f_phasebank_value(c, now), target_qs);
+}
+
+int dsp54_ctsi_p0f_phasebank_owns_compare(const Dsp54BridgeCtx *c)
+{
+    return c && c->ctsi_p0f_phasebank.valid && c->counter.valid &&
+           (c->ctsi_port0f_phasebank_selected ==
+                DSP54_CTSI_P0F_SELECTED_PRE_TRAFFIC ||
+            c->ctsi_port0f_phasebank_selected ==
+                DSP54_CTSI_P0F_SELECTED_TRAFFIC_OBSERVED);
+}
+
+void dsp54_ctsi_p0f_phasebank_seed(Dsp54BridgeCtx *c)
+{
+    Dsp54CtsiP0fPhaseBank *bank;
+
+    if (!c || !c->counter.valid || c->counter.period != 5000u)
+        return;
+    /* Once traffic has been observed, the retained bank is waiting for the
+     * exact serving-return edge.  A repeated external seed must not rewrite
+     * its phase or roll ownership back to the pre-traffic state. */
+    if (c->ctsi_port0f_phasebank_selected ==
+            DSP54_CTSI_P0F_SELECTED_TRAFFIC_OBSERVED)
+        return;
+    bank = &c->ctsi_p0f_phasebank;
+    bank->valid = 1;
+    bank->phase_qs = c->counter.count % 5000u;
+    bank->tick_cycle = c->counter.tick_cycle;
+    /* A newly captured serving bank starts in the pre-traffic state.  Do not
+     * disturb a bank that is already in the traffic-observed state: a second
+     * external seed cannot make the pending serving-return edge disappear. */
+    if (c->ctsi_port0f_phasebank_selected ==
+            DSP54_CTSI_P0F_SELECTED_OFF)
+        c->ctsi_port0f_phasebank_selected =
+            DSP54_CTSI_P0F_SELECTED_PRE_TRAFFIC;
+}
+
 /* Diag-only, off-default: DSP54_CTSI_BANKTRACE=1 logs every P0F bank
  * ownership edge (traffic-mark, serving-return, new-assignment retire)
  * with retained-vs-visible phase context.  Fires-only (no per-compare

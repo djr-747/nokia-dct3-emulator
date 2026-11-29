@@ -375,6 +375,26 @@ static int mar_arp_cycle_regression_test(void)
         return 1;
     }
 
+    /* Long circular offsets share the same aligned 22-word buffer as
+     * post-modification. Check both an in-range advance and signed wrap. */
+    memset(&s, 0, sizeof s);
+    s.prog[0x0100u] = 0x6df3u; /* MAR *+AR3(14)% */
+    s.prog[0x0101u] = 14u;
+    s.prog[0x0102u] = 0x6df4u; /* MAR *+AR4(-2)% */
+    s.prog[0x0103u] = 0xfffeu;
+    s.pc = 0x0100u;
+    s.ar[3] = 0x2462u;
+    s.ar[4] = 0x2461u;
+    s.bk = 22u;
+    s.blob_loaded = true;
+    s.running = true;
+    if (c54x_run(&s, 2) != 2 || s.pc != 0x0104u ||
+        s.ar[3] != 0x2470u || s.ar[4] != 0x2475u) {
+        fprintf(stderr, "MAR circular regression AR3=%04x AR4=%04x PC=%04x\n",
+                s.ar[3], s.ar[4], (uint16_t)s.pc);
+        return 1;
+    }
+
     memset(&s, 0, sizeof s);
     s.prog[0x0100u] = 0x6082u; /* CMPM *AR2,#0x43EC */
     s.prog[0x0101u] = 0x43ecu;

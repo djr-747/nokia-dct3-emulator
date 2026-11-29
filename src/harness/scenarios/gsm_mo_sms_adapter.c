@@ -353,7 +353,8 @@ static int queue_cipher(GsmMoSmsAdapter *a)
         return 0;
     memset(c, 0x2Bu, sizeof c);
     c[0] = 0x03u; c[1] = 0x00u; c[2] = 0x0Du;
-    c[3] = 0x06u; c[4] = 0x35u; c[5] = 0x00u;
+    c[3] = 0x06u; c[4] = 0x35u;
+    c[5] = a->rf && a->rf->bts.registration_auth.enabled ? 1u : 0u;
     if (!queue_l2(a, c, a->contention_ua_block_fn, 0u,
                   GSM_MO_SMS_ADAPTER_PENDING_CIPHER, PROV_CIPHER, NULL)) return 0;
     /* Consume the admission token now that the exact cipher command has

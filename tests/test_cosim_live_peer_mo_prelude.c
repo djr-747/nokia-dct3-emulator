@@ -895,6 +895,34 @@ static void test_mo_call_after_higher_network_source(void)
     assert(peer.reason == GSM_LIVE_PEER_REASON_STALE_SOURCE);
 }
 
+static void test_xcch_cipher_cutover_source_domain(void)
+{
+    GsmLivePeer peer;
+    CobbaRfP1Event e;
+
+    make_peer(&peer);
+    peer.state = GSM_LIVE_PEER_MO_CALL;
+    peer.mo_owner = GSM_LIVE_PEER_MO_CALL_OWNER;
+    call_p1_seen = 0u;
+    e = event(1u, COBBA_RF_P1_UL_BLOCK, 9227u);
+    e.decoded = 1u;
+    e.ul.meta.source = GSM_UL_SOURCE_CODED_XCCH;
+    e.ul.meta.source_seq = 71u;
+    assert(gsm_live_peer_service_p1(&peer, &e) == 0 && call_p1_seen == 1u);
+
+    e.sequence = 2u;
+    e.block_fn = 9297u;
+    e.ul.meta.source = GSM_UL_SOURCE_NATIVE;
+    e.ul.meta.source_seq = 10u;
+    assert(gsm_live_peer_service_p1(&peer, &e) == 0 && call_p1_seen == 2u);
+    assert(peer.uplink_source_floor[GSM_UL_SOURCE_CODED_XCCH] == 71u);
+    assert(peer.uplink_source_floor[GSM_UL_SOURCE_NATIVE] == 10u);
+
+    ++e.sequence;
+    assert(gsm_live_peer_service_p1(&peer, &e) == 0 && call_p1_seen == 2u);
+    assert(peer.reason == GSM_LIVE_PEER_REASON_STALE_SOURCE);
+}
+
 static void test_target_cookie_source_domain(void)
 {
     GsmLivePeer peer;
@@ -904,7 +932,7 @@ static void test_target_cookie_source_domain(void)
     peer.state = GSM_LIVE_PEER_MO_CALL;
     peer.mo_owner = GSM_LIVE_PEER_MO_CALL_OWNER;
     peer.p1_sequence = 35u;
-    peer.uplink_source_floor = 65u; /* serving P39 source IDs */
+    peer.uplink_source_floor[GSM_UL_SOURCE_NATIVE] = 65u;
     peer.source_floor = 80u;
     call_p1_seen = 0u;
     e = event(36u, COBBA_RF_P1_UL_BLOCK, 5006u);
@@ -913,7 +941,8 @@ static void test_target_cookie_source_domain(void)
     e.target_generation = 8u;
     e.source_seq = e.transaction_seq = e.ul.meta.source_seq = 32u;
     assert(gsm_live_peer_service_p1(&peer, &e) == 0 && call_p1_seen == 1u);
-    assert(peer.uplink_source_floor == 65u && peer.source_floor == 80u);
+    assert(peer.uplink_source_floor[GSM_UL_SOURCE_NATIVE] == 65u &&
+           peer.source_floor == 80u);
     assert(peer.reason != GSM_LIVE_PEER_REASON_STALE_SOURCE);
     assert(gsm_live_peer_service_p1(&peer, &e) == 0 && call_p1_seen == 1u);
     e.sequence = 37u; e.block_fn = 5027u;
@@ -1192,6 +1221,7 @@ int main(void)
     test_same_tuple_sabm_before_assignment_delivery();
     test_p1_cursor_after_producer_reset_boundary();
     test_mo_call_after_higher_network_source();
+    test_xcch_cipher_cutover_source_domain();
     test_target_cookie_source_domain();
     test_mo_link_quiet_callbacks();
     test_mo_link_owner_applies();

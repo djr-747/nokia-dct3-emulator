@@ -31,9 +31,47 @@ static uint64_t rf_sdcch_dl_span_qs(const CobbaRadio *radio)
          ? RF_SDCCH_DL_PLUSSA_SPAN_QS : RF_SDCCH_DL_HAGAR_SPAN_QS;
 }
 
-/* BTS readiness: a delivered
- * LU accept on the current cell epoch is the BTS-visible equivalent
- * (same rule as gsm_bts_registration_lu_current). */
+static int rf_sdcch_dl_registration_assignment(const GsmBtsState *bts,
+                                                unsigned source,
+                                                uint32_t generation)
+{
+    const GsmBtsUa *ua = &bts->ua;
+    return source == GSM_BTS_SDCCH_DL_SOURCE_REGISTRATION &&
+        bts->registration_auth.enabled && ua->source_seq &&
+        ua->cfg_epoch == bts->epoch && ua->assignment_generation == generation;
+}
+
+static int rf_sdcch_dl_registration_ready(const GsmBtsState *bts,
+                                           const CobbaRfSdcchDlRequest *request)
+{
+    const GsmBtsUa *ua = &bts->ua;
+    const GsmBtsRegistrationAuth *auth = &bts->registration_auth;
+
+    if (!request || !rf_sdcch_dl_registration_assignment(bts,
+                    request->source, request->assignment_generation))
+        return 0;
+
+    /* The initial network command follows the UA for this exact LU SABM.
+     * Reserve its future slot while the UA is pending or on air. */
+    if (auth->phase == GSM_BTS_AUTH_IDLE && request->provenance == 0x12u) {
+        uint32_t auth_fn;
+        return (ua->pending || ua->air_pending || ua->history_valid) &&
+            ua->source_seq == request->meta.source_seq &&
+            gsm_ua_next_sdcch8_block_after(ua->block_fn, &auth_fn) &&
+            auth_fn == request->block_fn;
+    }
+
+    const GsmBtsSdcchDl *previous = &bts->sdcch_dl.pub;
+    return auth->phase == GSM_BTS_AUTH_WAIT_SRES &&
+        auth->generation == request->assignment_generation &&
+        ua->history_valid && previous->history_valid &&
+        previous->source == GSM_BTS_SDCCH_DL_SOURCE_REGISTRATION &&
+        previous->provenance == 0x12u &&
+        previous->assignment_generation == auth->generation &&
+        (request->provenance == 0x35u || request->provenance == 0x11u);
+}
+
+/* Ordinary service still needs a BTS lock or a delivered LU Accept. */
 static int rf_sdcch_dl_bts_ready(const GsmBtsState *bts, int bts_locked)
 {
     const GsmBtsLuAccept *lu;
@@ -167,6 +205,26 @@ void rf_sdcch_dl_invalidate(GsmBtsState *bts)
     bts->sdcch_dl.have_qs = 0;
 }
 
+static int rf_sdcch_dl_prepare_service_cipher(
+    GsmBtsState *bts, const CobbaRfSdcchDlRequest *request, uint64_t start_qs)
+{
+    const uint8_t *l2 = request->l2;
+    const GsmBtsRegistrationAuth *auth = &bts->registration_auth;
+
+    if (request->source == GSM_BTS_SDCCH_DL_SOURCE_REGISTRATION ||
+        l2[0] != 0x03u || (l2[1] & 1u) != 0u || l2[2] != 0x0du ||
+        l2[3] != 0x06u || l2[4] != 0x35u)
+        return 1;
+    if (l2[5] == 0u)
+        return !auth->enabled;
+    /* The handset retains the Kc negotiated with this test subscriber
+     * during registration. A new channel has its own CMC and cutover. */
+    return l2[5] == 1u && auth->enabled &&
+           auth->phase == GSM_BTS_AUTH_ACTIVE && !bts->cipher.generation &&
+           gsm_bts_cipher_arm(bts, request->assignment_generation,
+                              start_qs / GSM_QS_PER_FRAME + 4u, auth->kc);
+}
+
 int cobba_rf_bts_queue_sdcch_dl(CobbaRfOwner *o, const CobbaRfSdcchDlRequest *request)
 {
     GsmBtsState *bts = o->bts;
@@ -193,7 +251,8 @@ int cobba_rf_bts_queue_sdcch_dl(CobbaRfOwner *o, const CobbaRfSdcchDlRequest *re
     rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
     rf_sdcch_dl_service(bts, bts->clock.qs + (uint64_t)*bts_phase_qs);
     if (!rf_sdcch_dl_assignment_ok(&radio->rx_assignment,
-            *bts_on, rf_sdcch_dl_bts_ready(bts, *bts_locked),
+            *bts_on, rf_sdcch_dl_bts_ready(bts, *bts_locked) ||
+                     rf_sdcch_dl_registration_ready(bts, request),
             bts->frozen, bts->epoch,
             bts->assignment_generation, request)) {
         s->pub.rejected++;
@@ -265,6 +324,11 @@ int cobba_rf_bts_queue_sdcch_dl(CobbaRfOwner *o, const CobbaRfSdcchDlRequest *re
         s->pub.rejected++;
         return 0;
     }
+    if (!rf_sdcch_dl_prepare_service_cipher(bts, request, start_qs)) {
+        s->pub.rejected++;
+        rf_trace_drop("SDCCH-DL", "CIPHER-POLICY");
+        return 0;
+    }
 
     memset(s, 0, sizeof *s);
     s->pub.missed = counters.missed;
@@ -307,6 +371,8 @@ int cobba_rf_bts_queue_sdcch_dl(CobbaRfOwner *o, const CobbaRfSdcchDlRequest *re
         unsigned build_origin = radio->legacy_rf_rx_window ? 56u : 0u;
         for (b = 0; b < 4u; ++b) {
             gsm_normal_burst(coded[b], request->meta.tsc, bits);
+            rf_cipher_downlink(bts, request->assignment_generation,
+                               start_qs / GSM_QS_PER_FRAME + b, bits);
             memcpy(s->pub.burst_bits[b], bits, sizeof bits);
             /* Build on the real absolute lattice like the proven UA path: the
              * compat even-QS form silently shifts odd-origin blocks by half a
@@ -416,8 +482,12 @@ int cobba_rf_sdcch_dl_sample(CobbaRfOwner *o, uint64_t air_qs, uint32_t fn, uint
         if (!bts->sdcch_dl.have_qs || svc_qs >= bts->sdcch_dl.last_qs)
             rf_sdcch_dl_service(bts, svc_qs);
     }
+    int registration_ready = bts->ua.history_valid && bts->ua.delivered &&
+        bts->registration_auth.generation == s->pub.assignment_generation &&
+        rf_sdcch_dl_registration_assignment(bts, s->pub.source,
+                                               s->pub.assignment_generation);
     if ((!s->valid && !s->pub.history_valid) ||
-        !*bts_on || !rf_sdcch_dl_bts_ready(bts, bts_locked) ||
+        !*bts_on || !(rf_sdcch_dl_bts_ready(bts, bts_locked) || registration_ready) ||
         !bts->frozen ||
         !a->valid || !a->locked || !a->config_frozen ||
         a->generation == 0u ||

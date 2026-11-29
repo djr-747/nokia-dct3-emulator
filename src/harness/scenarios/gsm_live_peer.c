@@ -140,6 +140,7 @@ static int call_audio_connected(const GsmLivePeer *peer)
     }
     return peer->state == GSM_LIVE_PEER_MO_CALL &&
            peer->mo_owner == GSM_LIVE_PEER_MO_CALL_OWNER &&
+           !peer->mo_call.call.csd_bearer[0] &&
            peer->mo_call.call.state == GSM_MO_CALL_ACTIVE &&
            peer->mo_call.active && peer->mo_call.assigned &&
            peer->mo_call.traffic_assigned && peer->mo_call.sacch_stream_on;
@@ -293,17 +294,19 @@ static int accept_p1_cursor(GsmLivePeer *peer, const CobbaRfP1Event *event)
              * the uplink watermark's scope only on a fresh assignment. */
             if (event->assignment_generation > peer->uplink_assignment_generation) {
                 peer->uplink_assignment_generation = event->assignment_generation;
-                peer->uplink_source_floor = 0u;
+                memset(peer->uplink_source_floor, 0, sizeof peer->uplink_source_floor);
             }
         }
     }
     if (event->type == COBBA_RF_P1_UL_BLOCK && event->ul.meta.source_seq && !target_cookie) {
         uint64_t source = event->ul.meta.source_seq;
-        if (source <= peer->uplink_source_floor) {
+        unsigned producer = event->ul.meta.source;
+        if (producer >= GSM_UL_SOURCE_COUNT ||
+            source <= peer->uplink_source_floor[producer]) {
             gsm_live_peer_i_peer_reason(peer, GSM_LIVE_PEER_REASON_STALE_SOURCE);
             return 0;
         }
-        peer->uplink_source_floor = source;
+        peer->uplink_source_floor[producer] = source;
         /* Keep network request IDs ahead of observed uplink IDs for the
          * adapter ledgers. Network allocation can advance independently. */
         if (source > peer->source_floor) {

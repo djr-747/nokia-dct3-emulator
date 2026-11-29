@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include "mad2/cobba.h"
 #include "dct3_dsp54.h"
+#include "gsm/l1/gsm_dl.h"
 
 /* Common p3C/p39 block-code contract.  Keeping the transaction state machine
  * here (rather than duplicating its arithmetic in a test oracle) lets the
@@ -15,15 +16,6 @@
  * TX-lane collector: low-DARAM lane visibility is the explicit unresolved
  * exception retained until MAD2 documentation or hardware evidence disproves
  * HPI/peripheral sharing. */
-    uint16_t words[14];
-    uint16_t readback[3];
-    unsigned write_count;
-    unsigned read_index;
-    uint8_t phase;
-    uint8_t result_valid;
-    void (*block_commit_cb)(void *opaque);
-    void *block_commit_opaque;
-
 void cobba_p39_reset_state(CobbaP39State *state)
 {
     void (*block_commit_cb)(void *opaque) = state->block_commit_cb;
@@ -76,7 +68,7 @@ void cobba_p39_commit_core(CobbaP39State *state, int log_result)
     state->readback[1] = (uint16_t)~x1;
     state->readback[2] = (uint16_t)~x2;
     state->read_index = 0;
-    state->result_valid = 1;
+    state->result_words = 3;
     if (state->block_commit_cb)
         state->block_commit_cb(state->block_commit_opaque);
     if (log_result)
@@ -86,6 +78,40 @@ void cobba_p39_commit_core(CobbaP39State *state, int log_result)
                 l2[0], l2[1], parity[0], parity[1], parity[2], parity[3],
                 parity[4], state->readback[0], state->readback[1],
                 state->readback[2]);
+}
+
+static void cobba_p39_cipher_commit(CobbaP39State *state)
+{
+    uint8_t kc[8];
+    uint8_t stream[2][114];
+    uint32_t count = (uint32_t)state->words[4] |
+                     ((uint32_t)state->words[5] << 16);
+
+    if (count >= (1u << 22))
+        return;
+    /* The DSP writes the four big-endian Kc words in reverse word order. */
+    for (unsigned word = 0; word < 4; ++word) {
+        uint16_t value = state->words[3u - word];
+        kc[2u * word] = (uint8_t)(value >> 8);
+        kc[2u * word + 1u] = (uint8_t)value;
+    }
+
+    /* The ROM consumes the downlink half from bit zero of the first
+     * word and the uplink half from bit two of word seven. Its read
+     * routine shifts the final port word right by twelve. */
+    memset(state->readback, 0, sizeof state->readback);
+    gsm_a5_1_keystream_pair(stream[0], stream[1], kc, count);
+    for (unsigned half = 0; half < 2; ++half) {
+        for (unsigned bit = 0; bit < sizeof stream[half]; ++bit) {
+            unsigned position = half * sizeof stream[half] + bit;
+            unsigned shift = position % 16u;
+            if (position >= 224u)
+                shift += 12u;
+            state->readback[position / 16u] |=
+                (uint16_t)(stream[half][bit] << shift);
+        }
+    }
+    state->result_words = 15;
 }
 
 void cobba_p39_control_core(CobbaP39State *state, uint16_t val,
@@ -101,7 +127,7 @@ void cobba_p39_control_core(CobbaP39State *state, uint16_t val,
         if (state->phase == 3u) {
             state->phase = 5u;
             state->write_count = 0;
-            state->result_valid = 0;
+            state->result_words = 0;
         } else {
             state->phase = 0u;
             state->write_count = 0;
@@ -111,8 +137,8 @@ void cobba_p39_control_core(CobbaP39State *state, uint16_t val,
         if (state->phase == 5u) {
             if (state->write_count == 12u)
                 cobba_p39_commit_core(state, log_result);
-            else
-                state->result_valid = 0;
+            else if (state->write_count == 6u)
+                cobba_p39_cipher_commit(state);
             state->phase = 0xFCu;
         }
         break;
@@ -125,8 +151,6 @@ void cobba_p39_control_core(CobbaP39State *state, uint16_t val,
         }
         break;
     case 0x0002u:
-        if (state->phase == 7u && state->read_index >= 3u)
-            state->result_valid = 0;
         state->phase = 2u;
         break;
     default:
@@ -145,12 +169,11 @@ void cobba_p39_write_core(CobbaP39State *state, uint16_t val)
 
 int cobba_p39_read_core(CobbaP39State *state, uint16_t *value)
 {
-    if (state->phase != 7u || !state->result_valid ||
-        state->read_index >= 3u)
+    if (state->phase != 7u || state->read_index >= state->result_words)
         return 0;
     *value = state->readback[state->read_index++];
-    if (state->read_index == 3u)
-        state->result_valid = 0;
+    if (state->read_index == state->result_words)
+        state->result_words = 0;
     return 1;
 }
 static int mad2_dsp_c54x_p39_unit_transaction_cb(
@@ -167,7 +190,7 @@ static int mad2_dsp_c54x_p39_unit_transaction_cb(
     for (unsigned i = 0; i < count; i++)
         cobba_p39_write_core(&state, words[i]);
     cobba_p39_control_core(&state, 0xFFFCu, 0);
-    if (state.phase != 0xFCu || !state.result_valid)
+    if (state.phase != 0xFCu || state.result_words != 3u)
         return 0;
     if (reset_before_read)
         cobba_p39_reset_state(&state);

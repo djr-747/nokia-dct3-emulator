@@ -63,6 +63,21 @@ void gsm_bts_si3_l2(const GsmBtsConfig *cfg, uint8_t out[GSM_BTS_SI_L2_BYTES]) {
     memcpy(out + 16, cfg->rach, 3);
 }
 
+unsigned gsm_bts_paging_multiframes(const GsmBtsConfig *cfg) {
+    unsigned mss = cfg->bs_pa_mfrms;
+    return mss < 2u ? 2u : (mss > 9u ? 9u : mss);
+}
+
+void gsm_bts_si3_native_l2(const GsmBtsConfig *cfg, uint8_t out[GSM_BTS_SI_L2_BYTES]) {
+    if (!cfg || !out)
+        return;
+    gsm_bts_si3_l2(cfg, out);
+    /* TS 44.018 §10.5.2.11: three value octets, starting with ATT. */
+    out[10] |= (uint8_t)(((cfg->bs_ag_blks_res & 7u) << 3) | (cfg->ccch_conf & 7u));
+    out[11] = (uint8_t)(gsm_bts_paging_multiframes(cfg) - 2u);
+    out[12] = cfg->t3212;
+}
+
 void gsm_bts_si4_l2(const GsmBtsConfig *cfg, uint8_t out[GSM_BTS_SI_L2_BYTES]) {
     static const uint8_t tpl[GSM_BTS_SI_L2_BYTES] = {
         0x31, 0x06, 0x1C, 0x00, 0x00, 0x00, 0x00, 0x01,
@@ -76,6 +91,56 @@ void gsm_bts_si4_l2(const GsmBtsConfig *cfg, uint8_t out[GSM_BTS_SI_L2_BYTES]) {
     out[6] = (uint8_t)(cfg->lac >> 8);
     out[7] = (uint8_t)cfg->lac;
     memcpy(out + 10, cfg->rach, 3);
+}
+
+void gsm_bts_si4_cbch_l2(const GsmBtsConfig *cfg, uint8_t out[GSM_BTS_SI_L2_BYTES]) {
+    if (!cfg || !out)
+        return;
+    gsm_bts_si4_l2(cfg, out);
+    /* TS 44.018 §9.1.36: four additional counted octets, non-hopping
+     * CBCH(SDCCH/8) on subchannel 2, using the serving carrier and BCC. */
+    out[0] += 4u << 2;
+    out[13] = 0x64u;
+    out[14] = (uint8_t)((10u << 3) | GSM_BTS_CBCH_TN);
+    out[15] = (uint8_t)(((cfg->bsic & 7u) << 5) | ((cfg->arfcn >> 8) & 3u));
+    out[16] = (uint8_t)cfg->arfcn;
+}
+
+int gsm_bts_cbch_burst(uint32_t fn, unsigned tn, unsigned *block, unsigned *burst) {
+    /* TS 45.002 §6.5.4 and table 3. TB=4..7 belongs to the extended CBCH. */
+    unsigned tb = (fn / 51u) % 8u;
+    unsigned t3 = fn % 51u;
+    if (tn != GSM_BTS_CBCH_TN || tb >= GSM_BTS_CBCH_BLOCKS || t3 < 8u || t3 > 11u)
+        return 0;
+    if (block)
+        *block = tb;
+    if (burst)
+        *burst = t3 - 8u;
+    return 1;
+}
+
+void gsm_bts_cbch_cell_info_l2(uint8_t out[GSM_BTS_CBCH_BLOCKS][GSM_BTS_SI_L2_BYTES]) {
+    static const char label[] = "retro-phone";
+    enum { block_payload = 22, header_bytes = 6, text_septets = 93 };
+    /* Cell-wide serial 0xc000, message ID 50, English GSM-7, page 1/1. */
+    uint8_t page[GSM_BTS_CBCH_BLOCKS * block_payload] = {0xC0u, 0u, 0u, 50u, 1u, 0x11u};
+    uint8_t *text = page + header_bytes;
+
+    /* TS 23.038 CB packing. These letters and the hyphen use their
+     * ASCII values in the GSM default alphabet. Pad with CR septets. */
+    for (unsigned i = 0; i < text_septets; i++) {
+        unsigned value = i < sizeof label - 1u ? (uint8_t)label[i] : 0x0Du;
+        unsigned byte = i * 7u / 8u;
+        unsigned shift = i * 7u % 8u;
+        text[byte] |= (uint8_t)(value << shift);
+        if (shift >= 2u)
+            text[byte + 1u] |= (uint8_t)(value >> (8u - shift));
+    }
+    for (unsigned i = 0; i < GSM_BTS_CBCH_BLOCKS; i++) {
+        /* TS 44.012 §3.3.1: LPD = 01, LB set only on the last block. */
+        out[i][0] = (uint8_t)(0x20u | i | (i == GSM_BTS_CBCH_BLOCKS - 1u ? 0x10u : 0u));
+        memcpy(out[i] + 1, page + i * block_payload, block_payload);
+    }
 }
 
 void gsm_bts_si5_l2(const GsmBtsConfig *cfg, uint8_t out[GSM_BTS_SI_L2_BYTES]) {

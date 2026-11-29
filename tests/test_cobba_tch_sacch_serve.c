@@ -209,6 +209,40 @@ static void test_tch_sacch_plussa_lead_preserved(void)
     assert(sample == expect);
 }
 
+static void test_fallback_sacch_cipher(uint8_t channel_type, uint32_t start,
+                                       unsigned interval, unsigned stride)
+{
+    static const uint8_t kc[8] = {0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89};
+    uint8_t l2[23], coded[4][114], bits[148];
+    int16_t expected[336][2];
+
+    setup();
+    g_rf.radio.rx_assignment.channel_type = channel_type;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_rf);
+    uint32_t generation = g_rf.radio.rx_assignment.generation;
+    assert(gsm_bts_cipher_arm(&g_rf.bts, generation, start, kc));
+    assert(gsm_bts_cipher_enable_downlink(&g_rf.bts, generation, start + 1u));
+    for (unsigned block = 0; block < 2u; ++block) {
+        uint32_t first_frame = start + block * interval;
+        rf_bts_sacch_prepare(
+            &g_rf.bts, &g_rf.radio, &g_rf.handset, &g_rf.observer,
+            &g_rf.bts_on, &g_rf.bts_phase_qs, &g_rf.ctsi_oracle,
+            &g_rf.ctsi_bcch_sch, &g_rf.log_on, &g_rf.lcg, first_frame, block);
+        assert(g_rf.radio.sacch_wave_valid);
+        assert(g_rf.radio.sacch_wave_fn == first_frame);
+        assert(cobba_rf_bts_build_sacch_si(&owner, 5u + block, l2));
+        gsm_bcch_encode(l2, coded);
+        for (unsigned burst = 0; burst < 4u; ++burst) {
+            gsm_normal_burst(coded[burst], 5u, bits);
+            if (block)
+                gsm_a5_1_normal_burst(bits, kc, first_frame + burst * stride,
+                                      GSM_A5_DOWNLINK);
+            rf_gmsk_laurent_2sps(&g_rf.radio, &g_rf.handset, bits, expected);
+            assert(!memcmp(g_rf.radio.sacch_wave[burst], expected, sizeof expected));
+        }
+    }
+}
+
 int main(void)
 {
     test_tch_sacch_fn12_serves();
@@ -216,6 +250,8 @@ int main(void)
     test_tch_sacch_rejects_sdcch();
     test_tch_sacch_hagar_origin_zero();
     test_tch_sacch_plussa_lead_preserved();
+    test_fallback_sacch_cipher(1u, 12u, 104u, 26u);
+    test_fallback_sacch_cipher(8u, 32u, 102u, 1u);
 
     puts("cobba_tch_sacch_serve: TCH SACCH SI on fn12, idle fn25 PASS");
     return 0;

@@ -10,6 +10,16 @@
 #include "gsm/radio/radio.h"
 #include "gsm/radio/radio_owner.h"
 
+static inline void rf_cipher_downlink(const GsmBtsState *bts,
+                                       uint32_t generation, uint64_t frame,
+                                       uint8_t burst[148])
+{
+    const uint8_t *kc = gsm_bts_cipher_key(bts, generation, frame, 0);
+    if (kc)
+        gsm_a5_1_normal_burst(burst, kc, (uint32_t)(frame % GSM_FN_MODULUS),
+                               GSM_A5_DOWNLINK);
+}
+
 /* FACCH provenance bit retained in GsmBtsFacchDl::provenance.  The low
  * provenance value remains the legacy UA producer; this bit marks a queued
  * UA whose assignment is the validated pending TCH target. */
@@ -295,7 +305,7 @@ int rf_ua_enqueue_target_facch(GsmBtsState *bts, CobbaRadio *radio,
                                const GsmBtsRxAssignment *assignment,
                                const CobbaRfTxTargetStamp *cookie);
 int rf_lu_accept_enqueue(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int bts_on, uint32_t bts_phase_qs, const GsmUlBlock *decoded);
-int rf_release_enqueue(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int bts_on, uint32_t bts_phase_qs, const GsmUlBlock *decoded);
+int rf_release_enqueue(CobbaRfOwner *owner, const GsmUlBlock *decoded);
 int rf_release_ack_admit(GsmBtsState *bts, CobbaRadio *radio,
                          CobbaObserverState *obs, int bts_on,
                          const GsmUlBlock *decoded);
@@ -320,6 +330,7 @@ void rf_tx_trace_snapshot_reject(CobbaRadio *radio, CobbaObserverState *obs,
                                  unsigned reason,
                                  uint64_t generation,
                                  uint64_t cycle, uint64_t value);
+void rf_tx_trace_tch_f96_frame(CobbaRadio *radio, CobbaObserverState *obs);
 void rf_tx_trace_tch_fs_frame(CobbaRadio *radio, CobbaObserverState *obs,
                               const GsmBtsTchFsUlFrame *frame,
                               uint64_t cycle);
@@ -388,7 +399,6 @@ int rf_bts_assigned_idle_sample(GsmBtsState *bts, CobbaRadio *radio,
                                 CobbaHandset *handset, int bts_on,
                                 uint32_t fn, uint32_t pos, uint16_t arfcn,
                                 int16_t *direct_sample);
-void rf_bts_assigned_idle_init(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, unsigned tsc);
 void rf_bts_sacch_prepare(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, uint32_t block_fn, unsigned kind);
 void rf_traffic_assignment_invalidate(GsmBtsTrafficAssignmentState *s);
 int rf_agch_activate_pending_assignment(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs);

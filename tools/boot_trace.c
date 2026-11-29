@@ -114,6 +114,9 @@ static void pchistfile_maybe_init(const char *p)
 #include "host/pcm_loopback.h"              // deterministic A1 codec-ADC fixture
 #include "host/pcm_input.h"                 // recorded host-mic PCM resampler
 #include "host/tch_audio_fixture.h"         // host-owned GSM-FR fixture/config edge
+#include "host/ppp.h"
+#include "host/rlp.h"
+#include "gsm/radio/radio_api.h"
 #include "sim_swsim.h"                      // card-only swSIM persistence (native trace/gui)
 #include <time.h>              // MBUS-bridge wall-clock pacing
 #include <mgba/internal/arm/decoder.h>
@@ -1452,6 +1455,11 @@ typedef struct BootTraceRun {
     uint8_t rom6_identity_cobba_available;
     int gsm_live_peer_enabled;  /* main @1749 */
     GsmLivePeer gsm_live_peer;  /* main @1751 */
+    RlpPeer csd_rlp;
+    PppPeer csd_ppp;
+    uint32_t csd_generation;
+    uint64_t csd_last_uplink;
+    uint8_t replay_roller_phase;
     GsmLinkWorker link_worker;  /* internet handset link (opt-in GSM_LINK) */
     int link_worker_up;
     int link_reg_state;       /* last published registration readiness */
@@ -3090,6 +3098,62 @@ static int boot_trace_scenario_owns_tch(const BootTraceRun *run)
            (run->mixed_mo_sms_domain_owned || run->mt_sms_domain_owned);
 }
 
+static void boot_trace_csd_service(BootTraceRun *run, CobbaRfState *rf)
+{
+    CobbaRadio *radio = &rf->radio;
+    uint32_t generation = radio->rx_assignment.generation;
+    if (!radio->rx_assignment.valid ||
+        !gsm_bts_traffic_is_csd(&rf->bts.traffic_assignment.pub, generation)) {
+        run->csd_generation = 0u;
+        return;
+    }
+    if (run->csd_generation != generation) {
+        rlp_peer_reset(&run->csd_rlp);
+        ppp_reset(&run->csd_ppp);
+        wap_host_configure(&run->csd_ppp.wap);
+        run->csd_generation = generation;
+        run->csd_last_uplink = 0u;
+    }
+
+    RlpPeer *rlp = &run->csd_rlp;
+    PppPeer *ppp = &run->csd_ppp;
+    int log = observation_wants(&run->obs_req, OBS_FEATURE_MDI_TRACE);
+    uint8_t bytes[128];
+    unsigned length;
+    if (radio->tch_f96_generation == generation && radio->tch_f96_frame_end &&
+        radio->tch_f96_frame_end != run->csd_last_uplink) {
+        run->csd_last_uplink = radio->tch_f96_frame_end;
+        if (rlp_peer_on_air_uplink(rlp, radio->tch_f96_frame)) {
+            uint16_t header = 0u;
+            for (unsigned bit = 0; bit < 16u; ++bit)
+                header |= (uint16_t)radio->tch_f96_frame[bit] << bit;
+            if (log && header != 0x3df8u)
+                fprintf(stderr, "[csd] uplink fn=%llu RLP=%04x\n",
+                    (unsigned long long)run->csd_last_uplink, header);
+            while ((length = rlp_peer_take_rx(rlp, bytes, sizeof bytes)) != 0u)
+                ppp_rx_bytes(ppp, bytes, length, log);
+        }
+    }
+    if (!rlp->uaPending && !rlp->xidPending && !rlp->testPending && !rlp->established)
+        return;
+    if (radio->tchfill.data_idle_generation != generation || radio->tchfill.data_queued)
+        return;
+
+    wap_host_pump(&ppp->wap);
+    /* Keep queued PPP bytes until the RLP relay has room for them. */
+    unsigned space = (unsigned)(sizeof rlp->txq - rlp->txqLen);
+    while (space && (length = ppp_tx_take(ppp, bytes,
+                                   space < sizeof bytes ? space : sizeof bytes)) != 0u) {
+        rlp_peer_queue_tx(rlp, bytes, length);
+        space -= length;
+    }
+    uint8_t bits[GSM_TCH_F96_INFO_BITS];
+    uint16_t header = rlp_peer_next_air_downlink(rlp, bits);
+    if (cobba_rf_tch_f96_queue(radio, generation, bits) && log &&
+        rlp_hdr_ns(header) != 62u)
+        fprintf(stderr, "[csd] queued downlink RLP=%04x\n", header);
+}
+
 static void boot_trace_domain_service(void *opaque, Dct3Machine *mach,
                                       uint64_t rtc, uint64_t steps)
 {
@@ -3229,6 +3293,7 @@ static void boot_trace_domain_service(void *opaque, Dct3Machine *mach,
             (void)gsm_live_peer_service_p1(&run->gsm_live_peer, &event);
     }
     (void)gsm_live_peer_poll(&run->gsm_live_peer, 1u);
+    boot_trace_csd_service(run, rf);
     gsm_live_peer_script_report(&run->gsm_live_peer_script,
                                 &run->gsm_live_peer, rtc);
     boot_trace_drain_tch(mach);
@@ -4576,6 +4641,7 @@ if (run->gsm_mixed_chain_enabled)
     run->h.verbose = run->verbose_all ? 120 : 0;
     run->h.mach.mad2.mem = run->c->ram;             // flash device programs into the core's backing
     run->h.mach.mad2.mem_mask = DCT3_RAM_MASK;
+    machine_roller_reset(&run->h.mach, &run->replay_roller_phase);
     // Resolve firmware-build addresses (signatures over the loaded image, profile
     // fallbacks otherwise) into h.mach.mad2.fw.
     model_resolve(run->prof, run->c->ram, DCT3_RAM_MASK, &run->h.mach.mad2.fw);
@@ -4609,7 +4675,92 @@ static const char *rx_conjugation_request_status_name(
 /* Phase setup: boot entry, pre-loop arming, GUI init.
  * Was main() lines 2447-2945. Hoisted locals read run->...; the rest are
  * function-local. Returns BT_CONTINUE / BT_EXIT(*status). */
+static int boot_trace_configure_bts_cipher(const BootTraceConfig *cfg, BootTraceRun *run)
+{
+    const char *mode = cfg->gsm_bts_cipher;
+    if (!mode || !strcmp(mode, "A5/0"))
+        return 1;
+    if (strcmp(mode, "A5/1") != 0 ||
+        run->h.mach.dsp_composition != DSP_COMPOSITION_C54X) {
+        provenance_err("[gsm-cipher] expected A5/0 or A5/1 with native DSP co-sim\n");
+        return 0;
+    }
+#ifdef SWSIM_BUILD
+    /* Test subscriber provisioned independently on the card and network.
+     * The BTS receives the derived authentication vector only. */
+    static const uint8_t test_ki[16] = {
+        0x71, 0x30, 0x66, 0xdf, 0x13, 0x91, 0x1b, 0x59,
+        0x39, 0x17, 0xb2, 0x4d, 0xe2, 0xa8, 0x29, 0x36,
+    };
+    GsmBtsRegistrationAuth *auth = &run->h.mach.cobba_rf.bts.registration_auth;
+    uint8_t vector[12];
+    FILE *entropy = fopen("/dev/urandom", "rb");
+    if (!entropy) {
+        provenance_err("[gsm-cipher] could not open random source\n");
+        return 0;
+    }
+    size_t got = fread(auth->rand, 1, sizeof auth->rand, entropy);
+    fclose(entropy);
+    if (got != sizeof auth->rand) {
+        provenance_err("[gsm-cipher] could not generate RAND\n");
+        return 0;
+    }
+    swsim_gsm_auth_vector(test_ki, auth->rand, vector);
+    memcpy(auth->sres, vector, sizeof auth->sres);
+    memcpy(auth->kc, vector + sizeof auth->sres, sizeof auth->kc);
+    swsim_backend_provision_gsm_ki(test_ki);
+    auth->enabled = 1u;
+    provenance_out("[gsm-cipher] A5/1 registration enabled\n");
+    return 1;
+#else
+    provenance_err("[gsm-cipher] A5/1 registration requires the software SIM\n");
+    return 0;
+#endif
+}
+
+static int boot_trace_configure_bts_time(const BootTraceConfig *cfg, BootTraceRun *run)
+{
+    const char *mode = cfg->gsm_bts_time;
+    GsmMmNetworkTime network_time = {.year2 = 1, .month = 1, .day = 1};
+
+    if (mode && strcmp(mode, "fixed") != 0 && strcmp(mode, "host") != 0) {
+        provenance_err("[gsm-time] expected fixed or host\n");
+        return 0;
+    }
+    if (run->h.mach.dsp_composition != DSP_COMPOSITION_C54X)
+        return 1;
+    if (mode && strcmp(mode, "host") == 0) {
+        time_t now = time(NULL);
+        struct tm utc;
+#ifdef _WIN32
+        int have_utc = now != (time_t)-1 && gmtime_s(&utc, &now) == 0;
+#else
+        int have_utc = now != (time_t)-1 && gmtime_r(&now, &utc) != NULL;
+#endif
+        if (!have_utc) {
+            provenance_err("[gsm-time] unable to sample host UTC\n");
+            return 0;
+        }
+        network_time = (GsmMmNetworkTime){
+            .year2 = (uint8_t)((utc.tm_year + 1900) % 100),
+            .month = (uint8_t)(utc.tm_mon + 1),
+            .day = (uint8_t)utc.tm_mday,
+            .hour = (uint8_t)utc.tm_hour,
+            .min = (uint8_t)utc.tm_min,
+            .sec = (uint8_t)utc.tm_sec,
+        };
+    }
+    gsm_mm_build_information(run->h.mach.cobba_rf.bts.registration_time_info,
+                             &network_time);
+    return 1;
+}
+
 static int boot_trace_phase_setup(const BootTraceConfig *cfg, BootTraceRun *run, int *status) {
+    if (!boot_trace_configure_bts_time(cfg, run) ||
+        !boot_trace_configure_bts_cipher(cfg, run)) {
+        *status = 2;
+        return BT_EXIT;
+    }
     provenance_out("=== boot entry ===\n");
     disasm(run->c, BOOT_ENTRY, 8, 0);
     provenance_out("\n=== execution ===\n");
@@ -5493,17 +5644,28 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
         }
 
         {
-            /* Matrix keypad sequence (calibration/testing): KEYSEQ="r,c@rtc:hold;..."
+            /* KEYSEQ accepts matrix presses (r,c@rtc:hold) and 7110
+             * optical detents (roll-up@rtc or roll-down@rtc).
              * presses matrix cell (r,c) when rtc_mono reaches rtc, holds for hold rtc
              * cycles, then releases — same path as the GUI. The rtc domain matches
              * the GUI keydump timeline (gui_keys_*.json cycles are rtc_mono), so a
              * tool-session recording replays exactly. Entries beyond 64 are ignored. */
-            static int ks_n = -1; static struct { int r, c; long at, hold; int st; } ks[64];
+            static int ks_n = -1;
+            static uint64_t next_roller_cycle;
+            static struct { int r, c; long at, hold; int st, roll; } ks[64];
             if (ks_n == -1) { ks_n = 0; const char* e = cfg->keyseq;
                 if (e) { char* dup = malloc(strlen(e) + 1); strcpy(dup, e);
                     for (char* tok = strtok(dup, ";"); tok && ks_n < 64; tok = strtok(NULL, ";")) {
                         int r = 0, c = 0; long at = 0, hold = 300000;
-                        if (sscanf(tok, "%d,%d@%ld:%ld", &r, &c, &at, &hold) >= 3 &&
+                        int roll = 0;
+                        if (sscanf(tok, "roll-up@%ld", &at) == 1)
+                            roll = 1;
+                        else if (sscanf(tok, "roll-down@%ld", &at) == 1)
+                            roll = -1;
+                        if (roll && at > 0) {
+                            ks[ks_n].at = at;
+                            ks[ks_n++].roll = roll;
+                        } else if (sscanf(tok, "%d,%d@%ld:%ld", &r, &c, &at, &hold) >= 3 &&
                             r >= 0 && r < 8 && c >= 0 && c < 8 && at > 0) {
                             ks[ks_n].r = r; ks[ks_n].c = c;
                             ks[ks_n].at = at; ks[ks_n].hold = hold; ks[ks_n].st = 0; ks_n++;
@@ -5513,6 +5675,18 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                 if (ks_n) provenance_out("[keyseq] %d presses parsed\n", ks_n); }
             for (int ksi = 0; ksi < ks_n; ksi++) {
                 long long now = (long long)run->h.mach.mad2.rtc_mono;
+                if (ks[ksi].roll) {
+                    if (ks[ksi].st == 0 && now >= ks[ksi].at &&
+                        (uint64_t)now >= next_roller_cycle) {
+                        int up = ks[ksi].roll > 0;
+                        if (machine_roller_step(&run->h.mach, &run->replay_roller_phase, up)) {
+                            next_roller_cycle = (uint64_t)now + 216000u;
+                            provenance_out("[keyseq] ROLL %s @rtc %lld\n", up ? "UP" : "DOWN", now);
+                        }
+                        ks[ksi].st = 2;
+                    }
+                    continue;
+                }
                 if (ks[ksi].st == 0 && now >= ks[ksi].at) {
                     run->h.mach.mad2.keypad.norm_cols[ks[ksi].r] |= (uint8_t)(1u << ks[ksi].c); mad2_keypad_irq(&run->h.mach.mad2.keypad, run->h.mach.mad2.mem, run->h.mach.mad2.mem_mask, run->h.mach.mad2.model ? run->h.mach.mad2.model->mem.mmio_base : 0, &run->h.mach.mad2.irq_pending);
                     ks[ksi].st = 1; provenance_out("[keyseq] PRESS (%d,%d) @rtc %lld\n", ks[ksi].r, ks[ksi].c, now);
@@ -6222,6 +6396,7 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                                           &live_event) > 0)
                 (void)gsm_live_peer_service_p1(&run->gsm_live_peer, &live_event);
             (void)gsm_live_peer_poll(&run->gsm_live_peer, 1u);
+            boot_trace_csd_service(run, &run->h.mach.cobba_rf);
 #ifndef DCT3_RELEASE
             boot_trace_link_drain(run);
 #endif
@@ -7908,6 +8083,7 @@ static int boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, BootTraceRun
     run->h.mach.mad2.verbose  = run->ccverbose_env ? (int)atol(run->ccverbose_env) : (run->verbose_env ? 60 : 0);
     run->h.mach.mad2.mem      = run->c->ram;                  // <- the fix: rebind core RAM (memset nulled it)
     run->h.mach.mad2.mem_mask = DCT3_RAM_MASK;
+    machine_roller_reset(&run->h.mach, &run->replay_roller_phase);
     model_resolve(run->prof, run->c->ram, DCT3_RAM_MASK, &run->h.mach.mad2.fw);
     gsm_p1_serving_state_bind(run->prof->name, run->h.mach.mad2.fw.mmi_serving_state,
                               run->h.mach.mad2.fw.mmi_serving_value);

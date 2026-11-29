@@ -10,6 +10,7 @@
 #include "dsp54_bridge_diag.h"
 #include "dsp54_bridge_hpi.h"
 #include "dsp54_rf_refill_trace.h"
+#include "gsm/radio/clocks.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,12 +27,6 @@ static void ctsi_anchor_bump(Dsp54BridgeCtx *c)
         ++c->epoch.unified_anchor_generation;
 }
 
-/* Keep the P0F GSM event bank on its own fixed 5000-qs phase lattice.  The
- * visible P10 counter remains programmable through P0E and may temporarily
- * run with another terminal; this companion phase is advanced only by whole
- * crystal qsteps and therefore cannot inherit a modulo fold from that
- * transient terminal. */
-
 Dsp54MachineStamp dsp54_machine_stamp(const struct Mad2 *m)
 {
     Dsp54MachineStamp stamp = { 0u, 0u };
@@ -40,78 +35,6 @@ Dsp54MachineStamp dsp54_machine_stamp(const struct Mad2 *m)
         stamp.dsp_steps = m->dsp_steps;
     }
     return stamp;
-}
-
-void dsp54_ctsi_p0f_phasebank_seed(Dsp54BridgeCtx *c)
-{
-    Dsp54CtsiP0fPhaseBank *bank;
-
-    if (!c || !c->counter.valid || c->counter.period != 5000u)
-        return;
-    /* Once traffic has been observed, the retained bank is waiting for the
-     * exact serving-return edge.  A repeated external seed must not rewrite
-     * its phase or roll ownership back to the pre-traffic state. */
-    if (c->ctsi_port0f_phasebank_selected ==
-            DSP54_CTSI_P0F_SELECTED_TRAFFIC_OBSERVED)
-        return;
-    bank = &c->ctsi_p0f_phasebank;
-    bank->valid = 1;
-    bank->phase_qs = c->counter.count % 5000u;
-    bank->tick_cycle = c->counter.tick_cycle;
-    /* A newly captured serving bank starts in the pre-traffic state.  Do not
-     * disturb a bank that is already in the traffic-observed state: a second
-     * external seed cannot make the pending serving-return edge disappear. */
-    if (c->ctsi_port0f_phasebank_selected ==
-            DSP54_CTSI_P0F_SELECTED_OFF)
-        c->ctsi_port0f_phasebank_selected =
-            DSP54_CTSI_P0F_SELECTED_PRE_TRAFFIC;
-}
-
-uint32_t dsp54_ctsi_p0f_phasebank_value(Dsp54BridgeCtx *c,
-                                        Dsp54MachineStamp now)
-{
-    Dsp54CtsiP0fPhaseBank *bank;
-    uint64_t scale, ticks;
-
-    if (!c)
-        return 0u;
-    bank = &c->ctsi_p0f_phasebank;
-    if (!bank->valid)
-        return bank->phase_qs % 5000u;
-    scale = c->slottimer_scale > 0 ? (uint64_t)c->slottimer_scale : 12u;
-    if (now.mono_cycles < bank->tick_cycle)
-        return bank->phase_qs % 5000u;
-    ticks = (now.mono_cycles - bank->tick_cycle) / scale;
-    if (!ticks)
-        return bank->phase_qs % 5000u;
-    bank->tick_cycle += ticks * scale;
-    bank->phase_qs = (uint32_t)((bank->phase_qs + ticks) % 5000u);
-    return bank->phase_qs;
-}
-
-uint32_t dsp54_ctsi_p0f_phase_delta(uint32_t phase_qs,
-                                    uint16_t target_qs)
-{
-    uint32_t phase = phase_qs % 5000u;
-    uint32_t delta = (target_qs % 5000u + 5000u - phase) % 5000u;
-    return delta ? delta : 5000u;
-}
-
-uint32_t dsp54_ctsi_p0f_phasebank_delta(Dsp54BridgeCtx *c,
-                                        Dsp54MachineStamp now,
-                                        uint16_t target_qs)
-{
-    return dsp54_ctsi_p0f_phase_delta(
-        dsp54_ctsi_p0f_phasebank_value(c, now), target_qs);
-}
-
-int dsp54_ctsi_p0f_phasebank_owns_compare(const Dsp54BridgeCtx *c)
-{
-    return c && c->ctsi_p0f_phasebank.valid && c->counter.valid &&
-           (c->ctsi_port0f_phasebank_selected ==
-                DSP54_CTSI_P0F_SELECTED_PRE_TRAFFIC ||
-            c->ctsi_port0f_phasebank_selected ==
-                DSP54_CTSI_P0F_SELECTED_TRAFFIC_OBSERVED);
 }
 
 void dsp54_ctsi_counter_advance(Dsp54BridgeCtx* c, Dsp54MachineStamp now)
@@ -424,6 +347,29 @@ int dsp54_ctsi_install_boundary_p0e(Dsp54BridgeCtx *c, Dsp54MachineStamp now,
     if (!c)
         return 0;
     install = &c->ctsi_install_boundary;
+    /* The paired P10/P0E write starts the dedicated transient. The
+     * programmed extension offsets the captured frame phase for the
+     * P0F compare bank. P10 keeps its running count and enters the
+     * temporary period through the ordinary P0E programming path. */
+    if (frame_anchor_commit && value == 0x15f8u &&
+        c->ctsi_port0f_phasebank_selected ==
+            DSP54_CTSI_P0F_SELECTED_PRE_TRAFFIC &&
+        !c->ctsi_p0f_phasebank.valid && c->counter.period == 5000u) {
+        dsp54_ctsi_counter_advance(c, now);
+        dsp54_ctsi_p0f_phasebank_seed(c);
+        if (c->tx_frame_epoch_valid) {
+            const uint64_t scale = c->slottimer_scale > 0
+                ? (uint64_t)c->slottimer_scale : GSM_QS_PER_MCU_CYCLE;
+            const uint32_t extension_qs = (uint32_t)value + 1u - c->counter.period;
+            const uint32_t compare_origin_qs =
+                (c->tx_frame_epoch_phase_qs + extension_qs) % GSM_QS_PER_FRAME;
+            const uint32_t local_phase_qs =
+                (uint32_t)(c->counter.tick_cycle / scale % GSM_QS_PER_FRAME);
+            c->ctsi_p0f_phasebank.phase_qs =
+                (local_phase_qs + GSM_QS_PER_FRAME - compare_origin_qs) %
+                GSM_QS_PER_FRAME;
+        }
+    }
     /* Before a retained serving bank exists, the same externally visible
      * 249E -> 1387 pair establishes it without displacing a compare.  The
      * second write is atomic with ordinary P0E programming: advance the live

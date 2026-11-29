@@ -15,6 +15,27 @@ enum {
     GSM_RADIO_TX_WAVE_LAST_DATA_END = 145u,
 };
 
+void gsm_radio_tx_p27_unpack(const uint16_t words[15],
+                            uint8_t bits[GSM_RADIO_TX_P27_STREAM_BITS])
+{
+    uint16_t packed[10];
+
+    for (unsigned group = 0; group < 3u; ++group) {
+        unsigned word = group * 4u;
+        unsigned chunk = group * 3u;
+        packed[chunk] = (uint16_t)(((words[word + 1u] & 0x0fffu) << 4) |
+                                  (words[word] >> 8));
+        packed[chunk + 1u] = words[word + 2u];
+        packed[chunk + 2u] =
+            (uint16_t)(((words[word + 4u] & 0x00ffu) << 8) |
+                       (words[word + 3u] >> 4));
+    }
+    /* The last chunk holds up to six serial bits after the first 144. */
+    packed[9] = words[12] >> 8;
+    for (unsigned bit = 0; bit < GSM_RADIO_TX_P27_STREAM_BITS; ++bit)
+        bits[bit] = (uint8_t)((packed[bit >> 4] >> (bit & 15u)) & 1u);
+}
+
 static void wave_known_framing(const GsmRadioTxWave *wave,
                               uint8_t known_bits[GSM_GMSK_NORMAL_BURST_BITS],
                               uint8_t known_mask[GSM_GMSK_NORMAL_BURST_BITS])

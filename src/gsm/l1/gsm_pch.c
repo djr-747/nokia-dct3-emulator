@@ -54,12 +54,12 @@ int gsm_pch_build_page_type1(const uint8_t mobid[8],
     return 1;
 }
 
-unsigned gsm_pch_group_from_imsi(const char *imsi, unsigned mss)
+unsigned gsm_pch_group_from_imsi(const char *imsi, unsigned mss, unsigned reserved)
 {
     size_t nd, i;
     unsigned last_three = 0;
 
-    if (!imsi || !mss || mss > 9u)
+    if (!imsi || mss < 2u || mss > 9u || reserved > 7u)
         return UINT_MAX;
     nd = strlen(imsi);
     if (nd < 5u || nd > 15u)
@@ -69,7 +69,7 @@ unsigned gsm_pch_group_from_imsi(const char *imsi, unsigned mss)
             return UINT_MAX;
         last_three = last_three * 10u + (unsigned)(imsi[i] - '0');
     }
-    return last_three % (GSM_PCH_CCCH_BLOCKS * mss);
+    return last_three % ((GSM_PCH_CCCH_BLOCKS - reserved) * mss);
 }
 
 uint32_t gsm_pch_next_page_frame(uint32_t now_fn, unsigned mss,

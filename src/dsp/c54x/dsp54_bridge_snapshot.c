@@ -23,8 +23,9 @@ extern unsigned long long g_c54x_bscr_hint_edges;
  * blob travels through a private temp file because the interpreter's
  * snapshot codec is file-based. */
 #define DSP54_SNAP_MAGIC "D54SNAP\0"
-/* v46 gives ROM4 PA1/PA2 independent state; old API-aliased saves cannot load. */
-#define DSP54_SNAP_VERSION 46u
+/* v48 retains the ROM4 receive IRQ owner and pending TS0 capture after the
+ * v47 P39 cipher transfer state. Older bridge layouts cannot load. */
+#define DSP54_SNAP_VERSION 48u
 #define DSP54_SNAP_HDR 16u
 /* Private staging file for the file-based C54x core snapshot codec. The
  * staging directory is supplied per snapshot by src/harness/snapshot.c

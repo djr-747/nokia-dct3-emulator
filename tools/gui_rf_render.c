@@ -903,6 +903,8 @@ static void draw_cosim_panel(GuiRfMonitor *rf, int x, int y)
         cosim_button(rf, &rf->call_page_btn, x + 254, cy + 24,
                      "[PAGE]", 1,
                      gui_rf_monitor_number_valid(rf->call_number, 0));
+        cosim_button(rf, &rf->service_settings_btn, x + 334, cy + 24,
+                     "[SEND SERVICE SETTINGS]", 1, 0);
         cosim_input_field(rf, &rf->sms_sender_field, x + 8, cy + 60, 210,
                           rf->focus == GUI_RF_FOCUS_SMS_SENDER,
                           rf->sms_sender);
@@ -977,7 +979,7 @@ static void rf_offset_rects(GuiRfMonitor *rf, int dx, int dy)
     SDL_Rect *rects[] = {
         &rf->pause_btn, &rf->clear_btn, &rf->call_field,
         &rf->call_page_btn, &rf->sms_sender_field, &rf->sms_text_field,
-        &rf->sms_send_btn, &rf->audio_btn, &rf->waterfall_view,
+        &rf->sms_send_btn, &rf->service_settings_btn, &rf->audio_btn, &rf->waterfall_view,
         &rf->tx_waterfall_view, &rf->timeline_view
     };
     for (unsigned i = 0u; i < sizeof rects / sizeof rects[0]; ++i) {

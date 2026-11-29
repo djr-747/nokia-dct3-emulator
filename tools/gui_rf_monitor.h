@@ -213,6 +213,7 @@ typedef struct GuiRfMonitor {
     SDL_Rect sms_sender_field;
     SDL_Rect sms_text_field;
     SDL_Rect sms_send_btn;
+    SDL_Rect service_settings_btn;
     SDL_Rect audio_btn;
     SDL_Rect waterfall_view;
     SDL_Rect tx_waterfall_view;

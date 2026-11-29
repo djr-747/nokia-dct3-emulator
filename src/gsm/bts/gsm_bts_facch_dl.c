@@ -80,7 +80,8 @@ int rf_facch_dl_target_cookie_valid(
         cookie->native_config_epoch != assignment->native_config_epoch ||
         cookie->source_seq != assignment->source_seq ||
         cookie->transaction_seq != assignment->transaction_seq ||
-        cookie->logical_channel != (uint8_t)(0xC0u | assignment->tn))
+        cookie->logical_channel != gsm_bts_traffic_logical_channel(
+            bts->traffic_assignment.pub.l2[10], assignment->tn))
         return 0;
     return 1;
 }
@@ -217,11 +218,13 @@ int cobba_rf_facch_dl_rxgate_clean(uint32_t block_fn, uint32_t sabm_fn)
     return 1;
 }
 
-static int rf_facch_dl_build(CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, GsmBtsFacchDlState *s,
+static int rf_facch_dl_build(const GsmBtsState *bts, CobbaRadio *radio,
+                             CobbaHandset *handset, CobbaObserverState *obs,
+                             GsmBtsFacchDlState *s,
                              const CobbaRfFacchDlRequest *request,
                              const GsmBtsRxAssignment *assignment,
                              uint64_t now_s, uint64_t seq,
-                             uint64_t fixed_start_qs)
+                             uint64_t fixed_start_qs, int csd)
 {
     /* TS 45.002/45.003 TCH/F FACCH schedule.  A block occupies eight
      * consecutive traffic opportunities, skipping only the two reserved
@@ -321,7 +324,9 @@ static int rf_facch_dl_build(CobbaRadio *radio, CobbaHandset *handset, CobbaObse
     memcpy(s->pub.l2, request->l2, sizeof s->pub.l2);
 
     gsm_facch_encode(s->pub.l2, coded);
-    if (!gsm_tch_fs_encode(gsm_tch_fs_silence_frame, filler))
+    if (csd)
+        gsm_tch_f96_idle_bursts(filler);
+    else if (!gsm_tch_fs_encode(gsm_tch_fs_silence_frame, filler))
         return 0;
     for (unsigned burst = 0; burst < COBBA_RF_FACCH_DL_BURSTS; ++burst) {
         unsigned hl = burst >= 4u;
@@ -330,15 +335,18 @@ static int rf_facch_dl_build(CobbaRadio *radio, CobbaHandset *handset, CobbaObse
 
         s->pub.burst_fn[burst] =
             (request->block_fn + frame_offset[burst]) % GSM_UA_FN_MODULUS;
-        /* Every physical TCH/F burst carries two diagonal half-bursts.  FACCH
-         * steals only its own half: bursts 0..3 retain the preceding speech
-         * block's odd half, and bursts 4..7 retain the following speech
-         * block's even half.  The continuous bearer currently supplies the
-         * same valid FR silence frame on both sides. */
-        for (unsigned bit = 0; bit < GSM_FACCH_BURST_BITS; ++bit)
-            physical[bit] = (uint8_t)(coded[burst][bit] |
-                                      filler[filler_row][bit]);
+        /* Replace only the stolen half. The other half follows the active
+         * bearer, including the repeating RLP idle diagonal on TCH/F9.6. */
+        for (unsigned bit = 0; bit < GSM_FACCH_BURST_BITS; ++bit) {
+            if (csd)
+                physical[bit] = (bit & 1u) == hl ? coded[burst][bit]
+                                                : filler[burst & 3u][bit];
+            else
+                physical[bit] = (uint8_t)(coded[burst][bit] | filler[filler_row][bit]);
+        }
         gsm_normal_burst_steal(physical, a->tsc, hl, hu, bits);
+        rf_cipher_downlink(bts, a->generation,
+                           start_qs / GSM_QS_PER_FRAME + frame_offset[burst], bits);
         memcpy(s->pub.burst_bits[burst], bits, sizeof bits);
         /* Burst symbol 0 airs at its slot start plus the topology origin
          * (PLUSSA guard 56; HAGAR 0). The compat even-QS build silently
@@ -423,8 +431,10 @@ static int rf_bts_queue_facch_dl_with_assignment(
         ++s->pub.rejected_count;
         return 0;
     }
-    if (!rf_facch_dl_build(radio, handset, obs, &next, request, assignment,
-                           now_s, s->pub.seq + 1u, 0u)) {
+    if (!rf_facch_dl_build(bts, radio, handset, obs, &next, request, assignment,
+                           now_s, s->pub.seq + 1u, 0u,
+                           gsm_bts_traffic_is_csd(&bts->traffic_assignment.pub,
+                                                   assignment->generation))) {
         ++s->pub.missed_count;
         ++s->pub.rejected_count;
         return 0;
@@ -726,10 +736,12 @@ int cobba_rf_bts_queue_facch_dl_chained(CobbaRfOwner *o, const CobbaRfFacchDlReq
         return 0;
     }
     scheduled.block_fn = staged_block_fn;
-    if (!rf_facch_dl_build(radio, handset, obs, &next, &scheduled,
+    if (!rf_facch_dl_build(bts, radio, handset, obs, &next, &scheduled,
                            &radio->rx_assignment, now_s,
                            active->pub.seq + 1u,
-                           staged_start_qs)) {
+                           staged_start_qs,
+                           gsm_bts_traffic_is_csd(&bts->traffic_assignment.pub,
+                                                   radio->rx_assignment.generation))) {
         ++active->pub.missed_count;
         ++active->pub.rejected_count;
         return 0;

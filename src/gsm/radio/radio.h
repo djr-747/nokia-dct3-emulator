@@ -128,6 +128,11 @@ struct CobbaRadio {
     CobbaRfFacchRxState sacch_rx;
     CobbaRfTxTargetStamp target_decoded_target[COBBA_RF_TX_RECORDS];
     CobbaRfTchFsRxGroup tch_fs_rx_previous, tch_fs_rx_current;
+    GsmTchF96Rx tch_f96_rx;
+    uint64_t tch_f96_anchor;
+    uint64_t tch_f96_frame_end;
+    uint32_t tch_f96_generation;
+    uint8_t tch_f96_frame[GSM_TCH_F96_INFO_BITS];
     CobbaRfNativeChannel native_channel;
     CobbaRfNativeChannelExt native_channel_ext;
     GsmBtsRxAssignment rx_assignment;
@@ -200,6 +205,8 @@ struct CobbaRadio {
     int16_t dummy_wave[4][336][2];
     unsigned dummy_epoch;
     int16_t assigned_idle_wave[4][336][2];
+    uint64_t assigned_idle_cipher_frame;
+    uint32_t assigned_idle_cipher_generation;
     unsigned assigned_idle_epoch;
     unsigned assigned_idle_tsc;
     int ccch_ready;
@@ -235,6 +242,7 @@ struct CobbaRadio {
     int release_anchor_enabled;
     uint64_t capture_first_air_qs;
     int capture_first_air_valid;
+    int capture_streaming;
     uint32_t capture_anchor_epoch;
     unsigned sch_sweep_n;
     uint32_t nreads, fn, bcch_fn, interval_reads, sync_advance, forced_fcch;

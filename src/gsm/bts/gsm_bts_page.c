@@ -14,6 +14,7 @@
 #include "gsm/bts/gsm_bts_page.h"
 #include "gsm/bts/gsm_bts_ports.h"
 #include "gsm/l1/gsm_pch.h"
+#include "gsm/bts/gsm_bts_si.h"
 #include "gsm/l1/gsm_gmsk.h"
 #include "gsm/radio/radio.h"
 #include "gsm/radio/radio_api.h"
@@ -107,6 +108,9 @@ int cobba_rf_bts_queue_page(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
     uint8_t l2[GSM_PCH_L2_BYTES];
     uint8_t coded[4][114];
     unsigned group, phase, block;
+    unsigned mss = gsm_bts_paging_multiframes(&bts->cfg);
+    unsigned reserved = bts->cfg.bs_ag_blks_res & 7u;
+    unsigned paging_blocks = GSM_PCH_CCCH_BLOCKS - reserved;
     uint32_t block_fn;
     uint64_t now_s, block_start_s;
 
@@ -132,24 +136,16 @@ int cobba_rf_bts_queue_page(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
         return 0;
     }
 
-    /* GSM 05.02 non-combined CCCH: N = 9 blocks per 51-frame multiframe,
-     * MSS = BS_PA_MFRMS. group = last3(IMSI) mod (N*MSS); the page occupies
-     * CCCH block (group % N) in every MSS-th multiframe with parity
-     * (group / N). Same arithmetic the ROM-4 oracle pages this firmware with
-     * and the same block-start table the fill path schedules. */
-    {
-        unsigned mss = bts->cfg.bs_pa_mfrms ? bts->cfg.bs_pa_mfrms : 1u;
-        if (mss > 9u)
-            mss = 9u;
-        group = gsm_pch_group_from_imsi(imsi, mss);
-        if (group == UINT_MAX) {
-            bts->page.invalid_count++;
-            return 0;
-        }
-        phase = group / GSM_PCH_CCCH_BLOCKS;
-        block = group % GSM_PCH_CCCH_BLOCKS;
-        block_fn = gsm_pch_next_page_frame(radio->fn, mss, phase, block);
+    /* TS 45.002 §6.5.3 and table 5: the paging-group block index counts
+     * only available blocks, starting after the reserved AGCH prefix. */
+    group = gsm_pch_group_from_imsi(imsi, mss, reserved);
+    if (group == UINT_MAX) {
+        bts->page.invalid_count++;
+        return 0;
     }
+    phase = group / paging_blocks;
+    block = reserved + group % paging_blocks;
+    block_fn = gsm_pch_next_page_frame(radio->fn, mss, phase, block);
 
     /* A sparse host service may queue after the candidate frame has already
      * passed in quarter-symbol time. Advance whole paging cycles until the
@@ -157,9 +153,6 @@ int cobba_rf_bts_queue_page(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
     now_s = cobba_rf_rach_scheduled_qs(bts, bts_phase_qs);
     block_start_s = (uint64_t)block_fn * (uint64_t)(unsigned)radio->acquisition.rpf;
     while (block_start_s <= now_s) {
-        unsigned mss = bts->cfg.bs_pa_mfrms ? bts->cfg.bs_pa_mfrms : 1u;
-        if (mss > 9u)
-            mss = 9u;
         block_fn = gsm_pch_next_page_frame(block_fn, mss, phase, block);
         block_start_s = (uint64_t)block_fn * (uint64_t)(unsigned)radio->acquisition.rpf;
     }
@@ -964,9 +957,20 @@ void rf_bts_sacch_prepare(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *han
     if (!cobba_rf_bts_build_sacch_si(&cobba_owner,kind ? 6u : 5u, l2))
         return;
 
+    unsigned stride = assignment->channel_type == 1u ? 26u : 1u;
+    const uint8_t *kc = gsm_bts_cipher_key(bts, assignment->generation,
+                                           block_fn, 0);
+    /* Keep the mode selected at the first burst for the whole SACCH
+     * block, including the four separate multiframes on TCH/F. */
     gsm_bcch_encode(l2, coded);
     for (unsigned burst = 0; burst < COBBA_RF_TX_LANES; ++burst) {
         gsm_normal_burst(coded[burst], assignment->tsc, bits);
+        if (kc) {
+            uint64_t frame = (uint64_t)block_fn + burst * stride;
+            gsm_a5_1_normal_burst(bits, kc,
+                                  (uint32_t)(frame % GSM_FN_MODULUS),
+                                  GSM_A5_DOWNLINK);
+        }
         rf_gmsk_laurent_2sps(radio, handset, bits, radio->sacch_wave[burst]);
     }
     radio->sacch_wave_fn = block_fn;

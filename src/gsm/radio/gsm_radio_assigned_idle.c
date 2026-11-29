@@ -10,6 +10,11 @@
 #include "gsm/radio/radio_ports.h"
 #include "gsm/radio/radio_timing_map.h"
 
+static void rf_bts_assigned_idle_prepare(GsmBtsState *bts, CobbaRadio *radio,
+                                         CobbaHandset *handset,
+                                         const GsmBtsRxAssignment *assignment,
+                                         uint64_t block_frame);
+
 int rf_bts_assigned_idle_sample(GsmBtsState *bts, CobbaRadio *radio,
                                 CobbaHandset *handset, int bts_on,
                                 uint32_t fn, uint32_t pos, uint16_t arfcn,
@@ -39,7 +44,7 @@ int rf_bts_assigned_idle_sample(GsmBtsState *bts, CobbaRadio *radio,
     if (burst >= 4u)
         return 0;
 
-    rf_bts_assigned_idle_init(bts, radio, handset, a->tsc);
+    rf_bts_assigned_idle_prepare(bts, radio, handset, a, (uint64_t)fn - burst);
     {
         unsigned origin = radio->legacy_rf_rx_window ? 56u : 0u;
         if (slot_pos >= origin + RF_GMSK_WAVE_QS)
@@ -65,8 +70,10 @@ int rf_bts_assigned_idle_sample(GsmBtsState *bts, CobbaRadio *radio,
     return 1;
 }
 
-void rf_bts_assigned_idle_init(GsmBtsState *bts, CobbaRadio *radio,
-                               CobbaHandset *handset, unsigned tsc)
+static void rf_bts_assigned_idle_prepare(GsmBtsState *bts, CobbaRadio *radio,
+                                         CobbaHandset *handset,
+                                         const GsmBtsRxAssignment *assignment,
+                                         uint64_t block_frame)
 {
     static const uint8_t l2[23] = {
         0x03, 0x03, 0x01,
@@ -74,17 +81,26 @@ void rf_bts_assigned_idle_init(GsmBtsState *bts, CobbaRadio *radio,
         0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B
     };
     uint8_t coded[4][114];
+    int ciphered = gsm_bts_cipher_key(bts, assignment->generation, block_frame, 0) != NULL;
+    uint64_t cipher_frame = ciphered ? block_frame : UINT64_MAX;
+    uint32_t cipher_generation = ciphered ? assignment->generation : 0;
 
     if (radio->assigned_idle_epoch == bts->epoch &&
-        radio->assigned_idle_tsc == (tsc & 7u))
+        radio->assigned_idle_tsc == assignment->tsc &&
+        radio->assigned_idle_cipher_frame == cipher_frame &&
+        radio->assigned_idle_cipher_generation == cipher_generation)
         return;
     gsm_bcch_encode(l2, coded);
     for (unsigned b = 0; b < 4u; b++) {
         uint8_t bits[148];
-        gsm_normal_burst(coded[b], tsc, bits);
+        gsm_normal_burst(coded[b], assignment->tsc, bits);
+        if (ciphered)
+            rf_cipher_downlink(bts, cipher_generation, block_frame + b, bits);
         rf_gmsk_laurent_2sps(radio, handset, bits,
                              radio->assigned_idle_wave[b]);
     }
     radio->assigned_idle_epoch = bts->epoch;
-    radio->assigned_idle_tsc = tsc & 7u;
+    radio->assigned_idle_tsc = assignment->tsc;
+    radio->assigned_idle_cipher_frame = cipher_frame;
+    radio->assigned_idle_cipher_generation = cipher_generation;
 }

@@ -30,11 +30,11 @@ def main():
         cmd = ["./run", "5110", "gui", "500000000", "GUI=0"]
     result = subprocess.run([root / "tools/cap.sh", "-m", "64", log, "--", "stdbuf", "-oL",
                              *cmd], env=env, cwd=root)
-    # The corrected SACCD/STRCD source decoding changes the codec output.
-    # Pin the repeated W64 result; earpiece fidelity is checked independently.
+    # Correct long circular addressing changes the encoded speech checksum.
+    # Pin the W64 result; check_5110_earpiece.py checks both PCM directions.
     checks = (r"^\[gsm-mixed\] FINAL VERDICT=PASS transitions=4 replay=37/37$",
               r"^REG-RESULT final verdict=REGISTERED .*reset_count=0 ",
-              r"^\[a1-tch\] decoded=24 .*non_silence=24 codec_hash=DF61F2C8 .*errors=0/0/0$")
+              r"^\[a1-tch\] decoded=24 .*non_silence=24 codec_hash=B15F8DDD .*errors=0/0/0$")
     found = set()
     with log.open(errors="replace") as stream:
         for line in stream:

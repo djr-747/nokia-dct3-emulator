@@ -38,7 +38,8 @@ typedef enum CobbaRfLatchResult {
     COBBA_RF_LATCH_NO_PRIOR_TS0 = 2,
     COBBA_RF_LATCH_FRAME_AIR_BEFORE_LEAD = 3,
     COBBA_RF_LATCH_FIRST_AIR_BEFORE_PHASE = 4,
-    COBBA_RF_LATCH_PUBLISHED = 5
+    COBBA_RF_LATCH_PUBLISHED = 5,
+    COBBA_RF_LATCH_ASSIGNMENT_LOST = 6
 } CobbaRfLatchResult;
 
 /* Nonzero when the synthetic RX source is enabled. Native co-sim enables it by
@@ -229,7 +230,8 @@ enum CobbaRfProducer {
     COBBA_RF_PRODUCER_ASSIGNED_IDLE = 8,
     COBBA_RF_PRODUCER_CONTINUOUS = 9,
     COBBA_RF_PRODUCER_NOISE = 10,
-    COBBA_RF_PRODUCER_TONE = 11
+    COBBA_RF_PRODUCER_TONE = 11,
+    COBBA_RF_PRODUCER_CBCH = 12
 };
 
 typedef void (*CobbaRfProducerObserver)(void *opaque,
@@ -378,6 +380,11 @@ void cobba_rf_clock_quiet_block(CobbaRfOwner *o, unsigned words);
  * exposes that finite capture through the port-0x27 FIFO. */
 CobbaRfLatchResult cobba_rf_latch_frame_capture(CobbaRfOwner *o,
     uint16_t cell_arfcn, GsmRadioCaptureGeometry geometry);
+uint64_t cobba_rf_capture_ready_cycle(CobbaRfOwner *owner,
+    GsmRadioCaptureGeometry geometry, uint64_t compare,
+    uint64_t *begin, uint64_t *progressive_slot);
+CobbaRfLatchResult cobba_rf_latch_streaming_capture(CobbaRfOwner *owner,
+    uint16_t channel, GsmRadioCaptureGeometry geometry, uint64_t slot);
 CobbaRfLatchResult cobba_rf_latch_frame_capture_with_observer(
     CobbaRfOwner *o, uint16_t cell_arfcn,
     GsmRadioCaptureGeometry geometry,

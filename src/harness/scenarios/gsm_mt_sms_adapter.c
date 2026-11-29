@@ -186,7 +186,8 @@ static int queue_cipher_if_ready(GsmMtSmsAdapter *a)
         return 0;
     memset(l2, 0x2Bu, sizeof l2);
     l2[0] = 0x03u; l2[1] = 0x00u; l2[2] = 0x0Du;
-    l2[3] = 0x06u; l2[4] = 0x35u; l2[5] = 0x00u;
+    l2[3] = 0x06u; l2[4] = 0x35u;
+    l2[5] = a->rf && a->rf->bts.registration_auth.enabled ? 1u : 0u;
     if (!gsm_mt_sms_i_queue_l2(a, l2, a->contention_ua_block_fn, 1,
                   GSM_MT_SMS_ADAPTER_PENDING_CIPHER, TX_PROV_CIPHER))
         return 0;
@@ -196,7 +197,8 @@ static int queue_cipher_if_ready(GsmMtSmsAdapter *a)
     return 1;
 }
 
-static int queue_rr_if_ready(GsmMtSmsAdapter *a, uint32_t anchor_fn)
+static int queue_rr_if_ready(GsmMtSmsAdapter *a, uint32_t anchor_fn,
+                             uint8_t final)
 {
     uint8_t rr[GSM_UA_L2_BYTES];
     if (!a || a->aborting || a->pending.pending)
@@ -205,8 +207,10 @@ static int queue_rr_if_ready(GsmMtSmsAdapter *a, uint32_t anchor_fn)
     /* Honest N(R): the next expected handset N(S). A fresh link (no
      * I-frame received yet) reports N(R)=0; the live 3310 aborts the
      * SDCCH when RR claims N(R)=1 for a frame never sent. */
-    rr[0] = 0x03u;
-    rr[1] = (uint8_t)(0x01u | ((a->sapi0_rx_nr & 7u) << 5));
+    /* A polled I command needs an RR response with F set (TS 44.006
+     * 8.5.2.1). The network response uses C/R=0. */
+    rr[0] = final ? 0x01u : 0x03u;
+    rr[1] = (uint8_t)(0x01u | final | ((a->sapi0_rx_nr & 7u) << 5));
     rr[2] = 0x01u;
     if (!gsm_mt_sms_i_queue_l2(a, rr, anchor_fn, 0,
                   GSM_MT_SMS_ADAPTER_PENDING_RR, TX_PROV_RR))
@@ -279,20 +283,54 @@ int gsm_mt_sms_adapter_retry_sapi3(GsmMtSmsAdapter *a, uint64_t steps)
     return 1;
 }
 
-/* T200-style unacked-I retransmission (GSM 04.06 section 5): the live
- * handset answers a SAPI3 I-frame on its own 51-grid turnaround, which
- * can miss the nominal DL+17 expectation. Re-air the stored,
- * byte-identical I-frame on the next SDCCH block when no ack arrives
- * within the step budget, max 5 tries. BTS-side only: no L3 re-commit
- * (the one-shot I-frame already committed on the first delivery). */
+/* Re-air the stored I-frame after T200 without committing its L3 bytes
+ * again. The live peer drives the timeout from the BTS air clock. */
+#define GSM_MT_SMS_I_RETRY_FRAMES 200u
 #define GSM_MT_SMS_I_RETRY_STEP_GAP 4000000ull
 #define GSM_MT_SMS_I_RETRY_MAX 5u
+
+static int sms_i_retry_pending(const GsmMtSmsAdapter *a)
+{
+    return a && !a->aborting && a->state == GSM_MT_SMS_ADAPTER_SMS_WAIT_I_ACK &&
+        a->sms_expected_ul_valid && !a->pending.pending &&
+        a->sms_i_retries < GSM_MT_SMS_I_RETRY_MAX &&
+        a->sms_i_air_fn < GSM_UA_FN_MODULUS;
+}
+
+static int requeue_sms_i(GsmMtSmsAdapter *a, uint32_t anchor_fn)
+{
+    uint8_t frame[GSM_UA_L2_BYTES];
+    memcpy(frame, a->sms_tx.frame, sizeof frame);
+    /* LAPDm T200 recovery (44.006 §8.5.7): poll for the handset's
+     * current N(R), even if it already accepted and acknowledged this I-frame. */
+    frame[1] |= 0x10u;
+    if (!gsm_mt_sms_i_queue_l2(a, frame, anchor_fn, 1,
+                  GSM_MT_SMS_ADAPTER_PENDING_SMS_I_RETRY, TX_PROV_SMS_I))
+        return 0;
+    ++a->sms_i_retries;
+    printf("[gsm-sms] sms-i retry #%u air blk=%u\n",
+           a->sms_i_retries, a->pending.block_fn);
+    return 1;
+}
+
+static int requeue_sms_i_if_stale(GsmMtSmsAdapter *a)
+{
+    if (!sms_i_retry_pending(a) || !a->rf || !a->sms_i_retry_qs ||
+        a->rf->bts.clock.qs < a->sms_i_retry_qs)
+        return 0;
+    return requeue_sms_i(a, gsm_mt_sms_i_live_anchor(a));
+}
+
+static void set_sms_i_retry_deadline(GsmMtSmsAdapter *a)
+{
+    uint64_t now = a->rf->bts.clock.qs;
+    uint64_t interval = GSM_MT_SMS_I_RETRY_FRAMES * GSM_QS_PER_FRAME;
+    a->sms_i_retry_qs = now > UINT64_MAX - interval ? UINT64_MAX : now + interval;
+}
+
 int gsm_mt_sms_adapter_retry_sms_i(GsmMtSmsAdapter *a, uint64_t steps)
 {
-    if (!a || a->aborting || a->state != GSM_MT_SMS_ADAPTER_SMS_WAIT_I_ACK ||
-        !a->sms_expected_ul_valid || a->pending.pending ||
-        a->sms_i_retries >= GSM_MT_SMS_I_RETRY_MAX ||
-        a->sms_i_air_fn >= GSM_UA_FN_MODULUS)
+    if (!sms_i_retry_pending(a))
         return 0;
     if (!a->sms_i_retry_last_step) {
         a->sms_i_retry_last_step = steps;
@@ -300,15 +338,10 @@ int gsm_mt_sms_adapter_retry_sms_i(GsmMtSmsAdapter *a, uint64_t steps)
     }
     if (steps - a->sms_i_retry_last_step < GSM_MT_SMS_I_RETRY_STEP_GAP)
         return 0;
-    if (!gsm_mt_sms_i_queue_l2(a, a->sms_tx.frame, a->sms_i_air_fn, 1,
-                  GSM_MT_SMS_ADAPTER_PENDING_SMS_I_RETRY,
-                  TX_PROV_SMS_I))
+    if (!requeue_sms_i(a, a->sms_i_air_fn))
         return 0;
     a->sms_i_air_fn = a->pending.block_fn;
     a->sms_i_retry_last_step = steps;
-    ++a->sms_i_retries;
-    printf("[gsm-sms] sms-i retry #%u air blk=%u\n",
-           a->sms_i_retries, a->pending.block_fn);
     return 1;
 }
 
@@ -587,6 +620,7 @@ static int service_delivery(GsmMtSmsAdapter *a)
         a->sms_expected_ul_fn = (a->pending.block_fn + 17u) % GSM_UA_FN_MODULUS;
         a->sms_expected_ul_valid = 1u;
         a->sms_i_air_fn = a->pending.block_fn;
+        set_sms_i_retry_deadline(a);
         a->sms_i_retries = 0u;
         a->sms_i_retry_last_step = 0u;
         memset(&a->pending, 0, sizeof a->pending);
@@ -599,6 +633,7 @@ static int service_delivery(GsmMtSmsAdapter *a)
          * I-frame committed on the first delivery; never re-commit. The UL
          * expectation rebases on the latest airing. */
         a->sms_i_air_fn = a->pending.block_fn;
+        set_sms_i_retry_deadline(a);
         a->sms_expected_ul_fn = (a->pending.block_fn + 17u) % GSM_UA_FN_MODULUS;
         a->sms_expected_ul_valid = 1u;
         memset(&a->pending, 0, sizeof a->pending);
@@ -704,7 +739,8 @@ int gsm_mt_sms_adapter_poll(GsmMtSmsAdapter *a)
     n += gsm_mt_sms_i_abort_poll(a);
     if (a->state == GSM_MT_SMS_ADAPTER_WAIT_CIPHER_COMPLETE &&
         a->cipher_complete_pending && !a->pending.pending &&
-        queue_rr_if_ready(a, a->cipher_complete_anchor_fn)) {
+        queue_rr_if_ready(a, a->cipher_complete_anchor_fn,
+                          a->cipher_complete_final)) {
         a->cipher_complete_pending = 0u;
         a->cipher_complete_seen = 1u;
         n++;
@@ -713,6 +749,7 @@ int gsm_mt_sms_adapter_poll(GsmMtSmsAdapter *a)
     if (queue_cipher_if_ready(a)) n++;
     if (queue_sapi3_if_ready(a)) n++;
     if (queue_sms_if_ready(a)) n++;
+    if (requeue_sms_i_if_stale(a)) n++;
     if (queue_release_if_ready(a)) n++;
     if (queue_disc_ua_if_ready(a)) n++;
     n += service_release_timer(a);
@@ -874,10 +911,9 @@ int gsm_mt_sms_adapter_service_event(GsmMtSmsAdapter *a,
          * delivery; the release seam reads the live tuple. */
         a->sapi0_tx_ns = 0u;
         a->sapi0_rx_nr = 0u;
-        /* Unciphered operation (see set_no_cipher): skip the CIPHERING
-         * MODE COMMAND and proceed straight to RR. */
-        if (a->no_cipher)
-            (void)queue_rr_if_ready(a, a->contention_ua_block_fn);
+        /* The no-command option applies to clear operation only. */
+        if (a->no_cipher && !(a->rf && a->rf->bts.registration_auth.enabled))
+            (void)queue_rr_if_ready(a, a->contention_ua_block_fn, 0u);
         else
             (void)queue_cipher_if_ready(a);
         return 1;
@@ -888,6 +924,7 @@ int gsm_mt_sms_adapter_service_event(GsmMtSmsAdapter *a,
         gsm_mt_sms_link_cipher_complete_valid(e->ul.l2) && !a->cipher_complete_seen &&
         !a->cipher_complete_pending) {
         a->cipher_complete_pending = 1u;
+        a->cipher_complete_final = e->ul.l2[1] & 0x10u;
         a->cipher_complete_anchor_fn = e->ul.meta.block_fn;
         a->cipher_complete_source_seq = e->ul.meta.source_seq;
         gsm_mt_sms_link_note_sapi0_uplink(a, e);

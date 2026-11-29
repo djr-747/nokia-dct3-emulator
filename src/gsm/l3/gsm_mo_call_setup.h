@@ -7,6 +7,6 @@
 int gsm_mo_call_service_request_valid(const uint8_t *frame);
 int gsm_mo_call_decode_setup(const uint8_t *info, unsigned length, char out[21],
                               uint8_t *out_len, uint8_t *mobile_ti_pd,
-                              const char *expected);
+                         const char *expected, uint8_t *csd_bearer);
 
 #endif /* GSM_MO_CALL_SETUP_H */

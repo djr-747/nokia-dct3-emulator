@@ -39,12 +39,11 @@
 # staging/latch step WINDOWS, never exact steps; see check_rom4_cosim.py):
 #   PINNED (register + hold 0x80 to budget, 0 resets):
 #   5130cosim  NSK-1 v5.30, DSP54_COSIM=1 50M,  latch~44.2M win[37M,49M,  lcd 995f4e5390f83e2f9c801bdb7ec221cc
-#   6130cosim  NSK-3 v5.61, DSP54_COSIM=1 50M,  latch~44.8M win[38M,49M,  lcd fbe5fc85f9be33708dd41730b1fc817d
+#   6130cosim  NSK-3 v5.61, DSP54_COSIM=1 50M,  latch~44.8M win[38M,49M,  lcd 859047d9a613406f59ce4ffc1cf2e941
 #   6150cosim  NSM-1 v5.23, DSP54_COSIM=1 120M, latch~51.2M win[43M,59M,  lcd 921c979bc10eb7d62638bf7b7e6631d7
 #   8810cosim  NSE-6 v6.02, DSP54_COSIM=1 120M, latch~53.3M win[45M,62M,  lcd f2678728cea5d45c2c2775b008eceb2e
 #   7110cosim  NSE-5 v5.01, DSP54_COSIM=1 150M + nse-5-rom4-nvram.bin sidecar,
-#              latch~117.0M headless (user cosim-gui ground truth: 100M),
-#              win[85M,130M, lcd b907fc6e89ad545fa62645a7c2e33f97
+#              latch~59.8M headless, win[50M,75M], lcd b907fc6e89ad545fa62645a7c2e33f97
 #   5110icosim NSE-2 v5.53, DSP54_COSIM=1 120M + COBBA_REG5/6=1297/67 pins,
 #              stage 0D->02 @15.2M (win[12M,18M]), latch~43.2M win[35M,52M,
 #              lcd e9cb87b4e2b66be8ed391d25cd183df4
@@ -469,12 +468,9 @@ for g in $GATES; do
             elif python3 tools/guards/check_registration_setup.py "$native_log" \
                  --lcd build/lcd.pgm --steps 50000000 > "$check_log" 2>&1; then
                 cat "$check_log"
-                # Current clean-HEAD reference: service latch at 42,064,653
-                # (three source-pinned 50M captures, 2026-10-14). The former
-                # 42,064,072 pin was 581 steps early; the A0 source-matched
-                # current-tree capture at 42,063,732 was 921 steps early.
-                # for provenance.
-                # LCD a29602151818e644989129665d31aa73.
+                # The native receive-window and compare changes move the
+                # firmware store to 42,039,508. Both 50M clear-mode
+                # captures retain the same LCD and zero observation audits.
                 echo "GUARD 5110cosim: PASS (completed organic registration, 50M, lcd a29602151818e644989129665d31aa73)"
             else
                 echo "GUARD 5110cosim: FAIL — $(tail -1 "$check_log")"; FAILED=1
@@ -512,12 +508,11 @@ for g in $GATES; do
         # LCD re-baselined 2026-10-29: AUS 01 registered standby (Register +
         # hold verified); clean-tree A/B reproduces the new hash, so the
         # drift predates the 2100 work.
-        # 2026-11-25: assigned-idle priority over TS0 capture padding changes
-        # the initial signal-bar settling. Exact old priority restores the
-        # old LCD; current service holds to100M with bars returning. Keep
-        # the50M exact LCD and unchanged registration/latch windows strict.
+        # 2026-11-29: the native receive changes alter the signal bars at
+        # 50M. Two clear-mode replays match at step 44,819,045 with zero
+        # resets. Only the signal column changes from the previous LCD.
         rom4_cosim_gate 6130cosim "firmware/6130/NSK-3/v5.61/Nokia 6130 NSK-3 v5.61 A.fls" 50000000 \
-                  fbe5fc85f9be33708dd41730b1fc817d 0x10ADF9 13000000 19000000 38000000 49000000 || FAILED=1 ;;
+                  859047d9a613406f59ce4ffc1cf2e941 0x10ADF9 13000000 19000000 38000000 49000000 || FAILED=1 ;;
     6150cosim)
         # NSM-1 v5.23: bare cosim registers + holds (latch 02->80 @0x10FF26
         # @51,242,998; still staging at 50M, so the budget is 120M). Range-bound.
@@ -529,13 +524,11 @@ for g in $GATES; do
         rom4_cosim_gate 8810cosim "firmware/8810/NSE-6/v6.02/Nokia 8810 NSE-6 v6.02 A.fls" 120000000 \
                   f2678728cea5d45c2c2775b008eceb2e 0x11F315 18000000 25000000 45000000 62000000 || FAILED=1 ;;
     7110cosim)
-        # NSE-5 v5.01: cosim registers LATE + holds (latch 02->80 @0x161F2E
-        # @117,036,117 headless; user cosim-gui ground truth: 100M — the window
-        # covers both with margin, budget 150M). The nse-5-rom4-nvram.bin
-        # sidecar is load-bearing: without it the boot warm-resets x20.
-        # Range-bound, DSP54_COSIM backend recorded with the pin.
+        # NSE-5 v5.01: matched pre-CSD and CSD builds latch 02->80 at
+        # 59.8M and hold registration to 150M with the same standby LCD.
+        # The nse-5-rom4-nvram.bin sidecar is required for this fixture.
         rom4_cosim_gate 7110cosim "firmware/7110/NSE-5/v5.01/Nokia 7110 NSE-5 v5.01 A.fls" 150000000 \
-                  b907fc6e89ad545fa62645a7c2e33f97 0x161F2E 14000000 21000000 85000000 130000000 \
+                  b907fc6e89ad545fa62645a7c2e33f97 0x161F2E 14000000 21000000 50000000 75000000 \
                   EEPROM=firmware/7110/NSE-5/nvram/nse-5-rom4-nvram.bin || FAILED=1 ;;
     5110icosim)
         # NSE-2 v5.53: cosim registers + holds (staging 0D->02 @0x10ABD9

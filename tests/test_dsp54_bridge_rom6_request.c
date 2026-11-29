@@ -1025,9 +1025,9 @@ static void test_legacy_mailbox_notification_lifecycle(const ModelProfile *model
     dsp54_hpi_write(a->dsp, 0x000100A4u, 0x0018u);
     mailbox_history_sample(a);
     CHECK(c54x_port_read(a, 0x01u) & 0x0002u);
-    uint32_t current_version, old_version = 45u;
+    uint32_t current_version, old_version = 47u;
     memcpy(&current_version, snapshot + 8, sizeof current_version);
-    CHECK(current_version == 46u);
+    CHECK(current_version == 48u);
     memcpy(snapshot + 8, &old_version, sizeof old_version);
     CHECK(mad2_dsp_c54x.snapshot_load(a, snapshot, size, &services) != 0);
     CHECK(dsp54_hpi_read(a->dsp, a->sem.port1_addr) == 0x1234u);

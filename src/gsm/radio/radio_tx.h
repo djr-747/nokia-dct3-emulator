@@ -6,6 +6,7 @@
 #define GSM_RADIO_TX_H
 
 #include <stdint.h>
+#include "gsm/l1/gsm_dl.h"
 
 
 #define COBBA_RF_TX_LANES        4u
@@ -15,6 +16,7 @@
 #define COBBA_RF_TX_AIR_EVENTS  16u
 #define COBBA_RF_TX_EMISSIONS   16u
 #define COBBA_RF_TX_SOURCE_CODED_XCCH 0xD1u
+#define COBBA_RF_TX_SOURCE_CSD_PHYSICAL 0xD2u
 /* Compatibility spelling for older observer fixtures.  Coded xCCH is now a
  * normal typed producer, not a diagnostic scheduler source. */
 #define COBBA_RF_TX_SOURCE_DIAGNOSTIC_CODED_XCCH COBBA_RF_TX_SOURCE_CODED_XCCH
@@ -65,8 +67,8 @@ typedef struct CobbaRfTxLaneRecord {
     /* Zero is the legacy active-assignment stream; one is the parallel
      * pending-TCH candidate stream. */
     uint8_t  stream;
-    /* Coded-source tag is used only with p39_words==0; native P39 retains its
-     * existing 12-word acceptance rule. */
+    /* Source tag for a coded xCCH record or a native data burst whose
+     * stealing edge lacks a complete FACCH block identity. */
     uint8_t  reserved;
     CobbaRfTxTargetStamp target;
     uint16_t words[COBBA_RF_TX_LANE_WORDS];
@@ -194,6 +196,7 @@ enum CobbaRfTxTraceEvent {
     /* Trace-only address-level collector write; never changes serialized
      * bridge state and is bounded by DSP54_RF_TX_TRACE_MAX. */
     COBBA_RF_TX_EVENT_COLLECTOR_WRITE,
+    COBBA_RF_TX_EVENT_CIPHER_RX,
 };
 
 /* Observer-only reasons for a coded xCCH candidate or publication being
@@ -360,6 +363,17 @@ typedef struct {
     /* Traffic-burst speech-frame group the current waves encode, or UINT32_MAX
      * when unknown.  SACCH holes (FN12/FN25) do not advance this group. */
     uint32_t fr_group;
+    uint32_t data_idle_generation;
+    GsmTchF96Tx data_tx;
+    uint8_t data_pending[GSM_TCH_F96_INFO_BITS];
+    /* Clear interleaved payload for the current speech or data group.
+     * Ciphered traffic uses a fresh stream for each physical frame. */
+    uint8_t data_bits[GSM_TCH_F96_GROUP_BURSTS][GSM_TCH_F96_BURST_BITS];
+    int16_t cipher_wave[336][2];
+    uint64_t cipher_wave_frame;
+    uint32_t cipher_wave_generation;
+    uint8_t data_queued;
+    uint8_t data_dynamic;
 } CobbaRfTchFill;
 
 

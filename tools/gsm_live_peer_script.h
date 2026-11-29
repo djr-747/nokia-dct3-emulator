@@ -13,15 +13,16 @@ typedef enum {
     GSM_LIVE_PEER_SCRIPT_MT_CALL = 0,
     GSM_LIVE_PEER_SCRIPT_MT_SMS,
     GSM_LIVE_PEER_SCRIPT_AUDIO,
-    GSM_LIVE_PEER_SCRIPT_STATUS
+    GSM_LIVE_PEER_SCRIPT_STATUS,
+    GSM_LIVE_PEER_SCRIPT_MT_SMS_TPDU
 } GsmLivePeerScriptKind;
 
 typedef struct {
     uint64_t cycle;
     GsmLivePeerScriptKind kind;
     char number[GSM_LIVE_PEER_NUMBER_MAX + 2u];
-    uint8_t text[GSM_SMS_MAX_SEPTETS];
-    size_t text_len;
+    uint8_t payload[GSM_SMS_MAX_TPDU_BYTES];
+    size_t payload_len;
     GsmLivePeerAudioMode audio_mode;
 } GsmLivePeerScriptAction;
 
@@ -36,7 +37,9 @@ typedef struct {
     GsmLivePeerState last_state;
     GsmLivePeerReason last_reason;
     GsmLivePeerAudioMode last_audio_mode;
-    uint8_t last_mo_call_active;
+    GsmMoCallState last_mo_call_state;
+    uint8_t last_mo_call_pending_kind;
+    enum gsm_mt_sms_adapter_state last_mt_sms_state;
 } GsmLivePeerScript;
 
 void gsm_live_peer_script_init(GsmLivePeerScript *script);

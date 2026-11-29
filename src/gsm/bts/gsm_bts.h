@@ -13,6 +13,7 @@
 
 #include <stdint.h>
 
+#include "gsm/l3/gsm_mm.h"
 #include "gsm/bts/gsm_bts_clock.h"
 #include "gsm/bts/gsm_bts_codec_frame.h"
 #include "gsm/bts/gsm_bts_tch_fs_ul.h"
@@ -66,6 +67,37 @@ typedef struct GsmBtsConfig {
      * 0 = none; 1..124 = override validation accepts the frozen tuple. */
     int      lab_carrier_override;
 } GsmBtsConfig;
+
+/* A5/1 state for a single dedicated assignment. An uplink cutover is
+ * scheduled after the clear CMC. Downlink starts separately once the
+ * BTS has successfully deciphered a handset response. */
+typedef struct {
+    uint64_t uplink_frame;
+    uint64_t downlink_frame;
+    uint32_t epoch;
+    uint32_t generation;
+    uint8_t kc[8];
+} GsmBtsCipher;
+
+typedef enum {
+    GSM_BTS_AUTH_IDLE,
+    GSM_BTS_AUTH_WAIT_SRES,
+    GSM_BTS_AUTH_WAIT_CIPHER,
+    GSM_BTS_AUTH_ACTIVE,
+    GSM_BTS_AUTH_REJECTED
+} GsmBtsAuthPhase;
+
+/* One provisioned test subscriber. Only the derived triplet reaches the
+ * BTS. The location request is retained until ciphering is established. */
+typedef struct {
+    uint8_t rand[16];
+    uint8_t sres[4];
+    uint8_t kc[8];
+    uint8_t location_request[23];
+    uint32_t generation;
+    uint8_t enabled;
+    uint8_t phase;
+} GsmBtsRegistrationAuth;
 
 /* Mutable BTS runtime: owned config snapshot plus configuration generation.
  * epoch bumps on every accepted install; frozen rejects differing configs
@@ -124,6 +156,9 @@ typedef struct GsmBtsState {
      * stdint-only, no hardware, DSP, environment, host-I/O, or global
      * dependencies. Snapshotted; the V-list re-homes the entry in place. */
     uint32_t assignment_generation;
+    GsmBtsCipher cipher;
+    GsmBtsRegistrationAuth registration_auth;
+    uint8_t registration_time_info[GSM_MM_INFORMATION_BYTES];
     /* RACH reconfigure/reset generation (refactor Phase 9.6m, relocated
      * from the handset RF state). Bumped on reconfigure and path reset;
      * observed via cobba_rf_rach_epoch. Transient, never serialized. */
@@ -132,6 +167,16 @@ typedef struct GsmBtsState {
 
 /* Zero an owned state (epoch 0, unfrozen, zero config). */
 void gsm_bts_init(GsmBtsState *st);
+
+int gsm_bts_cipher_arm(GsmBtsState *st, uint32_t generation,
+                       uint64_t first_uplink_frame, const uint8_t kc[8]);
+int gsm_bts_cipher_enable_downlink(GsmBtsState *st, uint32_t generation,
+                                   uint64_t first_downlink_frame);
+/* Invoked after a validated dedicated-to-traffic assignment replacement. */
+void gsm_bts_cipher_rebind(GsmBtsState *st, uint32_t serving_generation,
+                            uint32_t traffic_generation);
+const uint8_t *gsm_bts_cipher_key(const GsmBtsState *st, uint32_t generation,
+                                  uint64_t frame, int uplink);
 
 /* Install a config snapshot. Returns 0 on accept (copies cfg, bumps epoch,
  * freezes), -1 when frozen and the candidate differs (stale writers must

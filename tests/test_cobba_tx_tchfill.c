@@ -1,7 +1,9 @@
 #include "test_cobba_tx_tchfill.h"
 
 #include "gsm/l1/gsm_dl.h"
+#include "gsm/bts/gsm_bts_ports.h"
 #include "gsm/radio/gsm_radio_tch_audio.h"
+#include "gsm/radio/radio_api.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -202,11 +204,83 @@ static void test_tchfill_stateful_diagonal_interleave(unsigned legacy_window)
                   sizeof expected) == 0);
 }
 
+static void test_csd_tchfill_facch_complement(void)
+{
+    (void)configure_traffic_receiver();
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_test_rf_state);
+    CobbaRadio *radio = owner.radio;
+    GsmBtsTrafficAssignment *ledger = &owner.bts->traffic_assignment.pub;
+    uint32_t generation = radio->rx_assignment.generation;
+    ledger->history_valid = 1u;
+    ledger->bound_assignment_generation = generation;
+    ledger->l2[10] = 0x03u;
+
+    uint8_t bits[GSM_TCH_F96_INFO_BITS] = {1u};
+    assert(cobba_rf_tchfill_advance(&owner, 0u));
+    assert(!cobba_rf_tch_f96_queue(radio, generation + 1u, bits));
+    assert(cobba_rf_tch_f96_queue(radio, generation, bits));
+    assert(!cobba_rf_tch_f96_queue(radio, generation, bits));
+    assert(!cobba_rf_tchfill_advance(&owner, 1u));
+
+    GsmBtsFacchDlState *facch = &owner.bts->facch_dl;
+    facch->wave_valid = 1u;
+    facch->pub.assignment_generation = generation;
+    facch->pub.burst_fn[0] = 4u;
+    facch->pub.tn = radio->rx_assignment.tn;
+    memset(facch->pub.burst_bits[0], 1, sizeof facch->pub.burst_bits[0]);
+    assert(cobba_rf_tchfill_advance(&owner, 4u));
+    assert(!radio->tchfill.data_queued && facch->data_mix_mask == 1u);
+    for (unsigned i = 0u; i < GSM_TCH_F96_BURST_BITS; ++i) {
+        unsigned symbol = i < 57u ? 3u + i : 88u + i - 57u;
+        uint8_t expected = i & 1u ? radio->tchfill.data_bits[0][i] : 1u;
+        assert(facch->pub.burst_bits[0][symbol] == expected);
+    }
+}
+
+static void record_tchfill_provider(void *opaque, const CobbaRfProducerDecision *event)
+{
+    *(unsigned *)opaque = event->provider;
+}
+
+static void test_registered_csd_tchfill_without_acquisition_lock(void)
+{
+    (void)configure_traffic_receiver();
+    CobbaRfState *rf = &g_test_rf_state;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
+    GsmBtsTrafficAssignment *ledger = &rf->bts.traffic_assignment.pub;
+    CobbaRfSampleObserverContext observer;
+    unsigned provider = COBBA_RF_PRODUCER_UNKNOWN;
+    int acquisition_lock = rf->bts_locked;
+    uint64_t air_qs = 4u * GSM_QS_PER_FRAME + GSM_QS_PER_SLOT + 80u;
+
+    ledger->history_valid = 1u;
+    ledger->bound_assignment_generation = rf->radio.rx_assignment.generation;
+    ledger->l2[10] = 0x03u;
+    rf->bts.lu_accept.delivered = 1u;
+    rf->bts.lu_accept.history_valid = 1u;
+    rf->bts.lu_accept.seq = 1u;
+    rf->bts.lu_accept.source_seq = 1u;
+    rf->bts.lu_accept.cfg_epoch = rf->bts.epoch;
+    rf->bts_locked = 0;
+    rf->bts_emit_qs = air_qs - rf->bts_phase_qs;
+    rf->bts.clock.qs = rf->bts_emit_qs;
+    cobba_rf_set_rx_enabled(&owner, 1);
+    cobba_rf_sample_observer_context_init(&observer, NULL, NULL);
+    cobba_rf_sample_observer_set_producer(&observer, record_tchfill_provider,
+                                          &provider);
+    owner.producer_observer = &observer;
+    cobba_rf_clock_block(&owner, rf->radio.rx_assignment.arfcn, 1u);
+    assert(provider == COBBA_RF_PRODUCER_TCH_FILL && !rf->bts_locked);
+    rf->bts_locked = acquisition_lock;
+}
+
 void run_cobba_tx_tchfill_tests(void)
 {
     uint8_t saved_window = g_test_rf_state.radio.legacy_rf_rx_window;
     test_tchfill_fr_playlist_cycles();
     test_tchfill_stateful_diagonal_interleave(0u);
     test_tchfill_stateful_diagonal_interleave(1u);
+    test_csd_tchfill_facch_complement();
+    test_registered_csd_tchfill_without_acquisition_lock();
     g_test_rf_state.radio.legacy_rf_rx_window = saved_window;
 }

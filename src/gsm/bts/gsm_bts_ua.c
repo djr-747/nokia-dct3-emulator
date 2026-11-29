@@ -447,7 +447,9 @@ int rf_release_assignment_valid(GsmBtsState *bts, CobbaRadio *radio,
     /* Independent BTS release admission still requires a real, current,
      * locked SDCCH assignment; only the handset acquisition latch is absent. */
     return rf_dedicated_assignment_matches(&radio->rx_assignment, bts_on,
-        bts->frozen, bts->epoch, decoded, GSM_UL_LAPDM_RR);
+        bts->frozen, bts->epoch, decoded,
+        decoded && decoded->lapdm.kind == GSM_UL_LAPDM_I
+            ? GSM_UL_LAPDM_I : GSM_UL_LAPDM_RR);
 }
 
 int rf_disc_assignment_valid(GsmBtsState *bts, CobbaRadio *radio,
@@ -717,9 +719,16 @@ int rf_ua_enqueue(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, Co
     bts->ua.history_valid = radio->ua_history_valid ? 1u : 0u;
     obs->ua_trace_burst_mask = 0u;
 
+    uint64_t first_frame = block_start_s / GSM_QS_PER_FRAME;
+    const uint8_t *kc = gsm_bts_cipher_key(bts, assignment->generation,
+                                           first_frame, 0);
     gsm_bcch_encode(bts->ua.l2, coded);
     for (unsigned burst = 0; burst < COBBA_RF_TX_LANES; ++burst) {
         gsm_normal_burst(coded[burst], assignment->tsc, bits);
+        if (kc)
+            gsm_a5_1_normal_burst(bits, kc,
+                                  (uint32_t)((first_frame + burst) % GSM_FN_MODULUS),
+                                  GSM_A5_DOWNLINK);
         memcpy(bts->ua.burst_bits[burst], bits, sizeof bits);
         rf_gmsk_laurent_2sps_at_qs(
             radio, handset, bits,

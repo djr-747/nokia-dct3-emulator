@@ -482,6 +482,31 @@ Dsp54RfProducerOwnership dsp54_bridge_rf_emit_producer(
     fifo_head_before = owner->handset->fifo_head;
     fifo_dropped_before = owner->handset->fifo_dropped;
     fifo_underruns_before = owner->handset->fifo_underruns;
+    /* An early arm may need a fresh capture at its first FIFO edge. */
+    if (bridge && ctsi_rx_immediate_block_profile_active() &&
+        (owner->radio->rx_assignment.valid || bridge->rf_early_common_slot)) {
+        const DspRadioPort *radio = &bridge->tick_svc.radio;
+        Dsp54RfP04Result profile = dsp54_rf_p04_result_for_topology(
+            (Dsp54RfProtocol)radio->dsp_image_protocol, g_port4_latch,
+            (Dsp54RfTopology)radio->rf_topology);
+        uint64_t streaming_slot = bridge->rf_early_common_slot;
+        uint64_t ready = streaming_slot
+            ? request->consumed_deadline
+            : cobba_rf_capture_ready_cycle(owner, profile.capture_geometry,
+                  g_slottimer_deadline, NULL, &streaming_slot);
+        if (ready && request->rtc_mono >= ready &&
+            request->rtc_mono - ready < GSM_QS_PER_MCU_CYCLE) {
+            bridge->rf_early_common_slot = 0u;
+            cobba_rf_latched_capture_setup_invalidate(owner->state);
+            CobbaRfLatchResult result = streaming_slot
+                ? cobba_rf_latch_streaming_capture(owner, request->channel,
+                      profile.capture_geometry, streaming_slot)
+                : cobba_rf_latch_frame_capture(owner, request->channel,
+                      profile.capture_geometry);
+            if (result == COBBA_RF_LATCH_PUBLISHED)
+                (void)cobba_rf_latched_capture_setup_arm(owner);
+        }
+    }
     if (request->plan.mode == DSP54_RF_PRODUCER_MODE_SCAN)
         cobba_rf_clock_scan_block(owner, request->channel, 32u);
     else

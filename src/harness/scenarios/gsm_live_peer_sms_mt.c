@@ -13,13 +13,14 @@ static int configured(const GsmLivePeer *peer)
         s->read_monotonic && s->clock_epoch==p->machine_epoch;
 }
 
-static int eligible(const GsmLivePeer *peer)
+int gsm_live_peer_mt_sms_radio_ready(const GsmLivePeer *peer)
 {
+    if (!peer || !peer->initialized || !peer->ports.bts)
+        return 0;
     const GsmBtsState *b=peer->ports.bts;
     const CobbaRadio *r=peer->ports.radio;
-    if (!configured(peer) || !r || !peer->ports.bts_on || !*peer->ports.bts_on ||
+    if (!r || !peer->ports.bts_on || !*peer->ports.bts_on ||
         peer->state!=GSM_LIVE_PEER_READY || peer->mo_owner!=GSM_LIVE_PEER_MO_NONE ||
-        peer->sms_link.mt.active || peer->sms_link.terminal_count ||
         peer->link_mt_offer_pending || peer->link_mt_adapter_wanted ||
         peer->link_mt_release_wanted || peer->link_mt_busy_out_wanted) return 0;
     /* Same six BTS fields as gsm_bts_registration_lu_current. No MMI byte,
@@ -31,6 +32,12 @@ static int eligible(const GsmLivePeer *peer)
         !b->agch.pending && !b->agch.air_pending && !b->agch.assignment_pending &&
         !b->agch.staged_valid && !b->sdcch_dl.pub.pending && !b->sdcch_dl.pub.air_pending &&
         !b->lu_accept.pending && !b->lu_accept.air_pending;
+}
+
+static int eligible(const GsmLivePeer *peer)
+{
+    return configured(peer) && !peer->sms_link.mt.active &&
+        !peer->sms_link.terminal_count && gsm_live_peer_mt_sms_radio_ready(peer);
 }
 
 int gsm_live_peer_sms_attach(GsmLivePeer *peer, GsmLivePeerSmsReadMonotonic clock,

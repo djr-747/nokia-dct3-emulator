@@ -68,6 +68,20 @@ typedef struct GsmBtsTrafficAssignmentState {
     uint32_t last_target_generation;
 } GsmBtsTrafficAssignmentState;
 
+/* Native DSP channel identifiers for the supported TCH/F modes. */
+static inline uint8_t gsm_bts_traffic_logical_channel(uint8_t mode, uint8_t tn)
+{
+    return (uint8_t)((mode == 0x03u ? 0xD8u : 0xC0u) | tn);
+}
+
+static inline int gsm_bts_traffic_is_csd(const GsmBtsTrafficAssignment *ledger,
+                                         uint32_t generation)
+{
+    return generation && ledger->history_valid &&
+           ledger->bound_assignment_generation == generation &&
+           ledger->l2[10] == 0x03u;
+}
+
 /* Allocate or retrieve the distinct BTS-owned identity for one exact,
  * physically delivered target cookie.  The target assignment itself keeps
  * the serving generation used by the native radio path. */

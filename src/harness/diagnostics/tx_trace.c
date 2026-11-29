@@ -24,6 +24,7 @@ const char *rf_tx_event_name(unsigned event)
     case COBBA_RF_TX_EVENT_BTS_CONSUME:     return "bts-consume";
     case COBBA_RF_TX_EVENT_BTS_REJECT:      return "bts-reject";
     case COBBA_RF_TX_EVENT_BTS_DECODE:      return "bts-decode";
+    case COBBA_RF_TX_EVENT_CIPHER_RX:       return "cipher-rx";
     case COBBA_RF_TX_EVENT_DATA_CALLBACK:   return "data-callback";
     case COBBA_RF_TX_EVENT_COLLECTOR_POISON:return "collector-poison";
     case COBBA_RF_TX_EVENT_COLLECTOR_RESET: return "collector-reset";
@@ -264,6 +265,24 @@ void rf_tx_trace_decoded_block(CobbaRadio *radio, CobbaObserverState *obs,
     ++radio->scheduler.stats.trace_events;
 }
 
+void rf_tx_trace_tch_f96_frame(CobbaRadio *radio, CobbaObserverState *obs)
+{
+    if (!obs->tx_trace_init || !obs->tx_trace_on || !obs->tx_trace_left)
+        return;
+    fprintf(stderr, "[rf-tx] #%llu tch-f96-decode assignment=%u end_fn=%llu data=",
+            (unsigned long long)++obs->tx_trace_seq, radio->tch_f96_generation,
+            (unsigned long long)radio->tch_f96_frame_end);
+    for (unsigned i = 0; i < GSM_TCH_F96_INFO_BITS; i += 8u) {
+        unsigned octet = 0u;
+        for (unsigned bit = 0; bit < 8u; ++bit)
+            octet |= (unsigned)radio->tch_f96_frame[i + bit] << bit;
+        fprintf(stderr, "%02X", octet);
+    }
+    fputc('\n', stderr);
+    --obs->tx_trace_left;
+    ++radio->scheduler.stats.trace_events;
+}
+
 void rf_tx_trace_tch_fs_frame(CobbaRadio *radio, CobbaObserverState *obs,
                                      const GsmBtsTchFsUlFrame *frame,
                                      uint64_t cycle)
@@ -457,7 +476,7 @@ void rf_tx_trace_collector_write(CobbaRadio *radio, GsmBtsState *bts,
     /* TEMP-DIAG SABM content (revert with verdict): log every in-range
      * word so a published loose-pass bag can be reconstructed exactly.
      * Quota-gated to the TCH era; the boot keeps the old edge filter. */
-    if (radio->lanes.generation < 30u &&
+    if (radio->lanes.generation < 30u && !bts->cipher.generation &&
         addr != 0x0287u &&
         !(addr == 0x028Bu && radio->lanes.stage == 0u))
         return;

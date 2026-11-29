@@ -11,6 +11,7 @@
 #include "mad2/cobba.h"
 #include "gsm/radio/radio_ports.h"
 #include "gsm/l1/gsm_dl.h"
+#include "cobba_capture_internal.h"
 
 /* Cross-file helpers arrive via gsm/radio/radio_ports.h above. */
 static void rf_capture_pipeline_store_current(CobbaRadio *radio, CobbaHandset *handset);
@@ -103,6 +104,56 @@ static int rf_bts_assigned_capture_slot(GsmBtsState *bts, CobbaRadio *radio, Cob
     *slot_start_qs = frame * rpf + slot_offset;
     return *slot_start_qs >= 8u;
 }
+/* Use a completed image when it is available before the compare.
+ * An early TS0 arm and a tight dedicated window stream after the setup words. */
+uint64_t cobba_rf_capture_ready_cycle(
+    CobbaRfOwner *owner, GsmRadioCaptureGeometry geometry, uint64_t compare,
+    uint64_t *begin, uint64_t *progressive_slot)
+{
+    CobbaRfState *rf = owner->state;
+    const uint64_t rpf = (uint64_t)(unsigned)rf->radio.acquisition.rpf;
+    if (!rpf || !rf->bts_on || !rf->bts_locked ||
+        rf->handset.synth_arfcn != rf->bts.cfg.arfcn)
+        return 0u;
+    const uint64_t air = rf->bts.clock.qs + rf->bts_phase_qs;
+    uint64_t completed = 0u;
+    int carried = 0;
+    const int assigned = rf_bts_assigned_capture_slot(
+        &rf->bts, &rf->radio, &rf->handset, rf->bts_on, rf->bts_locked,
+        air, &completed, &carried);
+    const uint64_t compare_air = compare / GSM_QS_PER_MCU_CYCLE + rf->bts_phase_qs;
+    const uint64_t frame_air = compare_air >= air ? compare_air : air;
+    if (!assigned && (rf->radio.rx_assignment.valid || !compare ||
+        !rf->radio.capture_count || rf->radio.capture_frame >= compare_air / rpf))
+        return 0u;
+    const uint64_t slot = frame_air - frame_air % rpf +
+        (assigned ? (uint64_t)rf->radio.rx_assignment.tn * RF_SLOT_QS : 0u);
+    const unsigned lead = assigned ? geometry.assigned_lead_qs : geometry.ordinary_lead_qs;
+    uint64_t first;
+    if (!rf_capture_first_air_qs(slot, lead,
+                                 geometry.start_alignment_qs, &first))
+        return 0u;
+    if (first < rf->bts_phase_qs)
+        return 0u;
+    uint64_t ready = first + RF_CAPTURE_WORDS;
+    if (ready <= slot + RF_SLOT_QS)
+        ready = slot + RF_SLOT_QS + 1u;
+    if (compare && (!assigned || ready >= compare_air)) {
+        /* A new bank must supply its setup words in the armed window.
+         * A compare before that prefix leaves the completed bank available
+         * at the normal producer deadline. Do not postpone its readout to
+         * the completion of a different slot. */
+        if (first + 64u >= compare_air)
+            return 0u;
+        ready = first + 64u;
+        if (progressive_slot)
+            *progressive_slot = slot;
+    }
+    if (begin)
+        *begin = (first - rf->bts_phase_qs) * GSM_QS_PER_MCU_CYCLE;
+    return (ready - rf->bts_phase_qs) * GSM_QS_PER_MCU_CYCLE;
+}
+
 static int rf_capture_local_frame_phase(int bts_on, int bts_locked,
                                         unsigned rpf, uint64_t lock_read,
                                         uint32_t lock_fn, uint64_t frame_air_qs,
@@ -190,6 +241,7 @@ static void rf_latch_holdback_restore(CobbaRfState *rf,
     radio->capture_token_subslot = hb->image.token_subslot;
     radio->capture_token_tsc = hb->image.token_tsc;
     radio->capture_assigned_slot_carried = hb->image.assigned_slot_carried;
+    radio->capture_streaming = hb->image.streaming;
     radio->capture_frame = hb->image.frame;
     radio->capture_first_air_qs = hb->first_air_qs;
     radio->capture_first_air_valid = hb->first_air_valid;
@@ -206,10 +258,10 @@ static CobbaRfLatchResult rf_latch_holdback_reject(CobbaRfState *rf, int hold,
     return code;
 }
 
-CobbaRfLatchResult cobba_rf_latch_frame_capture_with_observer(
+static CobbaRfLatchResult rf_latch_frame_capture(
     CobbaRfOwner *o, uint16_t cell_arfcn,
     GsmRadioCaptureGeometry geometry,
-    CobbaRfSampleObserverContext *producer_context) {
+    CobbaRfSampleObserverContext *producer_context, uint64_t progressive_slot) {
     CobbaRfState *rf = o->state;
     rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
     /* Monotonic front end: never regress to an older completed slot when
@@ -218,7 +270,7 @@ CobbaRfLatchResult cobba_rf_latch_frame_capture_with_observer(
      * otherwise overwrite it with the previous bank. This check runs
      * before the transaction reset below clears the image state.
      * Dedicated/assigned captures keep their exact slot selection. */
-    if (rf->bts_on && rf->bts_locked) {
+    if (!progressive_slot && rf->bts_on && rf->bts_locked) {
         uint64_t mono_rpf = (uint64_t)(unsigned)rf->radio.acquisition.rpf;
         if (mono_rpf) {
             uint64_t mono_air = rf->bts.clock.qs + (uint64_t)rf->bts_phase_qs;
@@ -253,7 +305,7 @@ CobbaRfLatchResult cobba_rf_latch_frame_capture_with_observer(
      * corrupt the in-flight readout before the arm guard sees it.  An image
      * no transaction has claimed yet still re-publishes exactly as before
      * (same air, fresh epoch and token). */
-    if (rf->bts_on && rf->bts_locked && rf->radio.acquisition.rpf &&
+    if (!progressive_slot && rf->bts_on && rf->bts_locked && rf->radio.acquisition.rpf &&
         (rf->radio.capture_setup_pending || rf->radio.capture_active) &&
         (rf->radio.capture_valid || rf->radio.capture_active) &&
         rf->radio.capture_count == RF_CAPTURE_WORDS &&
@@ -337,6 +389,7 @@ CobbaRfLatchResult cobba_rf_latch_frame_capture_with_observer(
     rf->radio.capture_active = 0;
     rf->radio.capture_count = 0;
     rf->radio.capture_cursor = 0;
+    rf->radio.capture_streaming = 0;
     rf->radio.capture_block_phase.current_epoch = 0u;
     rf->radio.capture_block_phase.current_mod51 = 0u;
     rf->radio.capture_block_phase.current_valid = 0u;
@@ -361,6 +414,14 @@ CobbaRfLatchResult cobba_rf_latch_frame_capture_with_observer(
     int assigned_capture = rf_bts_assigned_capture_slot(&rf->bts, &rf->radio, &rf->handset,
         rf->bts_on, rf->bts_locked,
         air_now, &assigned_slot_start, &assigned_slot_carried);
+    if (progressive_slot) {
+        if (!assigned_capture && rf->radio.rx_assignment.valid)
+            return rf_latch_holdback_reject(rf, hold_inflight, &holdback,
+                                            COBBA_RF_LATCH_ASSIGNMENT_LOST);
+        assigned_slot_start = progressive_slot;
+        frame = progressive_slot / (unsigned)rf->radio.acquisition.rpf;
+        assigned_slot_carried = 0;
+    }
     /* Content-origin coast across BTS-side assignment flips (ROM4 leg-4
      * one-early root cause): while the assignment is invalid and the DSP
      * has not read since the flip, the DSP's program still targets the
@@ -376,7 +437,7 @@ CobbaRfLatchResult cobba_rf_latch_frame_capture_with_observer(
         rf->radio.capture_token_assignment_generation != 0u)
         rf->radio.capture_coast_armed_epoch = rf->radio.capture_armed_epoch;
     uint64_t coast_rpf = (uint64_t)(unsigned)rf->radio.acquisition.rpf;
-    int coast_origin = !assigned_capture && coast_rpf &&
+    int coast_origin = !progressive_slot && !assigned_capture && coast_rpf &&
         !rf_native_channel_idle_configured(&rf->radio) &&
         rf->radio.capture_first_air_valid &&
         rf->radio.capture_coast_armed_epoch != 0u &&
@@ -390,7 +451,7 @@ CobbaRfLatchResult cobba_rf_latch_frame_capture_with_observer(
      * Keep this a front-end completion rule: it is independent of descriptor,
      * logical channel, and generated payload. */
     int early_edge = 0;
-    if (!assigned_capture && frame_pos < RF_NORMAL_BURST_END_QS) {
+    if (!progressive_slot && !assigned_capture && frame_pos < RF_NORMAL_BURST_END_QS) {
         if (frame == 0u)
             return rf_latch_holdback_reject(rf, hold_inflight, &holdback,
                                             COBBA_RF_LATCH_NO_PRIOR_TS0);
@@ -464,6 +525,10 @@ CobbaRfLatchResult cobba_rf_latch_frame_capture_with_observer(
             (src_burst == 'S' || src_burst == 'B' || src_burst == 'C' ||
              src_burst == 'D')
                 ? rf_serial_lane(&rf->radio, src_pos & 1u) : '-';
+        if (progressive_slot && src_qs >= air_now) {
+            rf->radio.capture[i] = 0;
+            continue;
+        }
         if (rf->observer.nocap_fs &&
             (src_burst == 'F' || src_burst == 'S' || src_burst == 'I')) {
             rf->radio.capture[i] = 0;
@@ -520,6 +585,7 @@ CobbaRfLatchResult cobba_rf_latch_frame_capture_with_observer(
      * before this frame's assigned slot has completed, so the published image
      * needs no second buffer-bank correction at the following P03 edge. */
     rf->radio.capture_first_air_valid = 1;
+    rf->radio.capture_streaming = progressive_slot != 0u;
     ++rf->radio.capture_epoch_counter;
     if (rf->radio.capture_epoch_counter == 0u)
         rf->radio.capture_epoch_counter = 1u;
@@ -572,6 +638,78 @@ CobbaRfLatchResult cobba_rf_latch_frame_capture_with_observer(
         rf_latch_holdback_restore(rf, &holdback);
     }
     return COBBA_RF_LATCH_PUBLISHED;
+}
+
+CobbaRfLatchResult cobba_rf_latch_frame_capture_with_observer(
+    CobbaRfOwner *owner, uint16_t channel, GsmRadioCaptureGeometry geometry,
+    CobbaRfSampleObserverContext *observer)
+{
+    return rf_latch_frame_capture(owner, channel, geometry, observer, 0);
+}
+
+uint64_t rf_capture_common_frame_advance(const CobbaRfState *rf,
+                                         uint64_t air_now, unsigned words)
+{
+    const CobbaRadio *radio = &rf->radio;
+    const unsigned rpf = (unsigned)radio->acquisition.rpf;
+    const unsigned read_index = radio->capture_cursor;
+
+    /* An early common-channel strobe can select the completed bank just
+     * before the new frame. At FIFO service the newer bank's corresponding
+     * block is eligible once all of its words have arrived. */
+    if (!rf->bts_on || !rf->bts_locked || !rpf || words != 32u ||
+        rf->handset.synth_arfcn != rf->bts.cfg.arfcn ||
+        rf->handset.capture_shifted_drain || !radio->capture_active ||
+        radio->capture_streaming ||
+        radio->capture_token_assignment_generation ||
+        radio->capture_frame + 1u != air_now / rpf ||
+        read_index + words > radio->capture_count)
+        return 0u;
+
+    const uint64_t end = radio->capture_src_qs[read_index + words - 1u];
+    return air_now > rpf && end < air_now - rpf ? rpf : 0u;
+}
+
+uint16_t rf_capture_render_word(CobbaRfState *rf, uint64_t source_qs,
+                                uint16_t channel, char *lane)
+{
+    CobbaRadio *radio = &rf->radio;
+    const uint64_t emit = rf->bts_emit_qs;
+    const uint32_t fn = radio->fn, pos = radio->last_sched_pos;
+    const uint32_t reads = radio->interval_reads, lcg = rf->lcg;
+    const uint32_t seq = rf->transport_seq, last_seq = rf->transport_last_seq;
+    const unsigned phase = rf->phase, parity = rf->parity;
+    const int replay = radio->capture_replay;
+    const char burst = radio->last_burst;
+
+    rf->bts_emit_qs = source_qs - rf->bts_phase_qs;
+    radio->capture_replay = 1;
+    const uint16_t value = rf_generate_sample(
+        &rf->bts, radio, &rf->handset, &rf->observer,
+        &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch,
+        &rf->log_on, &rf->lcg, &rf->bts_locked, &rf->bts_emit_qs,
+        &rf->ctsi_sync_pending, rf->ctsi_release_resync, rf->bts_lock_fn,
+        rf->bts_lock_read, &rf->rf_master_service_dirty, &rf->rf_master_service_qs,
+        &rf->rf_master_service_valid, &rf->transport_seq, &rf->transport_last_seq,
+        &rf->lastch, &rf->phase, &rf->parity, &rf->nlog, channel, lane, NULL);
+    radio->capture_replay = replay;
+    rf->bts_emit_qs = emit;
+    radio->fn = fn;
+    radio->last_sched_pos = pos;
+    radio->interval_reads = reads;
+    radio->last_burst = burst;
+    rf->transport_seq = seq;
+    rf->transport_last_seq = last_seq;
+    rf->lcg = lcg;
+    rf->phase = phase;
+    rf->parity = parity;
+    return value;
+}
+
+CobbaRfLatchResult cobba_rf_latch_streaming_capture(CobbaRfOwner *owner,
+    uint16_t channel, GsmRadioCaptureGeometry geometry, uint64_t slot)
+{
+    return rf_latch_frame_capture(owner, channel, geometry, NULL, slot);
 }
 
 CobbaRfLatchResult cobba_rf_latch_frame_capture(CobbaRfOwner *o,

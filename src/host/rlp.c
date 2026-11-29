@@ -142,3 +142,41 @@ uint16_t rlp_peer_next_downlink(RlpPeer* p, uint8_t* pl) {
     p->lastTxHdr = h;
     return h;
 }
+
+enum { RLP_AIR_FCS_BITS = 24, RLP_AIR_PROTECTED_BITS = 216 };
+
+/* TS 24.022 §4.4. The FCS follows the information field, high term first. */
+static uint32_t rlp_air_remainder(const uint8_t *bits, unsigned count)
+{
+    uint32_t remainder = 0xffffffu;
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned feedback = (remainder >> 23) ^ (bits[i] & 1u);
+        remainder = (remainder << 1) & 0xffffffu;
+        if (feedback)
+            remainder ^= 0xbba1b5u;
+    }
+    return remainder;
+}
+
+int rlp_peer_on_air_uplink(RlpPeer *p, const uint8_t bits[RLP_AIR_FRAME_BITS])
+{
+    uint8_t record[4u + RLP_IFIELD_LEN] = {0};
+    if (rlp_air_remainder(bits, RLP_AIR_FRAME_BITS) != 0x6d8930u)
+        return 0;
+    for (unsigned i = 0; i < RLP_AIR_PROTECTED_BITS; ++i)
+        record[2u + i / 8u] |= (uint8_t)((bits[i] & 1u) << (i % 8u));
+    rlp_peer_on_uplink(p, record, sizeof record);
+    return 1;
+}
+
+uint16_t rlp_peer_next_air_downlink(RlpPeer *p, uint8_t bits[RLP_AIR_FRAME_BITS])
+{
+    uint8_t record[4u + RLP_IFIELD_LEN] = {0};
+    uint16_t header = rlp_peer_next_downlink(p, record);
+    for (unsigned i = 0; i < RLP_AIR_PROTECTED_BITS; ++i)
+        bits[i] = (uint8_t)((record[2u + i / 8u] >> (i % 8u)) & 1u);
+    uint32_t fcs = rlp_air_remainder(bits, RLP_AIR_PROTECTED_BITS) ^ 0xffffffu;
+    for (unsigned i = 0; i < RLP_AIR_FCS_BITS; ++i)
+        bits[RLP_AIR_PROTECTED_BITS + i] = (uint8_t)((fcs >> (23u - i)) & 1u);
+    return header;
+}

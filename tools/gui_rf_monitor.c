@@ -1001,6 +1001,12 @@ int gui_rf_monitor_handle_event(GuiRfMonitor *rf, const SDL_Event *event)
         cosim_submit_sms(rf);
         return 1;
     }
+    if (rf->panel_visible && SDL_PointInRect(&point, &rf->service_settings_btn)) {
+        GuiCosimAction action = { .code = GUI_COSIM_ACTION_SEND_SERVICE_SETTINGS };
+        cosim_focus_set(rf, GUI_RF_FOCUS_NONE);
+        cosim_provider_action(rf, &action);
+        return 1;
+    }
     if (rf->panel_visible && SDL_PointInRect(&point, &rf->audio_btn)) {
         cosim_select_audio_mode(rf);
         return 1;

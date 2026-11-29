@@ -1348,13 +1348,7 @@ static void tx_lane_feed_invalid_second(uint16_t current[COBBA_RF_TX_LANE_WORDS]
     }
 }
 
-static void p39_arm_cb(void *opaque)
-{
-    unsigned *count = opaque;
-
-    (*count)++;
-    cobba_rf_tx_lanes_p39_arm(&g_test_rf_state.bts, &g_test_rf_state.radio, &g_test_rf_state.observer);
-}
+#include "test_c54x_rf_transport_cipher.h"
 
 static int tx_lane_collector_test(void)
 {
@@ -2837,10 +2831,11 @@ int main(int argc, char **argv)
     setenv("DSP54_RF_FCCH", "1", 1);
     setenv("DSP54_RF_TRANSPORT_PATTERN", "1", 1);
 
-    if (test_c54x_p39_contract() != 0)
+    if (test_c54x_p39_contract() != 0 || p39_cipher_test() != 0)
         return 1;
 
-    if (tx_lane_collector_test() != 0)
+    if (tx_lane_collector_test() != 0 || tx_lane_cipher_writeback_test(0) != 0 ||
+        tx_lane_cipher_writeback_test(1) != 0)
         return 1;
 
     if (run_gain_amplitude_test() != 0)

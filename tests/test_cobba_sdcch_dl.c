@@ -94,6 +94,128 @@ static CobbaRfSdcchDlRequest request(uint32_t seq, uint32_t fn)
 
 #include "test_cobba_sms_withdraw.h"
 
+static void test_authentication_after_contention_resolution(void)
+{
+    CobbaRfBtsConfig cell = cfg();
+    GsmBtsState *bts = &g_test_rf_state.bts;
+    GsmBtsRxAssignment a;
+
+    cobba_rf_state_init(&g_test_rf_state);
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_test_rf_state);
+    cobba_rf_install_bts_config(&owner, &cell);
+    cobba_rf_align_sch(&owner);
+    activate_test_assignment();
+    assert(cobba_rf_bts_rx_assignment_state(&owner, &a));
+    *owner.bts_locked = 0;
+    bts->registration_auth.enabled = 1;
+    bts->ua = (GsmBtsUa){
+        .pending = 1, .source_seq = 42, .block_fn = 51,
+        .assignment_generation = a.generation, .cfg_epoch = a.config_epoch,
+    };
+
+    CobbaRfSdcchDlRequest r = request(42, 102);
+    r.assignment_generation = a.generation;
+    r.meta.cfg_epoch = a.config_epoch;
+    assert(!cobba_rf_bts_queue_sdcch_dl(&owner, &r));
+
+    r.source = GSM_BTS_SDCCH_DL_SOURCE_REGISTRATION;
+    r.provenance = 0x12;
+    r.meta.source_seq = 43;
+    assert(!cobba_rf_bts_queue_sdcch_dl(&owner, &r));
+    r.meta.source_seq = 42;
+    r.block_fn = 51;
+    assert(!cobba_rf_bts_queue_sdcch_dl(&owner, &r));
+    r.block_fn = 102;
+    assert(cobba_rf_bts_queue_sdcch_dl(&owner, &r));
+
+    int16_t sample;
+    const uint64_t start = bts->sdcch_dl.pub.block_start_qs;
+    bts->registration_auth.generation = a.generation;
+    bts->registration_auth.phase = GSM_BTS_AUTH_WAIT_SRES;
+    bts->ua.pending = 0;
+    bts->ua.delivered = bts->ua.history_valid = 1;
+    cobba_rf_master_cycle(&owner, (start - *owner.bts_phase_qs) * 12, NULL);
+    assert(cobba_rf_sdcch_dl_sample(&owner, start, 102, 625, 1, &sample));
+}
+
+static void test_a5_sdcch_air_bits(void)
+{
+    const uint8_t kc[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    CobbaRfBtsConfig cell = cfg();
+    GsmBtsState *bts = &g_test_rf_state.bts;
+    GsmBtsRxAssignment a;
+    GsmBtsSdcchDl ledger;
+    uint8_t coded[4][114];
+
+    cobba_rf_state_init(&g_test_rf_state);
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_test_rf_state);
+    cobba_rf_install_bts_config(&owner, &cell);
+    cobba_rf_align_sch(&owner);
+    activate_test_assignment();
+    assert(cobba_rf_bts_rx_assignment_state(&owner, &a));
+    assert(gsm_bts_cipher_arm(bts, a.generation, 40, kc));
+    assert(gsm_bts_cipher_enable_downlink(bts, a.generation, 51));
+
+    CobbaRfSdcchDlRequest r = request(42u, 51u);
+    r.meta.cfg_epoch = a.config_epoch;
+    r.assignment_generation = a.generation;
+    assert(cobba_rf_bts_queue_sdcch_dl(&owner, &r));
+    cobba_rf_sdcch_dl_ledger(&owner, &ledger);
+    assert(ledger.pending && ledger.block_fn == 51u);
+    assert(memcmp(r.l2, ledger.l2, sizeof r.l2) == 0);
+    gsm_bcch_encode(r.l2, coded);
+    for (unsigned b = 0; b < 4; ++b) {
+        uint8_t clear[148], received[148];
+        gsm_normal_burst(coded[b], a.tsc, clear);
+        memcpy(received, ledger.burst_bits[b], sizeof received);
+        assert(memcmp(received, clear, sizeof clear) != 0);
+        gsm_a5_1_normal_burst(received, kc, 51u + b, GSM_A5_DOWNLINK);
+        assert(memcmp(received, clear, sizeof clear) == 0);
+    }
+}
+
+static void test_service_cipher_command_cutover(void)
+{
+    const uint8_t kc[8] = {1, 3, 5, 7, 2, 4, 6, 8};
+    GsmBtsState *bts = &g_test_rf_state.bts;
+    CobbaRfBtsConfig cell = cfg();
+    GsmBtsRxAssignment a;
+    uint8_t coded[4][114];
+
+    cobba_rf_state_init(&g_test_rf_state);
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_test_rf_state);
+    cobba_rf_install_bts_config(&owner, &cell);
+    cobba_rf_align_sch(&owner);
+    activate_test_assignment();
+    assert(cobba_rf_bts_rx_assignment_state(&owner, &a));
+
+    CobbaRfSdcchDlRequest r = request(42u, 51u);
+    r.meta.cfg_epoch = a.config_epoch;
+    r.assignment_generation = a.generation;
+    memset(r.l2, 0x2b, sizeof r.l2);
+    memcpy(r.l2, (const uint8_t[]){0x03, 0x20, 0x0d, 0x06, 0x35, 0x00}, 6);
+    bts->registration_auth.enabled = 1;
+    assert(!cobba_rf_bts_queue_sdcch_dl(&owner, &r));
+
+    r.l2[5] = 1;
+    assert(!cobba_rf_bts_queue_sdcch_dl(&owner, &r));
+    assert(!bts->sdcch_dl.pub.pending && !bts->cipher.generation);
+
+    bts->registration_auth.phase = GSM_BTS_AUTH_ACTIVE;
+    memcpy(bts->registration_auth.kc, kc, sizeof kc);
+    assert(cobba_rf_bts_queue_sdcch_dl(&owner, &r));
+    gsm_bcch_encode(r.l2, coded);
+    for (unsigned b = 0; b < 4; ++b) {
+        uint8_t clear[148];
+        gsm_normal_burst(coded[b], a.tsc, clear);
+        assert(memcmp(clear, bts->sdcch_dl.pub.burst_bits[b], sizeof clear) == 0);
+    }
+    assert(!gsm_bts_cipher_key(bts, a.generation, 54u, 1));
+    const uint8_t *uplink = gsm_bts_cipher_key(bts, a.generation, 55u, 1);
+    assert(uplink && memcmp(uplink, kc, sizeof kc) == 0);
+    assert(!gsm_bts_cipher_key(bts, a.generation, 55u, 0));
+}
+
 /* LU accept followed by TMSI Reallocation Command on the DL path: the
  * command built by gsm_ua rides the generic SDCCH DL slot from queue to
  * physical delivery carrying the accept cell's LAI. */
@@ -632,6 +754,10 @@ static void test_lu_accept_enqueue_captured_5110i(void)
 
 int main(void)
 {
+    setenv("DSP54_COSIM", "1", 1);
+    test_a5_sdcch_air_bits();
+    test_service_cipher_command_cutover();
+    test_authentication_after_contention_resolution();
     cobba_rf_state_init(&g_test_rf_state);
     GsmBtsRxAssignment a;
     CobbaRfSdcchDlRequest r, next, overlap;
@@ -642,7 +768,6 @@ int main(void)
     uint8_t saved[23], next_saved[23], bits[4][114], burst[148], peeked[148];
     unsigned service_count;
 
-    setenv("DSP54_COSIM", "1", 1);
     c = cfg();
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_install_bts_config(&cobba_owner, &c);

@@ -37,8 +37,13 @@ int gsm_mo_call_service_request_valid(const uint8_t *frame) {
 
 int gsm_mo_call_decode_setup(const uint8_t *info, unsigned length, char out[21],
                          uint8_t *out_len, uint8_t *mobile_ti_pd,
-                         const char *expected)
+                         const char *expected, uint8_t *csd_bearer)
 {
+    /* GSM 24.008 §10.5.4.5: full-rate asynchronous UDI over a 9.6 kbit/s
+     * non-transparent bearer. Other data modes require their own radio codec. */
+    static const uint8_t csd96[GSM_MO_CALL_CSD_BEARER_BYTES] = {
+        0xa1u, 0x88u, 0x89u, 0x21u, 0x15u, 0x63u, 0xa0u,
+    };
     unsigned offset = 2u;
     int found = 0;
 
@@ -58,6 +63,11 @@ int gsm_mo_call_decode_setup(const uint8_t *info, unsigned length, char out[21],
         ie_length = info[offset++];
         if (!ie_length || offset + ie_length > length)
             return 0;
+        if (iei == 0x04u && (info[offset] & 0x0fu)) {
+            if (ie_length != sizeof csd96 || memcmp(info + offset, csd96, sizeof csd96))
+                return 0;
+            memcpy(csd_bearer, info + offset, sizeof csd96);
+        }
         if (iei == 0x5eu) {
             /* Called-party BCD: TON/NPI octet plus 1..10 BCD octets
              * (1..20 digits).  Nibbles must be decimal; only the final

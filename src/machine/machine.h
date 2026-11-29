@@ -302,6 +302,8 @@ const uint32_t *machine_flash_fetch_words(void *ctx, uint32_t *mask,
 /* Restore the reset/rebased persistent chip into a newly rebuilt board.
  * Board-controlled supply outputs follow that board's reset state. */
 void machine_restore_flash_after_reset(Dct3Machine *mach, const FlashState *saved);
+void machine_roller_reset(Dct3Machine *mach, uint8_t *phase);
+int machine_roller_step(Dct3Machine *mach, uint8_t *phase, int up);
 
 /* TRANSITIONAL accessor (slices 3.3/3.4/10A-1): Mad2-based entry points reach
  * machine-owned state through this ONE inline — no scattered field reads,

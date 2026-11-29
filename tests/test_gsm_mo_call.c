@@ -284,6 +284,7 @@ static void disc_frame(uint8_t *frame)
 }
 
 #include "test_gsm_mo_call_held_clear.h"
+#include "test_gsm_mo_call_csd.h"
 
 /* A fresh handset DISCONNECT at the call's live counters must run the
  * normal DISCONNECT/RELEASE exchange: RELEASE prepared, delivery
@@ -1198,6 +1199,8 @@ int main(void)
         wait_setup.state = GSM_MO_CALL_WAIT_SETUP;
         assert(!gsm_mo_call_step(&wait_setup, bad, &result));
     }
+
+    test_segmented_csd_setup();
 
     /* Strict malformed/fill and ordering rejection. */
     gsm_mo_call_init(&call);

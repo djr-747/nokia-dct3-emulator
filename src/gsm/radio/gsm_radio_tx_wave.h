@@ -15,6 +15,7 @@ extern "C" {
 #define GSM_RADIO_TX_WAVE_GUARD_QS         33u
 #define GSM_RADIO_TX_WAVE_SAMPLE_PERIOD_QS  2u
 #define GSM_RADIO_TX_WAVE_MAX_BITS         148u
+#define GSM_RADIO_TX_P27_STREAM_BITS (GSM_GMSK_NORMAL_BURST_BITS + 2u)
 #define GSM_RADIO_TX_WAVE_ACTIVE_SAMPLES \
     (GSM_RADIO_TX_WAVE_ACTIVE_QS / GSM_RADIO_TX_WAVE_SAMPLE_PERIOD_QS)
 
@@ -63,6 +64,11 @@ typedef struct GsmRadioTxIqObserver {
     GsmRadioTxIqObserverFn observe;
     void *context;
 } GsmRadioTxIqObserver;
+
+/* Unpack a completed 15-word P27 transfer, including the possible two bits
+ * preceding the normal burst. Access bursts use a shorter part of the stream. */
+void gsm_radio_tx_p27_unpack(const uint16_t words[15],
+                            uint8_t bits[GSM_RADIO_TX_P27_STREAM_BITS]);
 
 /* Modulate a hard-bit vector into a timed IQ block. Only bit_count symbols are
  * modulated; the rest of the IQ buffer remains zero. The caller owns all

@@ -578,6 +578,42 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
       } }
 }
 
+/* The 7110 optical roller drives three one-hot GenIO lines. Phase belongs
+ * to the input producer, while the firmware sees the lines and IRQ only. */
+static void machine_roller_write(Dct3Machine *mach, uint8_t phase)
+{
+    const uint32_t base = mach->mad2.model->mem.mmio_base;
+    uint32_t mask = mach->mad2.mem_mask;
+    uint8_t *mem = mach->mad2.mem;
+    uint8_t *a = &mem[(base + 0xf1u) & mask];
+    uint8_t *b = &mem[(base + 0xf2u) & mask];
+    uint8_t *c = &mem[(base + 0xf3u) & mask];
+    *a = (uint8_t)((*a & ~0x02u) | (phase == 1u ? 0x02u : 0u));
+    *b = (uint8_t)((*b & ~0x01u) | (phase == 2u ? 0x01u : 0u));
+    *c = (uint8_t)((*c & ~0x20u) | (phase == 3u ? 0x20u : 0u));
+}
+
+void machine_roller_reset(Dct3Machine *mach, uint8_t *phase)
+{
+    if (!mach->mad2.mem || !mach->mad2.model ||
+        mach->mad2.model->keypad.family != KP_FAMILY_7110)
+        return;
+    *phase = 1u;
+    machine_roller_write(mach, *phase);
+}
+
+int machine_roller_step(Dct3Machine *mach, uint8_t *phase, int up)
+{
+    if (!mach->mad2.mem || !mach->mad2.model ||
+        mach->mad2.model->keypad.family != KP_FAMILY_7110)
+        return 0;
+    unsigned offset = *phase >= 1u && *phase <= 3u ? *phase - 1u : 0u;
+    *phase = (uint8_t)((offset + (up ? 2u : 1u)) % 3u + 1u);
+    machine_roller_write(mach, *phase);
+    mad2_raise_irq(&mach->mad2, 7);
+    return 1;
+}
+
 void machine_warm_reset_rebuild(Dct3Machine *mach, void *backend,
                                 const MachineWarmResetCapsule *capsule) {
     const ModelProfile *profile = mach->mad2.model;

@@ -1585,62 +1585,13 @@ double dct3_web_dbg_count(int slot) {
     return (slot >= 0 && slot < DBG_NWATCH) ? (double)g_dbg_cnt[slot] : 0;
 }
 
-// Navi roller (7110) — a 3-phase one-hot OPTICAL rotary encoder (RE'd from the firmware,
-// My 7110 v5.00). The GenIO-change ISR (IRQ line 7, handler 0x4CA37C) reads three phase
-// lines and the encoder-decode 0x47368C maps the active phase to a "position" 1/2/3:
-//   position 1 = [0x200F1] bit1  (phase A)
-//   position 2 = [0x200F2] bit0  (phase B)
-//   position 3 = [0x200F3] bit5  (phase C)
-// The direction state machine (0x473700) emits keycode 0x17 (scroll UP) when the position
-// steps 1<-3<-2<-1 and 0x18 (scroll DOWN) when it steps 1->2->3->1 (0x4CF4A0 up / 0x4CF4DA
-// down handlers). We model one detent per call: advance the one-hot position, write the
-// three phase bits into the RAM-backed MMIO, and raise IRQ7 so the firmware's own ISR
-// decodes the rotation. up != 0 = scroll up, else down. The roller PRESS is a matrix key
-// (keycode 0x12 -> KK_WHEEL_PRESS); the slide switch is a separate line ([0x200F1] bit7).
-// The roller must emit ONE clean phase transition per detent AND let the firmware's
-// IRQ7 decode ISR fully run before the next one. If fast/successive notches write the
-// phase lines back-to-back, the single pending IRQ7 bit collapses N writes into one
-// ISR that samples only the FINAL phase — a >1-step jump the decode misreads (a
-// coalesced double-up can read as one up then one down) or drops entirely. Symptom:
-// notches that don't scroll, or a jump-then-stick. Fix: queue detents and pump exactly
-// ONE per run batch. A batch is ~216k cycles (~16 ms phone time), so the ISR always
-// completes a detent before the next is written — no coalescing, at any wheel speed.
-//
-// The position is HOST-AUTHORITATIVE (a self-contained one-hot 1->2->3), seeded once
-// from the live phase lines. We drive only the three GenIO phase LINES (0x200F1 bit1 /
-// 0x200F2 bit0 / 0x200F3 bit5 — MMIO, hardware-fixed across firmware builds) + IRQ7;
-// we do NOT read the decode's stored position ([0x168A34]), which is a build-specific
-// RAM cell (differs 7110 v5.00 vs v5.01) and drove the roller erratic after a fw swap.
-static int      g_roll_queue = 0;   // signed pending detents (+ = up), clamped
-static uint8_t  g_roll_pos = 1;     // host one-hot position (1/2/3) — the wheel's detent
+// One optical detent per batch lets the firmware service each GenIO IRQ.
+static int g_roll_queue;
+static uint8_t g_roll_pos = 1u;
 
-// Write the current one-hot detent onto the three GenIO phase LINES (the faithful
-// encoder outputs). This is the ONLY roller state we touch — no firmware RAM cells.
-static void roll_write_lines(void) {
-    uint32_t f1 = 0x000200F1u & DCT3_RAM_MASK, f2 = 0x000200F2u & DCT3_RAM_MASK,
-             f3 = 0x000200F3u & DCT3_RAM_MASK;
-    g_core->ram[f1] = (uint8_t)((g_core->ram[f1] & ~0x02u) | (g_roll_pos == 1 ? 0x02u : 0));
-    g_core->ram[f2] = (uint8_t)((g_core->ram[f2] & ~0x01u) | (g_roll_pos == 2 ? 0x01u : 0));
-    g_core->ram[f3] = (uint8_t)((g_core->ram[f3] & ~0x20u) | (g_roll_pos == 3 ? 0x20u : 0));
-}
-
-// Rest the encoder at a valid detent (position 1 = phase A) at boot/reset. A physical
-// optical encoder always outputs the phase code of its current detent — never all-lines-
-// low — so the firmware reads a real position when it starts monitoring and its
-// previous-position reference matches ours. Without this the first notch decodes against
-// an undefined rest and scrolls the wrong way ("one back then forward").
 static void roll_reset(void) {
-    if (!g_core || !g_model || g_model->keypad.family != KP_FAMILY_7110) return;
     g_roll_queue = 0;
-    g_roll_pos = 1;
-    roll_write_lines();          // hold the lines at the rest detent; no IRQ (no motion)
-}
-
-static void roll_emit_one(int up) {
-    g_roll_pos = up ? (g_roll_pos == 1 ? 3 : g_roll_pos == 3 ? 2 : 1)    // up:   1<-3<-2<-1
-                    : (g_roll_pos == 1 ? 2 : g_roll_pos == 2 ? 3 : 1);   // down: 1->2->3->1
-    roll_write_lines();
-    mad2_raise_irq(&g_mach.mad2, 7);   // GenIO-change IRQ -> roller ISR
+    machine_roller_reset(&g_mach, &g_roll_pos);
 }
 
 // Drain at most ONE queued detent per call; the run loop calls this once per batch, so
@@ -1648,7 +1599,7 @@ static void roll_emit_one(int up) {
 static void roll_pump(void) {
     if (!g_core || g_roll_queue == 0) return;
     int up = g_roll_queue > 0;
-    roll_emit_one(up);
+    machine_roller_step(&g_mach, &g_roll_pos, up);
     g_roll_queue += up ? -1 : 1;   // consume one detent toward 0
 }
 

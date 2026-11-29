@@ -20,7 +20,7 @@ audio correlation metrics — never credentials, secrets, or speech.
 
 Usage:
     python3 tools/link_acceptance.py [--out DIR] [--only NAME,...]
-                                     [--skip-pgo] [--list]
+                                     [--cipher A5/0|A5/1] [--skip-pgo] [--list]
 """
 
 import argparse
@@ -451,6 +451,8 @@ class Run:
         if DSP_DROM:
             env["DSP54_DROM"] = DSP_DROM
         env.update(self.ctx.dsp_environment())
+        if self.ctx.cipher:
+            env["GSM_BTS_CIPHER"] = self.ctx.cipher
         if media:
             env["DSP54_PCMIN_FILE"] = UL_S16
             env["DSP54_PCMIN_RATE"] = "8000"
@@ -515,7 +517,20 @@ class Run:
             raise Failure("emulator exited rc=%s; see %s" %
                           (proc.returncode, os.path.join(self.dir, "emu.log")))
         with open(os.path.join(self.dir, "emu.log"), errors="replace") as f:
-            return f.read()
+            log = f.read()
+        if self.ctx.cipher:
+            self.metrics["cipher"] = self.ctx.cipher
+            complete = "[rf] AUTH-TRACE DROP reason=CIPHER-COMPLETE-DECODED"
+            service = "[rf] AUTH-TRACE DROP reason=SERVICE-DOWNLINK-CIPHER-ENABLED"
+            if self.ctx.cipher == "A5/1":
+                call_setup = log.split("[gsm-link] leg connected")
+                self.check_emu_log(call_setup[0], [complete])
+                for index, before_connect in enumerate(call_setup[:-1], 1):
+                    self.checks.check("call %d enabled service ciphering before connect" % index,
+                                      service in before_connect)
+            else:
+                self.check_emu_log(log, [], [complete, service])
+        return log
 
     def wait_peer(self, timeout=240):
         # The peer writes its report on graceful exit: ask it to stop
@@ -711,10 +726,11 @@ def scen_parity_pair(ctx):
 
 
 class Ctx:
-    def __init__(self, out, relay_worker=None, dsp_exec='threaded'):
+    def __init__(self, out, relay_worker=None, dsp_exec='threaded', cipher=None):
         self.out = out
         self.relay_worker = relay_worker
         self.dsp_exec = dsp_exec
+        self.cipher = cipher
         self.random = random.Random(20261124)
         self.used_ports = set()
         self.runs = []
@@ -1096,6 +1112,8 @@ def main():
     ap.add_argument("--dsp-drom", help="user-owned ROM6 data ROM; default uses model's configured path")
     ap.add_argument('--dsp-exec', choices=('threaded', 'inline'), default='threaded',
                     help='scenario DSP execution; threaded uses parallel/W64 (default)')
+    ap.add_argument("--cipher", choices=("A5/0", "A5/1"),
+                    help="exercise a specific BTS cipher mode in selected call scenarios")
     ap.add_argument("--binary", default=BOOT_TRACE, help="client emulator trace binary")
     ap.add_argument("--relay", default=RELAYD, help="daemon from the separate relay build")
     ap.add_argument("--relay-worker", help="storage worker from the relay checkout")
@@ -1116,6 +1134,8 @@ def main():
             ap.error("unknown scenarios: " + ", ".join(sorted(unknown)))
         if args.skip_pgo and names == ["pgo"]:
             ap.error("--skip-pgo would run no scenarios")
+    if args.cipher and (not args.only or set(names) - set(SCENARIOS)):
+        ap.error("--cipher requires --only with one or more call scenarios")
 
     FW, DSP_IMAGE, BOOT_TRACE, RELAYD, PEER = map(os.path.abspath,
         (args.firmware, args.dsp_image, args.binary, args.relay, args.peer))
@@ -1145,7 +1165,7 @@ def main():
         harness_sha256 = hashlib.sha256(source.read()).hexdigest()
     print('[acceptance] driver=%s python=%s dsp=%s' %
           (harness_sha256, sys.version.split()[0], args.dsp_exec), flush=True)
-    ctx = Ctx(args.out, relay_worker=worker, dsp_exec=args.dsp_exec)
+    ctx = Ctx(args.out, relay_worker=worker, dsp_exec=args.dsp_exec, cipher=args.cipher)
     ctx.setup_cert()
 
     results = {}

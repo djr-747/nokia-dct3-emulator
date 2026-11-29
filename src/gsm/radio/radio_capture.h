@@ -78,6 +78,7 @@ typedef struct {
     uint8_t token_subslot;
     uint8_t token_tsc;
     int assigned_slot_carried;
+    int streaming;
     /* Logical latched frame (first_air window's frame), independent of the
      * lead-shifted per-word src tags. */
     uint64_t frame;

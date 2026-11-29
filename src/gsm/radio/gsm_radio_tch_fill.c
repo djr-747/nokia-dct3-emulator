@@ -76,6 +76,9 @@ static int tchfill_synth(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *hand
     tsc &= 7u;
     radio->tchfill.on = 0u;
     radio->tchfill.wave_ready = 0u;
+    radio->tchfill.data_idle_generation = 0u;
+    radio->tchfill.data_queued = 0u;
+    radio->tchfill.data_dynamic = 0u;
     if (!gsm_tch_fs_encode(codec, coded))
         return 0;
     if (radio->tchfill.previous_valid)
@@ -96,6 +99,7 @@ static int tchfill_synth(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *hand
         for (unsigned j = 0; j < GSM_TCH_FS_BURST_BITS; ++j)
             physical[j] = (uint8_t)(previous_coded[phase + 4u][j] |
                                     coded[phase][j]);
+        memcpy(radio->tchfill.data_bits[phase], physical, sizeof physical);
         gsm_normal_burst_steal(physical, tsc, 0u, 0u, bits);
         /* The TCH stream is continuous (no per-block start): every TN1 slot
          * starts at an odd air QS (fn*5000+625), so one odd-lattice build
@@ -110,6 +114,7 @@ static int tchfill_synth(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *hand
         }
     }
     radio->tchfill.tsc = tsc;
+    radio->tchfill.cipher_wave_generation = 0u;
     radio->tchfill.wave_ready = 1u;
     radio->tchfill.on = 1u;
     memcpy(radio->tchfill.previous_codec, codec,
@@ -142,6 +147,111 @@ void cobba_rf_tchfill_disable(CobbaRadio *radio)
     radio->tchfill.explicit_disable = 1u;
     radio->tchfill.previous_valid = 0u;
     radio->tchfill.fr_group = UINT32_MAX;
+    radio->tchfill.data_idle_generation = 0u;
+}
+
+int cobba_rf_tch_f96_queue(CobbaRadio *radio, uint32_t generation,
+                           const uint8_t bits[GSM_TCH_F96_INFO_BITS])
+{
+    if (!radio || !bits || !generation ||
+        radio->tchfill.data_idle_generation != generation ||
+        radio->tchfill.data_queued)
+        return 0;
+    memcpy(radio->tchfill.data_pending, bits, GSM_TCH_F96_INFO_BITS);
+    radio->tchfill.data_queued = 1u;
+    return 1;
+}
+
+static void tchfill_data_mix_facch(GsmBtsState *bts, CobbaRadio *radio,
+                                  CobbaHandset *handset,
+                                  GsmBtsFacchDlState *facch, uint32_t fn,
+                                  unsigned phase)
+{
+    if (!facch->wave_valid ||
+        facch->pub.assignment_generation != radio->tchfill.data_idle_generation)
+        return;
+    for (unsigned burst = 0; burst < GSM_BTS_FACCH_DL_BURSTS; ++burst) {
+        unsigned mask = 1u << burst;
+        if (facch->pub.burst_fn[burst] != fn || (facch->data_mix_mask & mask))
+            continue;
+        uint8_t *bits = facch->pub.burst_bits[burst];
+        uint32_t offset = (fn + GSM_FN_MODULUS - facch->pub.block_fn) % GSM_FN_MODULUS;
+        uint64_t frame = facch->pub.block_start_qs / GSM_QS_PER_FRAME + offset;
+        /* The queued burst already carries its air bits. Replace only the
+         * unstolen diagonal in the clear domain, then restore the cipher. */
+        rf_cipher_downlink(bts, facch->pub.assignment_generation, frame, bits);
+        unsigned unstolen = burst < 4u;
+        for (unsigned i = unstolen; i < GSM_TCH_F96_BURST_BITS; i += 2u)
+            bits[i < 57u ? 3u + i : 88u + i - 57u] = radio->tchfill.data_bits[phase][i];
+        rf_cipher_downlink(bts, facch->pub.assignment_generation, frame, bits);
+        if (radio->legacy_rf_rx_window)
+            rf_gmsk_laurent_2sps(radio, handset, bits, facch->wave[burst]);
+        else
+            rf_gmsk_laurent_2sps_at_qs(radio, handset, bits,
+                (uint64_t)facch->pub.tn * RF_SLOT_QS, facch->wave[burst]);
+        facch->data_mix_mask |= mask;
+        return;
+    }
+}
+
+static int tchfill_data_advance(CobbaRadio *radio, CobbaHandset *handset,
+                                uint32_t fn)
+{
+    const GsmBtsRxAssignment *assignment = &radio->rx_assignment;
+    CobbaRfTchFill *fill = &radio->tchfill;
+    unsigned phase = fn % 26u;
+    if (phase == 12u || phase == 25u)
+        return 0;
+    uint32_t group = (fn / 26u) * 6u + (phase - (phase > 12u)) / 4u;
+    int fresh = fill->data_idle_generation != assignment->generation;
+
+    if (fresh) {
+        fill->data_idle_generation = assignment->generation;
+        fill->data_dynamic = fill->data_queued = 0u;
+        gsm_tch_f96_idle_bursts(fill->data_bits);
+    } else if (fill->fr_group == group) {
+        return 0;
+    }
+
+    uint32_t previous = fill->fr_group;
+    fill->fr_group = group;
+    if (!fresh && !fill->data_dynamic && !fill->data_queued)
+        return 0;
+
+    if (fill->data_queued || fill->data_dynamic) {
+        uint8_t idle[GSM_TCH_F96_INFO_BITS];
+        gsm_tch_f96_idle_frame(idle);
+        /* Missed groups carried idle. Five older blocks can still overlap
+         * this one, so a larger gap can be primed from a clean history. */
+        if (!fill->data_dynamic || group < previous || group - previous > 5u) {
+            memset(&fill->data_tx, 0, sizeof fill->data_tx);
+            for (unsigned i = 0; i < 5u; ++i)
+                gsm_tch_f96_tx_group(&fill->data_tx, idle, fill->data_bits);
+        } else {
+            for (uint32_t missed = previous + 1u; missed < group; ++missed)
+                gsm_tch_f96_tx_group(&fill->data_tx, idle, fill->data_bits);
+        }
+        gsm_tch_f96_tx_group(&fill->data_tx,
+            fill->data_queued ? fill->data_pending : idle, fill->data_bits);
+        fill->data_dynamic = 1u;
+        fill->data_queued = 0u;
+    }
+
+    uint8_t burst[148];
+    fill->cipher_wave_generation = 0u;
+    for (unsigned phase = 0; phase < 4u; ++phase) {
+        gsm_normal_burst_steal(fill->data_bits[phase], assignment->tsc, 0u, 0u, burst);
+        if (radio->legacy_rf_rx_window)
+            rf_gmsk_laurent_2sps(radio, handset, burst, radio->tchfill.wave[phase]);
+        else
+            rf_gmsk_laurent_2sps_at_qs(radio, handset, burst,
+                (uint64_t)assignment->tn * RF_SLOT_QS, radio->tchfill.wave[phase]);
+    }
+    radio->tchfill.tsc = assignment->tsc;
+    radio->tchfill.on = 1u;
+    radio->tchfill.wave_ready = 1u;
+    radio->tchfill.previous_valid = 0u;
+    return 1;
 }
 
 /* Cycle the diagnostic playlist: at most one re-synthesis per four-traffic-
@@ -165,6 +275,23 @@ int cobba_rf_tchfill_advance(CobbaRfOwner *o, uint32_t fn)
     uint32_t group;
     uint8_t codec[GSM_TCH_FS_CODEC_BYTES];
     int bound = gsm_radio_tch_audio_bound(radio);
+    const GsmBtsRxAssignment *assignment = &radio->rx_assignment;
+
+    if (assignment->valid && assignment->locked && assignment->config_frozen &&
+        assignment->channel_type == 1u &&
+        gsm_bts_traffic_is_csd(&bts->traffic_assignment.pub, assignment->generation)) {
+        int advanced = tchfill_data_advance(radio, handset, fn);
+        unsigned mod = fn % 26u;
+        if (radio->tchfill.data_dynamic && mod != 12u && mod != 25u) {
+            unsigned phase = (mod - (mod > 12u)) % 4u;
+            tchfill_data_mix_facch(bts, radio, handset, &bts->facch_dl, fn, phase);
+            if (bts->facch_dl_staged.valid)
+                tchfill_data_mix_facch(bts, radio, handset, &bts->facch_dl_staged, fn, phase);
+        }
+        return advanced;
+    }
+    if (radio->tchfill.data_idle_generation)
+        cobba_rf_tchfill_disable(radio);
 
     if (!radio->tchfill.on || !radio->tchfill.wave_ready ||
         (bound && !gsm_radio_tch_audio_active(radio)))
@@ -227,16 +354,23 @@ int cobba_rf_tchfill_advance(CobbaRfOwner *o, uint32_t fn)
     return 1;
 }
 
-int rf_bts_tchfill_sample(GsmBtsState *bts, CobbaRadio *radio, int bts_on, int timing_map_valid, uint64_t air_qs, uint32_t fn,
+int rf_bts_tchfill_sample(GsmBtsState *bts, CobbaRadio *radio,
+                                 CobbaHandset *handset, int bts_on,
+                                 int timing_map_valid, uint64_t air_qs, uint32_t fn,
                                  uint32_t pos, uint16_t arfcn,
                                  int16_t *direct_sample)
 {
     const GsmBtsRxAssignment *a = &radio->rx_assignment;
     unsigned mod26, traffic_ordinal, phase, slot_pos, origin;
     uint32_t group;
-    (void)air_qs;
 
-    if (gsm_radio_tch_audio_bound(radio)) {
+    int data_mode = gsm_bts_traffic_is_csd(&bts->traffic_assignment.pub, a->generation);
+    if (data_mode) {
+        if (radio->tchfill.data_idle_generation != a->generation)
+            return 0;
+    } else if (radio->tchfill.data_idle_generation) {
+        return 0;
+    } else if (gsm_radio_tch_audio_bound(radio)) {
         if (!gsm_radio_tch_audio_active(radio))
             return 0;
         if (fn % 26u == 12u || fn % 26u == 25u)
@@ -276,18 +410,37 @@ int rf_bts_tchfill_sample(GsmBtsState *bts, CobbaRadio *radio, int bts_on, int t
     origin = radio->legacy_rf_rx_window ? 56u : 0u;
     if (slot_pos >= origin + RF_GMSK_WAVE_QS)
         return 0;
-    if (slot_pos < origin)
+    if (slot_pos < origin) {
         *direct_sample = 0;
-    else if (radio->legacy_rf_rx_window) {
+        return 1;
+    }
+
+    CobbaRfTchFill *fill = &radio->tchfill;
+    const int16_t (*wave)[2] = fill->wave[phase];
+    uint64_t frame = air_qs / GSM_QS_PER_FRAME;
+    const uint8_t *kc = gsm_bts_cipher_key(bts, a->generation, frame, 0);
+    uint64_t start_qs = air_qs - slot_pos + origin;
+    if (kc) {
+        if (fill->cipher_wave_generation != a->generation ||
+            fill->cipher_wave_frame != frame) {
+            uint8_t burst[148];
+            gsm_normal_burst_steal(fill->data_bits[phase], a->tsc, 0u, 0u, burst);
+            gsm_a5_1_normal_burst(burst, kc, (uint32_t)(frame % GSM_FN_MODULUS),
+                                   GSM_A5_DOWNLINK);
+            rf_gmsk_laurent_2sps_at_qs(radio, handset, burst,
+                radio->legacy_rf_rx_window ? 0u : start_qs, fill->cipher_wave);
+            fill->cipher_wave_frame = frame;
+            fill->cipher_wave_generation = a->generation;
+        }
+        wave = fill->cipher_wave;
+    }
+    if (radio->legacy_rf_rx_window) {
         unsigned wave_pos = slot_pos - origin;
         if (wave_pos >> 1 >= 336u)
             return 0;
-        *direct_sample =
-            radio->tchfill.wave[phase][wave_pos >> 1][wave_pos & 1u];
+        *direct_sample = wave[wave_pos >> 1][wave_pos & 1u];
     } else {
-        uint64_t sb_start = air_qs - (uint64_t)slot_pos + (uint64_t)origin;
-        if (gsm_gmsk_serial_sample_at_qs(radio->tchfill.wave[phase], 336u,
-                                         sb_start, air_qs,
+        if (gsm_gmsk_serial_sample_at_qs(wave, 336u, start_qs, air_qs,
                                          direct_sample) != 1)
             return 0;
     }

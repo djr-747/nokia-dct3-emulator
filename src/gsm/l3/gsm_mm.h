@@ -2,6 +2,8 @@
 #define MAD2_GSM_MM_H
 
 #include <stdint.h>
+#include <stddef.h>
+#include <string.h>
 
 /* GSM 04.08 Mobility Management network-originated encoders (refactor
  * Phase 8.6). Pure protocol: stdint-only, no clock/environment/host-I/O.
@@ -19,6 +21,38 @@ extern "C" {
 /* Service-centre timestamp: 7 swapped-BCD octets + timezone (03.40
  * 9.2.3.11). The INFORMATION time octets share this layout with tz 0x00. */
 #define GSM_MM_SCTS_BYTES 7u
+#define GSM_MM_RAND_BYTES 16u
+#define GSM_MM_SRES_BYTES 4u
+#define GSM_MM_AUTH_REQUEST_BYTES 19u
+
+/* L3 Authentication Request. The key sequence number identifies the new
+ * key and is in the range 0..6 (7 means no key available). */
+static inline int gsm_mm_build_auth_request(uint8_t out[GSM_MM_AUTH_REQUEST_BYTES],
+                              unsigned cksn,
+                              const uint8_t rand[GSM_MM_RAND_BYTES])
+{
+    if (!out || !rand || cksn >= 7u)
+        return 0;
+
+    out[0] = 0x05u;
+    out[1] = 0x12u;
+    out[2] = (uint8_t)cksn;
+    memcpy(out + 3u, rand, GSM_MM_RAND_BYTES);
+    return 1;
+}
+
+static inline int gsm_mm_parse_auth_response(const uint8_t *l3, size_t len,
+                               uint8_t sres[GSM_MM_SRES_BYTES])
+{
+    /* Uplink MM carries N(SD) in bit 7 of the message-type octet.
+     * This circuit-switched path expects the four-octet GSM response. */
+    if (!l3 || !sres || len != 2u + GSM_MM_SRES_BYTES ||
+        l3[0] != 0x05u || (l3[1] & 0xbfu) != 0x14u)
+        return 0;
+
+    memcpy(sres, l3 + 2u, GSM_MM_SRES_BYTES);
+    return 1;
+}
 
 /* Broken-down network time feeding the INFORMATION builder. Plain calendar
  * values: two-digit year, 1-based month, day, hour, minute, second. */

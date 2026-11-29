@@ -819,6 +819,8 @@ void cobba_rf_clock_block(CobbaRfOwner *o, uint16_t cell_arfcn, unsigned words) 
                 rf->bts_phase_qs, words, rf->handset.rx_enabled ? 1u : 0u,
                 rf->bts_locked ? 1u : 0u, rf->handset.source_seeded ? 1u : 0u);
     }
+    const uint64_t air_now = cursor_master + rf->bts_phase_qs;
+    const uint64_t common_advance = rf_capture_common_frame_advance(rf, air_now, words);
     for (unsigned i = 0; i < words; i++) {
         uint64_t src_qs = 0;
         uint32_t src_fn = 0, src_pos = 0;
@@ -865,6 +867,10 @@ void cobba_rf_clock_block(CobbaRfOwner *o, uint16_t cell_arfcn, unsigned words) 
             src_pos = (uint32_t)(cursor % rpf);
             src_burst = gsm_ts0_sched(src_fn % 51u);
         }
+        const int streaming = from_capture && (rf->handset.capture_shifted_drain
+            ? rf->handset.capture_swap.streaming : rf->radio.capture_streaming);
+        if (streaming && src_qs >= air_now)
+            break;
         uint16_t value;
         if (from_capture) {
             if (rf->handset.capture_shifted_drain) {
@@ -882,6 +888,12 @@ void cobba_rf_clock_block(CobbaRfOwner *o, uint16_t cell_arfcn, unsigned words) 
             src_arfcn = cobba_rf_sample_source_arfcn(o, cell_arfcn);
             value = rf_generate_sample(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg, &rf->bts_locked, &rf->bts_emit_qs, &rf->ctsi_sync_pending, rf->ctsi_release_resync, rf->bts_lock_fn, rf->bts_lock_read, &rf->rf_master_service_dirty, &rf->rf_master_service_qs, &rf->rf_master_service_valid, &rf->transport_seq, &rf->transport_last_seq, &rf->lastch, &rf->phase, &rf->parity, &rf->nlog, cell_arfcn, &src_lane, o->producer_observer);
         }
+        if (from_capture && common_advance) {
+            src_qs += common_advance;
+            src_burst = gsm_ts0_sched(++src_fn % 51u);
+        }
+        if (from_capture && (common_advance || streaming))
+            value = rf_capture_render_word(rf, src_qs, cell_arfcn, &src_lane);
         if (rf->handset.fifo_count == RF_FIFO_WORDS) {
             /* Hardware has no counted backlog once the DSP misses more than
              * the FIFO depth.  Drop the oldest word and retain current air. */

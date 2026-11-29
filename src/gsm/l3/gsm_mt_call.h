@@ -63,6 +63,7 @@ typedef struct { GsmMtCallState state; unsigned source_sequence;
                  uint8_t connect_before_assignment;
                  /* TEMP-DIAG no-cipher A/B (revert with verdict). */
                  uint8_t no_cipher;
+                 uint8_t cipher_algorithm;
                  /* Recorded CC clearing cause for this call (16/17/19, see
                   * above).  Adapters surface it as the coordinator's
                   * ms.clear_cause(_valid) evidence for negative-leg verdicts;
@@ -78,6 +79,7 @@ int gsm_mt_call_configure_tch(GsmMtCall *call, uint16_t arfcn,
                               uint8_t tsc, uint8_t tn);
 /* TEMP-DIAG no-cipher A/B (revert with verdict). */
 void gsm_mt_call_set_no_cipher(GsmMtCall *call, int on);
+int gsm_mt_call_configure_ciphering(GsmMtCall *call, unsigned algorithm);
 /* Admit the BTS SETUP only after the generic physical endpoint has accepted
  * its immutable block.  This is the sole READY -> WAIT_CONFIRMED edge. */
 int gsm_mt_call_admit_setup(GsmMtCall *call);
@@ -92,11 +94,8 @@ int gsm_mt_call_admit_ua_delivery(GsmMtCall *call);
 /* Local release admission/transmission/quiet expiry; no air acknowledgement
  * or source sequence is invented. Fail closed outside the release tail. */
 int gsm_mt_call_admit_release_timeout(GsmMtCall *call);
-/* RR Ciphering Mode Command carrying the A5/0 laboratory policy (no
- * ciphering: all subsequent air blocks stay clear, so no Kc/A5 path is
- * needed).  Stateless over the call's current sequence numbers; valid only
- * once ALERTING has been consumed, mirroring the MO ciphering-command
- * builder. */
+/* RR Ciphering Mode Command with the configured A5/0 or A5/1 policy.
+ * The adapter owns scheduling and the BTS owns burst ciphering. */
 int gsm_mt_call_build_ciphering_command(const GsmMtCall *call,
                                         uint8_t frame[GSM_MT_CALL_FRAME_BYTES]);
 int gsm_mt_call_build_setup(uint8_t frame[GSM_MT_CALL_FRAME_BYTES]);

@@ -2,6 +2,7 @@
 #include "models/model.h"
 
 #include "gsm/l1/gsm_dl.h"
+#include "gsm/bts/gsm_bts_si.h"
 
 #include <assert.h>
 #include <limits.h>
@@ -837,6 +838,55 @@ static void test_assigned_idle_cannot_escape_offcarrier_filter(void)
     assert(memcmp(samples[1][0], samples[1][1], sizeof samples[1][0]) == 0);
 }
 
+static void test_cbch_owns_only_its_bursts(void)
+{
+    static const struct {
+        unsigned fn, pos, carrier;
+        int cbch;
+    } probes[] = {
+        {7u, 1875u, 17u, 0}, {8u, 1874u, 17u, 0},
+        {8u, 1875u, 17u, 1}, {8u, 2150u, 17u, 1}, {8u, 2151u, 17u, 1},
+        {8u, 2466u, 17u, 1}, {8u, 2467u, 17u, 0},
+        {11u, 1875u, 17u, 1}, {12u, 1875u, 17u, 0},
+        {164u, 1875u, 17u, 1}, {212u, 1875u, 17u, 0},
+        {416u, 1875u, 17u, 1}, {8u, 1875u, 18u, 0},
+    };
+    CobbaRfState *st = &g_test_rf_state;
+
+    for (unsigned i = 0; i < sizeof probes / sizeof probes[0]; i++) {
+        CobbaRfSampleObserverContext context;
+        prepare_assigned_idle_fixture(st, 5u);
+        st->bts.cfg.bs_ag_blks_res = 1u;
+        st->radio.rx_assignment.valid = 0u;
+        st->handset.synth_arfcn = (uint16_t)probes[i].carrier;
+        st->observer.raw_amp = 32767;
+        CobbaRfOwner owner = cobba_rf_owner_from_state(st);
+        cobba_rf_sample_observer_context_init(&context, NULL, NULL);
+        cobba_rf_sample_observer_set_producer(
+            &context, remember_producer_decision, &g_producer_decision);
+        owner.producer_observer = &context;
+        uint64_t air = (uint64_t)probes[i].fn * 5000u + probes[i].pos;
+        st->bts_emit_qs = air;
+        st->bts.clock.qs = air + 1u;
+        st->bts.clock.cycle = st->bts.clock.qs * 12u;
+        cobba_rf_clock_block(&owner, (uint16_t)probes[i].carrier, 1u);
+        (void)cobba_rf_sample_result(&owner, (uint16_t)probes[i].carrier, NULL);
+        assert(g_producer_decision.fn == probes[i].fn);
+        assert((g_producer_decision.provider == COBBA_RF_PRODUCER_CBCH) == probes[i].cbch);
+        if (probes[i].pos == 2150u || probes[i].pos == 2151u) {
+            uint8_t l2[4][23], coded[4][114], bits[148];
+            int16_t wave[336][2];
+            gsm_bts_cbch_cell_info_l2(l2);
+            gsm_bcch_encode(l2[0], coded);
+            gsm_normal_burst(coded[0], 5u, bits);
+            rf_gmsk_laurent_2sps_at_qs(&st->radio, &st->handset, bits, 1875u, wave);
+            /* Both words are pair 137, anchored at the even air QS 2150. */
+            int16_t expected = (int16_t)((wave[137][probes[i].pos & 1u] * 32767) >> 15);
+            assert((int16_t)g_producer_decision.sample == expected);
+        }
+    }
+}
+
 static void test_source_channel_provenance(void)
 {
     CobbaRfState *st = &g_test_rf_state;
@@ -1199,7 +1249,7 @@ static void test_diagnostic_window_snapshot_and_reset(void)
     snapshot = (uint8_t *)malloc(snapshot_size);
     assert(snapshot != NULL);
     cobba_rf_receiver_gain_set(&owner, 65536u);
-    assert(cobba_rf_snapshot_version() == 31u);
+    assert(cobba_rf_snapshot_version() == 35u);
     assert(cobba_rf_snapshot_save(st, snapshot, snapshot_size) ==
            (int)snapshot_size);
     cobba_rf_state_init(st);
@@ -1461,6 +1511,7 @@ int main(void)
     test_producer_decision_observer_is_inert();
     test_assigned_idle_owns_its_timeslot();
     test_assigned_idle_cannot_escape_offcarrier_filter();
+    test_cbch_owns_only_its_bursts();
     test_diagnostic_window_is_one_fifo_block();
     test_diagnostic_window_admission_is_atomic();
     test_diagnostic_generation_exhaustion_is_atomic();

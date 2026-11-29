@@ -1,5 +1,7 @@
 #include "gsm_live_peer_script.h"
 
+#include "harness/scenarios/gsm_live_peer_sms.h"
+
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -49,7 +51,6 @@ void gsm_live_peer_script_reset(GsmLivePeerScript *script)
     script->next = 0u;
     script->last_status_valid = 0u;
     script->rejection_reported = 0u;
-    script->last_mo_call_active = 0u;
 }
 
 unsigned gsm_live_peer_script_count(const GsmLivePeerScript *script)
@@ -110,6 +111,32 @@ static int gsm_live_peer_script_number(char *dst, size_t cap, const char *src)
     return 1;
 }
 
+static int hex_digit(unsigned char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    c = (unsigned char)tolower(c);
+    return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+static int parse_tpdu(GsmLivePeerScriptAction *action, const char *hex)
+{
+    size_t length = hex ? strlen(hex) : 0u;
+    if (!length || length % 2u || length / 2u > sizeof action->payload)
+        return 0;
+
+    action->payload_len = length / 2u;
+    for (size_t i = 0; i < action->payload_len; ++i) {
+        int hi = hex_digit((unsigned char)hex[2u * i]);
+        int lo = hex_digit((unsigned char)hex[2u * i + 1u]);
+        if (hi < 0 || lo < 0)
+            return 0;
+        action->payload[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return gsm_sms_mt_tpdu_validate(action->payload, action->payload_len) ==
+           GSM_SMS_OK;
+}
+
 int gsm_live_peer_script_load(GsmLivePeerScript *script,
                                             const char *path)
 {
@@ -159,14 +186,18 @@ int gsm_live_peer_script_load(GsmLivePeerScript *script,
         } else if (!strcmp(command, "mt-sms")) {
             action->kind = GSM_LIVE_PEER_SCRIPT_MT_SMS;
             text = gsm_live_peer_script_trim(cursor);
-            action->text_len = text ? strlen(text) : 0u;
+            action->payload_len = text ? strlen(text) : 0u;
             bad = !gsm_live_peer_script_number(action->number,
                                             sizeof action->number, arg) ||
-                  !action->text_len || action->text_len > sizeof action->text;
-            for (size_t i = 0u; !bad && i < action->text_len; ++i) {
+                  !action->payload_len ||
+                  action->payload_len > GSM_SMS_MAX_SEPTETS;
+            for (size_t i = 0u; !bad && i < action->payload_len; ++i) {
                 if ((unsigned char)text[i] > 0x7Fu) { bad = 1; break; }
-                action->text[i] = (uint8_t)(unsigned char)text[i];
+                action->payload[i] = (uint8_t)(unsigned char)text[i];
             }
+        } else if (!strcmp(command, "mt-sms-tpdu")) {
+            action->kind = GSM_LIVE_PEER_SCRIPT_MT_SMS_TPDU;
+            bad = *gsm_live_peer_script_trim(cursor) || !parse_tpdu(action, arg);
         } else if (!strcmp(command, "audio")) {
             action->kind = GSM_LIVE_PEER_SCRIPT_AUDIO;
             bad = !arg || *gsm_live_peer_script_trim(cursor);
@@ -217,31 +248,36 @@ void gsm_live_peer_script_report(
 {
     GsmLivePeerStatus status;
     if (!script || !peer || !script->count) return;
-    /* The report key uses only these live fields.  Avoid materializing the
-     * full public snapshot on every instruction when no line will be emitted.
-     * Keep the MO ownership test identical to gsm_live_peer_status(). */
-    const uint8_t mo_call_active =
-        peer->mo_owner == GSM_LIVE_PEER_MO_CALL_OWNER &&
-        peer->mo_call.call.state == GSM_MO_CALL_ACTIVE;
+    /* Avoid materializing the full snapshot on unchanged instructions. */
+    const GsmMoCallP1Adapter *mo_call = &peer->mo_call;
+    const uint8_t pending_kind = mo_call->pending.pending ? mo_call->pending.kind : 0u;
     if (script->last_status_valid && script->last_state == peer->state &&
         script->last_reason == peer->reason &&
         script->last_audio_mode == peer->audio_mode &&
-        script->last_mo_call_active == mo_call_active)
+        script->last_mo_call_state == mo_call->call.state &&
+        script->last_mo_call_pending_kind == pending_kind &&
+        script->last_mt_sms_state == peer->mt_sms.state)
         return;
     gsm_live_peer_status(peer, &status);
     printf("[gsm-live-script] peer cycle=%llu state=%s reason=%s audio=%s "
-           "protocol=%u physical=%u loopback=%u mo_call_active=%u\n",
+           "protocol=%u physical=%u loopback=%u mo_call_active=%u mt_sms_state=%u "
+           "mo_call_state=%s mo_pending=%u mo_pending_fn=%u\n",
            (unsigned long long)cycle,
            status.state_name ? status.state_name : "unknown",
            status.reason_name ? status.reason_name : "unknown",
            status.audio_mode_name ? status.audio_mode_name : "unknown",
            status.protocol_complete, status.physical_complete,
-           status.loopback_pending, status.mo_call_active);
+           status.loopback_pending, status.mo_call_active,
+           (unsigned)peer->mt_sms.state,
+           gsm_mo_call_state_name(mo_call->call.state),
+           (unsigned)pending_kind, pending_kind ? mo_call->pending.block_fn : 0u);
     script->last_status_valid = 1u;
     script->last_state = status.state;
     script->last_reason = status.reason;
     script->last_audio_mode = status.audio_mode;
-    script->last_mo_call_active = status.mo_call_active;
+    script->last_mo_call_state = mo_call->call.state;
+    script->last_mo_call_pending_kind = pending_kind;
+    script->last_mt_sms_state = peer->mt_sms.state;
 }
 
 void gsm_live_peer_script_service(
@@ -256,6 +292,9 @@ void gsm_live_peer_script_service(
              action->kind == GSM_LIVE_PEER_SCRIPT_MT_SMS) &&
             gsm_live_peer_state(peer) != GSM_LIVE_PEER_READY)
             break;
+        if (action->kind == GSM_LIVE_PEER_SCRIPT_MT_SMS_TPDU &&
+            !gsm_live_peer_mt_sms_radio_ready(peer))
+            break;
         if (action->kind == GSM_LIVE_PEER_SCRIPT_AUDIO &&
             gsm_live_peer_state(peer) != GSM_LIVE_PEER_READY &&
             gsm_live_peer_state(peer) != GSM_LIVE_PEER_MO_CALL &&
@@ -267,11 +306,15 @@ void gsm_live_peer_script_service(
         } else if (action->kind == GSM_LIVE_PEER_SCRIPT_MT_SMS) {
             GsmLivePeerMtSmsRequest request = {
                 .sender = action->number, .smsc = NULL,
-                .septets = action->text, .septet_count = action->text_len,
+                .septets = action->payload, .septet_count = action->payload_len,
                 .cp_ti = 0u, .cp_data_normative_iei = 0u, .rp_mr = 0u,
                 .scts = { 0u }
             };
             accepted = gsm_live_peer_request_mt_sms(peer, &request);
+        } else if (action->kind == GSM_LIVE_PEER_SCRIPT_MT_SMS_TPDU) {
+            GsmMtSmsConfig config = { .smsc = { .digits = peer->smsc } };
+            accepted = gsm_live_peer_request_mt_sms_tpdu(
+                peer, &config, action->payload, action->payload_len);
         } else if (action->kind == GSM_LIVE_PEER_SCRIPT_AUDIO) {
             accepted = gsm_live_peer_set_audio_mode(peer, action->audio_mode);
         } else {

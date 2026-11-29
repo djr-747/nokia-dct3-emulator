@@ -8,6 +8,8 @@
 
 #include <stdint.h>
 
+#include "gsm/l1/gsm_dl.h"
+
 #define GSM_UL_LANES             4u
 #define GSM_UL_FACCH_BURSTS      8u
 #define GSM_UL_LANE_BITS       114u
@@ -17,6 +19,25 @@
 #define GSM_UL_PENDING_BLOCKS    4u
 #define GSM_UL_COMPLETED_BLOCKS  8u
 #define GSM_UL_RECENT_BLOCKS     8u
+
+typedef struct GsmTchF96Rx {
+    uint64_t newest;
+    uint64_t stamp[GSM_TCH_F96_BURSTS];
+    int8_t soft[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS];
+} GsmTchF96Rx;
+
+/* Supply bursts in fixed air order on an unwrapped GSM frame clock. Steal
+ * bit 1 erases even symbols and bit 0 erases odd symbols. Returns one when
+ * a data block is due. The RLP peer owns FCS validation. Zero-init per leg. */
+int gsm_tch_f96_rx_burst(GsmTchF96Rx *rx, uint64_t air_frame,
+                        const uint8_t bits[GSM_TCH_F96_BURST_BITS],
+                        unsigned steal_mask, uint8_t frame[GSM_TCH_F96_INFO_BITS]);
+
+enum GsmUlSource {
+    GSM_UL_SOURCE_NATIVE = 0,
+    GSM_UL_SOURCE_CODED_XCCH,
+    GSM_UL_SOURCE_COUNT,
+};
 
 /* Metadata which is immutable for one physical four-burst block.  The
  * producer supplies the block identity explicitly; the decoder never derives
@@ -30,6 +51,7 @@ typedef struct GsmUlBlockMeta {
     uint8_t  tn;
     uint8_t  subslot;
     uint8_t  tsc;
+    uint8_t  source;
 } GsmUlBlockMeta;
 
 typedef struct GsmUlLaneMeta {

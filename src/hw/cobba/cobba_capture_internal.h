@@ -6,5 +6,9 @@
 void rf_capture_block_transaction_reset(CobbaRadio *radio);
 void rf_capture_pipeline_swap_previous(CobbaRadio *radio,
                                        CobbaHandset *handset);
+uint64_t rf_capture_common_frame_advance(const CobbaRfState *rf,
+                                         uint64_t air_now, unsigned words);
+uint16_t rf_capture_render_word(CobbaRfState *rf, uint64_t source_qs,
+                                uint16_t channel, char *lane);
 
 #endif

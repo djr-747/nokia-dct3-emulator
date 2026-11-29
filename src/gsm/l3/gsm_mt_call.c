@@ -233,6 +233,14 @@ void gsm_mt_call_set_no_cipher(GsmMtCall *c, int on)
     if (c) c->no_cipher = on ? 1u : 0u;
 }
 
+int gsm_mt_call_configure_ciphering(GsmMtCall *c, unsigned algorithm)
+{
+    if (!c || c->state != GSM_MT_CALL_READY || algorithm > 1u)
+        return 0;
+    c->cipher_algorithm = (uint8_t)algorithm;
+    return 1;
+}
+
 int gsm_mt_call_admit_setup(GsmMtCall *c)
 {
     if (!c || c->state != GSM_MT_CALL_READY || !c->tch_valid)
@@ -250,17 +258,18 @@ int gsm_mt_call_admit_setup(GsmMtCall *c)
     return 1;
 }
 
-static void ciphering_command(unsigned tx_ns, unsigned rx_nr, uint8_t *f)
+static void ciphering_command(unsigned tx_ns, unsigned rx_nr,
+                              uint8_t algorithm, uint8_t *f)
 {
     frame_fill(f);
-    /* RR Ciphering Mode Command, A5/0 (no ciphering).  The network I-frame
+    /* RR Ciphering Mode Command. The network I-frame
      * consumes tx_ns and acknowledges the handset with N(R). */
     f[0] = 0x03u;
     f[1] = (uint8_t)(((tx_ns & 7u) << 1) | ((rx_nr & 7u) << 5));
     f[2] = 0x0du;
     f[3] = 0x06u; /* RR protocol discriminator */
     f[4] = 0x35u; /* Ciphering Mode Command */
-    f[5] = 0x00u; /* A5/0: no ciphering, air blocks stay clear */
+    f[5] = algorithm;
 }
 
 static void assignment_command(const GsmMtCall *c, uint8_t *f)
@@ -289,7 +298,8 @@ int gsm_mt_call_build_ciphering_command(const GsmMtCall *c,
 {
     if (!c || !f || c->state != GSM_MT_CALL_WAIT_ALERTING)
         return 0;
-    ciphering_command(c->tx_ns, (unsigned)(c->rx_ns + 1u) & 7u, f);
+    ciphering_command(c->tx_ns, (unsigned)(c->rx_ns + 1u) & 7u,
+                      c->cipher_algorithm, f);
     return 1;
 }
 
@@ -598,22 +608,18 @@ int gsm_mt_call_prepare(const GsmMtCall *c,
                  * SSN=1 plus ALERTING (0x40 | 0x01), exactly 0x41. */
                 why = GSM_MT_CALL_REASON_BAD_MESSAGE;
             } else {
-                /* ALERTING is acknowledged by the RR Ciphering Mode Command
-                 * (A5/0), not yet by Assignment: network I-frame N(S)=1
-                 * with N(R)=2.  Assignment follows the handset's Ciphering
-                 * Mode Complete, as on the MO path.
-                 * TEMP-DIAG no-cipher A/B (revert with verdict): skip the
-                 * cipher round-trip; send Assignment straight away. */
-                if (c->no_cipher) {
+                /* The RR command acknowledges ALERTING at N(S)=1/N(R)=2.
+                 * The diagnostic skip applies only to clear operation. */
+                if (c->no_cipher && !c->cipher_algorithm) {
                     assignment_command(c, o->outbound);
                     o->outbound_valid = 1u;
                     o->after = GSM_MT_CALL_WAIT_ASSIGNMENT;
                 } else {
-                ciphering_command(c->tx_ns, (unsigned)(c->rx_ns + 1u) & 7u,
-                                  o->outbound);
-                o->outbound_valid = 1u;
-                o->after = GSM_MT_CALL_WAIT_CIPHER_COMPLETE;
-                } /* end else (cipher) */
+                    ciphering_command(c->tx_ns, (unsigned)(c->rx_ns + 1u) & 7u,
+                                      c->cipher_algorithm, o->outbound);
+                    o->outbound_valid = 1u;
+                    o->after = GSM_MT_CALL_WAIT_CIPHER_COMPLETE;
+                }
             } /* end if (ALERTING) */
         } else if (why == GSM_MT_CALL_REASON_NONE &&
                    c->state == GSM_MT_CALL_WAIT_CIPHER_COMPLETE) {
@@ -623,7 +629,7 @@ int gsm_mt_call_prepare(const GsmMtCall *c,
             if (connect_valid(u, n)) {
                 /* Late assignment: the answered handset may originate CC
                  * CONNECT on the SDCCH before RR has moved it to TCH/F.  It
-                 * still acknowledges the A5/0 command at LAPDm (N(R)=2).
+                 * still acknowledges the ciphering command at LAPDm (N(R)=2).
                  * Use this exact in-sequence CONNECT to trigger Assignment;
                  * its CC acknowledgement is held until the fresh FACCH link
                  * is established by SABM/UA and Assignment Complete. */
@@ -664,7 +670,7 @@ int gsm_mt_call_prepare(const GsmMtCall *c,
         } else if (why == GSM_MT_CALL_REASON_NONE &&
                    c->state == GSM_MT_CALL_WAIT_LATE_ASSIGNMENT) {
             /* After acknowledging the early CONNECT on SDCCH, ROM6 finishes
-             * the already-started A5/0 procedure.  Its in-sequence Ciphering
+             * the already-started ciphering procedure. Its in-sequence Ciphering
              * Mode Complete is the physical trigger for late Assignment. */
             if (!cm_complete_valid(u, n))
                 why = GSM_MT_CALL_REASON_BAD_MESSAGE;

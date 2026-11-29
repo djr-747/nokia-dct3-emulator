@@ -4,8 +4,8 @@
 // On a real DCT3 the DSP owns RLP framing (no CRC-24 table exists in any of the
 // 71 firmware images in this repo, including the RLP-proven 6210): the MCU hands
 // the DSP a 30-byte frame with the 24-bit FCS slot left zero and the DSP fills
-// it on air. In this emulator WE are that peer, so no FCS is computed either —
-// the MCU never reads it in either direction.
+// it on air. The HLE mailbox path omits the FCS. The native BTS uses the
+// air-frame helpers below to generate and check it.
 //
 // Frame header, 16 bits, stored LITTLE-endian in both MDI directions (measured;
 // decoder RLP_FRAME_HDR_DECODE 0x2CAFA4, encoder tail RLP_FRAME_HDR_STORE
@@ -32,6 +32,7 @@
 
 #define RLP_MODULUS      62u
 #define RLP_IFIELD_LEN   25u
+#define RLP_AIR_FRAME_BITS 240u
 
 // U-frame M values (TS 24.022 §5.3.3)
 #define RLP_U_UI    0u
@@ -83,6 +84,10 @@ void rlp_peer_on_uplink(RlpPeer* p, const uint8_t* rec, unsigned len);
 // LE) and pl[4..] (I-field, if any) of a caller-zeroed 32-byte payload whose
 // pl[0]/pl[1] the caller owns. Returns the header for logging.
 uint16_t rlp_peer_next_downlink(RlpPeer* p, uint8_t* pl);
+
+/* One bit per byte in over-the-air order. A bad FCS leaves the peer intact. */
+int rlp_peer_on_air_uplink(RlpPeer *p, const uint8_t bits[RLP_AIR_FRAME_BITS]);
+uint16_t rlp_peer_next_air_downlink(RlpPeer *p, uint8_t bits[RLP_AIR_FRAME_BITS]);
 
 // Queue user characters for downlink I-frames / take characters received in
 // uplink I-frames (both are the L2R-COP relay payload, e.g. PPP bytes).

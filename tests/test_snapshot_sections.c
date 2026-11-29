@@ -445,7 +445,7 @@ static void test_cobba_exact_size(void) {
     assert(st && buf);
     memset(st, 0, sizeof *st);
     memset(buf, 0xA5, size);
-    assert(cobba_rf_snapshot_version() == 31u);
+    assert(cobba_rf_snapshot_version() == 35u);
     assert(cobba_rf_snapshot_save(NULL, buf, size) != 0);
     assert(cobba_rf_snapshot_save(st, NULL, size) != 0);
     assert(cobba_rf_snapshot_save(st, buf, size - 1) != 0);

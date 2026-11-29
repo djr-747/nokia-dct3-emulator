@@ -108,6 +108,31 @@ class AcceptanceConfigTests(unittest.TestCase):
             self.assertEqual(env['DSP54_EXEC'], 'inline')
             self.assertNotIn('DSP54_THREAD_SCHED', env)
 
+    def test_cipher_mode_requires_registration_and_service_evidence(self):
+        complete = '[rf] AUTH-TRACE DROP reason=CIPHER-COMPLETE-DECODED\n'
+        service = '[rf] AUTH-TRACE DROP reason=SERVICE-DOWNLINK-CIPHER-ENABLED\n'
+        connected = '[gsm-link] leg connected\n'
+        cases = (('A5/1', complete + service + connected, True),
+                 ('A5/1', connected, False),
+                 ('A5/1', complete + connected, False),
+                 ('A5/1', complete + connected + service, False),
+                 ('A5/1', complete + service + connected * 2, False),
+                 ('A5/0', connected, True),
+                 ('A5/0', complete + service + connected, False))
+        with tempfile.TemporaryDirectory() as directory:
+            for index, (mode, log, expected) in enumerate(cases):
+                with self.subTest(mode=mode, log=log):
+                    ctx = link.Ctx(directory, cipher=mode)
+                    ctx.cert = 'test-cert'
+                    run = link.Run(ctx, 'cipher-%d' % index)
+                    (Path(run.dir)/'emu.log').write_text(log)
+                    child = SimpleNamespace(wait=lambda **kwargs: None, returncode=0)
+                    with patch.object(run, 'spawn', return_value=child) as spawn:
+                        run.run_emu(1000, [], False)
+                    self.assertEqual(spawn.call_args.args[1]['GSM_BTS_CIPHER'], mode)
+                    self.assertEqual(run.metrics['cipher'], mode)
+                    self.assertEqual(run.checks.ok, expected)
+
     def test_parity_preserves_actual_pairs_and_matching_dsp_settings(self):
         disabled = [10, 20, 30, 40, 50]
         enabled = [30, 80, 5, 60, 20]

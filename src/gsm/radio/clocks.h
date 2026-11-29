@@ -23,6 +23,7 @@
 #define GSM_QS_PER_FRAME      5000u        // 1250 symbols x 4
 #define GSM_QS_PER_SLOT       625u         // 8 timeslots per frame
 #define GSM_SLOTS_PER_FRAME   8u
+#define GSM_UL_OFFSET_QS      (3u * GSM_QS_PER_SLOT) // TS 45.002 §4.3.2
 #define GSM_FN_MODULUS        2715648u     // hyperframe length in frames
 
 typedef struct { uint64_t cyc; } McuCycles;  // rtc_mono domain

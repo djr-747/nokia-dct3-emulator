@@ -62,6 +62,19 @@ static const uint16_t g_rf_tx_lane_repack_order[4] = {
     0x028Bu, 0x028Au, 0x0289u, 0x0288u
 };
 
+#define RF_TX_SHARED_SWEEP_COMPLETE 0x028Cu
+#define RF_TX_SHARED_MASK_PASS      0x8000u
+#define RF_TX_STAGE_CIPHER_WRITEBACK 4u
+#define RF_TX_STAGE_CIPHER_SHORT_FACCH 5u
+
+static uint16_t rf_tx_data_repack_word(const uint16_t words[COBBA_RF_TX_LANE_WORDS],
+                                       unsigned index)
+{
+    if (index == 3u)
+        return (uint16_t)(((words[index] & 0xfe00u) << 2) | (words[index] & 0x01ffu));
+    return (uint16_t)((words[index] << 2) | (words[index - 1u] >> 14));
+}
+
 /* Compatibility collector: a memory-backed callback supplies a lane stream
  * and this state machine publishes it to the emulator BTS scheduler. The
  * external peripheral transfer contract is unproven; these words are not
@@ -251,7 +264,8 @@ static int rf_tx_lanes_publish_at(GsmBtsState *bts, CobbaRadio *radio,
 }
 
 static int rf_tx_p39_stamp_lane(CobbaRfTxLaneCollector *lanes,
-                                const CobbaRfTxCandidateStamp *stamp)
+                                const CobbaRfTxCandidateStamp *stamp,
+                                int legacy_aperture)
 {
     uint32_t frame_delta;
     if (!lanes || !stamp || !stamp->air_origin_valid ||
@@ -269,10 +283,21 @@ static int rf_tx_p39_stamp_lane(CobbaRfTxLaneCollector *lanes,
     }
     frame_delta = (stamp->local_frame + GSM_FN_MODULUS -
                    lanes->p39_block_start_frame) % GSM_FN_MODULUS;
-    if (frame_delta != lanes->lane_count ||
-        stamp->local_qs <= lanes->p39_block_start_local_qs)
+    if (stamp->local_qs <= lanes->p39_block_start_local_qs)
         return 0;
-    return 1;
+    if (frame_delta == lanes->lane_count)
+        return 1;
+    if (legacy_aperture) {
+        /* An interleaver write can finish on either side of the frame
+         * boundary. Use its cadence for block membership in that case.
+         * The scheduler still owns the burst's air timestamp. */
+        uint64_t elapsed = stamp->local_qs - lanes->p39_block_start_local_qs;
+        uint64_t expected = lanes->lane_count * GSM_QS_PER_FRAME;
+
+        return elapsed > expected - GSM_QS_PER_SLOT &&
+               elapsed < expected + GSM_QS_PER_SLOT;
+    }
+    return 0;
 }
 
 static int rf_tx_lanes_publish(GsmBtsState *bts, CobbaRadio *radio,
@@ -284,21 +309,25 @@ static int rf_tx_lanes_publish(GsmBtsState *bts, CobbaRadio *radio,
                                   lane, &radio->candidate_stamp);
 }
 
-static void rf_tx_lanes_finalize_speech(GsmBtsState *bts, CobbaRadio *radio,
-                                        CobbaObserverState *obs)
+static void rf_tx_lanes_finalize_unstolen(GsmBtsState *bts, CobbaRadio *radio,
+                                          CobbaObserverState *obs)
 {
     CobbaRfTxLogicalBlock *block = &radio->speech_collect;
+    int repacked_speech = radio->lanes.stage == 3u && radio->lanes.stage_index == 1u;
+    int repacked_data = radio->lanes.stage == 0u && radio->lanes.stage_index == 5u &&
+                        radio->lanes.shared_rx_next == RF_TX_SHARED_SWEEP_COMPLETE;
 
     const GsmBtsRxAssignment *assignment =
         rf_tx_active_assignment(bts, radio);
 
     if (!radio->candidate_stamp.valid || !radio->lanes.armed ||
-        radio->lanes.poisoned || radio->lanes.stage != 3u ||
-        radio->lanes.stage_index != 1u || !assignment ||
+        radio->lanes.poisoned || !(repacked_speech || repacked_data) || !assignment ||
         assignment->channel_type != 1u ||
         radio->lanes.config_epoch != assignment->generation)
         return;
-    if (!block->valid) {
+    int csd = gsm_bts_traffic_is_csd(&bts->traffic_assignment.pub,
+                                     assignment->generation);
+    if (!block->valid || csd) {
         if (++radio->speech_generation == 0u)
             radio->speech_generation = 1u;
         memset(block, 0, sizeof *block);
@@ -316,13 +345,14 @@ static void rf_tx_lanes_finalize_speech(GsmBtsState *bts, CobbaRadio *radio,
         return;
     }
     block->next_lane++;
-    if (block->next_lane == COBBA_RF_TX_LANES)
+    if (csd || block->next_lane == COBBA_RF_TX_LANES)
         block->valid = 0u;
     memset(&radio->candidate_stamp, 0,
            sizeof radio->candidate_stamp);
     radio->lanes.stage = 0u;
     radio->lanes.stage_index = 0u;
     radio->lanes.ready_old = 0u;
+    radio->lanes.shared_rx_next = 0u;
 }
 
 void cobba_rf_tx_lanes_reset(GsmBtsState *bts, CobbaRadio *radio,
@@ -355,7 +385,7 @@ void cobba_rf_tx_lanes_begin_block(GsmBtsState *bts, CobbaRadio *radio,
         rf_tx_active_assignment(bts, radio);
     int traffic = assignment && assignment->channel_type == 1u;
 
-    rf_tx_lanes_finalize_speech(bts, radio, obs);
+    rf_tx_lanes_finalize_unstolen(bts, radio, obs);
     if (next_generation == 0u)
         next_generation = 1u;
     rf_tx_lanes_clear_active(&radio->lanes, &radio->candidate_stamp);
@@ -416,155 +446,16 @@ void cobba_rf_tx_lanes_p39_arm(GsmBtsState *bts, CobbaRadio *radio,
     rf_tx_target_p39_arm(radio);
 }
 
-static CobbaRfTxLogicalBlock *rf_tx_traffic_collect_block(CobbaRadio *radio,
-    uint16_t ready_mask, unsigned *lane)
-{
-    CobbaRfTxLogicalBlock *block;
-    unsigned stream;
-    unsigned limit;
-
-    if (!lane)
-        return NULL;
-    if (ready_mask == 0x0600u) {
-        stream = COBBA_RF_TX_TRAFFIC_SACCH;
-        limit = COBBA_RF_TX_LANES;
-    } else if (ready_mask == 0x0400u || ready_mask == 0x0200u) {
-        stream = COBBA_RF_TX_TRAFFIC_FACCH;
-        limit = COBBA_RF_TX_FACCH_BURSTS;
-    } else {
-        return NULL;
-    }
-    block = &radio->traffic.collect[stream];
-
-    if (!block->valid) {
-        /* H_l is necessarily the second half of an already active FACCH
-         * diagonal.  A first SACCH or H_u edge binds the newest unmatched
-         * complete P39 transaction to that physical stream. */
-        if (ready_mask == 0x0200u || !radio->traffic.pending_valid)
-            return NULL;
-        memset(block, 0, sizeof *block);
-        block->generation = radio->traffic.pending_generation;
-        block->config_epoch = radio->traffic.pending_config_epoch;
-        block->valid = 1u;
-        radio->traffic.pending_valid = 0u;
-    }
-
-    if (!block->generation || !block->config_epoch ||
-        block->next_lane >= limit)
-        return NULL;
-    if ((stream == COBBA_RF_TX_TRAFFIC_FACCH &&
-         ((block->next_lane < COBBA_RF_TX_LANES &&
-           ready_mask != 0x0400u) ||
-          (block->next_lane >= COBBA_RF_TX_LANES &&
-           ready_mask != 0x0200u))) ||
-        (stream == COBBA_RF_TX_TRAFFIC_SACCH && ready_mask != 0x0600u))
-        return NULL;
-
-    *lane = block->next_lane;
-    return block;
-}
-
-/* A both-stolen traffic burst is normally SACCH.  The one distinct physical
- * case is a live FACCH diagonal already awaiting H_l while a newer complete
- * P39 transaction awaits H_u: that burst carries one half of each FACCH.
- * An already-active SACCH block wins first, preserving sparse SACCH/F
- * interleaving between ordinary FACCH halves. */
-static int rf_tx_traffic_collect_overlap(CobbaRadio *radio,
-                                         CobbaRfTxLogicalBlock **predecessor,
-                                         unsigned *predecessor_lane,
-                                         unsigned *generation_delta)
-{
-    CobbaRfTxLogicalBlock *facch =
-        &radio->traffic.collect[COBBA_RF_TX_TRAFFIC_FACCH];
-    CobbaRfTxLogicalBlock *sacch =
-        &radio->traffic.collect[COBBA_RF_TX_TRAFFIC_SACCH];
-    CobbaRfTxLogicalBlock *successor = &radio->facch_overlap_collect;
-    uint64_t delta;
-
-    if (!predecessor || !predecessor_lane || !generation_delta ||
-        sacch->valid ||
-        /* A completed SACCH context owns the next 0x0600 cadence.  Do not
-         * reinterpret that first both-stolen burst as FACCH overlap merely
-         * because an older FACCH is waiting at H_l lane four. */
-        (!sacch->valid && sacch->generation && sacch->next_lane ==
-             COBBA_RF_TX_LANES) ||
-        !facch->valid || facch->next_lane < 4u ||
-        facch->next_lane >= COBBA_RF_TX_FACCH_BURSTS)
-        return 0;
-    if (!successor->valid) {
-        if (!radio->traffic.pending_valid ||
-            radio->traffic.pending_config_epoch != facch->config_epoch ||
-            radio->traffic.pending_generation <= facch->generation)
-            return 0;
-        delta = radio->traffic.pending_generation - facch->generation;
-        if (!delta || delta > COBBA_RF_TX_PHASE_DELTA_MASK)
-            return -1;
-        memset(successor, 0, sizeof *successor);
-        successor->generation = radio->traffic.pending_generation;
-        successor->config_epoch = radio->traffic.pending_config_epoch;
-        successor->valid = 1u;
-        radio->traffic.pending_valid = 0u;
-    }
-    if (successor->config_epoch != facch->config_epoch ||
-        successor->generation <= facch->generation ||
-        successor->next_lane >= 4u ||
-        facch->next_lane != successor->next_lane + 4u)
-        return -1;
-    delta = successor->generation - facch->generation;
-    if (!delta || delta > COBBA_RF_TX_PHASE_DELTA_MASK)
-        return -1;
-    *predecessor = facch;
-    *predecessor_lane = facch->next_lane;
-    *generation_delta = (unsigned)delta;
-    return 1;
-}
-
-/* A newer P39 transaction followed by a fresh H_u edge is an explicit
- * physical FACCH boundary.  NSE-1 uses it during release to abandon an
- * incomplete supervisory RR block and transmit DISC immediately.  The
- * superseded half-block is not decoded or completed by host policy. */
-static int rf_tx_traffic_collect_supersede(CobbaRfTxTrafficControl *traffic,
-                                           CobbaRfTxLogicalBlock *overlap_collect,
-                                           CobbaRfTxLogicalBlock **block,
-                                           unsigned *lane)
-{
-    CobbaRfTxLogicalBlock *facch =
-        &traffic->collect[COBBA_RF_TX_TRAFFIC_FACCH];
-
-    if (!block || !lane || !facch->valid ||
-        !traffic->pending_valid ||
-        traffic->pending_config_epoch != facch->config_epoch ||
-        traffic->pending_generation <= facch->generation)
-        return 0;
-    memset(facch, 0, sizeof *facch);
-    facch->generation = traffic->pending_generation;
-    facch->config_epoch = traffic->pending_config_epoch;
-    facch->valid = 1u;
-    traffic->pending_valid = 0u;
-    memset(overlap_collect, 0,
-           sizeof *overlap_collect);
-    *block = facch;
-    *lane = 0u;
-    return 1;
-}
-
-static void rf_tx_traffic_collect_commit(CobbaRfTxLogicalBlock *block,
-                                         unsigned limit)
-{
-    if (!block || !block->valid)
-        return;
-    block->next_lane++;
-    if (block->next_lane >= limit)
-        block->valid = 0u;
-}
-
 static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
     CobbaRadio *radio, CobbaObserverState *obs, uint16_t addr,
-    uint16_t old_val, uint16_t new_val, int shared_rx_aperture)
+    uint16_t old_val, uint16_t new_val, int shared_rx_aperture,
+    int cipher_read)
 {
     unsigned index;
+    uint16_t ready_mask;
     int traffic;
     int target;
+    int short_facch_pass = 0;
     int target_commit = 0;
     const GsmBtsRxAssignment *assignment;
 
@@ -591,6 +482,11 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
     traffic = assignment &&
               assignment->generation == radio->lanes.config_epoch &&
               assignment->channel_type == 1u;
+    const GsmBtsTrafficAssignment *traffic_ledger = &bts->traffic_assignment.pub;
+    int data_traffic = traffic &&
+        gsm_bts_traffic_is_csd(traffic_ledger, assignment->generation);
+    int ascending_aperture = shared_rx_aperture || data_traffic;
+    int loose_pass_allowed = traffic && !data_traffic;
     target = !traffic && radio->target.lanes.target.valid;
     if (target)
         target_commit = rf_tx_target_p39_data_write(
@@ -601,21 +497,114 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
         return;
 
     index = (unsigned)(addr - 0x0284u);
-    /* ROM6's 0x2A84 aperture is shared with the receive-sample worker.  Its
-     * writes form an exact ascending eight-word sweep, whereas every TX
-     * first pass starts at 0x028B and descends.  Consume only that complete
+    if (traffic && !data_traffic && cipher_read && addr == 0x0284u &&
+        radio->lanes.stage == 3u && radio->lanes.stage_index == 1u) {
+        /* Speech has no stealing-bit OR. Its ascending cipher writeback
+         * can follow the repack tail directly. */
+        radio->lanes.stage = RF_TX_STAGE_CIPHER_WRITEBACK;
+        radio->lanes.stage_index = 0u;
+    }
+    if (radio->lanes.stage == RF_TX_STAGE_CIPHER_WRITEBACK ||
+        radio->lanes.stage == RF_TX_STAGE_CIPHER_SHORT_FACCH) {
+        /* The transmitter XORs a full ascending lane after inserting
+         * the stealing flags. Check the ordered writes and carry only the
+         * two payload fields into the scheduler. */
+        if (index != radio->lanes.stage_index ||
+            old_val != radio->lanes.shadow[index] ||
+            (index == 3u && ((old_val ^ new_val) & 0x0600u))) {
+            rf_tx_lanes_poison(bts, radio, obs, addr,
+                               COBBA_RF_TX_REASON_COLLECTOR_POISON);
+            return;
+        }
+        radio->lanes.shadow[index] = new_val;
+        if (++radio->lanes.stage_index != COBBA_RF_TX_LANE_WORDS)
+            return;
+        if (shared_rx_aperture && !traffic) {
+            CobbaRfTxCandidateStamp *stamp = &radio->candidate_stamp;
+            uint64_t writeback_qs = bts->clock.qs + stamp->air_origin_qs;
+
+            /* The ROM6 interleaver can start before the frame boundary.
+             * Its complete writeback marks the burst on the same air
+             * timeline captured when the interleaver started. */
+            stamp->host_cycle = bts->clock.cycle;
+            stamp->local_qs = bts->clock.qs;
+            stamp->local_frame = (uint32_t)(writeback_qs / GSM_QS_PER_FRAME);
+            stamp->local_pos = (uint32_t)(writeback_qs % GSM_QS_PER_FRAME);
+            if (!rf_tx_p39_stamp_lane(&radio->lanes, stamp, 0)) {
+                rf_tx_lanes_poison(bts, radio, obs, addr,
+                                   COBBA_RF_TX_REASON_BAD_TIMING);
+                return;
+            }
+        }
+        memset(radio->lanes.candidate, 0, sizeof radio->lanes.candidate);
+        for (unsigned bit = 0; bit < 114u; ++bit) {
+            unsigned wire_bit = bit + (bit >= 57u ? 2u : 0u);
+            unsigned value = (radio->lanes.shadow[wire_bit / 16u] >>
+                              (wire_bit % 16u)) & 1u;
+            radio->lanes.candidate[bit / 16u] |= (uint16_t)(value << (bit % 16u));
+        }
+        if (traffic) {
+            /* The stealing flags remain in the same repacked word. Feed
+             * the final ciphertext through the normal traffic lane commit. */
+            index = 0x0287u - 0x0284u;
+            new_val = radio->lanes.shadow[index];
+            ready_mask = (uint16_t)(new_val & 0x0600u);
+            short_facch_pass = radio->lanes.stage == RF_TX_STAGE_CIPHER_SHORT_FACCH;
+            if (!ready_mask) {
+                radio->lanes.stage = 3u;
+                radio->lanes.stage_index = 1u;
+                rf_tx_lanes_finalize_unstolen(bts, radio, obs);
+                return;
+            }
+            goto commit_ready;
+        }
+        if (!rf_tx_lanes_publish_at(bts, radio, obs, 0x0600u,
+                radio->lanes.generation, radio->lanes.lane_count,
+                &radio->candidate_stamp))
+            return;
+        ++radio->lanes.lane_count;
+        memset(&radio->candidate_stamp, 0, sizeof radio->candidate_stamp);
+        radio->lanes.stage = 0u;
+        radio->lanes.stage_index = 0u;
+        return;
+    }
+    /* ROM6 shares the aperture with its receive-sample worker, and CSD
+     * uses ascending payload and mask passes on both ROM generations.
+     * The ordinary TX first pass starts at 0x028B and descends. Consume only a complete
      * physical shape while the TX machine is idle, keeping the shadow in
      * step with DARAM so the following genuine TX old-values still prove
      * continuity.  A broken/reordered sweep falls through to the ordinary
      * fail-closed transaction checks. */
-    if (shared_rx_aperture && !radio->lanes.loose &&
+    /* A bare repack without a verified data copy has no lane to publish. */
+    if (data_traffic && addr == 0x0284u &&
+        radio->lanes.stage == 0u && radio->lanes.stage_index == 5u) {
+        memset(&radio->candidate_stamp, 0, sizeof radio->candidate_stamp);
+        radio->lanes.stage_index = 0u;
+    }
+    if (ascending_aperture && !radio->lanes.loose &&
         radio->lanes.stage == 0u && radio->lanes.stage_index == 0u) {
-        if (radio->lanes.shared_rx_next) {
-            if (addr == radio->lanes.shared_rx_next) {
+        /* The CSD producer fills the first position of each 19-symbol
+         * column after the ascending copy. They land three bits apart
+         * in successive 16-bit words. Keep these data bits in the shadow
+         * until the descending repack proves the lane boundary. */
+        uint16_t next = radio->lanes.shared_rx_next;
+        if (next == RF_TX_SHARED_SWEEP_COMPLETE &&
+            index < 6u && new_val != old_val &&
+            radio->lanes.shadow[index] == old_val &&
+            new_val == (old_val | (uint16_t)(1u << (3u * index)))) {
+            radio->lanes.shadow[index] = new_val;
+            return;
+        }
+        if (next == RF_TX_SHARED_SWEEP_COMPLETE && addr == 0x028Bu) {
+            memcpy(radio->lanes.candidate, radio->lanes.shadow,
+                   sizeof radio->lanes.candidate);
+        } else if (next) {
+            uint16_t mask_pass = next & RF_TX_SHARED_MASK_PASS;
+            if (addr == (uint16_t)(next & ~RF_TX_SHARED_MASK_PASS)) {
                 radio->lanes.shadow[index] = new_val;
                 radio->lanes.shadow_valid[index] = 1u;
-                radio->lanes.shared_rx_next =
-                    addr == 0x028Bu ? 0u : (uint16_t)(addr + 1u);
+                radio->lanes.shared_rx_next = addr != 0x028Bu || data_traffic
+                    ? (uint16_t)((addr + 1u) | mask_pass) : 0u;
                 return;
             }
             radio->lanes.shared_rx_next = 0u;
@@ -623,7 +612,10 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
         if (addr == 0x0284u) {
             radio->lanes.shadow[index] = new_val;
             radio->lanes.shadow_valid[index] = 1u;
-            radio->lanes.shared_rx_next = 0x0285u;
+            /* Two consecutive ascending sweeps are the data copy and
+             * FACCH mask. The second is followed by the eight-word merge. */
+            radio->lanes.shared_rx_next = 0x0285u |
+                (next == RF_TX_SHARED_SWEEP_COMPLETE ? RF_TX_SHARED_MASK_PASS : 0u);
             return;
         }
     }
@@ -633,7 +625,7 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
      * Publish it as one FACCH-stealing lane; the DSP's own repetition
      * cadence delimits blocks.  Never overwrites an unread lane: the cap
      * below fail-closes until the next P39 arm epoch. */
-    if (traffic && radio->lanes.loose && addr == 0x028Bu) {
+    if (loose_pass_allowed && radio->lanes.loose && addr == 0x028Bu) {
         unsigned slot;
         int full = 1;
         for (slot = 0u; slot < COBBA_RF_TX_LANE_WORDS; slot++) {
@@ -675,7 +667,7 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
      * is deliberately absent: a boundary publish clears validity but
      * retains values, and the current pass legitimately rewrites them.
      * Genuine novelty falls through to the strict ritual below. */
-    if (traffic && radio->lanes.loose &&
+    if (loose_pass_allowed && radio->lanes.loose &&
         (addr == 0x028Bu || old_val == new_val ||
          old_val == radio->lanes.shadow[index])) {
         radio->lanes.shadow[index] = new_val;
@@ -729,7 +721,7 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
     if (traffic && radio->lanes.stage == 3u &&
         radio->lanes.stage_index == 1u &&
         addr == g_rf_tx_lane_pass_order[0]) {
-        rf_tx_lanes_finalize_speech(bts, radio, obs);
+        rf_tx_lanes_finalize_unstolen(bts, radio, obs);
     }
     /* Pre-AC target window: the handset already transmits TCH bursts while
      * the BTS serving receiver is still SDCCH.  A fresh 0x028B boundary in
@@ -762,7 +754,7 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
             /* Loose-pass entry (BTS-side, traffic-gated): a write carrying
              * no new information is a ritual deviation, not corruption.
              * Freeze the strict machine and bag by address instead. */
-            if (traffic && (old_val == new_val ||
+            if (loose_pass_allowed && (old_val == new_val ||
                             (radio->lanes.shadow_valid[index] &&
                              old_val == radio->lanes.shadow[index]))) {
                 radio->lanes.shadow[index] = new_val;
@@ -795,29 +787,56 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
                 radio->candidate_stamp.air_origin_valid = 1u;
             }
             radio->candidate_stamp.valid = 1u;
-            if (!traffic && !target &&
+            if (!traffic && !target && !(shared_rx_aperture && cipher_read) &&
                 !rf_tx_p39_stamp_lane(&radio->lanes,
-                                      &radio->candidate_stamp)) {
+                                      &radio->candidate_stamp,
+                                      !shared_rx_aperture)) {
                 rf_tx_lanes_poison(bts, radio, obs, addr,
                                    COBBA_RF_TX_REASON_BAD_TIMING);
                 return;
             }
         }
+        if (radio->lanes.shared_rx_next == RF_TX_SHARED_SWEEP_COMPLETE &&
+            (index < 3u || new_val != rf_tx_data_repack_word(radio->lanes.candidate, index)))
+            radio->lanes.shared_rx_next = 0u;
         radio->lanes.shadow[index] = new_val;
         radio->lanes.shadow_valid[index] = 1;
         radio->lanes.stage_index++;
+        if (radio->lanes.stage_index == 5u &&
+            radio->lanes.shared_rx_next == RF_TX_SHARED_SWEEP_COMPLETE) {
+            if (cipher_read) {
+                radio->lanes.stage = RF_TX_STAGE_CIPHER_WRITEBACK;
+                radio->lanes.stage_index = 0u;
+                radio->lanes.shared_rx_next = 0u;
+                return;
+            }
+            rf_tx_lanes_finalize_unstolen(bts, radio, obs);
+            return;
+        }
         if (radio->lanes.stage_index == COBBA_RF_TX_LANE_WORDS) {
             radio->lanes.stage = 1u;
             radio->lanes.stage_index = 0;
+            radio->lanes.shared_rx_next = 0u;
         }
         return;
     }
 
+    /* CSD FACCH packs only the stolen half. A five-write repack followed
+     * by the single stealing-bit OR distinguishes it from a second pass. */
+    if (data_traffic && radio->lanes.stage == 1u &&
+        radio->lanes.stage_index == 5u && addr == 0x0287u &&
+        !(old_val & 0x0600u) &&
+        ((old_val ^ new_val) == 0x0400u || (old_val ^ new_val) == 0x0200u)) {
+        radio->lanes.stage = 3u;
+        radio->lanes.stage_index = 1u;
+        radio->lanes.ready_old = old_val;
+        short_facch_pass = 1;
+    }
     if (radio->lanes.stage == 1u) {
         if (radio->lanes.stage_index >=
                 sizeof g_rf_tx_lane_second_order / sizeof g_rf_tx_lane_second_order[0] ||
             addr != g_rf_tx_lane_second_order[radio->lanes.stage_index]) {
-            if (traffic && (old_val == new_val ||
+            if (loose_pass_allowed && (old_val == new_val ||
                             (radio->lanes.shadow_valid[index] &&
                              old_val == radio->lanes.shadow[index]))) {
                 radio->lanes.shadow[index] = new_val;
@@ -829,6 +848,9 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
                                COBBA_RF_TX_REASON_COLLECTOR_POISON);
             return;
         }
+        if (data_traffic && radio->lanes.stage_index == 0u)
+            memcpy(radio->lanes.candidate, radio->lanes.shadow,
+                   sizeof radio->lanes.candidate);
         radio->lanes.shadow[index] = new_val;
         radio->lanes.shadow_valid[index] = 1;
         radio->lanes.stage_index++;
@@ -842,7 +864,7 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
 
     if (radio->lanes.stage == 2u) {
         if (addr != g_rf_tx_lane_repack_order[radio->lanes.stage_index]) {
-            if (traffic && (old_val == new_val ||
+            if (loose_pass_allowed && (old_val == new_val ||
                             (radio->lanes.shadow_valid[index] &&
                              old_val == radio->lanes.shadow[index]))) {
                 radio->lanes.shadow[index] = new_val;
@@ -904,8 +926,6 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
          * the real eight-burst FACCH diagonal, followed by H_l (0x0200).
          * No DSP descriptor, RAM value, or call stage participates. */
         {
-            uint16_t ready_mask;
-
             if (old_val != radio->lanes.ready_old ||
                 (old_val & 0x0600u) != 0u ||
                 (new_val & (uint16_t)~0x0600u) != old_val) {
@@ -952,6 +972,14 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
                 radio->lanes.stage_index = 0u;
                 return;
             }
+            if (cipher_read && traffic) {
+                radio->lanes.shadow[index] = new_val;
+                radio->lanes.stage = short_facch_pass
+                    ? RF_TX_STAGE_CIPHER_SHORT_FACCH : RF_TX_STAGE_CIPHER_WRITEBACK;
+                radio->lanes.stage_index = 0u;
+                return;
+            }
+commit_ready:
             if (traffic) {
                 CobbaRfTxLogicalBlock *block;
                 unsigned lane;
@@ -1030,7 +1058,24 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
                     }
                 }
 
-                block = rf_tx_traffic_collect_block(radio, ready_mask, &lane);
+                block = rf_tx_traffic_collect_block(radio, ready_mask, &lane,
+                                                     short_facch_pass);
+                if (!block && short_facch_pass) {
+                    /* The DSP completed this burst and marked its stolen
+                     * half. Preserve the air bits for data reception even
+                     * if an incomplete FACCH diagonal cannot use it. */
+                    if (!rf_tx_lanes_publish(bts, radio, obs, ready_mask,
+                                             radio->lanes.generation, 0u))
+                        return;
+                    unsigned slot = (radio->lanes.published_head +
+                        radio->lanes.published_count - 1u) % COBBA_RF_TX_RECORDS;
+                    radio->lanes.published[slot].reserved = COBBA_RF_TX_SOURCE_CSD_PHYSICAL;
+                    radio->lanes.shadow[index] = new_val;
+                    memset(&radio->candidate_stamp, 0, sizeof radio->candidate_stamp);
+                    radio->lanes.stage = 0u;
+                    radio->lanes.stage_index = 0u;
+                    return;
+                }
                 if (!block) {
                     rf_tx_trace_event(radio, obs,
                         COBBA_RF_TX_EVENT_COLLECTOR_POISON,
@@ -1069,6 +1114,12 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
                                        COBBA_RF_TX_REASON_COLLECTOR_POISON);
                     return;
                 }
+                if (cipher_read) {
+                    radio->lanes.shadow[index] = new_val;
+                    radio->lanes.stage = RF_TX_STAGE_CIPHER_WRITEBACK;
+                    radio->lanes.stage_index = 0u;
+                    return;
+                }
                 if (!rf_tx_lanes_publish_at(
                         bts, radio, obs, ready_mask,
                         radio->lanes.generation, radio->lanes.lane_count,
@@ -1086,8 +1137,7 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
         return;
     }
 
-    /* A stage value outside the four native phases is an internal error, not
-     * a new lane shape. */
+    /* All supported stages return after handling their write. */
     if (radio->lanes.stage > 3u) {
         rf_tx_lanes_poison(bts, radio, obs, addr,
                            COBBA_RF_TX_REASON_COLLECTOR_POISON);
@@ -1100,7 +1150,16 @@ void cobba_rf_tx_lanes_data_write(GsmBtsState *bts, CobbaRadio *radio,
                                   uint16_t new_val)
 {
     cobba_rf_tx_lanes_data_write_impl(bts, radio, obs, addr, old_val,
-                                      new_val, 0);
+                                      new_val, 0, 0);
+}
+
+void cobba_rf_tx_lanes_cipher_data_write(GsmBtsState *bts, CobbaRadio *radio,
+                                         CobbaObserverState *obs, uint16_t addr,
+                                         uint16_t old_val, uint16_t new_val,
+                                         int shared_rx_aperture)
+{
+    cobba_rf_tx_lanes_data_write_impl(bts, radio, obs, addr, old_val,
+                                      new_val, shared_rx_aperture, 1);
 }
 
 void cobba_rf_tx_lanes_shared_data_write(GsmBtsState *bts,
@@ -1111,7 +1170,7 @@ void cobba_rf_tx_lanes_shared_data_write(GsmBtsState *bts,
                                          uint16_t new_val)
 {
     cobba_rf_tx_lanes_data_write_impl(bts, radio, obs, addr, old_val,
-                                      new_val, 1);
+                                      new_val, 1, 0);
 }
 
 int cobba_rf_tx_lanes_ready(CobbaRadio *radio, uint16_t words[COBBA_RF_TX_LANE_WORDS])

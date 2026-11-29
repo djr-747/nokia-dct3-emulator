@@ -19,6 +19,7 @@
 #define GSM_BTS_SDCCH_DL_BURSTS 4u
 #define GSM_BTS_SDCCH_DL_L2_BYTES 23u
 #define GSM_BTS_SDCCH_DL_BURST_BITS 148u
+#define GSM_BTS_SDCCH_DL_SOURCE_REGISTRATION 0xa0u
 
 /* SDCCH/8 downlink block starts in the 51-multiframe.  Subslots 5..7 follow
  * the SACCH gap, so this cannot be reduced to subslot*4.  Defined by the RF

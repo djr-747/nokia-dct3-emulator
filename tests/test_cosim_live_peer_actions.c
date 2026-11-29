@@ -1830,6 +1830,43 @@ static void test_script_matches_gui_call_admission(void)
     assert(strcmp(peer.caller_number, action.called_number) == 0);
 }
 
+static int script_tpdu_expected;
+
+static void test_script_mt_sms_tpdu(void)
+{
+    GsmLivePeer peer;
+    GsmLivePeerScript script;
+    char path[128];
+
+    write_script_fixture("10 mt-sms-tpdu 4z\n", path, sizeof path);
+    assert(!gsm_live_peer_script_load(&script, path));
+    unlink(path);
+    write_script_fixture("10 mt-sms-tpdu 4400\n", path, sizeof path);
+    assert(!gsm_live_peer_script_load(&script, path));
+    unlink(path);
+    write_script_fixture(
+        "10 mt-sms-tpdu 440491214300045280212130000008060504c34fc00242\n",
+        path, sizeof path);
+    assert(gsm_live_peer_script_load(&script, path));
+    unlink(path);
+
+    make_peer(&peer);
+    script_tpdu_expected = 1;
+    gsm_live_peer_script_service(&script, &peer, 9u);
+    assert(script.next == 0u && script_tpdu_expected);
+    gsm_live_peer_script_service(&script, &peer, 10u);
+    assert(script.next == 0u && script_tpdu_expected);
+    *peer.ports.bts_on = 1;
+    action_bts->epoch = 1u;
+    action_bts->lu_accept.cfg_epoch = 1u;
+    action_bts->lu_accept.delivered = 1u;
+    action_bts->lu_accept.history_valid = 1u;
+    action_bts->lu_accept.seq = 1u;
+    action_bts->lu_accept.source_seq = 1u;
+    gsm_live_peer_script_service(&script, &peer, 11u);
+    assert(script.next == 1u && !script_tpdu_expected);
+}
+
 static void test_script_rejection_is_retained(void)
 {
     GsmLivePeer peer;
@@ -2012,16 +2049,44 @@ int main(void)
     test_mo_release_waits_for_pending_work_and_fresh_tuple();
     test_snapshot_rejects_pending_mo_prelude();
     test_script_number_validation();
+    test_script_mt_sms_tpdu();
+    {
+        GsmLivePeer peer = { 0 };
+        GuiCosimAction action = { .code = GUI_COSIM_ACTION_SEND_SERVICE_SETTINGS };
+        script_tpdu_expected = 2;
+        assert(gsm_live_peer_apply_gui_action(&peer, &action));
+        assert(!script_tpdu_expected);
+    }
     test_script_rejection_is_retained();
     puts("cosim live-peer action bridge tests: ok");
     return 0;
 }
 
-/* These voice/action fixtures do not supply Internet MT SMS radio handling.
- * Keep that seam explicitly unavailable rather than inventing RP evidence. */
+/* Verify the script passes the original binary TPDU to the radio owner. */
 int gsm_live_peer_request_mt_sms_tpdu(GsmLivePeer *peer,
     const GsmMtSmsConfig *cfg, const uint8_t *tpdu, size_t length)
-{ (void)peer; (void)cfg; (void)tpdu; (void)length; return 0; }
+{
+    static const uint8_t raw[] = {
+        0x44, 0x04, 0x91, 0x21, 0x43, 0x00, 0x04,
+        0x52, 0x80, 0x21, 0x21, 0x30, 0x00, 0x00,
+        0x08, 0x06, 0x05, 0x04, 0xc3, 0x4f, 0xc0, 0x02, 0x42
+    };
+    assert(script_tpdu_expected);
+    assert(cfg->smsc.digits == peer->smsc);
+    if (script_tpdu_expected == 2) {
+        GsmSmsDeliver sms;
+        static const uint8_t port_udh[] = { 0x06, 0x05, 0x04, 0xc3, 0x4f, 0xc0, 0x02 };
+        static const uint8_t name_tail[] = { 'R', 'e', 't', 'r', 0, 1, 1, 1 };
+        assert(gsm_sms_deliver_decode(tpdu, length, &sms) == GSM_SMS_OK);
+        assert(sms.dcs == 0x04 && sms.ud_len == 133);
+        assert(sms.udh_len == sizeof port_udh && !memcmp(sms.udh, port_udh, sizeof port_udh));
+        assert(!memcmp(sms.ud + sms.ud_len - sizeof name_tail, name_tail, sizeof name_tail));
+    } else {
+        assert(length == sizeof raw && !memcmp(tpdu, raw, sizeof raw));
+    }
+    script_tpdu_expected = 0;
+    return 1;
+}
 int gsm_mt_sms_handset_acked(const GsmMtSms *sms)
 { (void)sms; return 0; }
 int gsm_mt_sms_handset_error(const GsmMtSms *sms, uint8_t *cause)

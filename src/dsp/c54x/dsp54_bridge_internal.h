@@ -643,6 +643,11 @@ typedef struct Dsp54BridgeCtx {
     uint64_t next_due_mono;
     uint64_t next_due_generation;
 
+    /* Immediate FIFO IRQ ownership survives P0F expiry and P03 close.
+     * The next receive arm or a different P04 profile replaces it. */
+    uint8_t rf_block_irq_owner;
+    uint64_t rf_early_common_slot;
+
 } Dsp54BridgeCtx;
 
 /* Request adapters own protocol selection, diagnostics and fault policy. */

@@ -23,6 +23,13 @@ typedef struct CobbaRfOwner CobbaRfOwner;
 
 struct GsmRadioTxIqObserver;
 
+/* Registration authentication on the dedicated SAPI-0 air link. */
+int rf_registration_auth_begin(CobbaRfOwner *owner, const GsmUlBlock *request);
+int rf_registration_auth_uplink(CobbaRfOwner *owner, const GsmUlBlock *decoded);
+void rf_service_cipher_uplink(GsmBtsState *bts, uint32_t generation,
+                              const GsmUlBlock *decoded, uint64_t final_burst_qs,
+                              uint32_t bts_phase_qs);
+
 /* Observer-only registration boundary snapshot.  This is a typed copy of
  * existing BTS/cell facts, not a verdict: consumers must interpret the raw
  * LU, release, and DISC ledgers together with their own handset evidence.
@@ -142,7 +149,8 @@ int cobba_rf_tchfill_advance(CobbaRfOwner *o, uint32_t fn);
 void cobba_rf_tchfill_playlist_reset(void);
 /* TCH carrier serve (DSP sync/training source). timing_map_valid gates the
  * production timing-map check; tests pass 1. */
-int rf_bts_tchfill_sample(GsmBtsState *bts, CobbaRadio *radio, int bts_on,
+int rf_bts_tchfill_sample(GsmBtsState *bts, CobbaRadio *radio,
+                          CobbaHandset *handset, int bts_on,
                           int timing_map_valid, uint64_t air_qs, uint32_t fn,
                           uint32_t pos, uint16_t arfcn,
                           int16_t *direct_sample);

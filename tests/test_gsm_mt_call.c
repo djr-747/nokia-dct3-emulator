@@ -121,6 +121,28 @@ static void drive_to_wait_alerting(GsmMtCall *c)
     assert(c->state == GSM_MT_CALL_WAIT_ALERTING);
 }
 
+static void test_required_a5_1(void)
+{
+    static const uint8_t command[] = {0x03, 0x42, 0x0d, 0x06, 0x35, 0x01};
+    uint8_t uplink[GSM_MT_CALL_FRAME_BYTES];
+    GsmMtCall call;
+    GsmMtCallResult result;
+
+    gsm_mt_call_init(&call);
+    assert(!gsm_mt_call_configure_ciphering(&call, 2));
+    assert(gsm_mt_call_configure_ciphering(&call, 1));
+    gsm_mt_call_set_no_cipher(&call, 1);
+    assert(gsm_mt_call_configure_tch(&call, 1, 5, 1));
+    assert(gsm_mt_call_admit_setup(&call));
+    assert(!gsm_mt_call_configure_ciphering(&call, 0));
+    confirmed(uplink);
+    assert(gsm_mt_call_step(&call, uplink, &result));
+    alerting(uplink);
+    assert(gsm_mt_call_step(&call, uplink, &result));
+    assert(call.state == GSM_MT_CALL_WAIT_CIPHER_COMPLETE);
+    assert(memcmp(result.outbound, command, sizeof command) == 0);
+}
+
 static void drive_to_wait_connect(GsmMtCall *c)
 {
     uint8_t u[GSM_MT_CALL_FRAME_BYTES];
@@ -300,6 +322,7 @@ static void test_network_clear_late_rr(void)
 
 int main(void)
 {
+    test_required_a5_1();
     static const uint8_t setup[23] = {
         3,0,0x49,3,5,4,4,0x60,2,0,0x81,0x34,1,
         0x5c,6,0x81,0x21,0x43,0x65,0x87,0x09,0x2b,0x2b

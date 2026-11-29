@@ -389,6 +389,13 @@ static void test_native_edge_schedule_and_decode(void)
            agch.block_slot_end_qs - 1u);
     cobba_rf_agch_ledger(&cobba_owner45, &agch);
     assert(agch.air_pending && agch.delivered == 0u);
+    const GsmRadioCaptureGeometry common_geometry = { 64u, 64u, 0u };
+    const uint64_t grant_slot = block_start + 3u * GSM_QS_PER_FRAME;
+    assert(cobba_rf_latch_streaming_capture(&cobba_owner45, 1u,
+                                            common_geometry, grant_slot) ==
+           COBBA_RF_LATCH_PUBLISHED);
+    assert(cobba_rf_activate_latched_capture_offset(&cobba_owner45, 64u));
+    const unsigned grant_capture_epoch = g_test_rf_state.radio.capture_epoch;
     CobbaRfOwner cobba_owner49 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_master_cycle(&cobba_owner49, agch_end_cycle, NULL);
     CobbaRfOwner cobba_owner50 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -398,6 +405,10 @@ static void test_native_edge_schedule_and_decode(void)
     assert(!agch.pending && !agch.air_pending && agch.emitted == 1u &&
            agch.delivered == 1u);
     assert(!agch.assignment_pending && agch.assignment_activated == 1u);
+    assert(g_test_rf_state.radio.capture_active);
+    assert(g_test_rf_state.radio.capture_streaming);
+    assert(g_test_rf_state.radio.capture_cursor == 64u);
+    assert(g_test_rf_state.radio.capture_epoch == grant_capture_epoch);
     cobba_rf_contract_state(&cobba_owner51, &agch_clock);
     assert(agch_clock.master_qs + agch_clock.bts_phase_qs ==
            agch.block_slot_end_qs);
@@ -1490,8 +1501,8 @@ static void test_p27_received_frame_reference(void)
                    rach.op84_fn == expected_op84_fn &&
                    rach.target_fn != rach.air_fn &&
                    rach.air_start_qs == air_start / 12u);
-            /* Receive service is deliberately delayed: IA echoes the op84
-             * P27 request FN, while CCCH placement uses its own target input. */
+            /* Delay receive service past the air frame to exercise the
+             * frozen receive identity and independent CCCH target. */
             p1_test_master_cycle((rach.air_slot_end_qs + 5000u) * 12u);
             p1_test_rach_service();
             cobba_rf_rach_ledger(&owner, &rach);
@@ -1511,12 +1522,9 @@ static void test_p27_received_frame_reference(void)
             unsigned t2 = agch.l2[9] & 31u;
             uint32_t reference_fn = 1326u * t1p +
                 51u * ((t3 + 26u - t2) % 26u) + t3;
-            /* IA echoes the typed op84 identity; CCCH placement remains the
-             * independent request target. */
-            assert(reference_fn == expected_op84_fn % 42432u);
+            assert(reference_fn == expected_air_fn % 42432u);
             if (i == 0u)
-                assert(agch.l2[8] == (edge == 0u ? 0x0Au : 0x0Au) &&
-                       agch.l2[9] == (edge == 0u ? 0x26u : 0x47u));
+                assert(agch.l2[8] == 0x0Au && agch.l2[9] == 0x47u);
             uint32_t scheduled_block_fn;
             unsigned scheduled_block_index;
             uint64_t scheduled_block_start_qs;
@@ -1573,6 +1581,6 @@ int main(void)
     test_receiver_retune_preserves_network_air();
     puts("cobba_rach: RX retune preserves RACH air/AGCH; config cancels PASS");
     test_p27_received_frame_reference();
-    puts("cobba_rach: IA echoes op84/P27 FN; CCCH target remains separate PASS");
+    puts("cobba_rach: IA references the physical receive frame PASS");
     return 0;
 }

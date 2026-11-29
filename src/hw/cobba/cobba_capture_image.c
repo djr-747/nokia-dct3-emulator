@@ -73,6 +73,7 @@ void rf_capture_image_save_current(const CobbaRadio *radio,
     dst->token_subslot = radio->capture_token_subslot;
     dst->token_tsc = radio->capture_token_tsc;
     dst->assigned_slot_carried = radio->capture_assigned_slot_carried;
+    dst->streaming = radio->capture_streaming;
     dst->frame = radio->capture_frame;
 }
 
@@ -110,6 +111,7 @@ static void rf_capture_image_load_current(CobbaRadio *radio,
     radio->capture_token_subslot = src->token_subslot;
     radio->capture_token_tsc = src->token_tsc;
     radio->capture_assigned_slot_carried = src->assigned_slot_carried;
+    radio->capture_streaming = src->streaming;
     radio->capture_frame = src->frame;
 }
 

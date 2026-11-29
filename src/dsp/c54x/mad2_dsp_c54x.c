@@ -454,6 +454,10 @@ void mad2_dsp_data_write(void *opaque, uint16_t addr,
                                 ? rf_runtime->tx_lane_base : 0x0284u;
     int tx_lane_write = addr >= tx_lane_base &&
                         addr <= (uint16_t)(tx_lane_base + 7u);
+    int recent_cipher_read = bc && bc->p39.cipher_read_cycle &&
+        g_host_cycle - bc->p39.cipher_read_cycle <
+            GSM_QS_PER_FRAME * GSM_QS_PER_MCU_CYCLE;
+    int shared_tx_aperture = tx_lane_base == 0x2A84u;
     if (coded_tx) {
         CobbaRfOwner owner = {0};
         CobbaRfTxCandidateStamp candidate_stamp;
@@ -473,7 +477,12 @@ void mad2_dsp_data_write(void *opaque, uint16_t addr,
         Dsp54CodedXcchTxStatus oracle_status =
             dsp54_coded_xcch_tx_data_write_stamped(
                 &coded_tx->collector, addr, new_val, &stamp);
-        if (oracle_status == DSP54_CODED_XCCH_TX_READY) {
+        if (oracle_status == DSP54_CODED_XCCH_TX_READY &&
+            shared_tx_aperture && recent_cipher_read) {
+            /* These interleaver words precede the resident A5 XOR. The
+             * final per-burst writeback owns the transmitter in this mode. */
+            dsp54_coded_xcch_tx_cancel_pending(&coded_tx->collector);
+        } else if (oracle_status == DSP54_CODED_XCCH_TX_READY) {
             uint8_t lanes[DSP54_CODED_XCCH_TX_LANES]
                          [DSP54_CODED_XCCH_TX_LANE_BITS];
             uint32_t generation = 0u;
@@ -614,7 +623,11 @@ void mad2_dsp_data_write(void *opaque, uint16_t addr,
     if (rf && tx_lane_write) {
         uint16_t normalized = (uint16_t)(0x0284u +
                                          (addr - tx_lane_base));
-        if (tx_lane_base == 0x2A84u)
+        if (recent_cipher_read)
+            cobba_rf_tx_lanes_cipher_data_write(
+                &rf->bts, &rf->radio, &rf->observer, normalized,
+                old_val, new_val, shared_tx_aperture);
+        else if (shared_tx_aperture)
             cobba_rf_tx_lanes_shared_data_write(
                 &rf->bts, &rf->radio, &rf->observer, normalized,
                 old_val, new_val);

@@ -187,13 +187,45 @@ static void test_hagar_tchfill_serve_serial(void)
 
             ++probed;
             rc = rf_bts_tchfill_sample(
-                &g_rf.bts, &g_rf.radio, g_rf.bts_on, 1, air_qs, fns[fi],
+                &g_rf.bts, &g_rf.radio, &g_rf.handset, g_rf.bts_on, 1, air_qs, fns[fi],
                 625u + offsets[i], 1u, &sample);
             assert(rc == 1);
             assert(sample == tchfill_serial_ref(expected[phase], sb,
                                                 air_qs));
         }
         assert(probed > 0u);
+    }
+}
+
+static void test_a5_traffic_per_frame(void)
+{
+    const uint8_t kc[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    const unsigned frames[] = {11u, 13u, 14u, 15u, 16u};
+    CobbaRadio *radio = &g_rf.radio;
+    CobbaHandset *handset = &g_rf.handset;
+
+    cobba_rf_state_init(&g_rf);
+    install_traffic_assignment();
+    radio->legacy_rf_rx_window = 0u;
+    enable_silence_filler();
+    uint32_t generation = radio->rx_assignment.generation;
+    assert(gsm_bts_cipher_arm(&g_rf.bts, generation, 1, kc));
+    assert(gsm_bts_cipher_enable_downlink(&g_rf.bts, generation, 11));
+    for (unsigned i = 0; i < sizeof frames / sizeof *frames; ++i) {
+        unsigned fn = frames[i];
+        unsigned phase = (fn - (fn > 12u)) & 3u;
+        uint64_t start = (uint64_t)fn * 5000u + 625u;
+        uint8_t bits[148];
+        int16_t expected[336][2], sample;
+        gsm_normal_burst_steal(radio->tchfill.data_bits[phase], 5, 0, 0, bits);
+        gsm_a5_1_normal_burst(bits, kc, fn, GSM_A5_DOWNLINK);
+        rf_gmsk_laurent_2sps_at_qs(radio, handset, bits, start, expected);
+        assert(memcmp(expected, radio->tchfill.wave[phase], sizeof expected) != 0);
+        for (unsigned offset = 0; offset < 625u; ++offset) {
+            assert(rf_bts_tchfill_sample(&g_rf.bts, radio, handset, g_rf.bts_on,
+                        1, start + offset, fn, 625u + offset, 1u, &sample));
+            assert(sample == tchfill_serial_ref(expected, start, start + offset));
+        }
     }
 }
 
@@ -223,7 +255,7 @@ static void test_plussa_tchfill_serve_origin(void)
 
             ++probed;
             rc = rf_bts_tchfill_sample(
-                &g_rf.bts, &g_rf.radio, g_rf.bts_on, 1, air_qs, fns[fi],
+                &g_rf.bts, &g_rf.radio, &g_rf.handset, g_rf.bts_on, 1, air_qs, fns[fi],
                 625u + 56u + offsets[i], 1u, &sample);
             assert(rc == 1);
             assert(sample == wave[phase][offsets[i] >> 1u]
@@ -237,7 +269,7 @@ static void test_plussa_tchfill_serve_origin(void)
             int16_t sample = INT16_MIN;
 
             assert(rf_bts_tchfill_sample(
-                       &g_rf.bts, &g_rf.radio, g_rf.bts_on, 1, air_qs,
+                       &g_rf.bts, &g_rf.radio, &g_rf.handset, g_rf.bts_on, 1, air_qs,
                        fns[fi], 625u + g, 1u, &sample) == 1);
             assert(sample == 0);
         }
@@ -341,7 +373,7 @@ static void test_tchfill_net_source_selects_queued_frame(void)
                        i & 1u ? net.codec : gsm_tch_fs_silence_frame,
                        GSM_TCH_FS_CODEC_BYTES));
         int16_t sample;
-        assert(rf_bts_tchfill_sample(&g_rf.bts, &g_rf.radio, g_rf.bts_on,
+        assert(rf_bts_tchfill_sample(&g_rf.bts, &g_rf.radio, &g_rf.handset, g_rf.bts_on,
                    1, (uint64_t)fn * 5000u + 625u, fn, 625u, 1u,
                    &sample) == 1);
     }
@@ -359,6 +391,7 @@ int main(void)
     setenv("DSP54_RF_UA_TRACE", "1", 1);
     setenv("DSP54_RF_CAPTURE_P03_PIPELINE", "1", 1);
 
+    test_a5_traffic_per_frame();
     test_plussa_tchfill_serve_origin();
     test_hagar_tchfill_serve_serial();
     test_tchfill_net_source_selects_queued_frame();

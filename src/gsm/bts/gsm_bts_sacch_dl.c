@@ -119,6 +119,8 @@ int cobba_rf_bts_queue_sacch_dl(CobbaRfOwner *o, const CobbaRfSacchDlRequest *re
             (uint32_t)((f0 + (uint64_t)burst * 26u) % GSM_UA_FN_MODULUS);
         t->pub.burst_qs[burst] = frame_qs + (uint64_t)burst * 26u * rpf;
         gsm_normal_burst(coded[burst], a->tsc, burst_bits);
+        rf_cipher_downlink(bts, a->generation, f0 + (uint64_t)burst * 26u,
+                           burst_bits);
         rf_gmsk_laurent_2sps(radio, handset, burst_bits, t->wave[burst]);
     }
     rf_master_service_mark_dirty(master_dirty);

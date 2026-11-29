@@ -163,9 +163,12 @@ int cobba_rf_native_channel_configure(CobbaRfOwner *o,
     radio->native_channel_ext.arfcn_valid = 1u;
 
     if (bind_traffic) {
+        uint32_t serving_generation = serving->generation;
         traffic_assignment.native_config_epoch = next_generation;
         if (rf_bts_rx_assignment_store(bts, radio, o->handset, o->observer,
                                        &traffic_assignment, 1)) {
+            gsm_bts_cipher_rebind(bts, serving_generation,
+                                  radio->rx_assignment.generation);
             rf_traffic_assignment_bound(&bts->traffic_assignment,
                                         &radio->rx_assignment);
             /* Same-cell dedicated continuity: the intra-cell SDCCH->TCH
@@ -266,7 +269,7 @@ int cobba_rf_bts_rx_assignment_target_valid(
     if (cookie->channel_type != 1u || cookie->subslot != 0u ||
         cookie->tn >= 8u || cookie->tsc >= 8u || cookie->arfcn == 0u ||
         cookie->arfcn > 1023u || cookie->bsic >= 64u ||
-        cookie->logical_channel != (uint8_t)(0xC0u | cookie->tn) ||
+        cookie->logical_channel != gsm_bts_traffic_logical_channel(pub->l2[10], cookie->tn) ||
         cookie->serving_generation != serving->generation ||
         cookie->serving_config_epoch != serving->config_epoch ||
         cookie->native_config_epoch != serving->native_config_epoch ||
@@ -367,27 +370,32 @@ static int rf_bts_rx_assignment_store(GsmBtsState *bts, CobbaRadio *radio, Cobba
          * assign directly so the counter also advances across wrap. */
         bts->assignment_generation = radio->rx_assignment.generation;
     }
-    /* A receiver assignment replacement cannot consume old air events.  The
-     * native channel epoch itself remains intact; only bridge work is reset. */
-    radio->capture_valid = 0;
-    radio->capture_active = 0;
-    radio->capture_count = 0;
-    radio->capture_cursor = 0;
-    handset->capture_shifted_drain = 0;
-    radio->capture_epoch = 0;
-    radio->capture_epoch_counter = 0;
-    radio->capture_frame = 0u;
-    radio->capture_armed_air_qs = 0u;
-    radio->capture_armed_epoch = 0u;
-    radio->capture_armed_valid = 0u;
-    radio->capture_block_generation = 0;
-    radio->capture_setup_arm_generation = 0;
-    radio->capture_setup_pending = 0;
-    radio->capture_token_valid = 0;
-    radio->capture_replay = 0;
-    rf_capture_pipeline_clear_previous(radio);
-    rf_capture_block_phase_reset(radio);
-    radio->capture_release_anchor = 0;
+    /* An air grant reserves the dedicated channel while the handset still
+     * owns its open common-channel readout. Binding the handset's native
+     * channel, or replacing a dedicated assignment, retires the old bank. */
+    if (bind_native_epoch || !radio->capture_active ||
+        radio->capture_token_assignment_generation) {
+        radio->capture_valid = 0;
+        radio->capture_active = 0;
+        radio->capture_count = 0;
+        radio->capture_cursor = 0;
+        radio->capture_streaming = 0;
+        handset->capture_shifted_drain = 0;
+        radio->capture_epoch = 0;
+        radio->capture_epoch_counter = 0;
+        radio->capture_frame = 0u;
+        radio->capture_armed_air_qs = 0u;
+        radio->capture_armed_epoch = 0u;
+        radio->capture_armed_valid = 0u;
+        radio->capture_block_generation = 0;
+        radio->capture_setup_arm_generation = 0;
+        radio->capture_setup_pending = 0;
+        radio->capture_token_valid = 0;
+        radio->capture_replay = 0;
+        rf_capture_pipeline_clear_previous(radio);
+        rf_capture_block_phase_reset(radio);
+        radio->capture_release_anchor = 0;
+    }
     rf_p1_ul_queue_reset(radio);
     rf_ua_invalidate(bts, radio, obs, 1u);
     rf_tx_scheduler_reset(bts, radio, obs, 0);
@@ -404,7 +412,7 @@ int cobba_rf_bts_rx_assignment_promote_target(CobbaRfOwner *o, const CobbaRfTxTa
     CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
     GsmBtsRxAssignment promoted;
-    uint32_t target_floor;
+    uint32_t target_floor, serving_generation;
 
     if (!handset || !obs ||
         !cobba_rf_bts_rx_assignment_target_valid(bts, radio, cookie,
@@ -418,6 +426,7 @@ int cobba_rf_bts_rx_assignment_promote_target(CobbaRfOwner *o, const CobbaRfTxTa
     promoted.generation = target_generation;
     promoted.config_epoch = cookie->serving_config_epoch;
     promoted.native_config_epoch = cookie->native_config_epoch;
+    serving_generation = cookie->serving_generation;
     if (!rf_bts_rx_assignment_store_valid(bts, radio, &promoted, 1))
         return 0;
     target_floor = bts->traffic_assignment.last_target_generation;
@@ -427,6 +436,7 @@ int cobba_rf_bts_rx_assignment_promote_target(CobbaRfOwner *o, const CobbaRfTxTa
     /* The exact store predicate was preflighted above; this call cannot
      * reject unless another writer mutates the shared state concurrently. */
     (void)rf_bts_rx_assignment_store(bts, radio, handset, obs, &promoted, 1);
+    gsm_bts_cipher_rebind(bts, serving_generation, target_generation);
     /* The target P1 event has already supplied SABM/UA evidence; discard any
      * still-pending target observation while keeping the stream cursors. */
     radio->p1_stream.target_pending = 0u;

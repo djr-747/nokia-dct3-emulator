@@ -44,11 +44,59 @@ static void expect_packed(const char *name, const uint8_t *actual,
     }
 }
 
+static void check_a5_1(void)
+{
+    /* Independent known answers from libosmocore tests/a5/a5_test.c. */
+    static const uint8_t kc[8] = {0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef};
+    static const uint8_t streams[2][15] = {
+        {0xcb,0xa2,0x55,0x76,0x17,0x5d,0x3b,0x1c,0x7b,0x2f,0x29,0xa8,0xc1,0xb6,0x00},
+        {0xd9,0x03,0x5e,0x0f,0x2a,0xec,0x13,0x9a,0x05,0xd4,0xa8,0x7b,0xb1,0x64,0x80},
+    };
+    const uint8_t payload[114] = {0};
+    uint8_t clear[148], expected[148], actual[148], wrong[148];
+    gsm_normal_burst_steal(payload, 5, 0, 1, clear);
+
+    for (unsigned dir = 0; dir < 2; ++dir) {
+        memcpy(expected, clear, sizeof expected);
+        for (unsigned bit = 0; bit < 114; ++bit)
+            expected[bit < 57u ? 3u + bit : 31u + bit] =
+                (streams[dir][bit / 8u] >> (7u - bit % 8u)) & 1u;
+        memcpy(actual, clear, sizeof actual);
+        gsm_a5_1_normal_burst(actual, kc, 123456u, dir);
+        if (memcmp(expected, actual, sizeof actual) != 0) {
+            fprintf(stderr, "FAIL A5/1 direction %u known answer or burst layout\n", dir);
+            ++failures;
+        }
+        memcpy(wrong, actual, sizeof wrong);
+        gsm_a5_1_normal_burst(wrong, kc, 123457u, dir);
+        if (memcmp(wrong, clear, sizeof wrong) == 0) {
+            fprintf(stderr, "FAIL A5/1 direction %u accepted wrong frame\n", dir);
+            ++failures;
+        }
+        uint8_t wrong_kc[8];
+        memcpy(wrong_kc, kc, sizeof wrong_kc);
+        wrong_kc[3] ^= 1u;
+        memcpy(wrong, actual, sizeof wrong);
+        gsm_a5_1_normal_burst(wrong, wrong_kc, 123456u, dir);
+        if (memcmp(wrong, clear, sizeof wrong) == 0) {
+            fprintf(stderr, "FAIL A5/1 direction %u accepted wrong key\n", dir);
+            ++failures;
+        }
+        /* An absolute frame from the next hyperframe has the same COUNT. */
+        gsm_a5_1_normal_burst(actual, kc, 123456u + 2715648u, dir);
+        if (memcmp(actual, clear, sizeof actual) != 0) {
+            fprintf(stderr, "FAIL A5/1 direction %u round trip across hyperframe\n", dir);
+            ++failures;
+        }
+    }
+}
+
 int main(void)
 {
     uint8_t info[184], uncoded[228], coded[456], interleaved[4][114];
     uint8_t wrapper[4][114], burst[148];
 
+    check_a5_1();
     gsm_bcch_encode_stages(xcch_si3_l2, info, uncoded, coded, interleaved);
     expect_packed("info184", info, xcch_si3_info184, 184);
     expect_packed("uncoded228", uncoded, xcch_si3_uncoded228, 228);

@@ -80,6 +80,7 @@ int gsm_ua_tmsi_complete_valid(const uint8_t ul[GSM_UA_L2_BYTES]);
  * classifier so a stale/replayed RR or another SAPI cannot advance the BTS
  * transaction. */
 int gsm_ua_rr_ack_valid(const uint8_t rr[GSM_UA_L2_BYTES]);
+int gsm_ua_rr_ack_nr_valid(const uint8_t rr[GSM_UA_L2_BYTES], unsigned nr);
 
 /* The native 5110 sends a second SAPI-0 RR acknowledgement (N(R)=2) after
  * the BTS Channel Release.  Keep this exact fixed transport predicate

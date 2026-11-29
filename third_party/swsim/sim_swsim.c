@@ -12,12 +12,15 @@
 #include <sys/types.h>
 #include "swsim.h"
 #include "sim_swsim.h"
+#include "gsm.h"
 #include <swicc/swicc.h>
 
 static swsim_st g_sw;
 static swicc_st g_icc;
 static uint8_t  g_rx[512], g_tx[512];
 static int      g_ready = 0;
+static uint8_t  g_gsm_ki[16];
+static int      g_gsm_ki_provisioned;
 static unsigned g_writes = 0;       // successful card-mutating APDUs (host auto-save trigger)
 static unsigned g_update_serial = 0;
 static uint16_t g_selected_fid = 0;
@@ -123,6 +126,19 @@ static int swsim_fs_is_default(void)
     return !g_fs_path_explicit && !strcmp(g_fs_path, SWSIM_FS_DEFAULT);
 }
 
+void swsim_backend_provision_gsm_ki(const uint8_t ki[16])
+{
+    memcpy(g_gsm_ki, ki, sizeof g_gsm_ki);
+    memcpy(g_sw.milenage.k, ki, sizeof g_gsm_ki);
+    g_gsm_ki_provisioned = 1;
+}
+
+void swsim_gsm_auth_vector(const uint8_t ki[16], const uint8_t rand[16],
+                           uint8_t sres_kc[12])
+{
+    gsm_algo(ki, rand, sres_kc);
+}
+
 static int swsim_ensure(void) {
     if (g_ready) return g_ready > 0 ? 1 : 0;
     const char *fs = getenv("SWSIM_FS");
@@ -133,6 +149,8 @@ static int swsim_ensure(void) {
         fprintf(stderr, "[swsim] init FAILED (fs=%s)\n", fs);
         g_ready = -1; return 0;
     }
+    if (g_gsm_ki_provisioned)
+        memcpy(g_sw.milenage.k, g_gsm_ki, sizeof g_gsm_ki);
     // Leave SAT/proactive OFF: the 3310 sends TERMINAL PROFILE (now handled via the CLA-gate
     // patch in apduh.c → 9000) but does not need proactive commands. Enabling the default
     // proactive app makes swSIM push a command the phone answers with TERMINAL RESPONSE
@@ -448,6 +466,8 @@ static int swsim_backend_restore_mode(const uint8_t *buf, int len,
         swsim_observer_reset();
         return 0;                                // g_ready stays 0 -> rebuilt from JSON
     }
+    if (g_gsm_ki_provisioned)
+        memcpy(g_sw.milenage.k, g_gsm_ki, sizeof g_gsm_ki);
     g_sw.proactive.app_default_enable = false;
     g_icc.buf_rx = g_rx; g_icc.buf_rx_len = 0;
     g_icc.buf_tx = g_tx; g_icc.buf_tx_len = sizeof(g_tx);

@@ -489,77 +489,7 @@ CobbaRfTxTiming cobba_tx_test_timing_at(uint64_t now)
 
 #include "test_cobba_tx_target.h"
 
-static uint32_t capture_assigned_window(uint32_t fn,
-                                        GsmRadioCaptureGeometry geometry,
-                                        unsigned payload_start_pos,
-                                        char expected_burst,
-                                        unsigned *nonzero,
-                                        unsigned *first, unsigned *last)
-{
-    uint64_t capture_qs = (uint64_t)fn * 5000u + 1u * 625u + 625u + 32u;
-    uint32_t hash = 2166136261u;
-
-    assert(nonzero && first && last);
-    *nonzero = 0u;
-    *first = 304u;
-    *last = 0u;
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner, capture_qs * 12u, NULL);
-    CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&g_test_rf_state);
-    CobbaRfLatchResult latch_result =
-        cobba_rf_latch_frame_capture(&cobba_owner2, 1u, geometry);
-    if (!g_test_rf_state.radio.capture_first_air_valid ||
-        g_test_rf_state.radio.capture_first_air_qs + 64u !=
-            (uint64_t)fn * 5000u + payload_start_pos) {
-        fprintf(stderr,
-                "capture-origin-failure fn=%u target_pos=%u geometry=%u/%u "
-                "latch_result=%u first_air=%llu first_air_valid=%d "
-                "first_src_fn=%u first_src_qs=%llu first_src_pos=%u "
-                "nreads=%u capture_valid=%d active=%d count=%u cursor=%u\n",
-                fn, payload_start_pos, geometry.ordinary_lead_qs,
-                geometry.assigned_lead_qs, (unsigned)latch_result,
-                (unsigned long long)g_test_rf_state.radio.capture_first_air_qs,
-                g_test_rf_state.radio.capture_first_air_valid,
-                g_test_rf_state.radio.capture_src_fn[0],
-                (unsigned long long)g_test_rf_state.radio.capture_src_qs[0],
-                g_test_rf_state.radio.capture_src_pos[0],
-                g_test_rf_state.radio.nreads,
-                g_test_rf_state.radio.capture_valid,
-                g_test_rf_state.radio.capture_active,
-                g_test_rf_state.radio.capture_count,
-                g_test_rf_state.radio.capture_cursor);
-    }
-    /* The fixture states the expected owner: TN1 while assigned, TS0 after
-     * clear. A stale assignment record alone must not choose provenance. */
-    assert(g_test_rf_state.radio.capture_first_air_valid);
-    assert(g_test_rf_state.radio.capture_first_air_qs + 64u ==
-           (uint64_t)fn * 5000u + payload_start_pos);
-    /* A payload changes individual I/Q zero crossings. Compare the support
-     * of complex samples, while hashing every original component unchanged. */
-    for (unsigned i = 64u; i < 64u + 608u; i += 2u) {
-        uint16_t words[2];
-        CobbaRfOwner owner = cobba_rf_owner_from_state(&g_test_rf_state);
-        for (unsigned lane = 0u; lane < 2u; ++lane) {
-            unsigned index = i + lane;
-            words[lane] = cobba_rf_capture_peek_word(&owner, index);
-            assert(cobba_rf_capture_peek_fn(&owner, index) == fn);
-            assert(cobba_rf_capture_peek_burst(&owner, index) == expected_burst);
-            assert(g_test_rf_state.radio.capture_src_pos[index] ==
-                   payload_start_pos + index - 64u);
-            assert(g_test_rf_state.radio.capture_src_qs[index] ==
-                   (uint64_t)fn * 5000u + payload_start_pos + index - 64u);
-            hash ^= words[lane];
-            hash *= 16777619u;
-        }
-        if (words[0] || words[1]) {
-            ++*nonzero;
-            if (*first == 304u)
-                *first = (i - 64u) / 2u;
-            *last = (i - 64u) / 2u;
-        }
-    }
-    return hash;
-}
+#include "test_cobba_capture_stream.h"
 
 /* Assigned SDCCH/8 idle opportunities use the same physical TN-relative
  * capture coordinates as explicit BTS bearers: the shaped normal burst has
@@ -707,6 +637,8 @@ static void test_traffic_facch_collector_uses_eight_stolen_bursts(void)
     cobba_rf_tx_bridge_stats(&g_test_rf_state.radio, &stats);
     assert(stats.lane_published == 8u && stats.collector_poisoned == 0u);
 }
+
+#include "test_cobba_tx_cipher.h"
 
 static void test_traffic_sacch_collector_uses_four_both_stolen_bursts(void)
 {
@@ -2010,6 +1942,83 @@ static void test_back_to_back_facch_overlap_decodes_both_blocks(void)
            stats.collector_poisoned == 0u);
 }
 
+static void emit_shared_daram_write(uint16_t current[8], uint16_t addr,
+                                    uint16_t value)
+{
+    unsigned index = addr - 0x0284u;
+    cobba_rf_tx_lanes_shared_data_write(&g_test_rf_state.bts,
+        &g_test_rf_state.radio, &g_test_rf_state.observer, addr,
+        current[index], value);
+    current[index] = value;
+}
+
+static void test_data_facch_shares_sacch_arm(
+    void (*emit)(uint16_t current[8], uint16_t addr, uint16_t value))
+{
+    CobbaRfTxLaneRecord record;
+    uint16_t current[8] = {0};
+    (void)configure_traffic_receiver();
+    GsmBtsTrafficAssignment *ledger = &g_test_rf_state.bts.traffic_assignment.pub;
+    ledger->history_valid = 1u;
+    ledger->bound_assignment_generation = g_test_rf_state.radio.rx_assignment.generation;
+    ledger->l2[10] = 0x03u;
+
+    cobba_rf_tx_lanes_begin_block(&g_test_rf_state.bts, &g_test_rf_state.radio,
+                                 &g_test_rf_state.observer);
+    publish_traffic_sacch_lane(current, 0u, 0x0600u);
+    assert(cobba_rf_tx_lanes_pop(&g_test_rf_state.radio, &g_test_rf_state.observer,
+                                 &record) == 1);
+    assert(record.generation == 1u && record.lane == 0u && record.steal_mask == 3u);
+    for (unsigned lane = 0u; lane < 8u; ++lane) {
+        uint16_t half = lane < 4u ? 0x5555u : 0xaaaau;
+        uint16_t ready = lane < 4u ? 0x0400u : 0x0200u;
+        for (unsigned i = 0u; i < 8u; ++i)
+            emit(current, 0x0284u + i, 0x2040u + i * 16u);
+        emit(current, 0x0285u, current[1] | 0x0008u);
+        emit(current, 0x0288u, current[4] | 0x1000u);
+        for (unsigned i = 0u; i < 8u; ++i)
+            emit(current, 0x0284u + i, current[i] & ~half);
+        assert(cobba_rf_tx_lanes_pop(&g_test_rf_state.radio,
+                                     &g_test_rf_state.observer, &record) == 0);
+        for (unsigned i = 0u; i < 8u; ++i)
+            emit(current, first_order[i],
+                current[7u - i] | (facch_lanes[lane][7u - i] & half));
+        for (unsigned i = 0u; i < 4u; ++i)
+            emit(current, repack_order[i],
+                                    facch_repack_prefix[lane][i]);
+        emit(current, 0x0287u, facch_repack_tail[lane]);
+        emit(current, 0x0287u, facch_repack_tail[lane] | ready);
+        assert(cobba_rf_tx_lanes_pop(&g_test_rf_state.radio, &g_test_rf_state.observer,
+                                     &record) == 1);
+        assert(record.generation == 1u && record.lane == lane &&
+               record.steal_mask == (ready >> 9));
+        for (unsigned i = 0u; i < 8u; ++i)
+            assert((record.words[i] & half) == (facch_lanes[lane][i] & half));
+    }
+
+    const uint16_t copy_words[8] = {
+        0x6000u, 0x4472u, 0x8180u, 0x80c5u, 0xac0cu, 0x4009u, 0xb108u, 0x0003u
+    };
+    const uint16_t data_words[8] = {
+        0x6000u, 0x447au, 0x81c0u, 0x80c5u, 0xac0cu, 0x4009u, 0xb108u, 0x0003u
+    };
+    const uint16_t packed_words[4] = {0x000eu, 0xc421u, 0x0026u, 0xb032u};
+    for (unsigned i = 0u; i < 8u; ++i)
+        emit(current, 0x0284u + i, copy_words[i]);
+    emit(current, 0x0285u, current[1] | 0x0008u);
+    emit(current, 0x0286u, current[2] | 0x0040u);
+    for (unsigned i = 0u; i < 4u; ++i)
+        emit(current, repack_order[i], packed_words[i]);
+    assert(cobba_rf_tx_lanes_pop(&g_test_rf_state.radio,
+                                 &g_test_rf_state.observer, &record) == 0);
+
+    emit(current, 0x0287u, 0x00c5u);
+    assert(cobba_rf_tx_lanes_pop(&g_test_rf_state.radio,
+                                 &g_test_rf_state.observer, &record) == 1);
+    assert(record.lane == 0u && record.steal_mask == 0u);
+    assert(!memcmp(record.words, data_words, sizeof data_words));
+}
+
 static void test_completed_sacch_precedes_facch_hl_boundary(void)
 {
     CobbaRfTxBridgeStats stats;
@@ -3033,6 +3042,9 @@ int main(void)
     test_pending_tch_malformed_target_isolated(); test_pending_tch_aborted_assembly_restarts_without_poison();
     test_pending_tch_survives_malformed_ordinary_interleave();
     test_traffic_facch_collector_uses_eight_stolen_bursts();
+    test_captured_traffic_cipher_writebacks();
+    test_csd_control_waits_for_cipher_writeback();
+    test_csd_data_waits_for_cipher_writeback();
     test_traffic_sacch_collector_uses_four_both_stolen_bursts();
     test_traffic_collector_rejects_mixed_sacch_facch_transaction();
     test_traffic_collector_interleaves_sacch_between_facch_halves();
@@ -3060,11 +3072,15 @@ int main(void)
     test_traffic_speech_diagonal_reaches_bts_codec_frame();
     test_traffic_speech_diagonal_publishes_to_link_port();
     test_back_to_back_facch_overlap_decodes_both_blocks();
+    test_data_facch_shares_sacch_arm(emit_shared_daram_write);
+    test_data_facch_shares_sacch_arm(emit_daram_write_callback);
     test_completed_sacch_precedes_facch_hl_boundary();
     test_newer_hu_facch_supersedes_incomplete_block();
     test_ccch_capture_restarts_burst_index_per_block();
     test_unlocked_scan_dwell_serves_bcch();
     test_generic_ccch_lock_is_topology_gated();
+    test_streaming_capture_waits_for_air(1);
+    test_streaming_capture_waits_for_air(0);
     test_assigned_idle_dummy_and_explicit_precedence();
     test_sdcch8_capture_uses_assignment_without_xcch_mode();
     test_capture_p04_mid_drain_continuation();

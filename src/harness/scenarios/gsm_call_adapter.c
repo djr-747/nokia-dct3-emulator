@@ -298,6 +298,9 @@ int gsm_call_p1_provision(GsmCallP1Adapter *a, const char *imsi)
     if (!a || !imsi_ok(imsi) || a->provisioned ||
         !cobba_rf_bts_queue_page)
         return 0;
+    if (a->rf && a->rf->bts.registration_auth.enabled &&
+        !gsm_mt_call_configure_ciphering(&a->mt_call, 1u))
+        return 0;
     strcpy(a->imsi, imsi);
     if (!step(a, GSM_CALL_EV_ARM, a->imsi, strlen(a->imsi)))
         return 0;

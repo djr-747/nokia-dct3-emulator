@@ -94,6 +94,16 @@ int gsm_radio_tx_monitor_rach(
     uint8_t timeslot, uint8_t ra, uint8_t bsic,
     const uint8_t *bits, unsigned bit_count);
 
+CobbaRfTxLogicalBlock *rf_tx_traffic_collect_block(struct CobbaRadio *radio,
+    uint16_t ready_mask, unsigned *lane, int short_facch_pass);
+int rf_tx_traffic_collect_overlap(struct CobbaRadio *radio,
+    CobbaRfTxLogicalBlock **predecessor, unsigned *predecessor_lane,
+    unsigned *generation_delta);
+int rf_tx_traffic_collect_supersede(CobbaRfTxTrafficControl *traffic,
+    CobbaRfTxLogicalBlock *overlap_collect, CobbaRfTxLogicalBlock **block,
+    unsigned *lane);
+void rf_tx_traffic_collect_commit(CobbaRfTxLogicalBlock *block, unsigned limit);
+
 #ifdef __cplusplus
 }
 #endif

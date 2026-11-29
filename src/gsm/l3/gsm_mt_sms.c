@@ -106,7 +106,8 @@ static int parse_frame(const uint8_t frame[GSM_MT_SMS_L2_BYTES],
         return GSM_SMS_OK;
     }
     if ((c & 0x0fu) == 0x01u) {
-        if (l != 0x01u || (c & 0x1fu) != 0x01u)
+        /* A polled RR response carries F=1 in the control octet. */
+        if (l != 0x01u)
             return GSM_SMS_INVALID;
         for (unsigned i = 3; i < GSM_MT_SMS_L2_BYTES; ++i)
             if (frame[i] != 0x2bu) return GSM_SMS_INVALID;

@@ -7,6 +7,53 @@
 
 #include <stdint.h>
 
+/* TCH/F9.6 (TS 45.003 §3.3). Each block starts four traffic bursts after
+ * the last. The 240 information bits already include any link-layer FCS. */
+#define GSM_TCH_F96_INFO_BITS 240u
+#define GSM_TCH_F96_TRELLIS_BITS 244u
+#define GSM_TCH_F96_CODED_BITS 456u
+#define GSM_TCH_F96_BURSTS 22u
+#define GSM_TCH_F96_BURST_BITS 114u
+#define GSM_TCH_F96_GROUP_BURSTS 4u
+
+typedef struct GsmTchF96Tx {
+    uint8_t pending[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS];
+} GsmTchF96Tx;
+
+/* Write only this block's diagonal, leaving the other burst bits alone. */
+void gsm_tch_f96_encode(const uint8_t bits[GSM_TCH_F96_INFO_BITS],
+    uint8_t bursts[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS]);
+/* Four repeating physical rows of a continuous RLP NULL stream. */
+void gsm_tch_f96_idle_bursts(uint8_t bursts[4][GSM_TCH_F96_BURST_BITS]);
+void gsm_tch_f96_idle_frame(uint8_t bits[GSM_TCH_F96_INFO_BITS]);
+
+/* Queue one block on the next four-burst boundary and return that group's
+ * composed physical bursts. For a continuous leg, prime with five preceding
+ * idle blocks, then supply exactly one frame per air group. */
+void gsm_tch_f96_tx_group(GsmTchF96Tx *tx,
+    const uint8_t frame[GSM_TCH_F96_INFO_BITS],
+    uint8_t bursts[GSM_TCH_F96_GROUP_BURSTS][GSM_TCH_F96_BURST_BITS]);
+
+/* Soft values follow the xCCH convention. Zero marks erased symbols. */
+void gsm_tch_f96_decode(
+    const int8_t bursts[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS],
+    uint8_t bits[GSM_TCH_F96_INFO_BITS]);
+
+static inline unsigned gsm_tch_f96_burst_index(unsigned k)
+{
+    return k % 19u + k / 114u;
+}
+
+static inline unsigned gsm_tch_f96_symbol_index(unsigned k)
+{
+    return k % 19u + 19u * (k % 6u);
+}
+
+static inline int gsm_tch_f96_punctured(unsigned index)
+{
+    return index % 15u == 11u && index < 11u + 15u * 32u;
+}
+
 // SCH: 25 info bits (BSIC 6 + RFN T1 11 / T2 5 / T3' 3) + 10 parity + 4 tail ->
 // rate-1/2 conv -> 78 coded bits. Output: the full 148-symbol SB burst bit pattern
 // (3 tail, 39 data, 64 extended training seq, 39 data, 3 tail).
@@ -101,6 +148,25 @@ void gsm_normal_burst_steal(const uint8_t data114[114], unsigned tsc,
 void gsm_normal_burst_with_stealing(const uint8_t data114[114], unsigned tsc,
                                     unsigned hl, unsigned hu,
                                     uint8_t out_bits[148]);
+
+typedef enum {
+    GSM_A5_DOWNLINK,
+    GSM_A5_UPLINK
+} GsmA5Direction;
+
+/* Keystream in radio bit order for one direction and a packed A5 COUNT. */
+void gsm_a5_1_keystream(uint8_t stream[114], const uint8_t kc[8],
+                       uint32_t count, GsmA5Direction direction);
+
+/* Produce both directions of the same packed COUNT in one pass. */
+void gsm_a5_1_keystream_pair(uint8_t downlink[114], uint8_t uplink[114],
+                            const uint8_t kc[8], uint32_t count);
+
+/* Cipher or decipher a normal burst in place. fn is the GSM TDMA frame
+ * number, not the packed A5 COUNT. Only the two 57-bit payload fields
+ * are changed. */
+void gsm_a5_1_normal_burst(uint8_t burst[148], const uint8_t kc[8],
+                           uint32_t fn, GsmA5Direction direction);
 
 // FCCH burst: 148 zero bits (the pure +67.7 kHz tone after GMSK).
 void gsm_fcch_burst(uint8_t out_bits[148]);

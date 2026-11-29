@@ -184,6 +184,7 @@ int boot_trace_config_parse_exec_toggles(const char *text,
  * honoured in the release binary; every other name resolves to NULL. */
 static const char *const dct3_release_allow[] = {
     "GUI", "GUIPWROFF", "GUIQUITAT",
+    "GSM_BTS_CIPHER", "GSM_BTS_TIME",
     /* Pre-boot ROM6 identity runs in release too (it always has: the service
      * used to read these names directly); without them the release binary
      * would silently skip the decode and boot on modeled defaults. */
@@ -258,6 +259,8 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("FLASHLOG", flashlog),
     CFG_ROW("GETSTR", getstr),
     CFG_ROW("GETSTRN", getstrn),
+    CFG_ROW("GSM_BTS_CIPHER", gsm_bts_cipher),
+    CFG_ROW("GSM_BTS_TIME", gsm_bts_time),
     CFG_ROW("GSM_CALL_IMSI", gsm_call_imsi),
     CFG_ROW("GSM_CALL_MO", gsm_call_mo),
     CFG_ROW("GSM_CALL_MO_AFTER", gsm_call_mo_after),

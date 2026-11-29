@@ -198,6 +198,8 @@ typedef struct BootTraceConfig {
     const char *sread; /* SREAD */
     const char *sreadlen; /* SREADLEN */
     const char *swsim_in; /* SWSIM_IN */
+    const char *gsm_bts_cipher; /* GSM_BTS_CIPHER */
+    const char *gsm_bts_time; /* GSM_BTS_TIME */
     const char *swsim_out; /* SWSIM_OUT */
     const char *trace; /* TRACE */
     const char *traceafter; /* TRACEAFTER */
@@ -226,7 +228,7 @@ typedef struct BootTraceConfigEntry {
     const char *dflt;      /* NULL for every knob (absent == NULL) */
 } BootTraceConfigEntry;
 
-#define BOOT_TRACE_CONFIG_KNOB_COUNT 181
+#define BOOT_TRACE_CONFIG_KNOB_COUNT 183
 
 #define BOOT_TRACE_EXEC_TOGGLE_MAX 16u
 

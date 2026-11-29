@@ -39,6 +39,81 @@ static void encode_soft(const uint8_t l2[23], int8_t soft[4][114])
     lanes_to_soft(lanes, soft);
 }
 
+static int decode_ciphered_xcch(const uint8_t air[4][148],
+                                const uint8_t kc[8], uint32_t block_fn,
+                                GsmUlBlock *result)
+{
+    uint8_t extracted[4][114];
+    int8_t soft[4][114];
+
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        uint8_t burst[148];
+        memcpy(burst, air[lane], sizeof burst);
+        gsm_a5_1_normal_burst(burst, kc, block_fn + lane, GSM_A5_UPLINK);
+        memcpy(extracted[lane], burst + 3, 57);
+        memcpy(extracted[lane] + 57, burst + 88, 57);
+    }
+    lanes_to_soft(extracted, soft);
+    return gsm_ul_decode_lanes(soft, result);
+}
+
+static void test_ciphered_xcch(void)
+{
+    const uint8_t kc[8] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef};
+    const uint8_t wrong_kc[8] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xee};
+    const uint32_t block_fn = 123456u;
+    uint8_t l2[23], coded[4][114], air[4][148];
+    memset(l2, 0x2b, sizeof l2);
+    /* LAPDm I-frame carrying RR Ciphering Mode Complete. */
+    memcpy(l2, (const uint8_t[]){0x01, 0x20, 0x09, 0x06, 0x32}, 5);
+    gsm_bcch_encode(l2, coded);
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        gsm_normal_burst(coded[lane], 5, air[lane]);
+        gsm_a5_1_normal_burst(air[lane], kc, block_fn + lane, GSM_A5_UPLINK);
+    }
+
+    GsmUlBlock result = {0};
+    assert(decode_ciphered_xcch(air, kc, block_fn, &result) == GSM_UL_DECODE_OK);
+    assert(memcmp(result.l2, l2, sizeof l2) == 0);
+    assert(decode_ciphered_xcch(air, wrong_kc, block_fn, &result) != GSM_UL_DECODE_OK);
+    assert(decode_ciphered_xcch(air, kc, block_fn + 1u, &result) != GSM_UL_DECODE_OK);
+}
+
+static void test_captured_5110_ciphered_rr(void)
+{
+    /* Stock 5110 v5.30, native co-sim and a software test SIM. P27
+     * normal bursts are packed in on-air order, LSB first. */
+    static const uint8_t packed[4][19] = {
+        {0x60, 0xef, 0x61, 0x60, 0x74, 0x6e, 0x63, 0x58, 0xae, 0x41,
+         0xae, 0x11, 0x1a, 0xe3, 0x5c, 0xf0, 0xce, 0x91, 0x01},
+        {0x48, 0xbf, 0x88, 0xac, 0x67, 0x34, 0x35, 0x57, 0xae, 0x41,
+         0xae, 0x79, 0x65, 0x48, 0xb5, 0x8c, 0xc7, 0xe2, 0x00},
+        {0xf8, 0x09, 0x86, 0x32, 0x49, 0x67, 0x16, 0x56, 0xae, 0x41,
+         0xae, 0xe2, 0xca, 0x39, 0xfd, 0x54, 0x27, 0x06, 0x00},
+        {0x30, 0x32, 0x3d, 0x27, 0x80, 0xf5, 0xb4, 0x5b, 0xae, 0x41,
+         0xae, 0xf8, 0x8a, 0xad, 0x05, 0x54, 0xe6, 0xe2, 0x00},
+    };
+    static const uint8_t kc[8] = {0xe4, 0x60, 0xc6, 0x0a, 0xf0, 0xfc, 0x28, 0x00};
+    uint8_t wrong_kc[sizeof kc];
+    uint8_t air[4][148];
+    uint8_t expected[23];
+    GsmUlBlock result = {0};
+
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        for (unsigned bit = 0; bit < 148; ++bit)
+            air[lane][bit] = (packed[lane][bit >> 3] >> (bit & 7u)) & 1u;
+    }
+    memcpy(wrong_kc, kc, sizeof kc);
+    wrong_kc[0] ^= 0x80u;
+    memset(expected, 0x2b, sizeof expected);
+    memcpy(expected, (const uint8_t[]){0x03, 0x41, 0x01}, 3);
+
+    assert(decode_ciphered_xcch(air, kc, 2106u, &result) == GSM_UL_DECODE_OK);
+    assert(memcmp(result.l2, expected, sizeof expected) == 0);
+    assert(decode_ciphered_xcch(air, kc, 2107u, &result) == GSM_UL_DECODE_BAD_FIRE);
+    assert(decode_ciphered_xcch(air, wrong_kc, 2106u, &result) == GSM_UL_DECODE_BAD_FIRE);
+}
+
 static void submit_all(GsmUlCollector *collector, const int8_t soft[4][114],
                        const unsigned order[4], uint64_t source_seq,
                        uint32_t epoch)
@@ -388,8 +463,96 @@ static void test_facch_live_c1_fixture(void)
     }
 }
 
+static void test_tch_f96(void)
+{
+    uint8_t input[GSM_TCH_F96_INFO_BITS], output[GSM_TCH_F96_INFO_BITS];
+    uint8_t hard[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS];
+    int8_t soft[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS];
+    uint32_t hash = 2166136261u;
+
+    for (unsigned k = 0; k < sizeof input; ++k)
+        input[k] = (uint8_t)((k * 17u + k / 7u) % 13u < 6u);
+    memset(hard, 2, sizeof hard);
+    gsm_tch_f96_encode(input, hard);
+    for (unsigned burst = 0; burst < GSM_TCH_F96_BURSTS; ++burst) {
+        for (unsigned symbol = 0; symbol < GSM_TCH_F96_BURST_BITS; ++symbol) {
+            uint8_t bit = hard[burst][symbol];
+            hash = (hash ^ bit) * 16777619u;
+            soft[burst][symbol] = bit == 2u ? 0 : bit ? -127 : 127;
+        }
+    }
+    /* Independent bit-per-tap convolution and explicit TS 45.003 mapping. */
+    assert(hash == 0xdda7a9e2u);
+    gsm_tch_f96_decode(soft, output);
+    assert(!memcmp(input, output, sizeof input));
+
+    /* FACCH steals even symbols for four bursts and odd for four more. */
+    for (unsigned burst = 8; burst < 16u; ++burst) {
+        for (unsigned symbol = burst >= 12u; symbol < GSM_TCH_F96_BURST_BITS;
+             symbol += 2u)
+            soft[burst][symbol] = 0;
+    }
+    gsm_tch_f96_decode(soft, output);
+    assert(!memcmp(input, output, sizeof input));
+
+    /* Feed the diagonal by air frame across the hyperframe boundary,
+     * including SACCH/idle holes and one FACCH interruption. */
+    GsmTchF96Rx rx = {0};
+    uint64_t air_frame = 2715648u - 5u;
+    for (unsigned row = 0; row < GSM_TCH_F96_BURSTS; ++air_frame) {
+        unsigned phase = (unsigned)(air_frame % 26u);
+        if (phase == 12u || phase == 25u) {
+            assert(!gsm_tch_f96_rx_burst(&rx, air_frame, hard[0], 3u, output));
+            continue;
+        }
+        unsigned steal = row >= 8u && row < 16u ? (row < 12u ? 2u : 1u) : 0u;
+        for (unsigned bit = 0; bit < GSM_TCH_F96_BURST_BITS; ++bit) {
+            if (steal & (2u >> (bit & 1u)))
+                hard[row][bit] ^= 1u;
+        }
+        int delivered = gsm_tch_f96_rx_burst(&rx, air_frame, hard[row], steal, output);
+        assert(!gsm_tch_f96_rx_burst(&rx, air_frame, hard[row], steal, output));
+        if (++row == GSM_TCH_F96_BURSTS)
+            assert(delivered && !memcmp(input, output, sizeof input));
+    }
+
+    uint8_t idle[4][GSM_TCH_F96_BURST_BITS];
+    gsm_tch_f96_idle_bursts(idle);
+    for (unsigned row = 0; row < GSM_TCH_F96_BURSTS; ++row)
+        for (unsigned bit = 0; bit < GSM_TCH_F96_BURST_BITS; ++bit)
+            soft[row][bit] = idle[row % 4u][bit] ? -127 : 127;
+    gsm_tch_f96_decode(soft, output);
+    for (unsigned bit = 0; bit < 16u; ++bit)
+        assert(output[bit] == ((0x3df8u >> bit) & 1u));
+    for (unsigned bit = 16u; bit < 216u; ++bit)
+        assert(output[bit] == 0u);
+    for (unsigned bit = 0; bit < 24u; ++bit)
+        assert(output[216u + bit] == ((0x64d9deu >> (23u - bit)) & 1u));
+
+    GsmTchF96Tx tx = {0};
+    uint8_t idle_frame[GSM_TCH_F96_INFO_BITS];
+    uint8_t group[GSM_TCH_F96_GROUP_BURSTS][GSM_TCH_F96_BURST_BITS];
+    memcpy(idle_frame, output, sizeof idle_frame);
+    for (unsigned i = 0; i < 6u; ++i)
+        gsm_tch_f96_tx_group(&tx, idle_frame, group);
+    assert(!memcmp(group, idle, sizeof idle));
+
+    for (unsigned first = 0; first < GSM_TCH_F96_BURSTS;
+         first += GSM_TCH_F96_GROUP_BURSTS) {
+        gsm_tch_f96_tx_group(&tx, first == 0 ? input : idle_frame, group);
+        for (unsigned phase = 0; phase < GSM_TCH_F96_GROUP_BURSTS &&
+             first + phase < GSM_TCH_F96_BURSTS; ++phase)
+            for (unsigned bit = 0; bit < GSM_TCH_F96_BURST_BITS; ++bit)
+                soft[first + phase][bit] = group[phase][bit] ? -127 : 127;
+    }
+    gsm_tch_f96_decode(soft, output);
+    assert(!memcmp(input, output, sizeof input));
+}
+
 int main(void)
 {
+    test_ciphered_xcch();
+    test_captured_5110_ciphered_rr();
     test_sabm_roundtrip();
     test_si3_roundtrip();
     test_measurement_report_classifier();
@@ -399,6 +562,7 @@ int main(void)
     test_corruption_and_lapdm_classification();
     test_hard_bit_adapter();
     test_facch_live_c1_fixture();
+    test_tch_f96();
     puts("gsm_ul: xCCH lane collector/Viterbi/FIRE/LAPDm PASS");
     return 0;
 }

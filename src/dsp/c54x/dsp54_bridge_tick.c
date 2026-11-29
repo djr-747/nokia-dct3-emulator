@@ -2523,11 +2523,23 @@ spleak_done:;
                    * compare producer's INT0 for the same fresh block. */
                   int pa09_owns_block_int0 =
                       dsp54_bridge_pa09_scheduler_owned(bridge);
+                  /* In the assigned immediate-capture profile
+                   * (P04=0834/P0F=01F4 phase bank), COBBA's block strobe
+                   * is the only vec16 source: while the DSP has closed
+                   * the receiver (port 3 bit0 clear) after a finite
+                   * window, a frame-paced strobe would still be consumed
+                   * by the ISR as one 16-word FIFO block, walking the
+                   * mode-2 output cursor past its buffer into the stack
+                   * (5110 ROM4: [0xAF] underflows and [0xB1] reaches the
+                   * saved callback pointer). Ownership belongs to the
+                   * receive arm and survives P0F expiry and P03 close.
+                   * Keep the frame compare running without a FIFO IRQ. */
                   int suppress_frame_int0 =
                       ft_qs > 32u && !strcmp(int0_source, "ctsi-frame") &&
                       (pa09_owns_block_int0 ||
                        (g_hot_env.ctsi_rx_block_suppress_frame_int0 &&
-                        rx_block_clock && g_rxstream_on));
+                        ((rx_block_clock && g_rxstream_on) ||
+                         (!g_rxstream_on && bridge->rf_block_irq_owner))));
 #if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
                   uint64_t last_block_host =
                       ctsi_rx_block_last_delivery_host();

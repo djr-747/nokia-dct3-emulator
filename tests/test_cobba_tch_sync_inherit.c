@@ -161,7 +161,7 @@ static void assert_tch_serves(void)
     int16_t expected = 0;
     int rc;
 
-    rc = rf_bts_tchfill_sample(&g_rf.bts, &g_rf.radio, g_rf.bts_on,
+    rc = rf_bts_tchfill_sample(&g_rf.bts, &g_rf.radio, &g_rf.handset, g_rf.bts_on,
                                g_rf.bts_locked, air_qs, 0u, 625u, 1u,
                                &sample);
     assert(rc == 1);
@@ -173,8 +173,12 @@ static void assert_tch_serves(void)
 /* Intact anchor: the TCH bind restores lock + map and traffic serves. */
 static void test_tch_bind_inherits_sync(void)
 {
+    const uint8_t kc[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     install_and_align();
     install_sdcch_serving_with_tch_target();
+    uint32_t serving = g_rf.radio.rx_assignment.generation;
+    assert(gsm_bts_cipher_arm(&g_rf.bts, serving, 100, kc));
+    assert(gsm_bts_cipher_enable_downlink(&g_rf.bts, serving, 101));
     g_rf.radio.legacy_rf_rx_window = 0u;
     enable_silence_filler();
 
@@ -188,7 +192,7 @@ static void test_tch_bind_inherits_sync(void)
     {
         int16_t sample = INT16_MIN;
 
-        assert(rf_bts_tchfill_sample(&g_rf.bts, &g_rf.radio, g_rf.bts_on,
+        assert(rf_bts_tchfill_sample(&g_rf.bts, &g_rf.radio, &g_rf.handset, g_rf.bts_on,
                                      g_rf.bts_locked, 625u, 0u, 625u, 1u,
                                      &sample) == 0);
     }
@@ -196,6 +200,12 @@ static void test_tch_bind_inherits_sync(void)
     assert(bind_tch_op02() == 1);
     assert(g_rf.radio.rx_assignment.valid == 1u);
     assert(g_rf.radio.rx_assignment.channel_type == 1u);
+    uint32_t traffic = g_rf.radio.rx_assignment.generation;
+    assert(traffic != serving);
+    assert(!gsm_bts_cipher_key(&g_rf.bts, serving, 110, 0));
+    assert(!gsm_bts_cipher_key(&g_rf.bts, traffic, 100, 0));
+    assert(memcmp(gsm_bts_cipher_key(&g_rf.bts, traffic, 110, 0), kc, sizeof kc) == 0);
+    assert(memcmp(gsm_bts_cipher_key(&g_rf.bts, traffic, 110, 1), kc, sizeof kc) == 0);
     assert(g_rf.bts_locked == 1);
     assert(g_rf.radio.timing_map.valid == 1u);
     assert_tch_serves();
@@ -221,7 +231,7 @@ static void test_tch_bind_drifted_anchor_stays_cleared(void)
     assert(g_rf.radio.timing_map.valid == 0u);
     {
         int16_t sample = INT16_MIN;
-        assert(rf_bts_tchfill_sample(&g_rf.bts, &g_rf.radio, g_rf.bts_on,
+        assert(rf_bts_tchfill_sample(&g_rf.bts, &g_rf.radio, &g_rf.handset, g_rf.bts_on,
                                      g_rf.bts_locked, 625u, 0u, 625u, 1u,
                                      &sample) == 0);
         assert(sample == INT16_MIN);

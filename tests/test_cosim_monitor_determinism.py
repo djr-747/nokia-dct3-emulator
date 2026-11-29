@@ -104,10 +104,13 @@ PROFILE_DEFAULTS = {
         # is reverted; the diagnostic getter has no effect. Current off/on
         # canonical state and all protocol outcomes match. Consume starts
         # at51226595, so retain the consume-minus-one lower boundary.
-        "lu_step": 51226594,
+        # The native receive-window changes advance the same ACK and both
+        # consume rows. The matched monitor-off/on runs preserve frames,
+        # payload and canonical state.
+        "lu_step": 51201670,
         "lu_block_fn": 2346,
         "lu_delivery_fn": 2349,
-        "ack_step": 51413632,
+        "ack_step": 51384841,
         "ack_data": "00800321012B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B",
     },
 }
@@ -191,8 +194,11 @@ LIVE_PEER_SCRIPT = OUTDIR / "live-peer-status.script"
 # downstream of the BTS state shifts +8. The pointer is NULL-inert by
 # default, detaches on snapshot restore, and never enters the image
 # (identical-image save comparison covers bound/unbound).
-MCORE_LEN = 507080
-MCORE_COBBA_RF = (254264, 498104)       # duplicated; authoritative COBBA follows
+# CSD transmit and receive state add 6168 bytes to the COBBA region.
+# Cipher and receive-window state add 1496 more bytes. The authoritative
+# COBBA comparison still includes all of the new state.
+MCORE_LEN = 514744
+MCORE_COBBA_RF = (254264, 505768)       # duplicated; authoritative COBBA follows
 # Exact host-only Mad2 audio fields that differ when the SDL sink is attached.
 # Keep the surrounding mixer/RF/audio state in the comparison.
 MCORE_AUDIO_HOST_FIELDS = [
@@ -204,18 +210,19 @@ MCORE_AUDIO_HOST_FIELDS = [
 ]
 MCORE_PCM_SOURCE = (250216, 250232)    # Mad2 host input callback/latch
 MCORE_DSP_SELECT = (250232, 250240)    # DspOps host function-table pointer
-MCORE_DSP_CACHE = (504592, 507072)      # derived DspHostServices cache/pointers
-MCORE_BUZZER_SINK = (507072, 507080)
-COBBA_FISH_FRAMES_PTR = (104928, 104936)  # tch_audio.fish_frames host pointer
+MCORE_DSP_CACHE = (512256, 514736)      # derived DspHostServices cache/pointers
+MCORE_BUZZER_SINK = (514736, 514744)
+COBBA_FISH_FRAMES_PTR = (112568, 112576)  # tch_audio.fish_frames host pointer
 
 DSP_HEADER = 16
 # v41 removes the bridge's RACH retry-backoff state; v42 persists the ROM6
 # fine-counter rollover count; v43 appends the P0C readback latch; v44
 # appends the P13 readback latch; v45 persists the mailbox post baseline;
-# v46 gives ROM4 independent PA1/PA2 state without changing the layout.
+# v46 gives ROM4 independent PA1/PA2 state without changing the layout;
+# v48 persists the ROM4 receive IRQ owner and pending TS0 capture.
 # Context size and host pointer offsets
 # remain compiler-derived; all remaining DSP bytes are compared.
-DSP_VERSION = 46
+DSP_VERSION = 48
 DSP_CORE_HEADER = 16
 C54X_CORE_VERSION = 3
 C54X_API_WORDS = 8192

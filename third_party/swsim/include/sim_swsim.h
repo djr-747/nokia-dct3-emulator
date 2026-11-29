@@ -17,6 +17,10 @@
 const char *swsim_pick_fs_path(const char *env, int tmp_writable);
 const char *swsim_fs_path(void);
 void swsim_fs_path_reset(void);
+void swsim_backend_provision_gsm_ki(const uint8_t ki[16]);
+/* Stateless COMP128 evaluation for a network-owned subscriber record. */
+void swsim_gsm_auth_vector(const uint8_t ki[16], const uint8_t rand[16],
+                           uint8_t sres_kc[12]);
 
 int swsim_backend_apdu(const uint8_t *apdu, int apdu_len,
                        uint8_t *out, int out_cap,

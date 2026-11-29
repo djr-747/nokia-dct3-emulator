@@ -1535,15 +1535,26 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
         rv = status == DSP54_RF_COUNTER_OK ? count : 0u;
         g_c54x_pmap_handled = 1;
     }
-    else if (pa == 0x0Du && ctsi_rom4_profile_selected(bc)) { cobba_par_lazy(); // ROM4 AGC ADC
-        if (g_cobba_par.on) { rv = (uint16_t)(g_cobba_par.agc & 0x3FFF);
+    else if (pa == 0x0Du && ctsi_rom4_profile_selected(bc)) {
+        cobba_par_lazy();
+        if (g_cobba_par.on) {
+            rv = (uint16_t)(g_cobba_par.agc & 0x3FFF);
+            /* After the SCH receiver closes, ROM4 reads the handset-local
+             * quarter-symbol count before committing the epoch over PA01. */
+            if (bc->fcch_epoch_stage == FCCH_EPOCH_CAPTURED &&
+                bc->fcch_epoch_origin_qs && !g_cobba_par.pin_agc) {
+                const uint64_t scale = g_slottimer_scale > 0
+                    ? (uint64_t)g_slottimer_scale : GSM_QS_PER_MCU_CYCLE;
+                const uint64_t clock_qs = now.mono_cycles / scale;
+                const uint32_t period = (uint32_t)g_slottimer_framelen + 1u;
+                if (period > 1u && clock_qs >= bc->fcch_epoch_origin_qs)
+                    rv = (uint16_t)((clock_qs - bc->fcch_epoch_origin_qs) % period);
+            }
             g_c54x_pmap_handled = 1;
-            if (g_cobbalog) fprintf(stderr, "[cobba] PAR AGC port(0Dh) -> 0x%04X  dsp_pc=0x%04X\n",
-                                    rv, dsp54_diag_pc()); }
-        /* This is a read-only ownership join for the 0x9934/0x44DC
-         * measurement-to-p0F arm.  It deliberately records the historical
-         * return value (including zero when PAR is disabled) and never
-         * changes the AGC or timer model. */
+            if (g_cobbalog) fprintf(stderr, "[cobba] PAR port(0Dh) -> 0x%04X  dsp_pc=0x%04X\n",
+                                    rv, dsp54_diag_pc());
+        }
+        /* Join the PA0D read to the firmware's subsequent timer arm. */
         hot_env_lazy();
         if (g_hot_env.ctsi_port0d_trace && g_ctsi_port0d_trace_n < 256u &&
             ctsi_trace_window_matches()) {
@@ -1995,6 +2006,8 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
     if (pa == 0x04) {
         g_port4_latch = val;
         if (!rom6_timed_output) {
+            if (val != 0x0834u)
+                g_bc->rf_block_irq_owner = 0u;
             g_bc->ctsi_p29_sweep_state = 0u;
             g_bc->ctsi_p29_image_state = 0u;
         }

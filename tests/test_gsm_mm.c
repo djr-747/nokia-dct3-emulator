@@ -9,6 +9,31 @@
 
 #include "gsm/l3/gsm_mm.h"
 
+static void check_authentication(void)
+{
+    const uint8_t rand[GSM_MM_RAND_BYTES] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    };
+    uint8_t request[GSM_MM_AUTH_REQUEST_BYTES];
+    uint8_t response[] = {0x05, 0x14, 0x11, 0x22, 0x33, 0x44};
+    uint8_t sres[GSM_MM_SRES_BYTES];
+
+    assert(gsm_mm_build_auth_request(request, 6, rand));
+    assert(request[0] == 0x05 && request[1] == 0x12 && request[2] == 6);
+    assert(memcmp(request + 3, rand, sizeof rand) == 0);
+    assert(!gsm_mm_build_auth_request(request, 7, rand));
+    assert(gsm_mm_parse_auth_response(response, sizeof response, sres));
+    assert(memcmp(sres, response + 2, sizeof sres) == 0);
+    response[1] |= 0x40u;
+    assert(gsm_mm_parse_auth_response(response, sizeof response, sres));
+    assert(!gsm_mm_parse_auth_response(response, sizeof response - 1, sres));
+    response[1] |= 0x80u;
+    assert(!gsm_mm_parse_auth_response(response, sizeof response, sres));
+    response[1] = 0x19u;
+    assert(!gsm_mm_parse_auth_response(response, sizeof response, sres));
+}
+
 int main(void) {
     GsmMmNetworkTime t = { 26u, 9u, 4u, 12u, 34u, 56u };
     uint8_t out[GSM_MM_INFORMATION_BYTES];
@@ -58,6 +83,7 @@ int main(void) {
         gsm_mm_scts_encode(0, &t, 0x00u);
     }
 
+    check_authentication();
     printf("gsm_mm: OK\n");
     return 0;
 }

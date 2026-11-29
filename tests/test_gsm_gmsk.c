@@ -418,6 +418,45 @@ static void test_silence_and_near_zero_rejection(void)
            GSM_GMSK_DEMOD_LOW_SIGNAL);
 }
 
+static void test_p27_unpack_captured_5110_normal_burst(void)
+{
+    /* Stock 5110 v5.30 ciphered RR, second normal burst. Expected on-air
+     * bits are packed LSB first and include payload bit 144 and the tail. */
+    static const uint16_t words[15] = {
+        0x00ff, 0x00d0, 0xac20, 0x074a, 0x872d, 0x05b8, 0x41ae, 0x0ae4,
+        0xb275, 0x0d7b, 0x455d, 0x0ca4, 0xf1ba, 0xffff, 0x00ff
+    };
+    static const uint8_t expected[] = {
+        0x00, 0x0d, 0x20, 0xac, 0x74, 0x2d, 0x87, 0x5b, 0xae, 0x41,
+        0xae, 0x75, 0xb2, 0xd7, 0x5d, 0x45, 0xca, 0xba, 0x01
+    };
+    uint8_t bits[GSM_RADIO_TX_P27_STREAM_BITS];
+
+    gsm_radio_tx_p27_unpack(words, bits);
+    for (unsigned bit = 0; bit < GSM_GMSK_NORMAL_BURST_BITS; ++bit)
+        assert(bits[bit] == ((expected[bit >> 3] >> (bit & 7u)) & 1u));
+}
+
+static void test_p27_unpack_captured_7110_normal_burst(void)
+{
+    /* Stock 7110 v5.01 ciphered RR. The normal burst starts at bit 2,
+     * which leaves its last two tail bits past the 148-bit boundary. */
+    static const uint16_t words[15] = {
+        0xa3ff, 0x240a, 0xfb0a, 0x01ff, 0xa250, 0x174a, 0x06b9, 0x2b90,
+        0xa85a, 0x214a, 0x89d2, 0x1188, 0xc7a5, 0xfffc, 0x03ff
+    };
+    static const uint8_t expected[] = {
+        0x28, 0x90, 0xc2, 0xfe, 0x07, 0x94, 0x28, 0x5d, 0xae, 0x41,
+        0xae, 0x16, 0x2a, 0x85, 0x74, 0x22, 0x46, 0xe9, 0x01
+    };
+    uint8_t bits[GSM_RADIO_TX_P27_STREAM_BITS];
+
+    gsm_radio_tx_p27_unpack(words, bits);
+    assert(bits[0] == 1u && bits[1] == 1u);
+    for (unsigned bit = 0; bit < GSM_GMSK_NORMAL_BURST_BITS; ++bit)
+        assert(bits[bit + 2u] == ((expected[bit >> 3] >> (bit & 7u)) & 1u));
+}
+
 int main(void)
 {
     test_phase_polarity_and_envelope();
@@ -425,6 +464,8 @@ int main(void)
     test_burst_demodulation_on_both_sample_phases();
     test_serial_samples_follow_absolute_qs_phase();
     test_radio_tx_wave_uses_absolute_qs_and_guard_zeros();
+    test_p27_unpack_captured_5110_normal_burst();
+    test_p27_unpack_captured_7110_normal_burst();
     test_rach_burst_with_known_framing_and_noise();
     test_argument_validation();
     test_silence_and_near_zero_rejection();

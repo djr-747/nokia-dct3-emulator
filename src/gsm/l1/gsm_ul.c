@@ -1,6 +1,7 @@
 // GSM xCCH/SDCCH uplink bit decoder — pure lane collector and LAPDm seam.
 
 #include "gsm/l1/gsm_ul.h"
+#include "gsm/l1/gsm_dl.h"
 
 #include <limits.h>
 #include <string.h>
@@ -44,7 +45,7 @@ static int meta_identity_equal(const GsmUlBlockMeta *a,
 {
     return a->block_fn == b->block_fn &&
            a->cfg_epoch == b->cfg_epoch &&
-           a->source_seq == b->source_seq;
+           a->source_seq == b->source_seq && a->source == b->source;
 }
 
 static int meta_equal(const GsmUlBlockMeta *a, const GsmUlBlockMeta *b)
@@ -151,14 +152,13 @@ int gsm_ul_decode_measurement_report(const uint8_t l2[GSM_UL_L2_BYTES],
     return 1;
 }
 
-static void viterbi_decode(const int8_t coded[GSM_UL_CODED_BITS],
-                           uint8_t uncoded[GSM_UL_UNCODED_BITS],
+static void viterbi_decode(const int8_t *coded, unsigned steps, uint8_t *uncoded,
                            unsigned *bit_errors, int *valid)
 {
-    enum { STATES = 16, STEPS = GSM_UL_UNCODED_BITS };
+    enum { STATES = 16 };
     const unsigned inf = UINT_MAX / 4u;
     unsigned metric[STATES], next[STATES];
-    uint8_t previous_state[STEPS][STATES];
+    uint8_t previous_state[GSM_TCH_F96_TRELLIS_BITS][STATES];
     /* A5: the 32 encoder transitions are fixed. Precompute next state
      * and output-pair index once per decode; per step, the four
      * possible received-pair costs are computed once and reused by
@@ -184,7 +184,7 @@ static void viterbi_decode(const int8_t coded[GSM_UL_CODED_BITS],
         metric[state] = inf;
     metric[0] = 0;
 
-    for (unsigned step = 0; step < STEPS; step++) {
+    for (unsigned step = 0; step < steps; step++) {
         unsigned pair_cost[4];
         for (unsigned pair = 0; pair < 4u; pair++)
             pair_cost[pair] = branch_cost(coded[2u * step], pair >> 1) +
@@ -211,7 +211,7 @@ static void viterbi_decode(const int8_t coded[GSM_UL_CODED_BITS],
     }
 
     if (metric[0] == inf) {
-        memset(uncoded, 0, GSM_UL_UNCODED_BITS);
+        memset(uncoded, 0, steps);
         if (bit_errors)
             *bit_errors = UINT_MAX;
         if (valid)
@@ -220,7 +220,7 @@ static void viterbi_decode(const int8_t coded[GSM_UL_CODED_BITS],
     }
 
     unsigned state = 0; /* Four zero tail bits terminate in state zero. */
-    for (unsigned step = STEPS; step-- > 0;) {
+    for (unsigned step = steps; step-- > 0;) {
         uncoded[step] = (uint8_t)(state & 1u);   /* A5: input = low bit */
         state = previous_state[step][state];
     }
@@ -228,7 +228,7 @@ static void viterbi_decode(const int8_t coded[GSM_UL_CODED_BITS],
     if (bit_errors) {
         unsigned errors = 0;
         unsigned reg = 0;
-        for (unsigned step = 0; step < STEPS; step++) {
+        for (unsigned step = 0; step < steps; step++) {
             reg = ((reg << 1) | uncoded[step]) & 0x1Fu;
             unsigned out0 = ((reg >> 4) ^ (reg >> 3) ^ reg) & 1u;
             unsigned out1 =
@@ -242,6 +242,61 @@ static void viterbi_decode(const int8_t coded[GSM_UL_CODED_BITS],
     }
     if (valid)
         *valid = 1;
+}
+
+void gsm_tch_f96_decode(
+    const int8_t bursts[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS],
+    uint8_t bits[GSM_TCH_F96_INFO_BITS])
+{
+    int8_t coded[2u * GSM_TCH_F96_TRELLIS_BITS] = {0};
+    uint8_t decoded[GSM_TCH_F96_TRELLIS_BITS];
+    unsigned k = 0u;
+
+    for (unsigned i = 0; i < sizeof coded; ++i) {
+        if (gsm_tch_f96_punctured(i))
+            continue;
+        coded[i] = bursts[gsm_tch_f96_burst_index(k)][gsm_tch_f96_symbol_index(k)];
+        ++k;
+    }
+    viterbi_decode(coded, GSM_TCH_F96_TRELLIS_BITS, decoded, NULL, NULL);
+    memcpy(bits, decoded, GSM_TCH_F96_INFO_BITS);
+}
+
+int gsm_tch_f96_rx_burst(GsmTchF96Rx *rx, uint64_t air_frame,
+                        const uint8_t bits[GSM_TCH_F96_BURST_BITS],
+                        unsigned steal_mask, uint8_t frame[GSM_TCH_F96_INFO_BITS])
+{
+    unsigned phase = (unsigned)(air_frame % 26u);
+    if (phase == 12u || phase == 25u)
+        return 0;
+
+    /* Use nonzero ordinals so a zeroed ring represents unobserved rows. */
+    uint64_t ordinal = air_frame / 26u * 24u + phase + (phase < 12u);
+    if (ordinal <= rx->newest)
+        return 0;
+    rx->newest = ordinal;
+
+    unsigned slot = (unsigned)(ordinal % GSM_TCH_F96_BURSTS);
+    rx->stamp[slot] = ordinal;
+    for (unsigned bit = 0; bit < GSM_TCH_F96_BURST_BITS; ++bit) {
+        unsigned stolen = steal_mask & (2u >> (bit & 1u));
+        rx->soft[slot][bit] = stolen ? 0 : (bits[bit] ? -127 : 127);
+    }
+
+    /* A diagonal starts every four traffic bursts and ends 21 later. */
+    if (ordinal < GSM_TCH_F96_BURSTS || ordinal % 4u != 2u)
+        return 0;
+
+    uint64_t first = ordinal - (GSM_TCH_F96_BURSTS - 1u);
+    int8_t block[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS] = {{0}};
+    for (unsigned row = 0; row < GSM_TCH_F96_BURSTS; ++row) {
+        uint64_t stamp = first + row;
+        slot = (unsigned)(stamp % GSM_TCH_F96_BURSTS);
+        if (rx->stamp[slot] == stamp)
+            memcpy(block[row], rx->soft[slot], sizeof block[row]);
+    }
+    gsm_tch_f96_decode(block, frame);
+    return 1;
 }
 
 /* Decode the common 456-bit block after a channel-specific interleaver has
@@ -259,7 +314,7 @@ static int decode_coded_block(const int8_t coded[GSM_UL_CODED_BITS],
     unsigned local_bit_errors = 0;
     int valid = 0;
 
-    viterbi_decode(coded, uncoded, &local_bit_errors, &valid);
+    viterbi_decode(coded, GSM_UL_UNCODED_BITS, uncoded, &local_bit_errors, &valid);
     if (bit_errors)
         *bit_errors = local_bit_errors;
     if (!valid) {

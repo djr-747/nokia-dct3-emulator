@@ -410,7 +410,7 @@ void cobba_par_lazy(void) {
 /* p3C phases used by the resident block transfer:
  *   3 -> 5, twelve p39 writes, FFFC -> 2     (write/check)
  *   3 -> 7, three p39 reads, 2                (readback)
- * Only the complete 12-word shape is admitted. */
+ * The same ports carry the six-word A5 request and its 15-word result. */
 static void p39trace_emit(const char *kind, uint16_t val)
 {
     uint16_t local[4];
@@ -435,7 +435,7 @@ static void p39trace_emit(const char *kind, uint16_t val)
             "valid=%u local=%04x/%04x/%04x/%04x "
             "host=%llu dsp=%llu pc=%04x\n",
             kind, val, (unsigned)g_bc->p39.phase,
-            g_bc->p39.write_count, (unsigned)g_bc->p39.result_valid,
+            g_bc->p39.write_count, g_bc->p39.result_words != 0,
             local[0], local[1], local[2], local[3],
             (unsigned long long)g_host_cycle,
             (unsigned long long)(m ? m->dsp_steps : 0u), pc);
@@ -455,7 +455,12 @@ void cobba_p39_write(uint16_t val)
 
 int cobba_p39_read(uint16_t *value)
 {
-    return cobba_p39_read_core(&g_bc->p39, value);
+    CobbaP39State *p39 = &g_bc->p39;
+    unsigned words = p39->result_words;
+    int handled = cobba_p39_read_core(p39, value);
+    if (handled && words == 15u && p39->result_words == 0u)
+        p39->cipher_read_cycle = g_host_cycle;
+    return handled;
 }
 /* Passive observer for the authoritative C54x SPC registers. */
 void cobba_spc_write(uint16_t mmr, uint16_t val) {

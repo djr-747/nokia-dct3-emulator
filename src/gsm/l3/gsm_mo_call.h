@@ -7,6 +7,9 @@
 
 /* LAPDm blocks exchanged by the native SAPI-0 endpoint. */
 #define GSM_MO_CALL_FRAME_BYTES 23u
+#define GSM_MO_CALL_LAPDM_INFO_BYTES (GSM_MO_CALL_FRAME_BYTES - 3u)
+#define GSM_MO_CALL_SETUP_MAX_BYTES 256u
+#define GSM_MO_CALL_CSD_BEARER_BYTES 7u
 #define GSM_MO_CALL_FILL 0x2Bu
 
 typedef enum {
@@ -127,6 +130,9 @@ typedef struct {
     uint8_t target_promote;
     GsmMoCallTarget target;
     char called_number[21];
+    uint8_t csd_bearer[GSM_MO_CALL_CSD_BEARER_BYTES];
+    uint8_t setup_segment_len;
+    uint8_t setup_segment[GSM_MO_CALL_LAPDM_INFO_BYTES];
     uint8_t outbound[GSM_MO_CALL_FRAME_BYTES];
 } GsmMoCallResult;
 
@@ -159,6 +165,9 @@ typedef struct {
     GsmMoCallTarget target;
     uint8_t target_stage;
     char called_number[21];
+    uint8_t csd_bearer[GSM_MO_CALL_CSD_BEARER_BYTES];
+    uint16_t setup_len;
+    uint8_t setup[GSM_MO_CALL_SETUP_MAX_BYTES];
     /* Empty accepts any valid dialed number. Scenario callers may restrict
      * SETUP to these digits before starting a call. */
     char expected_called_number[21];

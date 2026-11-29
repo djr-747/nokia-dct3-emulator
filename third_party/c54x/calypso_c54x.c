@@ -8699,14 +8699,9 @@ static uint16_t resolve_smem(C54xState *s, uint16_t opcode, bool *indirect)
             s->lk_used = true;
             break;
         case 0xE: { /* *+AR(x)(lk)% — circular */
-            uint16_t lk = prog_fetch(s, s->pc + 1);
-            uint16_t v  = s->ar[cur_arp] + lk;
-            if (s->bk) {
-                uint16_t base = s->ar[cur_arp] - (s->ar[cur_arp] % s->bk);
-                if (v >= base + s->bk) v -= s->bk;
-            }
-            s->ar[cur_arp] = v;
-            addr = v;
+            int16_t step = (int16_t)prog_fetch(s, s->pc + 1);
+            addr = c54x_circ_ref(s->ar[cur_arp], step, s->bk);
+            s->ar[cur_arp] = addr;
             s->lk_used = true;
             break;
         }

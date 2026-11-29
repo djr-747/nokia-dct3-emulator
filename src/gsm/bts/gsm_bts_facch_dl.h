@@ -77,6 +77,7 @@ typedef struct GsmBtsFacchDlState {
     uint8_t wave_valid;
     uint8_t history_wave_valid;
     uint8_t trace_burst_mask;
+    uint8_t data_mix_mask;
 } GsmBtsFacchDlState;
 
 #endif /* GSM_BTS_FACCH_DL_H */

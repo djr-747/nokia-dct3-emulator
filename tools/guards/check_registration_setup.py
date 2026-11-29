@@ -35,7 +35,9 @@ EXPECTED_SERVICE_PC = 0x0021FFA0
 # FN 0x0795 UA and pinned LCD. The accepted follow-up records servewatch one
 # instruction before RAMWATCH, so the current exact pin is the RAMWATCH store
 # at 42,064,099 (servewatch observes 42,064,098).
-EXPECTED_SERVICE_STEP = 42_064_099
+# The ROM4 receive-window ownership and handset-local compare changes
+# move the same firmware store to 42,039,508 on two 50M A5/0 replays.
+EXPECTED_SERVICE_STEP = 42_039_508
 EXPECTED_STEPS = 50_000_000
 EXPECTED_3310_STEPS = 100_000_000
 

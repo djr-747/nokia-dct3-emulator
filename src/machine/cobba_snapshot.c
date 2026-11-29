@@ -14,7 +14,7 @@
 #include "mad2/cobba.h"
 
 /* ---- Whole-RF-state snapshot (whole-machine resume support) ---- */
-#define COBBA_RF_SNAPSHOT_VERSION 31u
+#define COBBA_RF_SNAPSHOT_VERSION 35u
 
 #define COBBA_RF_SNAPSHOT_FIELDS(X) \
     X((*st)) \
@@ -88,7 +88,8 @@
     X((*st).radio.facch_overlap_rx) \
     X((*st).radio.capture_block_phase) \
     X((*st).radio.assigned_idle_wave) X((*st).radio.assigned_idle_epoch) \
-    X((*st).radio.assigned_idle_tsc)
+    X((*st).radio.assigned_idle_tsc) X((*st).radio.assigned_idle_cipher_frame) \
+    X((*st).radio.assigned_idle_cipher_generation)
 
 uint32_t cobba_rf_snapshot_version(void)
 {

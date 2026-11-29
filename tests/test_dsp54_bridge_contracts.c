@@ -1089,6 +1089,50 @@ static void test_ctsi_install_boundary_transaction(void)
     CHECK(c.ctsi_install_boundary.pending == 0u);
 }
 
+static void test_p0f_first_dedicated_transient(void)
+{
+    Dsp54HotEnv saved_env = g_hot_env;
+    Dsp54BridgeCtx c = { 0 };
+    Dsp54MachineStamp now = { .mono_cycles = 1200u };
+
+    g_hot_env.ctsi_counter_block = 1;
+    c.counter.valid = 1;
+    c.counter.period = 5000u;
+    c.counter.count = 4990u;
+    c.counter.tick_cycle = 1080u;
+    c.slottimer_scale = 12;
+    c.ctsi_port0f_phasebank_selected = DSP54_CTSI_P0F_SELECTED_PRE_TRAFFIC;
+
+    CHECK(dsp54_ctsi_install_boundary_p0e(&c, now, 0x15f8u,
+              0, 0u, 0u, 1u) == 0);
+    CHECK(!c.ctsi_p0f_phasebank.valid);
+    CHECK(dsp54_ctsi_install_boundary_p0e(&c, now, 0x15f8u,
+              1, 0u, 0u, 1u) == 0);
+    CHECK(c.ctsi_p0f_phasebank.valid);
+    CHECK(c.ctsi_p0f_phasebank.phase_qs == 0u);
+    CHECK(c.ctsi_p0f_phasebank.tick_cycle == now.mono_cycles);
+
+    dsp54_ctsi_counter_program_p0e(&c, now, 0x15f8u, 1);
+    CHECK(c.counter.period == 5625u);
+    now.mono_cycles += 5000u * 12u;
+    CHECK(dsp54_ctsi_p0f_phasebank_value(&c, now) == 0u);
+    CHECK(dsp54_ctsi_p0f_phasebank_owns_compare(&c));
+
+    /* An acquired frame at phase 77 plus the programmed 625-QS extension
+     * sets the compare origin at 702, separate from the visible counter. */
+    c.ctsi_p0f_phasebank.valid = 0;
+    c.counter.period = 5000u;
+    c.tx_frame_epoch_valid = 1;
+    c.tx_frame_epoch_phase_qs = 77u;
+    CHECK(dsp54_ctsi_install_boundary_p0e(&c, now, 0x15f8u,
+              1, 0u, 0u, 2u) == 0);
+    CHECK(c.ctsi_p0f_phasebank.valid);
+    CHECK(c.ctsi_p0f_phasebank.phase_qs == 4398u);
+    CHECK(c.ctsi_p0f_phasebank.tick_cycle == now.mono_cycles);
+    CHECK(c.counter.count == 0u && c.counter.period == 5000u);
+    g_hot_env = saved_env;
+}
+
 /* No-P04 retained-bank owner-transfer contract.  Exercise it through the
  * same install-boundary seam as the firmware path so retained and visible
  * state can be compared byte-for-byte at the handoff. */
@@ -4480,6 +4524,7 @@ int main(int argc, char **argv)
     test_ctsi_frame_roll_strict();
     test_ctsi_frame_clock_domain_change();
     test_ctsi_install_boundary_transaction();
+    test_p0f_first_dedicated_transient();
     test_p0f_zero_transfer();
     test_tick_ratio_budget();
     test_codec_adc_word();

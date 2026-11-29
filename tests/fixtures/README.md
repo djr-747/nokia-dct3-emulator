@@ -24,11 +24,13 @@ rtk proxy tools/safe_run.sh --runtime 15m -- \
 
 Expect four completed handoffs, `FINAL VERDICT=PASS transitions=4 replay=37/37`,
 and final `REGISTERED` with zero resets. The TCH reference decodes 24
-nonsilent frames with codec hash `DF61F2C8` and `errors=0/0/0`.
-This pin follows the conditional-store ISA correction: two full W64 repeats
-match it exactly, and both call directions independently reproduce the
-earpiece speech reference. The earlier 23-frame `EC6E2812` pin predates that
-correction; see [the investigation log](../../docs/worklog-).
+nonsilent frames with codec hash `B15F8DDD` and `errors=0/0/0`.
+The C54x long circular-addressing correction changes the encoded frame
+checksum from `DF61F2C8`. Both call directions independently reproduce
+the earpiece speech reference.
+
+The earlier 23-frame `EC6E2812` pin predates the conditional-store
+correction. [Conditional-store investigation](../../docs/worklog-)
 
 ## Ten-leg stress fixtures
 

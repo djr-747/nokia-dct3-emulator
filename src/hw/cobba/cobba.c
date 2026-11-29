@@ -57,6 +57,7 @@
 
 #include "mad2/cobba.h"
 #include "gsm/l1/gsm_dl.h"
+#include "gsm/l1/gsm_gmsk.h"
 #include "gsm/l1/gsm_pch.h"
 #include "gsm/bts/gsm_bts.h"
 #include "gsm/bts/gsm_bts_si.h"
@@ -484,8 +485,6 @@ void rf_p1_generation_bump(CobbaRadio *radio);
 /* Folded Phase 9.8y owners below; cross-file ports arrive via
  * gsm/radio/radio_ports.h and gsm/bts/gsm_bts_ports.h. */
 void rf_tx_trace_env_refresh(CobbaObserverState *ob);
-int rf_bts_tchfill_sample(GsmBtsState *bts, CobbaRadio *radio, int bts_on, int bts_locked, uint64_t air_qs, uint32_t fn,
-    uint32_t pos, uint16_t arfcn, int16_t *direct_sample);
 int rf_bts_sacch_dl_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverState *obs, int bts_on, int bts_locked, uint64_t air_qs, uint32_t fn,
     uint32_t pos, uint16_t arfcn, int16_t *direct_sample);
 int rf_bts_page_sample(GsmBtsState *bts, CobbaRadio *radio, int bts_on, uint32_t fn, uint32_t pos,
@@ -1358,6 +1357,53 @@ void rf_gmsk_laurent_2sps(CobbaRadio *radio, CobbaHandset *handset,
     rf_gmsk_laurent_2sps_at_qs(radio, handset, bits, 0u, out);
 }
 
+static int rf_bts_cbch_enabled(const GsmBtsState *bts)
+{
+    return bts->frozen && bts->cfg.ccch_conf == 0u &&
+           (bts->cfg.bs_ag_blks_res & 7u) != 0u;
+}
+
+static int rf_bts_cbch_sample(const GsmBtsState *bts, CobbaRadio *radio,
+                              CobbaHandset *handset, uint64_t air_qs,
+                              uint32_t fn, unsigned pos, int16_t *sample)
+{
+    const unsigned origin = GSM_BTS_CBCH_TN * RF_SLOT_QS;
+    unsigned block, burst;
+    if (pos < origin || pos >= origin + RF_NORMAL_BURST_QS ||
+        !rf_bts_cbch_enabled(bts) ||
+        !gsm_bts_cbch_burst(fn, GSM_BTS_CBCH_TN, &block, &burst))
+        return 0;
+
+    /* Every block repeats bit-for-bit and every frame has an even number of
+     * quarter symbols. Cache the waveform by training sequence and by the
+     * two existing Laurent modulator settings that affect its samples. */
+    static int16_t wave[GSM_BTS_CBCH_BLOCKS][4][336][2];
+    static unsigned cached_mode = UINT_MAX;
+    unsigned tsc = bts->cfg.bsic & 7u;
+    unsigned legacy = !radio->acquisition.sch_capture_armed && handset->c1legacy_presync;
+    unsigned offset = rf_gmsk_laurent_sample_offset(radio, handset, origin);
+    unsigned mode = tsc | (legacy << 3) | (offset << 4);
+    if (cached_mode != mode) {
+        uint8_t blocks[GSM_BTS_CBCH_BLOCKS][GSM_BTS_SI_L2_BYTES];
+        gsm_bts_cbch_cell_info_l2(blocks);
+        for (unsigned i = 0; i < GSM_BTS_CBCH_BLOCKS; i++) {
+            uint8_t coded[4][114];
+            gsm_bcch_encode(blocks[i], coded);
+            for (unsigned j = 0; j < 4u; j++) {
+                uint8_t bits[148];
+                gsm_normal_burst(coded[j], tsc, bits);
+                rf_gmsk_laurent_2sps_at_qs(radio, handset, bits, origin, wave[i][j]);
+            }
+        }
+        cached_mode = mode;
+    }
+    /* TN3 starts on an odd quarter symbol. Keep I/Q on the absolute air
+     * lattice, including the leading half sample, as on other odd slots. */
+    uint64_t start_qs = air_qs - (pos - origin);
+    return gsm_gmsk_serial_sample_at_qs(wave[block][burst], 336u,
+                                      start_qs, air_qs, sample) == 1;
+}
+
 /* Minimal BTS common-control fill.  The nine non-combined CCCH blocks in a
  * BCCH-Norm 51-multiframe start at these T3 values.  A block is four
  * consecutive normal bursts; the burst index is therefore derived from the
@@ -2197,12 +2243,17 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
         }
         int __ded_hit = 0;
         unsigned __ded_who = COBBA_RF_DEDICATED_NONE;
+        /* CSD follows BTS admission and the frozen traffic assignment. */
+        int traffic_lock = *bts_locked;
+        if (gsm_bts_traffic_is_csd(&bts->traffic_assignment.pub,
+                                   radio->rx_assignment.generation))
+            traffic_lock = cobba_rf_rach_lock_valid(bts, *bts_on, traffic_lock);
         if (!__ded_hit &&
-            (__ded_hit = rf_bts_facch_dl_sample(bts, radio, obs, *bts_on, *bts_locked, sched_read64, radio->fn, pos, arfcn,
+            (__ded_hit = rf_bts_facch_dl_sample(bts, radio, obs, *bts_on, traffic_lock, sched_read64, radio->fn, pos, arfcn,
                                                 &direct_sample)))
             { __ded_who = COBBA_RF_DEDICATED_FACCH_DL; }
         if (!__ded_hit &&
-            (__ded_hit = rf_bts_sacch_dl_sample(bts, radio, obs, *bts_on, *bts_locked, sched_read64, radio->fn, pos, arfcn,
+            (__ded_hit = rf_bts_sacch_dl_sample(bts, radio, obs, *bts_on, traffic_lock, sched_read64, radio->fn, pos, arfcn,
                                                 &direct_sample)))
             { __ded_who = COBBA_RF_DEDICATED_SACCH_DL; }
         if (!__ded_hit &&
@@ -2258,7 +2309,7 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             selected_provider = COBBA_RF_PRODUCER_SACCH;
             selected_hit = 1u;
         }
-        else if (rf_bts_tchfill_sample(bts, radio, *bts_on, *bts_locked, sched_read64, radio->fn, pos, arfcn,
+        else if (rf_bts_tchfill_sample(bts, radio, handset, *bts_on, traffic_lock, sched_read64, radio->fn, pos, arfcn,
                                        &direct_sample)) {
             direct = 1;
             bts_ua_active = 1;
@@ -2274,6 +2325,15 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
              * it must not overwrite the beginning of this physical burst. */
             direct = 1;
             selected_provider = COBBA_RF_PRODUCER_ASSIGNED_IDLE;
+            selected_hit = 1u;
+        }
+        else if (*bts_on && !hold_struct &&
+                 (tune_arfcn == bts->cfg.arfcn || tune_arfcn == 0xFFFFu) &&
+                 arfcn == bts->cfg.arfcn &&
+                 rf_bts_cbch_sample(bts, radio, handset, sched_read64,
+                                    radio->fn, pos, &direct_sample)) {
+            direct = 1;
+            selected_provider = COBBA_RF_PRODUCER_CBCH;
             selected_hit = 1u;
         }
         else if (bt == 'F' && pos == 0u) {
@@ -2313,7 +2373,7 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
         /* A dedicated response is already a complete physical sample for this
          * exact FN/TN window.  Do not let the TS0/default source chain below
          * replace it merely because the same frame is F/S/B/C or idle. */
-        if (bts_ua_active || selected_provider == COBBA_RF_PRODUCER_ASSIGNED_IDLE) {
+        if (direct) {
             /* Keep the settled waveform selected above. */
         }
         else if (radio->forced_fcch && !hold_struct) {
@@ -2465,8 +2525,11 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                 cobba_rf_bts_config_snapshot(bts, &cfg);
                 gsm_bts_si1_l2(&cfg, si_l2[0]);
                 gsm_bts_si2_l2(&cfg, si_l2[1]);
-                gsm_bts_si3_l2(&cfg, si_l2[2]);
-                gsm_bts_si4_l2(&cfg, si_l2[3]);
+                gsm_bts_si3_native_l2(&cfg, si_l2[2]);
+                if (rf_bts_cbch_enabled(bts))
+                    gsm_bts_si4_cbch_l2(&cfg, si_l2[3]);
+                else
+                    gsm_bts_si4_l2(&cfg, si_l2[3]);
                 for (unsigned si = 0; si < 4u; si++) {
                     uint8_t coded[4][114];
                     gsm_bcch_encode(si_l2[si], coded);

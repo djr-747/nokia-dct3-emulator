@@ -32,7 +32,7 @@ int rf_parse_traffic_assignment_command(
         l2[2] != 0x21u || channel_type != 1u || tn >= 8u ||
         (l2[6] & 0x1Cu) != 0u || tsc >= 8u ||
         arfcn == 0u || arfcn > 1023u || bsic >= 64u ||
-        l2[9] != 0x63u || l2[10] != 0x01u)
+        l2[9] != 0x63u || (l2[10] != 0x01u && l2[10] != 0x03u))
         return -1;
     for (unsigned i = 11u; i < COBBA_RF_SDCCH_DL_L2_BYTES; ++i) {
         if (l2[i] != 0x2Bu)
@@ -179,7 +179,7 @@ void rf_traffic_assignment_queue(GsmBtsTrafficAssignmentState *s,
     s->pub.tn = target.tn;
     s->pub.subslot = target.subslot;
     s->pub.tsc = target.tsc;
-    s->pub.logical_channel = (uint8_t)(0xC0u | target.tn);
+    s->pub.logical_channel = gsm_bts_traffic_logical_channel(request->l2[10], target.tn);
     s->pub.source = request->source;
     s->pub.provenance = request->provenance;
     memcpy(s->pub.l2, request->l2, sizeof s->pub.l2);

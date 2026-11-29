@@ -19,11 +19,12 @@ extern "C" {
 
 typedef struct {
     uint16_t words[14];
-    uint16_t readback[3];
+    uint16_t readback[15];
+    uint64_t cipher_read_cycle;
     unsigned write_count;
     unsigned read_index;
     uint8_t phase;
-    uint8_t result_valid;
+    uint8_t result_words;
     void (*block_commit_cb)(void *opaque);
     void *block_commit_opaque;
 } CobbaP39State;

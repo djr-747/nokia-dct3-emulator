@@ -640,6 +640,7 @@ void cosim_console_apply_actions(CosimConsole *console)
             break;
         case GUI_COSIM_ACTION_MT_CALL_PAGE:
         case GUI_COSIM_ACTION_MT_SMS_SEND:
+        case GUI_COSIM_ACTION_SEND_SERVICE_SETTINGS:
         case GUI_COSIM_ACTION_AUDIO_MODE:
             /* Keep value actions at the explicit live-peer boundary.  No
              * protocol adapter is invoked from SDL or this observer module. */
@@ -687,6 +688,7 @@ void cosim_console_clear_protocol_actions(CosimConsole *console)
         if (action.code == GUI_COSIM_ACTION_MT_CALL_PAGE ||
             action.code == GUI_COSIM_ACTION_MT_CALL_CLEAR ||
             action.code == GUI_COSIM_ACTION_MT_SMS_SEND ||
+            action.code == GUI_COSIM_ACTION_SEND_SERVICE_SETTINGS ||
             action.code == GUI_COSIM_ACTION_AUDIO_MODE)
             continue;
         console->actions[(console->action_head + kept) %

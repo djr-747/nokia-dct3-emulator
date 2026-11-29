@@ -1,5 +1,6 @@
 #include "harness/scenarios/gsm_mt_sms_adapter.h"
 #include "gsm/l2/gsm_ua.h"
+#include "gsm/radio/clocks.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -497,9 +498,9 @@ int main(int argc,char **argv)
            a.cipher_complete_pending);
     queue_ok = 1; (void)gsm_mt_sms_adapter_poll(&a);
     assert(a.state == GSM_MT_SMS_ADAPTER_WAIT_RR_DELIVERY && queues == 2u);
-    /* COMPLETE was an N(S)=0 I-frame: honest N(R)=1 here. */
+    /* COMPLETE polled with N(S)=0. Acknowledge with N(R)=1 and F=1. */
     assert(!memcmp(queued.l2,
-                  (const uint8_t[]){ 0x03, 0x21, 0x01 }, 3u));
+                  (const uint8_t[]){ 0x01, 0x31, 0x01 }, 3u));
     queue_ok = 0;
     deliver_last(); (void)gsm_mt_sms_adapter_poll(&a);
     assert(a.state == GSM_MT_SMS_ADAPTER_WAIT_RR_DELIVERY && queues == 2u);
@@ -1114,9 +1115,8 @@ int main(int argc,char **argv)
         assert(gsm_mt_sms_adapter_service_event(&w, &e));
         assert(w.state != GSM_MT_SMS_ADAPTER_SMS_WAIT_I_ACK &&
                w.state != GSM_MT_SMS_ADAPTER_FAILED);
-        /* Unacked-I T200 re-air (host-stepped, like the SABM drive):
-         * anchors, re-airs identical bytes on the step gap, caps at 5,
-         * no L3 re-commit; a grid RR then links. */
+        /* T200 polls the handset with the original payload and sequence.
+         * Exercise both the BTS timer and the host-stepped harness. */
         {
             GsmMtSmsAdapter y = { .rf = &g_test_rf_state };
             unsigned yq;
@@ -1153,25 +1153,34 @@ int main(int argc,char **argv)
             assert(y.state == GSM_MT_SMS_ADAPTER_SMS_WAIT_I_ACK);
             last_ul = (y.sapi3_sabm_block_fn + 15u) % GSM_UA_FN_MODULUS;
             gen_y = y.sms.generation;
-            assert(!gsm_mt_sms_adapter_retry_sms_i(&y, 5000000ull));
+            assert(y.sms_i_retry_qs == g_test_rf_state.bts.clock.qs +
+                   200u * GSM_QS_PER_FRAME);
+            g_test_rf_state.bts.clock.qs = y.sms_i_retry_qs - 1u;
+            assert(!gsm_mt_sms_adapter_poll(&y));
             assert(y.sms_i_retries == 0u && queues == yq + 2u);
-            assert(gsm_mt_sms_adapter_retry_sms_i(&y, 5000000ull + 4000000ull));
+            ++g_test_rf_state.bts.clock.qs;
+            assert(gsm_mt_sms_adapter_poll(&y));
             assert(y.sms_i_retries == 1u && queues == yq + 3u);
-            assert(memcmp(queued.l2, y.sms_tx.frame, GSM_UA_L2_BYTES) == 0);
+            assert(queued.l2[0] == y.sms_tx.frame[0]);
+            assert(queued.l2[1] == (y.sms_tx.frame[1] | 0x10u));
+            assert(!memcmp(queued.l2 + 2u, y.sms_tx.frame + 2u,
+                           GSM_UA_L2_BYTES - 2u));
             assert(y.sms.generation == gen_y);
             deliver_last(); (void)gsm_mt_sms_adapter_poll(&y);
             assert(y.state == GSM_MT_SMS_ADAPTER_SMS_WAIT_I_ACK);
             assert(y.sms.generation == gen_y);
             /* Retries cap at 5; the re-air then links on a grid RR. */
+            assert(!gsm_mt_sms_adapter_retry_sms_i(&y, 5000000ull));
             for (unsigned i = 1u; i < 5u; ++i) {
                 assert(gsm_mt_sms_adapter_retry_sms_i(
-                    &y, 5000000ull + 4000000ull * (i + 1u)));
+                    &y, 5000000ull + 4000000ull * i));
                 deliver_last(); (void)gsm_mt_sms_adapter_poll(&y);
             }
             assert(y.sms_i_retries == 5u);
             assert(!gsm_mt_sms_adapter_retry_sms_i(&y, 5000000ull + 24000000ull));
             assert(y.sms_i_retries == 5u);
             handset_rr(wrr, y.sms.tx_next);
+            wrr[1] |= 0x10u;
             e = ul_event(8u, (last_ul + 51u) % GSM_UA_FN_MODULUS,
                          GSM_UL_LAPDM_RR, 3u, wrr);
             assert(gsm_mt_sms_adapter_service_event(&y, &e));

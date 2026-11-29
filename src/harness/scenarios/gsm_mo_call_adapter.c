@@ -530,8 +530,12 @@ static int initial_link_progress(GsmMoCallP1Adapter *a)
     GsmMoCallResult r;
     uint32_t fn;
     if (!a || !a->sabm_result_pending || !a->bts_ua_seen ||
-        a->call.state != GSM_MO_CALL_READY ||
-        !gsm_mo_call_commit(&a->call, &a->sabm_result))
+        a->call.state != GSM_MO_CALL_READY)
+        return 0;
+    if (a->rf && a->rf->bts.registration_auth.enabled &&
+        !gsm_mo_call_configure_ciphering(&a->call, GSM_MO_CALL_CIPHER_A5_1))
+        return 0;
+    if (!gsm_mo_call_commit(&a->call, &a->sabm_result))
         return 0;
     a->sabm_result_pending = 0u;
     /* The UA is the physical reply to the SABM.  Ciphering must occupy the

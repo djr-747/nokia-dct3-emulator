@@ -19,6 +19,62 @@ static void conv_half(const uint8_t *u, unsigned n, uint8_t *c) {
     }
 }
 
+void gsm_tch_f96_encode(const uint8_t bits[GSM_TCH_F96_INFO_BITS],
+    uint8_t bursts[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS])
+{
+    uint8_t input[GSM_TCH_F96_TRELLIS_BITS] = {0};
+    uint8_t coded[2u * GSM_TCH_F96_TRELLIS_BITS];
+    unsigned k = 0u;
+
+    memcpy(input, bits, GSM_TCH_F96_INFO_BITS);
+    conv_half(input, GSM_TCH_F96_TRELLIS_BITS, coded);
+    for (unsigned i = 0; i < sizeof coded; ++i) {
+        if (gsm_tch_f96_punctured(i))
+            continue;
+        bursts[gsm_tch_f96_burst_index(k)][gsm_tch_f96_symbol_index(k)] = coded[i];
+        ++k;
+    }
+}
+
+void gsm_tch_f96_idle_frame(uint8_t bits[GSM_TCH_F96_INFO_BITS])
+{
+    /* TS 24.022 RLP NULL, header 3DF8, zero I field, wire FCS 64D9DE. */
+    memset(bits, 0, GSM_TCH_F96_INFO_BITS);
+    for (unsigned i = 0; i < 16u; ++i)
+        bits[i] = (uint8_t)((0x3df8u >> i) & 1u);
+    for (unsigned i = 0; i < 24u; ++i)
+        bits[216u + i] = (uint8_t)((0x64d9deu >> (23u - i)) & 1u);
+}
+
+void gsm_tch_f96_idle_bursts(uint8_t bursts[4][GSM_TCH_F96_BURST_BITS])
+{
+    uint8_t bits[GSM_TCH_F96_INFO_BITS];
+    uint8_t diagonal[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS] = {{0}};
+    gsm_tch_f96_idle_frame(bits);
+    gsm_tch_f96_encode(bits, diagonal);
+    memset(bursts, 0, 4u * GSM_TCH_F96_BURST_BITS);
+    for (unsigned row = 0; row < GSM_TCH_F96_BURSTS; ++row)
+        for (unsigned bit = 0; bit < GSM_TCH_F96_BURST_BITS; ++bit)
+            bursts[row % 4u][bit] |= diagonal[row][bit];
+}
+
+void gsm_tch_f96_tx_group(GsmTchF96Tx *tx,
+    const uint8_t frame[GSM_TCH_F96_INFO_BITS],
+    uint8_t bursts[GSM_TCH_F96_GROUP_BURSTS][GSM_TCH_F96_BURST_BITS])
+{
+    uint8_t diagonal[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS] = {{0}};
+    const unsigned group = GSM_TCH_F96_GROUP_BURSTS;
+    const unsigned remaining = GSM_TCH_F96_BURSTS - group;
+
+    gsm_tch_f96_encode(frame, diagonal);
+    for (unsigned row = 0; row < GSM_TCH_F96_BURSTS; ++row)
+        for (unsigned bit = 0; bit < GSM_TCH_F96_BURST_BITS; ++bit)
+            tx->pending[row][bit] |= diagonal[row][bit];
+    memcpy(bursts, tx->pending, group * sizeof tx->pending[0]);
+    memmove(tx->pending, tx->pending + group, remaining * sizeof tx->pending[0]);
+    memset(tx->pending + remaining, 0, group * sizeof tx->pending[0]);
+}
+
 // --- SCH ------------------------------------------------------------------------------
 // 25 info bits use the TS 45.003 packed SB_INFO layout, expanded LSB-first:
 // byte0 = BSIC[5:0]<<2 | T1[10:9], byte1 = T1[8:1],
@@ -388,6 +444,82 @@ void gsm_normal_burst_with_stealing(const uint8_t e[114], unsigned tsc,
 
 void gsm_normal_burst(const uint8_t e[114], unsigned tsc, uint8_t out[148]) {
     gsm_normal_burst_steal(e, tsc, 1u, 1u, out);
+}
+
+static void a5_1_clock(uint32_t reg[3], int regular, unsigned input)
+{
+    static const uint32_t taps[3] = {
+        (1u << 18) | (1u << 17) | (1u << 16) | (1u << 13),
+        (1u << 21) | (1u << 20),
+        (1u << 22) | (1u << 21) | (1u << 20) | (1u << 7)
+    };
+    static const unsigned width[3] = { 19, 22, 23 };
+    static const unsigned clock_bit[3] = { 8, 10, 10 };
+    unsigned clocks[3];
+
+    for (unsigned i = 0; i < 3; ++i)
+        clocks[i] = (reg[i] >> clock_bit[i]) & 1u;
+    unsigned majority = (clocks[0] + clocks[1] + clocks[2]) / 2u;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (regular || clocks[i] == majority) {
+            unsigned feedback = (unsigned)__builtin_parity(reg[i] & taps[i]);
+            reg[i] = ((reg[i] << 1) & ((1u << width[i]) - 1u)) |
+                     (feedback ^ input);
+        }
+    }
+}
+
+static void a5_1_start(uint32_t reg[3], const uint8_t kc[8], uint32_t count)
+{
+    for (unsigned bit = 0; bit < 64; ++bit)
+        a5_1_clock(reg, 1, (kc[7u - bit / 8u] >> (bit % 8u)) & 1u);
+    for (unsigned bit = 0; bit < 22; ++bit)
+        a5_1_clock(reg, 1, (count >> bit) & 1u);
+    for (unsigned i = 0; i < 100u; ++i)
+        a5_1_clock(reg, 0, 0);
+}
+
+static void a5_1_read(uint32_t reg[3], uint8_t stream[114])
+{
+    for (unsigned bit = 0; bit < 114; ++bit) {
+        a5_1_clock(reg, 0, 0);
+        stream[bit] = (uint8_t)(((reg[0] >> 18) ^ (reg[1] >> 21) ^
+                                (reg[2] >> 22)) & 1u);
+    }
+}
+
+void gsm_a5_1_keystream(uint8_t stream[114], const uint8_t kc[8],
+                       uint32_t count, GsmA5Direction direction)
+{
+    uint32_t reg[3] = {0};
+    a5_1_start(reg, kc, count);
+    if (direction == GSM_A5_UPLINK) {
+        for (unsigned i = 0; i < 114u; ++i)
+            a5_1_clock(reg, 0, 0);
+    }
+    a5_1_read(reg, stream);
+}
+
+void gsm_a5_1_keystream_pair(uint8_t downlink[114], uint8_t uplink[114],
+                            const uint8_t kc[8], uint32_t count)
+{
+    uint32_t reg[3] = {0};
+    a5_1_start(reg, kc, count);
+    a5_1_read(reg, downlink);
+    a5_1_read(reg, uplink);
+}
+
+void gsm_a5_1_normal_burst(uint8_t burst[148], const uint8_t kc[8],
+                           uint32_t fn, GsmA5Direction direction)
+{
+    /* COUNT packs T1, T3 and T2. T1 wraps every GSM hyperframe. */
+    uint32_t count = ((fn / (26u * 51u) % 2048u) << 11) |
+                     ((fn % 51u) << 5) | (fn % 26u);
+    uint8_t stream[114];
+
+    gsm_a5_1_keystream(stream, kc, count, direction);
+    for (unsigned bit = 0; bit < 114; ++bit)
+        burst[bit < 57u ? 3u + bit : 31u + bit] ^= stream[bit];
 }
 
 void gsm_fcch_burst(uint8_t out[148]) { memset(out, 0, 148); }

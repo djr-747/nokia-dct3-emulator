@@ -40,9 +40,9 @@ int gsm_pch_build_page_type1(const uint8_t mobid[8],
                              uint8_t l2[GSM_PCH_L2_BYTES]);
 
 /* Paging group index for our cell: group = (last three IMSI digits) mod
- * (GSM_PCH_CCCH_BLOCKS * mss), mss = BS_PA_MFRMS (1..9). Requires 5..15
+ * ((GSM_PCH_CCCH_BLOCKS - reserved) * mss), mss = BS_PA_MFRMS. Requires 5..15
  * digits; returns UINT_MAX on malformed input. */
-unsigned gsm_pch_group_from_imsi(const char *imsi, unsigned mss);
+unsigned gsm_pch_group_from_imsi(const char *imsi, unsigned mss, unsigned reserved);
 
 /* First strictly-future absolute TDMA frame whose 51-multiframe index has
  * parity `phase` (mod mss) at CCCH block start `block`. now_fn is the locked

@@ -30,8 +30,10 @@ Registration, call handling and audio depend on the firmware and persistent
 data selected for each model. Other profiles have different levels of
 automated coverage from the reference configurations above.
 
-The ROM6 high-level DSP backend also supports WAP over circuit-switched data
-on firmware with a WAP browser.
+Native co-simulation supports WAP over circuit-switched data. Stock
+7110 v5.01 (ROM4) and 3330 v4.50 (ROM6) have rendered pages through that
+path. The 7110 test used A5/1 radio ciphering. The ROM6 high-level DSP
+backend also supports WAP on firmware with a WAP browser.
 
 ## Profiles present
 

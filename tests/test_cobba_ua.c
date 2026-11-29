@@ -1141,12 +1141,8 @@ static void test_release_admits_late_rr_repost(void)
         decoded.lapdm.kind = GSM_UL_LAPDM_RR;
         decoded.lapdm.sapi = 0u;
         memcpy(decoded.l2, rr, sizeof decoded.l2);
-        assert(rf_release_enqueue(&g_test_rf_state.bts, &g_test_rf_state.radio,
-                                  &g_test_rf_state.handset,
-                                  &g_test_rf_state.observer,
-                                  g_test_rf_state.bts_on,
-                                  g_test_rf_state.bts_phase_qs, &decoded) ==
-               cases[i].expect);
+        CobbaRfOwner owner = cobba_rf_owner_from_state(&g_test_rf_state);
+        assert(rf_release_enqueue(&owner, &decoded) == cases[i].expect);
         if (cases[i].expect) {
             assert(g_test_rf_state.bts.release.pending == 1u);
             assert(g_test_rf_state.bts.release.block_fn == cases[i].block_fn);
@@ -2322,7 +2318,7 @@ static void test_p1_physical_ul_stream(void)
         uint8_t *snapshot = (uint8_t *)malloc(snapshot_size);
         assert(snapshot != NULL);
         /* The captured P1 queue round-trip follows the current COBBA schema. */
-        assert(cobba_rf_snapshot_version() == 31u);
+        assert(cobba_rf_snapshot_version() == 35u);
         assert(cobba_rf_snapshot_save(&g_test_rf_state, snapshot, snapshot_size) ==
                (int)snapshot_size);
         cobba_rf_p1_stream_reset(&g_test_rf_state.radio);
@@ -2423,9 +2419,13 @@ static void test_p1_physical_ul_stream(void)
     {
         GsmBtsPage page;
 
+        g_test_rf_state.bts.cfg.bs_ag_blks_res = 1u;
+        g_test_rf_state.bts.cfg.bs_pa_mfrms = 2u;
         assert(cobba_rf_bts_queue_page(&g_test_rf_state.bts, &g_test_rf_state.radio, &g_test_rf_state.handset, g_test_rf_state.bts_on, g_test_rf_state.bts_locked, g_test_rf_state.bts_phase_qs, "001010123456789") == 1);
         CobbaRfOwner cobba_owner23 = cobba_rf_owner_from_state(&(g_test_rf_state));
         cobba_rf_page_ledger(&cobba_owner23, &page);
+        /* 789 mod 16 = 5: even multiframe, sixth usable block (physical B6). */
+        assert(page.block_fn % 102u == 36u);
         CobbaRfOwner cobba_owner24 = cobba_rf_owner_from_state(&(g_test_rf_state));
         cobba_rf_rach_service(&cobba_owner24);
         CobbaRfOwner cobba_owner25 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -2910,6 +2910,95 @@ static void test_coded_xcch_typed_producer(void)
     cobba_rf_state_init(&g_test_rf_state);
 }
 
+static void test_registration_cipher_activation(void)
+{
+    CobbaRfState *rf = &g_test_rf_state;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
+    const uint8_t kc[8] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef};
+    GsmUlBlock rr = {
+        .meta = {.block_fn = 100, .cfg_epoch = 9},
+        .lapdm = {.kind = GSM_UL_LAPDM_RR},
+        .l2 = {0x03, 0x41, 0x01},
+    };
+    int16_t sample;
+    int16_t clear[4][336][2];
+
+    rf->bts.epoch = 2;
+    rf->bts.frozen = 1;
+    rf->bts.cfg.arfcn = 1;
+    rf->bts.cfg.bsic = 5;
+    rf->bts.assignment_generation = 9;
+    rf->bts.clock.qs = 103u * GSM_QS_PER_FRAME;
+    rf->bts.registration_auth = (GsmBtsRegistrationAuth){
+        .enabled = 1, .phase = GSM_BTS_AUTH_WAIT_CIPHER, .generation = 9,
+    };
+    rf->radio.rx_assignment = (GsmBtsRxAssignment){
+        .generation = 9, .config_epoch = 2, .channel_type = 8,
+        .tn = 1, .arfcn = 1, .bsic = 5, .tsc = 5,
+        .valid = 1, .locked = 1, .config_frozen = 1,
+    };
+    assert(gsm_bts_cipher_arm(&rf->bts, 9, 100, kc));
+    assert(rf_bts_assigned_idle_sample(&rf->bts, &rf->radio, &rf->handset,
+                                       1, 102, GSM_QS_PER_SLOT + 64, 1, &sample));
+    memcpy(clear, rf->radio.assigned_idle_wave, sizeof clear);
+
+    rr.decode_result = GSM_UL_DECODE_BAD_FIRE;
+    (void)rf_registration_auth_uplink(&owner, &rr);
+    assert(rf->bts.cipher.downlink_frame == UINT64_MAX);
+    rr.decode_result = GSM_UL_DECODE_OK;
+    (void)rf_registration_auth_uplink(&owner, &rr);
+    assert(rf->bts.cipher.downlink_frame == 104);
+    assert(rf->bts.registration_auth.phase == GSM_BTS_AUTH_WAIT_CIPHER);
+    assert(!gsm_bts_cipher_key(&rf->bts, 9, 103, 0));
+    assert(gsm_bts_cipher_key(&rf->bts, 9, 104, 0));
+
+    assert(rf_bts_assigned_idle_sample(&rf->bts, &rf->radio, &rf->handset,
+                                       1, 104, GSM_QS_PER_SLOT + 64, 1, &sample));
+    assert(memcmp(clear, rf->radio.assigned_idle_wave, sizeof clear) == 0);
+    assert(rf_bts_assigned_idle_sample(&rf->bts, &rf->radio, &rf->handset,
+                                       1, 153, GSM_QS_PER_SLOT + 64, 1, &sample));
+    assert(memcmp(clear, rf->radio.assigned_idle_wave, sizeof clear) != 0);
+}
+
+static void test_sdcch_ua_ciphered_waveform(void)
+{
+    CobbaRfState *rf = &g_test_rf_state;
+    const uint8_t kc[8] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef};
+    GsmUlBlock sabm = {
+        .meta = {.block_fn = 7717, .cfg_epoch = 9, .source_seq = 1,
+                 .arfcn = 1, .bsic = 5, .tn = 1, .tsc = 5},
+        .lapdm = {.kind = GSM_UL_LAPDM_SABM},
+        .l2 = {0x01, 0x3f, 0x01},
+    };
+    uint8_t coded[4][114], bits[148];
+
+    rf->bts_on = 1;
+    rf->bts.epoch = 2;
+    rf->bts.frozen = 1;
+    rf->bts.assignment_generation = 9;
+    rf->bts.clock.qs = 7720u * GSM_QS_PER_FRAME;
+    rf->radio.acquisition.rpf = GSM_QS_PER_FRAME;
+    rf->radio.rx_assignment = (GsmBtsRxAssignment){
+        .valid = 1, .locked = 1, .config_frozen = 1, .generation = 9,
+        .config_epoch = 2, .channel_type = 8, .tn = 1,
+        .arfcn = 1, .bsic = 5, .tsc = 5, .source_seq = 1, .transaction_seq = 1,
+    };
+    memset(sabm.l2 + 3, 0x2b, sizeof sabm.l2 - 3u);
+    assert(gsm_bts_cipher_arm(&rf->bts, 9, 7717, kc));
+    assert(gsm_bts_cipher_enable_downlink(&rf->bts, 9, 7721));
+    assert(rf_ua_enqueue(&rf->bts, &rf->radio, &rf->handset, &rf->observer,
+                         &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle,
+                         &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg,
+                         &rf->bts_locked, &rf->rf_master_service_dirty, &sabm));
+    assert(rf->bts.ua.block_fn == 7752);
+    gsm_bcch_encode(rf->bts.ua.l2, coded);
+    for (unsigned burst = 0; burst < 4u; ++burst) {
+        gsm_normal_burst(coded[burst], 5, bits);
+        gsm_a5_1_normal_burst(bits, kc, 7752u + burst, GSM_A5_DOWNLINK);
+        assert(!memcmp(rf->bts.ua.burst_bits[burst], bits, sizeof bits));
+    }
+}
+
 int main(void)
 {
     cobba_rf_state_init(&g_test_rf_state);
@@ -2923,6 +3012,10 @@ int main(void)
     setenv("DSP54_RF_FIFOPROV", "1", 1);
     setenv("DSP54_RF_UA_TRACE", "1", 1);
     setenv("DSP54_RF_CAPTURE_P03_PIPELINE", "1", 1);
+    test_registration_cipher_activation();
+    cobba_rf_state_init(&g_test_rf_state);
+    test_sdcch_ua_ciphered_waveform();
+    cobba_rf_state_init(&g_test_rf_state);
     test_coded_xcch_typed_producer();
 #if C54X_DIAGNOSTIC_BUILD
     test_diagnostic_xcch_real_air();

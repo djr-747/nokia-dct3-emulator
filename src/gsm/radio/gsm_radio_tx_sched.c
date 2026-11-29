@@ -358,6 +358,30 @@ static int rf_tx_first_deadline(const CobbaRfTxTiming *timing,
                                                 timing->now_cycle, deadline);
 }
 
+static int rf_tx_csd_deadline(const CobbaRfTxTiming *timing,
+                              const CobbaRfTxLaneRecord *record,
+                              uint8_t tn, uint64_t *deadline)
+{
+    uint64_t phase, slot, wait_qs, producer_qs;
+
+    if (!rf_tx_timing_valid(timing) || !record->air_origin_valid ||
+        record->air_origin_qs >= GSM_QS_PER_FRAME || tn >= GSM_SLOTS_PER_FRAME)
+        return 0;
+
+    /* Use the producer's immutable BTS clock origin. The base station
+     * receives uplink TN three slots after the corresponding downlink TN. */
+    producer_qs = record->host_cycle / timing->cycles_per_qs;
+    phase = (producer_qs % GSM_QS_PER_FRAME + record->air_origin_qs) %
+            GSM_QS_PER_FRAME;
+    slot = ((uint64_t)tn * GSM_QS_PER_SLOT + GSM_UL_OFFSET_QS) %
+           GSM_QS_PER_FRAME;
+    wait_qs = (slot + GSM_QS_PER_FRAME - phase - 1u) % GSM_QS_PER_FRAME + 1u;
+    if (producer_qs > UINT64_MAX / timing->cycles_per_qs - wait_qs)
+        return 0;
+    *deadline = (producer_qs + wait_qs) * timing->cycles_per_qs;
+    return 1;
+}
+
 int rf_tx_deadline_from_local_stamp(
     const CobbaRfTxLaneRecord *record,
     const GsmBtsRxAssignment *assignment,
@@ -508,10 +532,9 @@ static int rf_tx_pending_add(GsmBtsState *bts, CobbaRadio *radio,
 }
 
 static int rf_tx_traffic_schedule_identity(CobbaRadio *radio,
-    const CobbaRfTxLaneRecord *record, CobbaRfTxLogicalBlock **out)
+    const CobbaRfTxLaneRecord *record, int csd, CobbaRfTxLogicalBlock **out)
 {
     CobbaRfTxLogicalBlock *block;
-    unsigned stream;
     unsigned limit;
     uint8_t expected_steal;
 
@@ -520,16 +543,25 @@ static int rf_tx_traffic_schedule_identity(CobbaRadio *radio,
     if (!(record->phase & COBBA_RF_TX_PHASE_OVERLAP) &&
         record->phase != record->lane)
         return 0;
+    if (csd && (record->steal_mask == 0u ||
+                record->reserved == COBBA_RF_TX_SOURCE_CSD_PHYSICAL)) {
+        /* Data diagonals are joined at the receiver by their actual air
+         * frames. An intervening FACCH or missing lane cannot strand a
+         * four-burst speech scheduling group. */
+        *out = NULL;
+        return record->generation && record->config_epoch &&
+               record->lane == 0u && record->phase == 0u;
+    }
     if (record->steal_mask == 0u) {
         block = &radio->speech_schedule;
         limit = COBBA_RF_TX_LANES;
         expected_steal = 0u;
     } else if (record->steal_mask == 3u) {
-        stream = COBBA_RF_TX_TRAFFIC_SACCH;
+        block = &radio->traffic.schedule[COBBA_RF_TX_TRAFFIC_SACCH];
         limit = COBBA_RF_TX_LANES;
         expected_steal = 3u;
     } else {
-        stream = COBBA_RF_TX_TRAFFIC_FACCH;
+        block = &radio->traffic.schedule[COBBA_RF_TX_TRAFFIC_FACCH];
         limit = COBBA_RF_TX_FACCH_BURSTS;
         expected_steal = record->lane < COBBA_RF_TX_LANES ? 2u : 1u;
     }
@@ -537,15 +569,12 @@ static int rf_tx_traffic_schedule_identity(CobbaRadio *radio,
         record->lane >= limit || record->steal_mask != expected_steal)
         return 0;
 
-    if (record->steal_mask != 0u)
-        block = &radio->traffic.schedule[stream];
     if (record->lane == 0u) {
         if (block->valid) {
             /* The collector admitted this only from a newer P39 plus a
              * fresh H_u edge.  Mirror that immutable supersession in the
              * scheduler instead of donating the old half-block's lanes. */
             if (record->steal_mask != 2u ||
-                stream != COBBA_RF_TX_TRAFFIC_FACCH ||
                 record->generation <= block->generation ||
                 record->config_epoch != block->config_epoch)
                 return 0;
@@ -690,25 +719,28 @@ static int rf_tx_schedule_traffic_record(GsmBtsState *bts, CobbaRadio *radio,
     CobbaRfTxLogicalBlock *block;
     CobbaRfTxPending observed;
     uint64_t deadline;
+    int csd = gsm_bts_traffic_is_csd(&bts->traffic_assignment.pub,
+                                     assignment->generation);
 
     if (assignment->channel_type != 1u)
         return rf_tx_schedule_reject(bts, radio, obs, record,
                                      COBBA_RF_TX_REASON_ASSIGNMENT_MISMATCH);
     if (record->air_origin_valid &&
         (record->source_channel_type != 1u || record->p39_words != 12u ||
-         record->reserved != 0u || record->stream != 0u))
+         (record->reserved != 0u &&
+          !(csd && record->reserved == COBBA_RF_TX_SOURCE_CSD_PHYSICAL)) ||
+         record->stream != 0u))
         return rf_tx_schedule_reject(bts, radio, obs, record,
                                      COBBA_RF_TX_REASON_LANE_INVALID);
-    if (!rf_tx_traffic_schedule_identity(radio, record, &block))
+    if (!rf_tx_traffic_schedule_identity(radio, record, csd, &block))
         return rf_tx_schedule_reject(bts, radio, obs, record,
                                      COBBA_RF_TX_REASON_BAD_GENERATION);
     if (!rf_tx_facch_overlap_schedule_valid(&radio->facch_overlap_schedule, record))
         return rf_tx_schedule_reject(bts, radio, obs, record,
                                      COBBA_RF_TX_REASON_BAD_GENERATION);
-    /* TCH retains its host-cycle diagonal schedule; its typed first-write
-     * origin is receive-side phase provenance, not an xCCH direct-slot edge. */
-    if (!rf_tx_deadline_after_cycle(timing, assignment->tn,
-                                    record->host_cycle, &deadline) ||
+    if (!(csd ? rf_tx_csd_deadline(timing, record, assignment->tn, &deadline)
+              : rf_tx_deadline_after_cycle(timing, assignment->tn,
+                                            record->host_cycle, &deadline)) ||
         (radio->scheduler.have_generation &&
          deadline <= radio->scheduler.last_deadline))
         return rf_tx_schedule_reject(bts, radio, obs, record,

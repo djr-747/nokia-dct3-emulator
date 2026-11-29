@@ -258,7 +258,8 @@ typedef enum GuiCosimActionCode {
     GUI_COSIM_ACTION_MT_CALL_PAGE = 6,
     GUI_COSIM_ACTION_MT_CALL_CLEAR = 7,
     GUI_COSIM_ACTION_MT_SMS_SEND = 8,
-    GUI_COSIM_ACTION_AUDIO_MODE = 9
+    GUI_COSIM_ACTION_AUDIO_MODE = 9,
+    GUI_COSIM_ACTION_SEND_SERVICE_SETTINGS = 10
 } GuiCosimActionCode;
 
 /* Fixed-size payload keeps the action boundary allocation-free and makes a

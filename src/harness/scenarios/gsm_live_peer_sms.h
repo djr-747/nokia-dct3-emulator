@@ -10,6 +10,8 @@ typedef int (*GsmLivePeerSmsReadMonotonic)(void *, uint64_t *);
  * network worker starts. The clock and routes are never serialized. */
 int gsm_live_peer_sms_attach(struct GsmLivePeer *, GsmLivePeerSmsReadMonotonic,
     void *clock_ctx);
+/* Current cell has completed registration and the SMS radio slot is idle. */
+int gsm_live_peer_mt_sms_radio_ready(const struct GsmLivePeer *);
 /* Preserve a validated SMSC TPDU (PID/DCS/SCTS/UDH), with no text conversion.
  * cfg supplies the local SMSC address and CP/RP identifiers. */
 int gsm_live_peer_request_mt_sms_tpdu(struct GsmLivePeer *,

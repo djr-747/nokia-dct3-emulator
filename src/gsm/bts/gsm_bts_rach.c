@@ -1,5 +1,5 @@
 /* RACH uplink (refactor Phase 9.11j).
- * P27 unpack, P27 air transmit, request ingress, air consume, and the
+ * P27 air transmit, request ingress, air consume, and the
  * RACH service. Cross-file helpers use local transitional declarations
  * plus gsm/radio/radio_ports.h and harness/rf_trace.h for diagnostics. */
 
@@ -35,29 +35,6 @@ uint32_t cobba_rf_rach_next_fn(uint32_t now_fn, uint16_t target_low16);
  * far-late targets still drop. */
 #define GSM_BTS_RACH_LATE_WINDOW_FN (4u * GSM_UA_SDCCH8_PERIOD)
 
-/* Raw 144-bit P27 shift-register image (9x16), before burst framing. */
-#define RF_RACH_UNPACK_STREAM_BITS 144u
-static void rf_rach_unpack_stream(const uint16_t words[15],
-                                  uint8_t stream[RF_RACH_UNPACK_STREAM_BITS])
-{
-    uint16_t packed[9];
-
-    memset(packed, 0, sizeof packed);
-    memset(stream, 0, RF_RACH_UNPACK_STREAM_BITS);
-    for (unsigned group = 0; group < 3u; ++group) {
-        unsigned out = group * 4u;
-        unsigned in = group * 3u;
-        packed[in] = (uint16_t)(((words[out + 1u] & 0x0fffu) << 4) |
-                                (words[out] >> 8));
-        packed[in + 1u] = words[out + 2u];
-        packed[in + 2u] =
-            (uint16_t)(((words[out + 4u] & 0x00ffu) << 8) |
-                       (words[out + 3u] >> 4));
-    }
-    for (unsigned bit = 0; bit < RF_RACH_UNPACK_STREAM_BITS; ++bit)
-        stream[bit] = (uint8_t)((packed[bit >> 4] >> (bit & 15u)) & 1u);
-}
-
 static int cobba_rf_rach_p27_tx_at_impl(
     GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset,
     CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs,
@@ -69,7 +46,7 @@ static int cobba_rf_rach_p27_tx_at_impl(
 {
     uint8_t burst[GSM_RACH_BURST_BITS];
     uint8_t expected[GSM_RACH_BURST_BITS];
-    uint8_t stream[RF_RACH_UNPACK_STREAM_BITS];
+    uint8_t stream[GSM_RADIO_TX_P27_STREAM_BITS];
     uint8_t ra = 0u;
     unsigned sync_errors = 0u, bit_errors = 0u;
     unsigned pack_off = 0u;
@@ -113,7 +90,7 @@ static int cobba_rf_rach_p27_tx_at_impl(
      * preserved so existing paths decode byte-identically; offset 1 is
      * tried last.  A full pass (exact sync + CRC + re-encode match, all
      * still required) admits only a genuine burst at any position. */
-    rf_rach_unpack_stream(words, stream);
+    gsm_radio_tx_p27_unpack(words, stream);
     decode = GSM_RACH_DECODE_BAD_ARGUMENT;
     sync_errors = 0u;
     bit_errors = 0u;
@@ -461,7 +438,7 @@ static void cobba_rf_rach_consume_air(GsmBtsState *bts, CobbaRadio *radio, Cobba
                 bts->rach.decoded_fn, bts->rach.decoded_bsic, result);
         (void)rf_agch_enqueue(bts, radio, handset, obs, bts_on, bts_locked,
                               bts_phase_qs, bts_lock_fn, bts_lock_read, bts->rach.decoded_seq, decoded,
-                              bts->rach.target_fn, bts->rach.op84_fn,
+                              bts->rach.target_fn, bts->rach.decoded_fn,
                               bts->rach.decoded_bsic);
     }
     if (rf_rach_trace_take(obs))

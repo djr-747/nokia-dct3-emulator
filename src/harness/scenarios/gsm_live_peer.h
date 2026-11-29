@@ -188,7 +188,7 @@ typedef struct GsmLivePeer {
      * report cannot be replayed into a later transaction. */
     uint64_t p1_sequence;
     uint64_t native_sequence;
-    uint64_t uplink_source_floor;
+    uint64_t uplink_source_floor[GSM_UL_SOURCE_COUNT];
     uint32_t uplink_assignment_generation;
     uint32_t assignment_floor;
     uint32_t config_epoch_floor;

@@ -101,8 +101,8 @@ int rf_agch_enqueue(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, 
      * carrier (single-band labs camp on their profile carrier). The
      * carrier itself was admitted by the install gate; bts->cfg carries
      * the blessed values. */
-    /* Request Reference must echo the immutable physical FN reported by
-     * op84; the separate rach_fn argument remains the CCCH placement anchor. */
+    /* TS 44.018 3.3.1.1.3.1 uses the frame in which the BTS received
+     * CHANNEL REQUEST. The rach_fn argument anchors CCCH placement. */
     if (gsm_agch_build_immediate_assignment_on_cell(ra, request_ref_fn,
                                             &assignment,
                                             bts->cfg.arfcn,
@@ -791,6 +791,7 @@ uint64_t rf_bts_assignment_invalidate_state(GsmBtsState *bts, CobbaRadio *radio,
         radio->sacch_wave_generation = 0;
 
     }
+    memset(&bts->cipher, 0, sizeof bts->cipher);
     ++bts->assignment_generation;
     if (bts->assignment_generation == 0u)
         bts->assignment_generation = 1u;

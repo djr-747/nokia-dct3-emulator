@@ -9,6 +9,7 @@
 #include "dsp54_rf_synth.h"
 #include "dsp54_bridge_synth.h"
 #include "dsp54_descriptor_oracle.h"
+#include "mad2/cobba.h"
 #include "gsm/radio/clocks.h"
 #include "gsm/bts/gsm_bts_ports.h"
 #include "hw/cobba/cobba_rf_phase_contract.h"
@@ -784,10 +785,12 @@ void dsp54_bridge_rf_edge_p03_transition(
     Dsp54RfScheduleSnapshot rf_before;
     uint64_t block_period = 32u * (uint64_t)
         (g_slottimer_scale > 0 ? g_slottimer_scale : 12);
+    bc->rf_early_common_slot = 0u;
     if (!old_rxstream && g_rxstream_on) {
         uint64_t arm_now = bc ? svc_clk.rtc_mono : 0u;
         int immediate_profile =
             ctsi_rx_immediate_block_profile_active();
+        bc->rf_block_irq_owner = immediate_profile && g_port4_latch == 0x0834u;
         if (!immediate_profile) {
             /* P04=0032 measurement windows stay on the shared
              * CTSI compare.  A later P04 write cannot change this
@@ -869,6 +872,23 @@ void dsp54_bridge_rf_edge_p03_transition(
                     (unsigned long long)g_rf_block_next);
         }
         rf_before = dsp54_bridge_rf_schedule_snapshot(bc);
+        /* Align an early arm with the selected receive window. */
+        CobbaRfOwner owner = cobba_rf_owner_from_state(svc_radio.rf);
+        if (g_rf_block_next && immediate_profile && owner.radio &&
+            (owner.radio->rx_assignment.valid || g_port4_latch == 0x0834u)) {
+            Dsp54RfP04Result profile = dsp54_rf_p04_result_for_topology(
+                (Dsp54RfProtocol)svc_radio.dsp_image_protocol, g_port4_latch,
+                (Dsp54RfTopology)svc_radio.rf_topology);
+            uint64_t begin = 0u;
+            uint64_t streaming_slot = 0u;
+            uint64_t ready = cobba_rf_capture_ready_cycle(&owner,
+                profile.capture_geometry, g_slottimer_deadline, &begin, &streaming_slot);
+            if (arm_now < begin && ready > g_rf_block_next) {
+                dsp54_bridge_rf_block_deadline_set(bc, ready);
+                if (!owner.radio->rx_assignment.valid)
+                    bc->rf_early_common_slot = streaming_slot;
+            }
+        }
         ++g_rf_block_generation;
         dsp54_bridge_rf_schedule_edge(bc,
             DSP54_RF_SCHEDULE_REASON_P03_GENERATION_COMMIT, rf_before,

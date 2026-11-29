@@ -8,8 +8,10 @@ in the native SDL app or in your browser.
 Native TMS320C54x co-simulation covers both ROM4 and ROM6. With matching
 firmware, DSP images and handset data, 26 of the 28 models can register on
 the emulated GSM network and make calls. Registration is still open on the
-8250 and 8290. The ROM6 high-level DSP backend also supports WAP over
-circuit-switched data on phones with a WAP browser.
+8250 and 8290. Native co-simulation supports WAP over circuit-switched
+data. This has been verified through page rendering on the Nokia 7110
+with ROM4 and the Nokia 3330 with ROM6. The ROM6 high-level DSP backend
+also supports WAP.
 
 In native co-simulation, the base station (BTS) owns the GSM air clock.
 Its frame and timeslot schedule keeps advancing at the GSM rate as
@@ -25,6 +27,18 @@ Each emulator runs its own BTS. The authenticated relay carries signalling,
 GSM full-rate speech and SMS, and can hold offline SMS for up to three days.
 
 Coming from the July 2026 version? See the [upgrade notes](docs/upgrading-from-july-2026.md).
+
+## Changelog
+
+### 2026-11-29
+
+- Added optional A5/1 radio ciphering for native DSP co-simulation. The
+  stock 5110 v5.30 completes authentication, encrypted registration,
+  release, incoming and outgoing calls, and both SMS directions.
+- Verified native CSD and WAP through page rendering on the ROM4 7110 v5.01
+  and ROM6 3330 v4.50. The 7110 replay uses A5/1 on the radio leg.
+- Verified a Link call between two stock 3310 v5.79 handsets with
+  independent A5/1 radio legs, reciprocal audio and normal release.
 
 ## Screenshots
 
@@ -66,8 +80,8 @@ connects native emulators.
 
 | DSP backend | GSM registration | Local calls | Local speech audio | Local SMS | Internet relay | WAP |
 | --- | --- | --- | --- | --- | --- | --- |
-| ROM4 co-sim | Yes | Incoming and outgoing | GSM speech with local audio fill or echo | Send, receive and local echo | Calls and SMS | — |
-| ROM6 co-sim | Yes, with the 8250 and 8290 exceptions | Incoming and outgoing | GSM speech with local audio fill or echo | Send, receive and local echo | Calls and SMS | — |
+| ROM4 co-sim | Yes | Incoming and outgoing | GSM speech with local audio fill or echo | Send, receive and local echo | Calls and SMS | CSD, verified on the 7110 |
+| ROM6 co-sim | Yes, with the 8250 and 8290 exceptions | Incoming and outgoing | GSM speech with local audio fill or echo | Send, receive and local echo | Calls and SMS | CSD, verified on the 3330 |
 | ROM4 HLE | Yes | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable |
 | ROM6 HLE | Yes | Call signalling | Unavailable | Basic send and receive | Unavailable | Yes, over circuit-switched data |
 
@@ -195,9 +209,9 @@ DSP54_COSIM=1 GUICOSIM=1 ./run 3310 gui
 ## Internet calls and SMS
 
 The Internet link requires native ROM4 or ROM6 co-sim and an invite from a
-relay operator. This release includes the emulator client. The standalone
-relay server is pending a separate release. Enroll each emulator in its
-own profile and keep credentials and SMS journals out of Git.
+relay operator. The [standalone relay server](https://github.com/djr-747/nokia-dct3-relay)
+is available separately. Enroll each emulator in its own profile and keep
+credentials and SMS journals out of Git.
 
 ```sh
 python3 tools/gsm_link.py --help
@@ -217,6 +231,11 @@ The relay uses QUIC with ALPN `dct3-link/1`. It needs a reachable UDP port
 and a certificate the client trusts. Background sleep/wake is currently
 unavailable. The [SMS integration guide](docs/internet-link-sms-testing.md)
 covers the local test setup and delivery checks.
+
+Set `GSM_BTS_CIPHER=A5/1` before running the client to enable radio
+ciphering with the software SIM. `GSM_BTS_CIPHER=A5/0` is the default.
+The setting applies to the radio link between the handset and its
+local BTS. QUIC/TLS protects each client-to-relay connection in either mode.
 
 ## Browser build
 

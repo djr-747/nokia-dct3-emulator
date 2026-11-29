@@ -54,7 +54,7 @@ enum gsm_mt_sms_adapter_pending_kind {
     /* SAPI3 SABM T200 retransmission: same air bytes, no L3 re-commit. */
     GSM_MT_SMS_ADAPTER_PENDING_SAPI3_SABM_RETRY,
     GSM_MT_SMS_ADAPTER_PENDING_SMS_I,
-    /* Unacked SAPI3 I-frame T200 re-air: identical bytes, no L3 re-commit. */
+    /* Unacked SAPI3 I-frame T200 re-air with P=1, no L3 re-commit. */
     GSM_MT_SMS_ADAPTER_PENDING_SMS_I_RETRY,
     GSM_MT_SMS_ADAPTER_PENDING_SMS_RR,
     GSM_MT_SMS_ADAPTER_PENDING_SMS_CP_ACK,
@@ -122,6 +122,7 @@ typedef struct GsmMtSmsAdapter {
      * exchange still waits for the handset's CIPHER COMPLETE. */
     uint8_t no_cipher;
     uint8_t cipher_complete_pending;
+    uint8_t cipher_complete_final;
     uint32_t cipher_complete_anchor_fn;
     uint64_t cipher_complete_source_seq;
     uint8_t sapi3_tx_pending;
@@ -163,10 +164,10 @@ typedef struct GsmMtSmsAdapter {
     /* Last accepted handset UL block: the phone answers on its own
      * 51-grid (last UL + 51k), not only on the DL+17 expectation. */
     uint32_t sms_last_ul_fn;
-    /* Unacked-I T200 re-air (host-stepped): air frame + retry count +
-     * anchor step for the step-counted drive. */
+    /* Unacked-I T200 re-air deadline on the monotonic BTS air clock. */
     uint32_t sms_i_air_fn;
     unsigned sms_i_retries;
+    uint64_t sms_i_retry_qs;
     uint64_t sms_i_retry_last_step;
     /* T3109 deadline on the monotonic 13 MHz BTS clock. */
     uint64_t release_deadline_cycle;

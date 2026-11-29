@@ -6,23 +6,23 @@
 #include "gsm/l3/gsm_mo_call.h"
 #include <string.h>
 
-static inline GsmMoCallReason gsm_mo_lapdm_parse_i(const uint8_t *frame, unsigned *ns,
-                               unsigned *nr, unsigned *length,
-                               unsigned *pf)
+static inline GsmMoCallReason gsm_mo_lapdm_parse_i_segment(
+    const uint8_t *frame, unsigned *ns, unsigned *nr, unsigned *length,
+    unsigned *pf, unsigned *more)
 {
-    if (!frame || !ns || !nr || !length || !pf)
+    if (!frame || !ns || !nr || !length || !pf || !more)
         return GSM_MO_CALL_REASON_BAD_ARGUMENT;
     if (frame[0] != 0x01u)
         return GSM_MO_CALL_REASON_BAD_ADDRESS;
     if ((frame[1] & 1u) != 0u)
         return GSM_MO_CALL_REASON_BAD_CONTROL;
-    /* One-octet LAPDm length, EA set and M clear.  Bits 7..2 are the
-     * six-bit length itself; stock 5110 SETUP uses length 17 (0x45), so
-     * treating bits 7..6 as reserved would reject the live frame. */
-    if ((frame[2] & 3u) != 1u)
+    /* One-octet LAPDm length with EA set. Non-final segments fill N201. */
+    if (!(frame[2] & 1u))
         return GSM_MO_CALL_REASON_BAD_LENGTH;
     *length = frame[2] >> 2;
-    if (*length > 20u || 3u + *length > GSM_MO_CALL_FRAME_BYTES)
+    *more = (frame[2] >> 1) & 1u;
+    if (*length > GSM_MO_CALL_LAPDM_INFO_BYTES ||
+        (*more && *length != GSM_MO_CALL_LAPDM_INFO_BYTES))
         return GSM_MO_CALL_REASON_BAD_LENGTH;
     *ns = (frame[1] >> 1) & 7u;
     *nr = (frame[1] >> 5) & 7u;
@@ -32,6 +32,14 @@ static inline GsmMoCallReason gsm_mo_lapdm_parse_i(const uint8_t *frame, unsigne
             return GSM_MO_CALL_REASON_BAD_LENGTH;
     }
     return GSM_MO_CALL_REASON_NONE;
+}
+
+static inline GsmMoCallReason gsm_mo_lapdm_parse_i(const uint8_t *frame,
+    unsigned *ns, unsigned *nr, unsigned *length, unsigned *pf)
+{
+    unsigned more;
+    GsmMoCallReason why = gsm_mo_lapdm_parse_i_segment(frame, ns, nr, length, pf, &more);
+    return why == GSM_MO_CALL_REASON_NONE && more ? GSM_MO_CALL_REASON_BAD_LENGTH : why;
 }
 
 static inline GsmMoCallReason gsm_mo_lapdm_parse_rr(const uint8_t *frame, unsigned *nr,

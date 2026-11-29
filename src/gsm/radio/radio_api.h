@@ -11,6 +11,10 @@
 #include "gsm/bts/gsm_bts.h"
 #include "gsm/radio/radio.h"
 
+/* Submit a network data frame for the next available four-burst air group. */
+int cobba_rf_tch_f96_queue(CobbaRadio *radio, uint32_t generation,
+                           const uint8_t bits[GSM_TCH_F96_INFO_BITS]);
+
 /* Forward-declared owned state (umbrella-owned until the Phase 10 move). */
 #ifndef COBBA_RF_STATE_TYPEDEF
 #define COBBA_RF_STATE_TYPEDEF
@@ -29,6 +33,10 @@ void cobba_rf_tx_lanes_begin_block(GsmBtsState *bts, CobbaRadio *radio, CobbaObs
 void cobba_rf_tx_lanes_p39_arm(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverState *obs);
 void cobba_rf_tx_lanes_data_write(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverState *obs,
                                   uint16_t addr, uint16_t old_val, uint16_t new_val);
+void cobba_rf_tx_lanes_cipher_data_write(GsmBtsState *bts, CobbaRadio *radio,
+                                         CobbaObserverState *obs, uint16_t addr,
+                                         uint16_t old_val, uint16_t new_val,
+                                         int shared_rx_aperture);
 void cobba_rf_tx_lanes_shared_data_write(GsmBtsState *bts,
                                          CobbaRadio *radio,
                                          CobbaObserverState *obs,
