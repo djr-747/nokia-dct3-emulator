@@ -45,6 +45,8 @@ Coming from the July 2026 version? See the [upgrade notes](docs/upgrading-from-j
   stock 7110 followed a link and rendered the origin page over A5/1 CSD.
 - Enabled local voice-tag recording, saving, and playback on the
   stock 3310 v5.79 with native DSP co-simulation and an opted-in microphone.
+- Recorded paired ROM4 and ROM6 co-sim traces and scoped the event-driven
+  HLE DSP worker. [HLE DSP v2 scope](docs/hle-dsp-v2-scope.md)
 
 ## Screenshots
 
