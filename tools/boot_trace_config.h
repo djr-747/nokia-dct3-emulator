@@ -61,6 +61,7 @@ typedef struct BootTraceConfig {
     const char *dsp54_lu_timeout_dump; /* DSP54_LU_TIMEOUT_DUMP */
     const char *dsp54_pcmcap; /* DSP54_PCMCAP */
     const char *dsp54_pcmin_file; /* DSP54_PCMIN_FILE */
+    const char *dsp54_pcmin_local; /* DSP54_PCMIN_LOCAL */
     const char *dsp54_pcmin_fixture; /* DSP54_PCMIN_FIXTURE */
     const char *dsp54_pcmin_rate; /* DSP54_PCMIN_RATE */
     const char *dsp54_pcmin_return; /* DSP54_PCMIN_RETURN */
@@ -228,7 +229,7 @@ typedef struct BootTraceConfigEntry {
     const char *dflt;      /* NULL for every knob (absent == NULL) */
 } BootTraceConfigEntry;
 
-#define BOOT_TRACE_CONFIG_KNOB_COUNT 183
+#define BOOT_TRACE_CONFIG_KNOB_COUNT 184
 
 #define BOOT_TRACE_EXEC_TOGGLE_MAX 16u
 

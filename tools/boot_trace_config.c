@@ -241,6 +241,7 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("DSP54_LU_TIMEOUT_DUMP", dsp54_lu_timeout_dump),
     CFG_ROW("DSP54_PCMCAP", dsp54_pcmcap),
     CFG_ROW("DSP54_PCMIN_FILE", dsp54_pcmin_file),
+    CFG_ROW("DSP54_PCMIN_LOCAL", dsp54_pcmin_local),
     CFG_ROW("DSP54_PCMIN_FIXTURE", dsp54_pcmin_fixture),
     CFG_ROW("DSP54_PCMIN_RATE", dsp54_pcmin_rate),
     CFG_ROW("DSP54_PCMIN_RETURN", dsp54_pcmin_return),

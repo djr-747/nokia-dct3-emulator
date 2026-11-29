@@ -1010,8 +1010,8 @@ static struct {
     uint32_t source_rate_hz;
     int enabled;
     int bound;
+    int local;
 } g_pcmin_file;
-static int g_gui_pcm_bound;
 
 static struct {
     uint64_t decoded;
@@ -1133,11 +1133,12 @@ static int pcmin_file_source(Mad2 *m, int ch, int16_t *sample)
     return pcm_input_next(&g_pcmin_file.adapter, sample);
 }
 
-/* A pull outside BTS speech leaves the emulated ADC source absent. */
+/* The call fixture follows the traffic assignment. Local file replay
+ * supplies the analog input whenever the codec clocks an ADC frame. */
 static int pcmin_file_pull_source(Mad2 *m, int ch, int16_t *sample)
 {
     if (!m || ch != 1 || !sample || !g_pcmin_file.enabled ||
-        !gsm_live_peer_pcm_bts_tch_ready(m))
+        (!g_pcmin_file.local && !gsm_live_peer_pcm_bts_tch_ready(m)))
         return DCT3_PCM_SOURCE_ABSENT;
     return pcm_input_next(&g_pcmin_file.adapter, sample);
 }
@@ -1204,28 +1205,22 @@ static int pcmin_file_init(const char *path)
     g_pcmin_file.input_samples = samples;
     g_pcmin_file.source_rate_hz = source_rate;
     g_pcmin_file.enabled = 1;
+    const char *local = g_boot_trace_config.dsp54_pcmin_local;
+    g_pcmin_file.local = local && atoi(local) != 0;
     g_a1_tch.codec_hash = 2166136261u;
     provenance_err("[pcmin-file] ready path=%s input=%zu rate=%u target=%u format=S16LE-mono finite=1\n",
             path, samples, source_rate, DCT3_CODEC_HZ);
     return 1;
 }
 
-static int pcmin_source_bind_init(void)
-{
-    return 1;
-}
-
-/* All optional codec-ADC sources cross the same physical BTS traffic-assignment gate.
- * The legacy KEYPRESS and protocol-state transitions only change firmware
- * state; they never own this host binding. */
+/* BTS-driven test fixtures follow the physical speech assignment. Native
+ * microphone input uses the codec frame clock independently of the radio. */
 /* Source selection is stable between parked frontend lifecycle boundaries.
  * The executing thread owns binding flags and the source callback thereafter. */
 static int g_pcmin_any_source_active;
-static int g_pcmin_gui_source_enabled;
 
 static void pcmin_sync_bts_tch(Mad2 *machine, uint64_t rtc_mono)
 {
-    const int explicit_source = g_pcmin_file.enabled || g_pcmin_fixture.enabled;
     /* LB4: this sync runs once per DSP tick, but its outcome can only
      * change when an enable/bound flag or any PCM readiness field
      * changes. (The installed source needs no signature entry: only
@@ -1237,8 +1232,8 @@ static void pcmin_sync_bts_tch(Mad2 *machine, uint64_t rtc_mono)
         static const Mad2 *sig_machine;
         static uint32_t sig_generation, sig_config_epoch;
         static uint32_t sig_bts_generation, sig_bts_epoch;
-        static int sig_gui_bound, sig_file_bound, sig_fixture_bound;
-        static int sig_gui_en, sig_file_en, sig_fixture_en;
+        static int sig_file_bound, sig_fixture_bound;
+        static int sig_file_en, sig_fixture_en;
         static int sig_valid, sig_locked, sig_on, sig_bts_locked;
         static int sig_frozen, sig_valid_cache;
         static uint64_t sig_source_seq, sig_transaction_seq;
@@ -1252,10 +1247,8 @@ static void pcmin_sync_bts_tch(Mad2 *machine, uint64_t rtc_mono)
             sig_config_epoch == asg->config_epoch &&
             sig_bts_generation == owner->cobba_rf.bts.assignment_generation &&
             sig_bts_epoch == owner->cobba_rf.bts.epoch &&
-            sig_gui_bound == g_gui_pcm_bound &&
             sig_file_bound == g_pcmin_file.bound &&
             sig_fixture_bound == g_pcmin_fixture.bound &&
-            sig_gui_en == (!explicit_source && g_pcmin_gui_source_enabled) &&
             sig_file_en == g_pcmin_file.enabled &&
             sig_fixture_en == g_pcmin_fixture.enabled &&
             sig_valid == (asg->valid != 0) &&
@@ -1276,10 +1269,8 @@ static void pcmin_sync_bts_tch(Mad2 *machine, uint64_t rtc_mono)
         sig_config_epoch = asg->config_epoch;
         sig_bts_generation = owner->cobba_rf.bts.assignment_generation;
         sig_bts_epoch = owner->cobba_rf.bts.epoch;
-        sig_gui_bound = g_gui_pcm_bound;
         sig_file_bound = g_pcmin_file.bound;
         sig_fixture_bound = g_pcmin_fixture.bound;
-        sig_gui_en = !explicit_source && g_pcmin_gui_source_enabled;
         sig_file_en = g_pcmin_file.enabled;
         sig_fixture_en = g_pcmin_fixture.enabled;
         sig_valid = asg->valid != 0;
@@ -1301,10 +1292,6 @@ static void pcmin_sync_bts_tch(Mad2 *machine, uint64_t rtc_mono)
     /* LB1: a disabled source with nothing bound is a no-op in the
      * sync (its only disabled-path effect is unbinding); skip the
      * call entirely on this per-tick path. */
-    if ((!explicit_source && g_pcmin_gui_source_enabled) || g_gui_pcm_bound)
-        gsm_live_peer_pcm_sync_named_at(
-            machine, !explicit_source && g_pcmin_gui_source_enabled, &g_gui_pcm_bound,
-            pcmin_source_bind_init, gui_pcm_source, "gui-pcm", rtc_mono);
     if (g_pcmin_file.enabled || g_pcmin_file.bound)
         gsm_live_peer_pcm_sync_named_at(
             machine, g_pcmin_file.enabled, &g_pcmin_file.bound,
@@ -3342,25 +3329,26 @@ static void boot_trace_pcm_after_tick(void *opaque, Dct3Machine *mach,
 static int boot_trace_pcm_bind_domain(BootTraceRun *run)
 {
     if (dsp_domain_sync_reason(&run->h.mach, DSP_SYNC_SERVICE_CONFIGURATION) != 0) return 0;
-    g_pcmin_gui_source_enabled = gui_pcm_source_active();
-    g_pcmin_any_source_active = g_pcmin_file.enabled ||
-        g_pcmin_fixture.enabled || g_pcmin_gui_source_enabled;
+    const int native = run->h.mach.dsp_composition == DSP_COMPOSITION_C54X;
+    const int gui_mic = gui_pcm_source_active();
+    const int local_file = native && g_pcmin_file.enabled && g_pcmin_file.local;
+    const int local_mic = native && gui_mic && !g_pcmin_file.enabled && !g_pcmin_fixture.enabled;
+    g_pcmin_any_source_active = (g_pcmin_file.enabled && !local_file) ||
+        g_pcmin_fixture.enabled;
     /* Classify the other consumers with PCM provisionally domain-owned.
      * Legacy scenario drains retain their original platform-step ordering. */
-    run->pcm_input_domain_owned =
-        run->h.mach.dsp_composition == DSP_COMPOSITION_C54X;
-    /* The deterministic return fixture still observes a main-owned sink
-     * count for latency evidence; retain its reference synchronization. */
+    run->pcm_input_domain_owned = native;
     if (g_pcmin_fixture.enabled || boot_trace_main_gsm_sync_reason(run) != DSP_SYNC_UNCLASSIFIED)
         run->pcm_input_domain_owned = 0;
-    if (run->h.mach.dsp_composition != DSP_COMPOSITION_C54X) return 1;
+    if (!native) return 1;
     Mad2 *m = &run->h.mach.mad2;
-    if (run->pcm_input_domain_owned && g_pcmin_file.enabled) {
+    if (local_mic || local_file || (run->pcm_input_domain_owned && g_pcmin_file.enabled)) {
         if (!dsp_domain_set_after_tick_service(&run->h.mach, NULL, run))
             return 0;
-        emu_set_pcm_source(m, pcmin_file_pull_source);
+        emu_set_pcm_source(m, local_mic ? gui_pcm_source : pcmin_file_pull_source);
         return 1;
     }
+    emu_clear_audio_input(m, gui_pcm_source);
     emu_clear_audio_input(m, pcmin_file_pull_source);
     return dsp_domain_set_after_tick_service(&run->h.mach,
         run->pcm_input_domain_owned && g_pcmin_any_source_active
@@ -8067,7 +8055,6 @@ static int boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, BootTraceRun
                     (unsigned)run->h.mach.dsp_image.protocol,
                     (unsigned)run->h.mach.dsp_image.has_protocol_override);
     }
-    g_gui_pcm_bound = 0;
     g_pcmin_file.bound = 0;
     g_pcmin_fixture.bound = 0;
     (void)cosim_console_bind_machine(&g_gui_cosim, &run->h.mach);

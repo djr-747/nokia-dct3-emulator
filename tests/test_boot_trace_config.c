@@ -55,7 +55,7 @@ int main(void)
     assert(count_occurrences(BOOT_TRACE_CONFIG_C, "getenv(", 0) == 1);
 
     /* One row per knob; bump BOOT_TRACE_CONFIG_KNOB_COUNT with any new row. */
-    assert(BOOT_TRACE_CONFIG_KNOB_COUNT == 183);
+    assert(BOOT_TRACE_CONFIG_KNOB_COUNT == 184);
 
     /* Every known knob resolves through the table, set and unset. */
     for (i = 0; i < BOOT_TRACE_CONFIG_KNOB_COUNT; i++) {

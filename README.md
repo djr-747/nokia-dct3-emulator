@@ -43,6 +43,8 @@ Coming from the July 2026 version? See the [upgrade notes](docs/upgrading-from-j
   With Cell info enabled, stock v5.79 shows `retro-phone` below Telstra.
 - Bundled the local WAP content gateway with the native emulator. A
   stock 7110 followed a link and rendered the origin page over A5/1 CSD.
+- Enabled local voice-tag recording, saving, and playback on the
+  stock 3310 v5.79 with native DSP co-simulation and an opted-in microphone.
 
 ## Screenshots
 
@@ -240,6 +242,15 @@ Set `GSM_BTS_CIPHER=A5/1` before running the client to enable radio
 ciphering with the software SIM. `GSM_BTS_CIPHER=A5/0` is the default.
 The setting applies to the radio link between the handset and its
 local BTS. QUIC/TLS protects each client-to-relay connection in either mode.
+
+## Nokia 3310 voice tags
+
+Launch native co-simulation with `GUIMIC=1` to use the host microphone
+for local voice-tag recording.
+
+```sh
+GUIMIC=1 DSP54_COSIM=1 ./run 3310 gui
+```
 
 ## Native WAP browsing
 
