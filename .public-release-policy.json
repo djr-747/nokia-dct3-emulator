@@ -767,15 +767,15 @@
       "review": "Procedural signal only; regenerated bit-for-bit; no recording, firmware or external vector input"
     },
     "web/dct3.wasm": {
-      "sha256": "b85b5cbd4fce475423adb6dbaad6888e780634afa86cccfae4c00ae425bc2177",
-      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:ab51bcae9e952d7465a82da55c961856a6d550388ef4846484e7e4cc244da10f",
+      "sha256": "3db458bce3db68980a4735ba794150f5ef0ad0f23173fe44a50da56c8185f568",
+      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:425840c013b434520bf5136e2a36ecfab500877b4b8f0f810a56d7fb0d342c2b",
       "compiler": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 5.0.7 (263db4cffa6f9fc2ec514a70abac81362ea41849)",
       "license": "See LICENSE and retained third_party dependency notices",
       "review": "WEB_FW= WEB_COSIM=1 WEB_HLE=1; JS/WASM byte-identical rebuild; module smoke passed; complete I2C userdata verified in initialized memory",
       "content_kind": "firmware-free-web-module",
       "reviewed_userdata_headers": [
         {
-          "offset": 1777173,
+          "offset": 1777681,
           "length": 17,
           "sha256": "deb8d06fda3c15395a83dde34be6ed5a86580534141601391f5c42350995224d",
           "userdata_sha256": "6dab027439d12ae188b7e9ee14c6eb44fb160f0eec731c7479d5a016cf880ee6"

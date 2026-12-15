@@ -10,6 +10,10 @@
 #include "machine/dsp_domain.h"
 #include "gsm/radio/clocks.h"
 #include "host/audio.h"
+#ifdef DCT3_WEB_HLE
+#include "gsm/radio/gsm_radio_tch_audio.h"
+#include "host/tch_audio_fixture.h"
+#endif
 #include <emscripten.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,6 +86,20 @@ static struct {
 } g_web_sms;
 
 #ifdef DCT3_WEB_HLE
+/* The single-threaded web peer owns one optional clip for one incoming
+ * call. Restore its normal source before freeing the radio's borrowed span. */
+static uint8_t *call_clip;
+
+static void release_call_clip(GsmLivePeer *peer)
+{
+    if (call_clip && gsm_radio_tch_audio_set_fish_source(peer->ports.radio,
+                                                         peer->fish_frames,
+                                                         peer->fish_frame_count)) {
+        free(call_clip);
+        call_clip = NULL;
+    }
+}
+
 /* Single-threaded browser observer. Count events already delivered to the
  * peer. Reading the panel never drains a queue, advances time or changes RF. */
 static struct {
@@ -273,6 +291,10 @@ static void web_peer_tick(void *opaque, Dct3Machine *machine, uint64_t rtc,
         }
     }
     gsm_live_peer_poll(peer, 1u);
+#ifdef DCT3_WEB_HLE
+    if (call_clip && peer->state != GSM_LIVE_PEER_MT_CALL)
+        release_call_clip(peer);
+#endif
     web_sms_step(rf);
     GsmBtsTchFsUlFrame frame;
     for (unsigned i = 0; i < 16 && cobba_rf_tx_ul_take_tch_fs(&rf->bts, &frame) > 0; ++i) {
@@ -305,6 +327,9 @@ int web_peer_init(Dct3Machine *machine) {
         return 0;
     memset(&g_web_sms, 0, sizeof g_web_sms);
 #ifdef DCT3_WEB_HLE
+    /* A reboot has just rebound the radio to the configured fixture. */
+    free(call_clip);
+    call_clip = NULL;
     memset(&air, 0, sizeof air);
     web_rf_scope_bind(machine);
 #endif
@@ -333,6 +358,39 @@ int web_peer_incoming_call(const char *number) {
     GsmLivePeerMtCallRequest request = { .caller_number = number };
     return gsm_live_peer_request_mt_call(&g_web_peer, &request);
 }
+
+#ifdef DCT3_WEB_HLE
+/* Raw GSM 06.10 frames, 33 bytes each. The existing peer arms TCH/F only
+ * after CONNECT. Neither the ringtone nor the browser mixer owns this clip. */
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_incoming_call_audio(const char *number, const uint8_t *frames,
+                                 unsigned bytes)
+{
+    GsmLivePeer *peer = &g_web_peer;
+    const unsigned stride = TCH_AUDIO_FIXTURE_FRAME_BYTES;
+    if (!number || !*number || !frames || !bytes || bytes % stride ||
+        bytes / stride > TCH_AUDIO_FIXTURE_MAX_FRAMES ||
+        !peer->initialized || peer->state != GSM_LIVE_PEER_READY ||
+        peer->audio_connected || g_web_sms.count || call_clip)
+        return 0;
+    for (unsigned i = 0; i < bytes; i += stride)
+        if ((frames[i] & 0xf0u) != 0xd0u)
+            return 0;
+    uint8_t *copy = malloc(bytes);
+    if (!copy)
+        return 0;
+    memcpy(copy, frames, bytes);
+    if (!gsm_radio_tch_audio_set_fish_source(peer->ports.radio, copy, bytes / stride)) {
+        free(copy);
+        return 0;
+    }
+    call_clip = copy;
+    if (web_peer_incoming_call(number))
+        return 1;
+    release_call_clip(peer);
+    return 0;
+}
+#endif
 
 /* Reports the BTS speech bearer after the handset has answered. */
 EMSCRIPTEN_KEEPALIVE

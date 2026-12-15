@@ -403,7 +403,7 @@ $(OUT_JS): $(APP_OBJS) $(CORE_OBJS) $(WEB_DSP_IMAGES) $(WEB_CALL_FIXTURE)
 # Content-address the immutable web assets (hashed filenames + no-store manifest)
 # so the browser can never serve a stale core. Re-runs when the wasm, the UI
 # harness, or the loader change. See tools/web_fingerprint.mjs.
-$(MANIFEST): $(OUT_JS) web/main.js web/sim-cards.js web/mu4.js web/index.html tools/web_fingerprint.mjs
+$(MANIFEST): $(OUT_JS) web/main.js web/sim-cards.js web/mu4.js web/pcm.js web/index.html tools/web_fingerprint.mjs
 	@node tools/web_fingerprint.mjs $(OUT_DIR)
 
 $(OBJDIR)/src/%.o: src/%.c

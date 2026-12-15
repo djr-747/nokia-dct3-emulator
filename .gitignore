@@ -44,6 +44,7 @@ web/dct3.[0-9a-f]*.data
 web/main.[0-9a-f]*.js
 web/sim-cards.[0-9a-f]*.js
 web/mu4.[0-9a-f]*.js
+web/pcm.[0-9a-f]*.js
 
 # Subscriber files can contain contacts, messages and card codes.
 *.[dD]3[sS][iI][mM]

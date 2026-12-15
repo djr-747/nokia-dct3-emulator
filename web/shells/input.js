@@ -49,11 +49,19 @@
     }
     buttonContacts.set(button, {label, send:display});
     function change(event) {
+      // A fingertip can travel beyond a narrow key while still down.
+      // Keep the original switch until the finger is lifted or cancelled.
+      if (event.type === "pointerdown" && event.pointerType !== "mouse") {
+        try { button.setPointerCapture(event.pointerId); } catch (_) { /* detached */ }
+      }
+      if (event.type === "pointerleave" && button.hasPointerCapture?.(event.pointerId)) return;
       event.preventDefault();
       setContact(label, event.pointerId, event.type === "pointerdown", display);
     }
-    for (const type of ["pointerdown", "pointerup", "pointerleave", "pointercancel"])
+    for (const type of ["pointerdown", "pointerup", "pointerleave", "pointercancel", "lostpointercapture"])
       button.addEventListener(type, change);
+    for (const type of ["contextmenu", "selectstart", "dragstart"])
+      button.addEventListener(type, event => event.preventDefault());
   }
   // A reboot can replace the button before its pointer comes up.
   function pointerReleased(event) {
@@ -74,14 +82,35 @@
     for (const code of held.keys()) release(code);
     for (const label of contacts.keys()) releaseContact(label);
   }
-  let bootNumber = 0;
-  function deferKeyRelease(callback, delay) {
-    const boot = bootNumber;
-    setTimeout(() => { if (boot === bootNumber) callback(); }, delay);
-  }
-  function resetForBoot() {
-    releaseAll();
-    bootNumber++;
+  // A host timer can expire without the guest seeing a closed switch.
+  // Allow for scan and debounce. A 5130 ringing on an incoming call can
+  // miss 33 ms presses, while 65 ms spans its answer-key checks.
+  function keyMatrix(cycles, edge) {
+    const tapCycles = 65 * 13000; // milliseconds at 13 MHz
+    const held = new Map(), pending = new Map();
+    function change(id, down) {
+      if (down) {
+        if (held.has(id)) return;
+        held.set(id, cycles() + tapCycles);
+        if (!pending.delete(id)) edge(id, 1);
+      } else if (held.has(id)) {
+        const until = held.get(id);
+        held.delete(id);
+        if (cycles() >= until) edge(id, 0);
+        else pending.set(id, until);
+      }
+    }
+    function advance() {
+      if (!pending.size) return;
+      const now = cycles();
+      for (const [id, until] of pending) {
+        if (now < until) continue;
+        pending.delete(id);
+        edge(id, 0);
+      }
+    }
+    function reset() { held.clear(); pending.clear(); }
+    return {change, advance, reset, held: id => held.has(id)};
   }
   function bindKeyboard(resolve, send) {
     const autorepeatMs = 90;
@@ -128,5 +157,5 @@
     if ((label === "volup" || label === "voldown") && shell &&
         shell.zones.some(zone => zone.key === label)) return label;
   }
-  window.DCT3ShellInput = { hostKey5510: hostKey, modelKey, starLatch, bindKeyboard, bindPointer, releaseContact, deferKeyRelease, resetForBoot };
+  window.DCT3ShellInput = { hostKey5510: hostKey, modelKey, starLatch, bindKeyboard, bindPointer, releaseContact, keyMatrix, resetForBoot: releaseAll };
 })();

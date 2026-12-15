@@ -324,6 +324,7 @@
           return load(base + F["dct3.js"])
             .then(function () { return load(base + F["sim-cards.js"]); })
             .then(function () { return load(base + F["mu4.js"]); })
+            .then(function () { return load(F["pcm.js"] ? base + F["pcm.js"] : "pcm.js"); })
             .then(function () { return load(base + F["main.js"]); });
         })
         .catch(function (e) {

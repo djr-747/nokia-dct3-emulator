@@ -514,6 +514,8 @@
     function boot() {
       let identityOptOut = false; try { const v = new URLSearchParams(location.search).get("rom6identity"); identityOptOut = v === "0" || v === "off"; } catch (e) {}
       window.DCT3ShellInput.resetForBoot();
+      keyMatrix.reset();
+      pcm.flush();
       clearTimeout(pwrRelTimer);
       pwrDownAt = pwrRelTimer = 0;
       const rc = C.boot();
@@ -1215,6 +1217,7 @@
           measT0 = now; measC0 = C.cycles(); measFrames = 0;
         }
       }
+      keyMatrix.advance();
       // Always pump the replay (also during a "booting" frame — replay's own boot is
       // fast-forwarded above, and an early event could fire before step crosses 46M).
       if (replayActive() || !booting) pumpReplayQueue();
@@ -1255,32 +1258,19 @@
     // min-hold floor guarantees a very fast click still spans a keypad scan. The
     // up-edge is re-checked so a re-press before the deferred release isn't cleared.
     // (Old wasm without the raw export falls back to the queued-tap path.)
-    const KEY_MIN_HOLD_MS = 20;          // ~> one firmware keypad-scan period (~17 ms @13 MHz)
-    const keyHeldAt = new Map();         // label -> down timestamp (ms); absent = released
+    const keyMatrix = window.DCT3ShellInput.keyMatrix(C.cycles, (id, down) => C.keyLogicalRaw(id, down));
     const starSeat = window.DCT3ShellInput.starLatch();
     function pressKey(label, down) {
       if (down && shellRoot && shellRoot.handsetSlide && shellRoot.handsetSlide.blocks(label)) return false;
       if (shellRoot && zoneEls[label]) zoneEls[label].classList.toggle("active", down);
-      if (currentFamily() === 4) label = starSeat(label, down, keyHeldAt.has("shift"));
+      if (currentFamily() === 4) label = starSeat(label, down, keyMatrix.held(LABEL_KK.shift));
       const id = LABEL_KK[label];
       if (id === undefined) return;
       if (window.DCT3_KEYLOG) console.log(`[key] ${down ? "DOWN" : "up  "} ${label} @${C.step().toFixed(0)}`);
       const raw = C.keyLogicalRaw;
       if (!raw) { if (down) logKey('key', label); C.keyLogical(id, down ? 1 : 0); return; }
-      if (down) {
-        if (keyHeldAt.has(label)) return;             // idempotent (autorepeat / re-entry)
-        logKey('key', label);                         // replay log (model-agnostic label)
-        keyHeldAt.set(label, performance.now());
-        raw(id, 1);
-      } else {
-        const t0 = keyHeldAt.get(label);
-        if (t0 === undefined) return;
-        keyHeldAt.delete(label);
-        const elapsed = performance.now() - t0;
-        const release = () => { if (!keyHeldAt.has(label)) raw(id, 0); };  // skip if re-pressed
-        if (elapsed >= KEY_MIN_HOLD_MS) release();
-        else window.DCT3ShellInput.deferKeyRelease(release, Math.ceil(KEY_MIN_HOLD_MS - elapsed));
-      }
+      if (down && !keyMatrix.held(id)) logKey('key', label);
+      keyMatrix.change(id, down);
     }
 
     // On-screen keypad layout — mirrors the native GUI (tools/gui_sdl.c family_layout):
@@ -2829,14 +2819,8 @@
       document.body.removeChild(ta);
     }
 
-    // --- Unified PCM audio -> Web Audio, vibra, battery/charger, power button ----
-    // Browsers block audio until a user gesture, so the AudioContext is created only
-    // when the Sound box is ticked. NEITHER voice is a Web Audio oscillator any more:
-    // the buzzer AND the DSP tone (keypad beep / DTMF) both arrive as one PCM stream
-    // (emu_audio.c, on the SAME channel as the DSP codec), drained here through one
-    // ScriptProcessor node — the identical unified PCM path the SDL GUI plays.
-    let audioCtx = null, audioOn = false;
-    let pcmNode = null;                         // ScriptProcessor playing the unified PCM stream
+    // Unified PCM audio, vibra, battery/charger and power button.
+    const pcm = window.DCT3PCM.create(mod, C);
     let lastTone = -1;                          // level-change detect for the [tone] log
     let lastBuzz = -1;                          // level-change detect for the [buzz] log
     const BUZZ_CLOCK = 13e6;                    // buzzer freq = 13 MHz / divider (for the log only)
@@ -2849,76 +2833,14 @@
       return f;
     }
 
-    // PCM queue at the producer (codec) rate; the node resamples it to audioCtx.sampleRate.
-    const PCMQ = 1 << 15, PCMQ_MASK = PCMQ - 1;
-    const PCM_PRIME = 2048;                      // ring cushion (~43 ms @48k) before playback starts, so the
-    const pcmq = new Float32Array(PCMQ);        //   per-frame burst production can't underrun into clicks
-    let pcmqHead = 0, pcmqTail = 0, pcmFrac = 0; // ring indices + fractional resample position
-    let pcmPrimed = false, pcmLast = 0;          // priming gate + last sample (click-free underrun fade)
-    let pcmRate = 18642;                         // producer Hz (refreshed from C.pcmRate on enable)
-
-    // Pull all pending PCM from the wasm ring into the JS queue (called each frame). The
-    // producer streams CONSTANTLY (silence included), so when audio is off we still drain
-    // the wasm ring — discarding — or enabling sound later would play ~1 s of stale ring.
-    function pumpPCM() {
-      if (!audioOn || !audioCtx) {
-        while (C.pcmRead(2048) === 2048) { /* discard */ }
-        return;
-      }
-      const r = C.pcmRate();                    // track the producer rate (HLE 48k; codec takeover changes it)
-      if (r > 0) pcmRate = r;
-      const base = C.pcmPtr() >> 1;             // int16 index
-      for (;;) {
-        const n = C.pcmRead(2048);
-        if (n <= 0) break;
-        const view = mod.HEAP16.subarray(base, base + n);
-        for (let i = 0; i < n; i++) {
-          if (((pcmqHead + 1) & PCMQ_MASK) === (pcmqTail & PCMQ_MASK)) break; // queue full -> drop
-          pcmq[pcmqHead & PCMQ_MASK] = view[i] / 32768;
-          pcmqHead++;
-        }
-        if (n < 2048) break;
-      }
-    }
     function enableAudio() {
-      audioOn = true;
-      if (audioCtx) { if (audioCtx.resume) audioCtx.resume(); return; }
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) { console.warn("[DCT3] no Web Audio in this browser"); return; }
-      audioCtx = new AC();
-      pcmRate = C.pcmRate() || 18642;
-      pcmqHead = pcmqTail = 0; pcmFrac = 0; pcmPrimed = false; pcmLast = 0;
-      // One node plays the unified earpiece PCM (buzzer + DSP tone/codec), resampled on the fly.
-      pcmNode = audioCtx.createScriptProcessor(1024, 0, 1);
-      pcmNode.onaudioprocess = (e) => {
-        const out = e.outputBuffer.getChannelData(0);
-        const ratio = pcmRate / audioCtx.sampleRate;   // input samples per output sample (~0.388)
-        // Hold silent until a cushion is buffered, so the per-frame burst production can't
-        // starve the node into clicks; a realtime source needs no time-stretch, just latency.
-        if (!pcmPrimed) {
-          if (((pcmqHead - pcmqTail) & PCMQ_MASK) >= PCM_PRIME) pcmPrimed = true;
-          else { out.fill(0); return; }
-        }
-        for (let i = 0; i < out.length; i++) {
-          if (((pcmqHead - pcmqTail) & PCMQ_MASK) < 2) {          // underrun -> fade to silence + re-prime
-            pcmLast *= 0.985; out[i] = pcmLast;
-            if (Math.abs(pcmLast) < 1e-4) { pcmLast = 0; pcmPrimed = false; }
-            continue;
-          }
-          const a = pcmq[pcmqTail & PCMQ_MASK], b = pcmq[(pcmqTail + 1) & PCMQ_MASK];
-          out[i] = pcmLast = a + (b - a) * pcmFrac;
-          pcmFrac += ratio;
-          while (pcmFrac >= 1 && ((pcmqHead - pcmqTail) & PCMQ_MASK) >= 2) { pcmFrac -= 1; pcmqTail++; }
-        }
-      };
-      pcmNode.connect(audioCtx.destination);
-      // The DSP tone (keypad beep / DTMF) is no longer a Web Audio oscillator — it is
-      // synthesized into the same unified PCM stream by emu_audio.c and played by pcmNode.
+      try { pcm.start(); }
+      catch (error) {
+        if (chkAudio) chkAudio.checked = false;
+        console.warn("[DCT3] Audio unavailable", error);
+      }
     }
-    function disableAudio() {
-      audioOn = false;
-      pcmqHead = pcmqTail = 0; pcmPrimed = false; pcmLast = 0;   // flush queued PCM; re-enable starts clean
-    }
+    function disableAudio() { pcm.stop(); }
 
     function updatePeripherals() {
       if (mod._dct3_web_call_connected && incomingOut) {
@@ -2942,9 +2864,9 @@
       // The buzzer voice is now PCM (emu_audio.c, onset stamped at the register write):
       // just drain the wasm ring into the play queue. No per-frame oscillator scheduling,
       // no chirp-blip special case — a sub-frame chirp is already in the sample stream.
-      pumpPCM();
+      pcm.drain();
       // DSP tone (keypad beep / DTMF) is ALSO in the unified PCM stream now (emu_audio.c
-      // HLE-synthesizes the COBBA tone registers) — drained by the same pumpPCM() above.
+      // HLE-synthesizes the COBBA tone registers) — drained by the same pcm.drain() above.
       // These reads are just for the [tone] log + the on-screen readout, not audio.
       const toneHz = C.toneHz ? C.toneHz() : 0;
       const toneHz2 = C.toneHz2 ? C.toneHz2() : 0;

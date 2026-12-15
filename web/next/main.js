@@ -187,17 +187,8 @@
     window.__DCT3_LOCATE ? { locateFile: window.__DCT3_LOCATE } : {}
   );
 
-  // Prefetch the default firmware BEHIND the welcome wall. The welcome gates
-  // BOOTING, not downloading — on slow links the multi-MB image streams while
-  // the user reads the card instead of starting only when they dismiss it.
-  // Failures resolve to null (never an unhandled rejection); the boot path
-  // then falls back to a fresh fetch with real error surfacing.
-  var fwPrefetch = (typeof window.DCT3_DEFAULT_FW === "string" && window.fetch)
-    ? fetch(window.DCT3_DEFAULT_FW)
-        .then(function (r) { return r.ok ? r.arrayBuffer() : null; })
-        .catch(function () { return null; })
-    : Promise.resolve(null);
-
+  // Leave the selected firmware on the server until welcomeReady.
+  // Returning visitors who already dismissed the welcome start immediately.
   modulePromise.then(start).catch(function (e) {
     setStatus("Failed to boot.");
     showError("module-load", e);
@@ -312,6 +303,7 @@
         // digits-only; SMS text ≤120 chars. Host pages drive these (e.g. a
         // first-visit welcome SMS) via dct3.api.incomingSms(from, text).
         incomingCall: optWrap("dct3_web_incoming_call", "number", ["string"]),
+        incomingCallAudio: optWrap("dct3_web_incoming_call_audio", "number", ["string", "number", "number"]),
         incomingSms:  optWrap("dct3_web_incoming_sms", "number", ["string", "string"]),
         // Binary SMS to an application port — Nokia OTA settings provisioning
         // (WSP push to port 49999) and the rest of the smart-messaging family.
@@ -647,6 +639,7 @@
       C.setEnv("RTC_SYSTEM_TIME_SECONDS", String(
         hostNow.getHours() * 3600 + hostNow.getMinutes() * 60 + hostNow.getSeconds()));
       window.DCT3ShellInput.resetForBoot();
+      keyMatrix.reset();
       cancelForceReset();
       var rc = C.boot();
       if (rc === -1) {
@@ -676,6 +669,7 @@
       i2cLastWrites = (C.i2cEepromWrites && C.i2cEepromWrites()) || 0;
       reapplyPostBoot();
       applyModel();
+      if (window.DCT3_BOOT_PROGRESS) window.DCT3_BOOT_PROGRESS(0);
       halted = false;
       lastT = null;
       setStatus("Running " + lastAppliedModel + ".");
@@ -698,43 +692,39 @@
     // Let the host match optional hardware and factory data against the
     // actual bytes. Finish this before replacing the running phone's file.
     function installFirmware(url, ab) {
-      var bytes = new Uint8Array(ab);
+      var bytes = ab instanceof Uint8Array ? ab : new Uint8Array(ab);
       var prepare = window.DCT3_PREPARE_BOOT;
       return Promise.resolve(prepare && prepare(mod, url, bytes)).then(function () {
         mod.FS.writeFile("/fw.fls", bytes);
       });
     }
-    function loadFwToMemfs(url) {
-      return fetch(url).then(function (r) {
-        if (!r.ok) throw new Error("fetch " + url + " -> " + r.status);
-        return r.arrayBuffer();
-      }).then(function (ab) { return installFirmware(url, ab); });
+    async function loadFwToMemfs(url) {
+      // Hosts can stream and verify their own stock files before installation.
+      var data = window.DCT3_LOAD_FIRMWARE && await window.DCT3_LOAD_FIRMWARE(url);
+      if (!data) {
+        var response = await fetch(url);
+        if (!response.ok) throw new Error("fetch " + url + " -> " + response.status);
+        data = await response.arrayBuffer();
+      }
+      return installFirmware(url, data);
     }
 
-    // Public switch API for a model menu (e.g. retro-phone): swap the .fls,
-    // reboot, and re-mount the shell for the newly-detected model.
-    window.dct3SwapFirmware = function (url) {
-      return loadFwToMemfs(url).then(function () {
-        tryDo("fw-swap", doBoot);
-      }, function (e) { showError("fw-swap", e); });
+    // Wait for all input and optional hardware before replacing a running phone.
+    window.dct3SwapFirmware = async function (url) {
+      await loadFwToMemfs(url);
+      doBoot();
     };
 
     welcomeReady.then(function () {
-      // Firmware-free hosting: land the configured default image in MEMFS
-      // before the first boot. Normally the prefetch (started at script load,
-      // behind the welcome wall) already has the bytes; fall back to fetching
-      // now if it failed. No-op when a fw was preloaded via dct3.data.
-      if (!(window.DCT3_DEFAULT_FW && mod.FS && mod.FS.writeFile)) return null;
-      return fwPrefetch.then(function (ab) {
-        if (ab) return installFirmware(window.DCT3_DEFAULT_FW, ab);
+      if (window.DCT3_DEFAULT_FW && mod.FS && mod.FS.writeFile)
         return loadFwToMemfs(window.DCT3_DEFAULT_FW);
-      });
     }).then(function () {
       return Promise.all([nvramReady, tray.ready]);
     }).then(function () {
       setStatus("Booting…");
       doBoot();                           // boot + NVRAM overlay + shell mount
     }).catch(function (e) {
+      if (window.DCT3_BOOT_PROGRESS) window.DCT3_BOOT_PROGRESS(null);
       setStatus("Firmware boot failed.");
       showError("boot", e);
     });
@@ -996,7 +986,7 @@
     function frame(now) {
       if (loopStopped) return;
       try {
-        pumpPCM();                          // drain the unified PCM ring (no-op if audio off)
+        pumpMusic();
         // CCONT clean-shutdown detection. The firmware ran its full
         // power-off sequence (animation, NVRAM flush, WDT=0 to CCONT)
         // and mad2 latched power_off. Park the CPU; tap power to reboot.
@@ -1036,10 +1026,16 @@
           }
         }
 
+        keyMatrix.advance();
+        pcm.drain();
+
         // Release the consumer macro gate only after the same OS-ready
         // threshold used by the normal runner. A deep link therefore starts
         // from a live phone, never from an arbitrary boot-cycle offset.
-        var live = !(C.step && C.step() < BOOT_INSN_TGT);
+        var bootStep = C.step ? C.step() : BOOT_INSN_TGT;
+        var live = bootStep >= BOOT_INSN_TGT;
+        if (!macroBootReady && window.DCT3_BOOT_PROGRESS)
+          window.DCT3_BOOT_PROGRESS(Math.min(1, bootStep / BOOT_INSN_TGT));
         if (live && !macroBootReady) {
           macroBootReady = true;
           if (macroReadyResolve) {
@@ -1476,8 +1472,9 @@
     // long-press timing decides tap vs hold (= native GUI), so press-and-hold works.
     // A small min-hold floor lets a very fast click still span a keypad scan; the
     // deferred release is skipped if the key was pressed again meanwhile.
-    var KEY_MIN_HOLD_MS = 20;            // ~> one firmware keypad-scan period (~17 ms @13 MHz)
-    var keyHeldAt = {};                  // label -> down timestamp (ms); absent = released
+    var keyMatrix = window.DCT3ShellInput.keyMatrix(
+      () => mod._dct3_web_cycles(),
+      (id, down) => tryDo("shell-key", () => C.keyLogicalRaw(id, down)));
     var starSeat = window.DCT3ShellInput.starLatch();
     function pressLogical(label, down) {
       if (down && shellRoot && shellRoot.handsetSlide && shellRoot.handsetSlide.blocks(label)) return false;
@@ -1498,7 +1495,7 @@
         tryDo("shell-power", function () { C.power(down ? 1 : 0); });
         return;
       }
-      if (currentFamily === 4) label = starSeat(label, down, keyHeldAt.shift != null);
+      if (currentFamily === 4) label = starSeat(label, down, keyMatrix.held(KK.shift));
       var id = KK[label];
       if (id == null) return;
       var raw = C.keyLogicalRaw;
@@ -1506,19 +1503,7 @@
         if (C.keyLogical) tryDo("shell-key", function () { C.keyLogical(id, down ? 1 : 0); });
         return;
       }
-      if (down) {
-        if (keyHeldAt[label] != null) return;          // idempotent (autorepeat / re-entry)
-        keyHeldAt[label] = performance.now();
-        tryDo("shell-key-down", function () { raw(id, 1); });
-      } else {
-        var t0 = keyHeldAt[label];
-        if (t0 == null) return;
-        delete keyHeldAt[label];
-        var elapsed = performance.now() - t0;
-        var release = function () { if (keyHeldAt[label] == null) tryDo("shell-key-up", function () { raw(id, 0); }); };
-        if (elapsed >= KEY_MIN_HOLD_MS) release();
-        else window.DCT3ShellInput.deferKeyRelease(release, Math.ceil(KEY_MIN_HOLD_MS - elapsed));
-      }
+      keyMatrix.change(id, down);
     }
     function bindZone(b, label) {
       window.DCT3ShellInput.bindPointer(b, label, pressLogical, "active");
@@ -1619,14 +1604,19 @@
         var b = document.createElement("button");
         b.className = "shell-zone" + (zz.key === "pwr" ? " pwr" : "");
         if (zz.path && zz.path.length) {
-          // Use the complete key contour, including the curve of the scroll rocker.
-          var path = "M " + zz.path[0][0] + " " + zz.path[0][1];
+          // Keep the actual curved contour and a local focus/touch box.
+          // Include the Bézier handles so the box cannot crop a curve.
+          var xs = zz.path.flatMap(n => [n[0], n[2], n[4]]);
+          var ys = zz.path.flatMap(n => [n[1], n[3], n[5]]);
+          var x = Math.floor(Math.min(...xs)), y = Math.floor(Math.min(...ys));
+          var path = "M " + (zz.path[0][0] - x) + " " + (zz.path[0][1] - y);
           zz.path.forEach(function (n, i) {
             var next = zz.path[(i + 1) % zz.path.length];
-            path += " C " + [n[4], n[5], next[2], next[3], next[0], next[1]].join(" ");
+            path += " C " + [n[4] - x, n[5] - y, next[2] - x, next[3] - y, next[0] - x, next[1] - y].join(" ");
           });
-          b.style.left = b.style.top = "0";
-          b.style.width = b.style.height = "100%";
+          b.style.left = x + "px"; b.style.top = y + "px";
+          b.style.width = (Math.ceil(Math.max(...xs)) - x) + "px";
+          b.style.height = (Math.ceil(Math.max(...ys)) - y) + "px";
           b.style.borderRadius = "0";
           b.style.clipPath = b.style.webkitClipPath = 'path("' + path + ' Z")';
         } else {
@@ -2221,7 +2211,7 @@
       var fwMap = window.DCT3_MODEL_FW || {};
       if (fwMap["3410"] && typeof window.dct3SwapFirmware === "function") {
         gameSay("Switching to the Nokia 3410…");
-        window.dct3SwapFirmware(fwMap["3410"]).then(go);
+        window.dct3SwapFirmware(fwMap["3410"]).then(go).catch(e => showError("fw-swap", e));
       } else {
         gameSay("Games load on the Nokia 3410 — switch to it in the model menu first, then try again.");
       }
@@ -2286,26 +2276,10 @@
     });
 
     // -------------------------------------------------------------
-    // Audio: piezo buzzer (square) + DSP tone (sine, optional DTMF).
-    // Disabled until the user ticks Sound — browsers require a user
-    // gesture before an AudioContext is allowed to produce output, and
-    // a fresh context may also start in `suspended` state, so we call
-    // resume() on every enable.
-    //
-    // Buzzer frequency: 13 MHz core clock / buzzerDiv. The divider is
-    // 16-bit; an ultrasonic value gets octave-folded to audible range
-    // so short ringtone chirps still ring (matches legacy /web/).
-    //
-    // chirp = (rising-edges in low byte) << 0 | (div-at-edge << 8) —
-    // captures sub-frame buzzer pulses our 16 ms poll would miss.
-    // -------------------------------------------------------------
+    // Web Audio is unlocked by the Sound control. Play the firmware's
+    // mono output on the audio clock, including isolated short key tones.
     var chkAudio = document.getElementById("chk-audio");
-    var audioCtx = null, audioOn = false, pcmNode = null;
-    // PCM ring pulled from the wasm, resampled by the node to the AudioContext rate.
-    var PCMQ = 1 << 15, PCMQ_MASK = PCMQ - 1, PCM_PRIME = 2048;
-    var pcmq = new Float32Array(PCMQ);
-    var pcmqHead = 0, pcmqTail = 0, pcmFrac = 0, pcmPrimed = false, pcmLast = 0;
-    var pcmRate = 18642;                     // producer Hz (refreshed from C.pcmRate)
+    var pcm = window.DCT3PCM.create(mod, C);
 
     // U101's stereo jack has its own 44.1 kHz crystal. Schedule complete
     // PCM blocks in order and let Web Audio convert to the device rate. The
@@ -2325,7 +2299,8 @@
     function pumpMusic() {
       if (!mod._dct3_web_mu4_pcm_read) return;
       var n = mod._dct3_web_mu4_pcm_read();
-      if (!n || !audioOn || !audioCtx || audioCtx.state !== "running") return;
+      var audioCtx = pcm.context;
+      if (!n || !audioCtx || audioCtx.state !== "running") return;
       var now = audioCtx.currentTime;
       if (musicTime > now + 0.35) return;  // bound latency when fast-forwarding
       if (!musicQueue) {
@@ -2352,92 +2327,20 @@
       });
     }
 
-    // Drain the wasm PCM ring into the JS queue — called every frame. The producer
-    // streams constantly (silence included), so while audio is off we still drain and
-    // discard, otherwise enabling later would replay ~1 s of stale ring.
-    function pumpPCM() {
-      pumpMusic();
-      if (!C.pcmRead) return;
-      if (!audioOn || !audioCtx) {
-        try { while (C.pcmRead(2048) === 2048) { /* discard */ } } catch (_) {}
-        return;
-      }
-      var r = C.pcmRate ? (C.pcmRate() | 0) : 0; if (r > 0) pcmRate = r;
-      var base = (C.pcmPtr() | 0) >> 1;       // int16 index into HEAP16
-      for (;;) {
-        var n = C.pcmRead(2048);
-        if (n <= 0) break;
-        var view = mod.HEAP16.subarray(base, base + n);
-        for (var i = 0; i < n; i++) {
-          if (((pcmqHead + 1) & PCMQ_MASK) === (pcmqTail & PCMQ_MASK)) break;   // full → drop
-          pcmq[pcmqHead & PCMQ_MASK] = view[i] / 32768;
-          pcmqHead++;
-        }
-        if (n < 2048) break;
-      }
-      // Cap latency: the emulator produces PCM in per-frame bursts and can run ahead,
-      // so the queue can grow and delay tones (button → long-buffered beep). Keep only
-      // a small cushion; drop the oldest samples so audio tracks the action.
-      var LAT_CAP = PCM_PRIME * 2;              // ~85 ms @ 48 kHz
-      if (pcmqHead - pcmqTail > LAT_CAP) pcmqTail = pcmqHead - LAT_CAP;
-    }
-
-    // Discard queued audio + drain the wasm ring — called after every (re)boot and
-    // model swap so a beep/tone from the previous session can't bleed into the new one.
     function flushPCM() {
       flushMusic();
-      pcmqHead = pcmqTail = 0; pcmFrac = 0; pcmPrimed = false; pcmLast = 0;
-      try { if (C.pcmRead) while (C.pcmRead(2048) === 2048) { /* drain */ } } catch (_) {}
+      pcm.flush();
     }
-
     function audioStart() {
-      var Ctor = window.AudioContext || window.webkitAudioContext;
-      if (!Ctor) {
-        showError("audio", new Error("WebAudio not available in this browser."));
-        if (chkAudio) chkAudio.checked = false;
-        return;
-      }
-      audioOn = true;
-      if (audioCtx) { try { if (audioCtx.resume) audioCtx.resume(); } catch (_) {} return; }
-      try {
-        audioCtx = new Ctor();
-        pcmRate = (C.pcmRate && C.pcmRate()) || 18642;
-        pcmqHead = pcmqTail = 0; pcmFrac = 0; pcmPrimed = false; pcmLast = 0;
-        // One node plays the unified earpiece PCM (buzzer + DSP tone/codec), resampled.
-        pcmNode = audioCtx.createScriptProcessor(1024, 0, 1);
-        pcmNode.onaudioprocess = function (e) {
-          var out = e.outputBuffer.getChannelData(0);
-          var ratio = pcmRate / audioCtx.sampleRate;   // input samples per output sample
-          // Hold silent until a cushion is buffered so per-frame burst production can't
-          // starve the node into clicks — a realtime source just needs a little latency.
-          if (!pcmPrimed) {
-            if (((pcmqHead - pcmqTail) & PCMQ_MASK) >= PCM_PRIME) pcmPrimed = true;
-            else { out.fill(0); return; }
-          }
-          for (var i = 0; i < out.length; i++) {
-            if (((pcmqHead - pcmqTail) & PCMQ_MASK) < 2) {          // underrun → fade + re-prime
-              pcmLast *= 0.985; out[i] = pcmLast;
-              if (Math.abs(pcmLast) < 1e-4) { pcmLast = 0; pcmPrimed = false; }
-              continue;
-            }
-            var a = pcmq[pcmqTail & PCMQ_MASK], b = pcmq[(pcmqTail + 1) & PCMQ_MASK];
-            out[i] = pcmLast = a + (b - a) * pcmFrac;
-            pcmFrac += ratio;
-            while (pcmFrac >= 1 && ((pcmqHead - pcmqTail) & PCMQ_MASK) >= 2) { pcmFrac -= 1; pcmqTail++; }
-          }
-        };
-        pcmNode.connect(audioCtx.destination);
-      } catch (e) {
+      try { pcm.start(); }
+      catch (e) {
         showError("audio-start", e);
         if (chkAudio) chkAudio.checked = false;
-        audioOn = false;
       }
     }
     function audioStop() {
       flushMusic();
-      audioOn = false;
-      pcmqHead = pcmqTail = 0; pcmPrimed = false; pcmLast = 0;   // flush; re-enable starts clean
-      try { if (audioCtx && audioCtx.suspend) audioCtx.suspend(); } catch (_) {}
+      pcm.stop();
     }
     if (chkAudio) chkAudio.addEventListener("change", function () {
       if (chkAudio.checked) audioStart(); else audioStop();
@@ -2455,6 +2358,7 @@
     // -------------------------------------------------------------
     window.dct3 = window.dct3 || {};
     window.dct3.api = C;
+    window.dct3.bindHandsetControl = bindZone;
     window.dct3.mod = mod;
     window.dct3.reboot = () => doBoot();
     window.dct3.setStereoHeadphones = function (inserted) {

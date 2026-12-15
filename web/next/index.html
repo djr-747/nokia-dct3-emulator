@@ -267,6 +267,7 @@
         .then(function () { return load("../macro-catalog.js?v=" + v); })
         .then(function () { return load("../sim-cards.js?v=" + v); })
         .then(function () { return load("../mu4.js?v=" + v); })
+        .then(function () { return load("../pcm.js?v=" + v); })
         .then(function () { return load("main.js?v=" + v); })
         .catch(function (err) {
           // Fallback if main.js itself didn't load — wire the banner here so

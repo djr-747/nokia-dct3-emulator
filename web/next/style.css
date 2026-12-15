@@ -189,6 +189,9 @@ body.lcd-off .lcd { filter: brightness(.78) saturate(.7); }
    is on; transparent .shell-zone buttons sit over each key; the live #lcd
    canvas is reseated onto .shell-lcd. When a shell is active the .chassis
    grid is hidden (the photo IS the body). */
+.shell-host, .shell-root *, .key, .lcd-fullscreen-key, .quick label, .quick button {
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
 .shell-host { display: none; }
 body.shell-mode .shell-host { display: block; overflow: hidden; }
 body.shell-mode .chassis { display: none; }     /* the photo replaces the slab + grid */
