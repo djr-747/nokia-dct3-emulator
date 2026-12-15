@@ -6,6 +6,10 @@ wrapper="$repo_dir/tools/safe_run.sh"
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/safe-run-test.XXXXXX")
 trap 'rm -rf "$tmp_dir"' EXIT
 
+# The outer build may already own the real per-user lock. Isolate the
+# mock services, including their contention test, inside this fixture.
+export SAFE_RUN_LOCK_FILE="$tmp_dir/mock.lock"
+
 assert_contains() {
     local needle=$1 file=$2
     grep -F -- "$needle" "$file" >/dev/null || {

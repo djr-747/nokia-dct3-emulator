@@ -100,6 +100,13 @@ int gsm_radio_tch_audio_set(GsmBtsState *bts, CobbaRadio *radio,
     new_mode = mode;
     new_connected = connected ? 1u : 0u;
     changed = state->mode != new_mode || state->connected != new_connected;
+    /* Never replay the last speech group as unconnected traffic fill.
+     * The automatic carrier path will rebuild silence if still assigned. */
+    if (state->connected && !new_connected && !radio->tchfill.data_idle_generation) {
+        radio->tchfill.on = 0u;
+        radio->tchfill.wave_ready = 0u;
+        radio->tchfill.previous_valid = 0u;
+    }
     state->mode = (uint8_t)new_mode;
     state->connected = (uint8_t)new_connected;
     if (changed || new_connected != 0u)

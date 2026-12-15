@@ -4,6 +4,8 @@
 #include "dct3_dsp54.h"
 #include "dsp54_bridge_prelude.h"
 #include "dsp/host/dsp_hpi_trace.h"
+#include "dsp/host/dsp_comm_trace.h"
+#include "dsp54_bridge_tick.h"
 
 static Dsp54BridgeRfCounterStamp hpi_counter_stamp(
     const Dsp54BridgeCtx *bridge)
@@ -100,19 +102,7 @@ void dsp54_mcu_hpi_write(uint32_t a, uint16_t value)
 uint32_t dsp54_hpi_norm(struct Mad2* m, uint32_t addr)
 {
     uint32_t alias = (m && m->model) ? m->model->dsp_hpi_alias_base : 0;
-    if (alias && addr >= alias && addr < alias + 0x1000u)
-        addr -= (alias - DSP54_HPI_LO);
-    return addr;
-}
-
-int dsp54_hpi_in_window(uint32_t addr)
-{
-    return addr >= DSP54_HPI_LO && addr <= DSP54_HPI_HI;
-}
-
-uint32_t dsp54_hpi_word_index(uint32_t addr)
-{
-    return (addr - DSP54_HPI_LO) >> 1;
+    return dsp_hpi_host_address(addr, alias);
 }
 
 
@@ -122,25 +112,174 @@ void dsp54_hpi_dspif_doorbell(struct Dsp54BridgeCtx* c,
                               uint32_t addr, int size, uint32_t value,
                               int hpivec, int gate_run)
 {
-    uint16_t v16;
-
     if (c->state != 1 || !c->cosim_active)
         return;
     // MCU->DSP doorbell: DSPIF reg [0x30000] (16-bit BE), bit2 = DSPINT. The firmware
     // strobes it via io_set_bit(0x30000, 0x04) after staging a mailbox command. Pulse
     // the DSP's host-command interrupt. Side-effect only: the caller lets the normal
     // MMIO write proceed afterwards (APIMODE etc.).
-    if (!(addr == 0x00030000u || addr == 0x00030001u))
-        return;
-    v16 = (size >= 2) ? (uint16_t)value
-        : (addr == 0x00030001u) ? (uint16_t)(value & 0xFF)
-        : (uint16_t)((value & 0xFF) << 8);
     // 0x30000 bit2 = HPIC DSPINT -> the DSP's HPINT = vec 25 (-> 0x3772, which sets the
     // idle work-bit [0x866]|=2 the dispatcher gates on, and services the [0x870] mailbox
     // via 0xA51B). TI HPI semantic: host writes HPIC.DSPINT -> DSP HPINT.
-    if ((v16 & 0x0004u) && gate_run) {   // bit2 = DSPINT (held DSP ignores)
+    if (gate_run && dsp_hpi_dspint_asserted(addr, size, value)) {
         if (c->dsp)
             dsp54_bridge_interrupt(c, hpivec);
         c->dspint_edges++;
     }
+}
+
+/* The pinned first-release loader hands off consecutive 512-word
+ * banks starting at API offsets 0x100 and 0x300. Short words and MDI
+ * cursors occupy lower offsets and retain their full bus hooks. */
+static unsigned cold_bank_payload(uint32_t address, int size)
+{
+    const uint32_t offset = address - (DSP_HPI_HOST_BASE + 0x200u);
+    if ((size != 2 && size != 4) || (address & 1u) ||
+        offset >= 0x800u || (offset & 0x3ffu) + (unsigned)size > 0x400u)
+        return 0u;
+    return 1u << (offset >> 10);
+}
+
+int c54x_cold_upload_payload(void *ctx, uint32_t address, int size)
+{
+    Dsp54BridgeCtx *bridge = ctx;
+    return bridge && bridge->cold_upload_payload &&
+           (bridge->cold_upload_mcu_banks & cold_bank_payload(address, size));
+}
+
+void c54x_apply_upload_payload(void *ctx, uint32_t address, int size,
+                               uint32_t value)
+{
+    Dsp54BridgeCtx *bridge = ctx;
+    const DspHpiWrite write = dsp_hpi_decode_write(size, value);
+    for (unsigned word = 0; word < write.count; ++word)
+        dsp54_hpi_write(bridge->dsp, address + 2u * word, write.words[word]);
+}
+
+int dsp54_cold_upload_batch_supported(Dsp54BridgeCtx *bridge,
+                                       const DspHostServices *svc)
+{
+    return dsp54_cold_upload_trial_enabled() && svc->fw.mdisnd_tail < 0x10200u &&
+           svc->fw.dsp_mbox0 == COLD_UPLOAD_BANK0_MAILBOX &&
+           svc->fw.dsp_mbox1 == COLD_UPLOAD_BANK1_MAILBOX &&
+           !cold_bank_payload(bridge->sem.port1_addr, 2) &&
+           dsp54_hpi_read(bridge->dsp, COLD_UPLOAD_HEADER_FIRST) == 0x0100u &&
+           dsp54_hpi_read(bridge->dsp, 0x100f8u) == 0x0300u &&
+           dsp54_hpi_read(bridge->dsp, COLD_UPLOAD_HEADER_LAST) == 0x0200u &&
+           dsp54_hpi_read(bridge->dsp, COLD_UPLOAD_BANK0_MAILBOX) == 1u &&
+           dsp54_hpi_read(bridge->dsp, COLD_UPLOAD_BANK1_MAILBOX) == 1u;
+}
+
+enum {
+    HPI_SEND_TAIL = 0x100a4u,
+    HPI_SEND_HEAD = 0x100a6u,
+    HPI_RECEIVE_FIRST = 0x10100u,
+    HPI_RECEIVE_TAIL = 0x101c8u,
+    HPI_RECEIVE_HEAD = 0x101cau,
+    HPI_SEND_WORDS = (HPI_SEND_TAIL - DSP_HPI_HOST_BASE) / 2u,
+};
+
+static void hpi_refresh_send(Dsp54BridgeCtx *bridge)
+{
+    bridge->resident_hpi.send_head = dsp54_hpi_read(bridge->dsp, HPI_SEND_HEAD);
+    bridge->resident_hpi.send_tail = dsp54_hpi_read(bridge->dsp, HPI_SEND_TAIL);
+}
+
+void dsp54_hpi_resident_reset(Dsp54BridgeCtx *bridge)
+{
+    if (!bridge)
+        return;
+    bridge->resident_hpi.active = 0u;
+    bridge->resident_hpi.receive_head = bridge->resident_hpi.receive_tail = 0u;
+}
+
+void dsp54_hpi_resident_read(Dsp54BridgeCtx *bridge, const DspHostServices *svc,
+                             uint32_t address, int size)
+{
+    const uint32_t first = size == 4 ? address & ~3u : address & ~1u;
+    const uint32_t last = first + (size == 4 ? 2u : 0u);
+    if (bridge->release_count < 2 || !dsp54_resident_hpi_trial_enabled() ||
+        svc->fw.mdisnd_q != DSP_HPI_HOST_BASE || svc->fw.mdisnd_tail != HPI_SEND_TAIL ||
+        svc->fw.mdircv_q != HPI_RECEIVE_FIRST || svc->fw.mdircv_tail != HPI_RECEIVE_TAIL ||
+        svc->fw.mdircv_head != HPI_RECEIVE_HEAD)
+        return;
+    Dsp54HpiResident *cache = &bridge->resident_hpi;
+    if (first <= HPI_RECEIVE_TAIL && last >= HPI_RECEIVE_TAIL) {
+        const uint16_t head = dsp54_hpi_read(bridge->dsp, HPI_RECEIVE_HEAD);
+        const uint16_t tail = dsp54_hpi_read(bridge->dsp, HPI_RECEIVE_TAIL);
+        cache->receive_head = head;
+        cache->receive_tail = tail;
+        if (!dsp_hpi_ring_readable(head, 1, MDI_D2M_FIRST_IDX, MDI_RING_SLOTS, head, tail))
+            return;
+        if (!cache->active) {
+            const uint16_t frame = dsp54_hpi_read(bridge->dsp, DSP_HPI_HOST_BASE + 2u * head);
+            if (!mdi_frame_opcode(frame) ||
+                1u + (mdi_frame_len(frame) + 1u) / 2u > mdi_ring_avail(tail, head, MDI_RING_SLOTS))
+                return;
+        }
+        /* Observe a published resident record after warm release. Copy
+         * only its owned span while the worker is already joined. */
+        for (uint16_t word = head; word != tail; word = mdi_d2m_index_next(word))
+            cache->receive[word - MDI_D2M_FIRST_IDX] =
+                dsp54_hpi_read(bridge->dsp, DSP_HPI_HOST_BASE + 2u * word);
+        cache->active = 1u;
+        hpi_refresh_send(bridge);
+    } else if (cache->active && first <= HPI_SEND_HEAD && last >= HPI_SEND_TAIL) {
+        hpi_refresh_send(bridge);
+    }
+}
+
+void dsp54_hpi_resident_write(Dsp54BridgeCtx *bridge, uint32_t address, int size)
+{
+    Dsp54HpiResident *cache = &bridge->resident_hpi;
+    if (!cache->active)
+        return;
+    const uint32_t first = address & ~1u;
+    const uint32_t last = first + (size == 4 ? 2u : 0u);
+    if (first <= HPI_SEND_HEAD && last >= HPI_SEND_TAIL)
+        hpi_refresh_send(bridge);
+    if (first <= HPI_RECEIVE_HEAD && last >= HPI_RECEIVE_FIRST) {
+        if (first == HPI_RECEIVE_HEAD && size == 2) {
+            const uint16_t head = dsp54_hpi_read(bridge->dsp, HPI_RECEIVE_HEAD);
+            if (head == cache->receive_tail ||
+                dsp_hpi_ring_readable(head, 1, MDI_D2M_FIRST_IDX, MDI_RING_SLOTS,
+                                      cache->receive_head, cache->receive_tail)) {
+                cache->receive_head = head;
+                return;
+            }
+        }
+        cache->receive_head = cache->receive_tail = 0u;
+    }
+}
+
+int c54x_resident_send_payload(void *ctx, uint32_t address, int size)
+{
+    const Dsp54BridgeCtx *bridge = ctx;
+    if (!bridge || !bridge->resident_hpi.active || !(dsp54_resident_hpi_trial_enabled() & 1) ||
+        (size != 2 && size != 4) ||
+        !dsp_hpi_host_contains(address) || (address & 1u) ||
+        address == bridge->sem.port1_addr ||
+        (size == 4 && address + 2u == bridge->sem.port1_addr))
+        return 0;
+    return dsp_hpi_ring_writable(dsp_hpi_host_index(address), size / 2u, 0,
+                                 HPI_SEND_WORDS, bridge->resident_hpi.send_head,
+                                 bridge->resident_hpi.send_tail);
+}
+
+int c54x_resident_receive_payload(void *ctx, uint32_t address, int size, uint32_t *out)
+{
+    const Dsp54BridgeCtx *bridge = ctx;
+    if (!bridge || !bridge->resident_hpi.active || !(dsp54_resident_hpi_trial_enabled() & 2) ||
+        !dsp_hpi_host_contains(address))
+        return 0;
+    const Dsp54HpiResident *cache = &bridge->resident_hpi;
+    const unsigned first = dsp_hpi_host_index(size == 4 ? address & ~3u : address);
+    if (!dsp_hpi_ring_readable(first, size == 4 ? 2u : 1u, MDI_D2M_FIRST_IDX,
+                               MDI_RING_SLOTS, cache->receive_head, cache->receive_tail))
+        return 0;
+    const unsigned offset = first - MDI_D2M_FIRST_IDX;
+    *out = size == 4 ? dsp_hpi_join_read32(address, cache->receive[offset],
+                                          cache->receive[offset + 1u])
+                     : cache->receive[offset];
+    return 1;
 }

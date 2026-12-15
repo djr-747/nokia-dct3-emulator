@@ -26,6 +26,7 @@
 #include "hw/sim/sim.h"             // sim_* declarations and IO_SIM_* definitions
 #include "hw/eeprom/eeprom.h"       // ext_eeprom_* decls
 #include "hw/ccont/ccont.h"       // ccont_byte/read, wdt_kick, CcontPorts
+#include "hw/cobba/cobba_audio.h"
 #include "hw/display/display.h"     // lcd_command/data (opaque DisplayState)
 #include "hw/flash/flash.h"           // flash_read/write (opaque FlashState)
 #include "hw/mbus/mbus.h"         // mbus_rx_*, mbus_tx_out_pop (opaque MbusState)
@@ -35,7 +36,7 @@
 #include "models/model.h"          // model_by_name
 #include "dsp/c54x/dsp54_bridge_internal.h" // Dsp54BridgeCtx for the legacy-cursor probe
 #include "dsp/c54x/dsp54_bridge_diag.h"
-#include "dsp/c54x/dct3_dsp54.h"
+#include "dsp54_test_device.h"
 #include "harness/diagnostics/dsp54_diag_edge_io.h"
 #include "services/eeprom_provision.h"
 
@@ -340,7 +341,8 @@ static void test_ccont(void) {
 
     // ADC: reg0 enables A/D + selects a channel; reg2 returns that channel's value.
     ccont_write_reg(0x00, 0x08 | (2u << 4));      // enable + channel 2 (Vbatt)
-    CHECK_EQ("ADC ch2 low byte (vbatt 0x220)", ccont_read_reg(0x02), 0x20);
+    CHECK_EQ("ADC ch2 low byte matches the pack voltage",
+             ccont_read_reg(0x02), g_m.model->battery.vbatt & 0xFFu);
 
     CHECK_EQ("headset absent defaults to open-circuit ADC", g_m.ccont.adc[0], 0x03FF);
     mad2_set_headset(&g_m, 1);
@@ -445,6 +447,84 @@ static void test_keypad(void) {
     CHECK("keypad raises IRQ0", (g_m.irq_pending & 0x01) != 0);
 }
 
+static void test_7110_slide(void) {
+    machine_init(&g_tm, model_by_name("7110"));
+    const uint32_t genio = MMIO_BASE + 0xF1;
+    CHECK_EQ("closed reed reads high", mad2_read(&g_tm, 0, genio, 1, 0x02), 0x82);
+    g_m.irq_pending = 0;
+    machine_slide_set(&g_tm, 1);
+    CHECK_EQ("open reed reads low; roller bit retained", mad2_read(&g_tm, 0, genio, 1, 0x82), 0x02);
+    CHECK_EQ("opening raises IRQ7", g_m.irq_pending, 0x80);
+    CHECK_EQ("7110 leaves keypad cover interrupt latch clear", g_m.keypad.cover_int_pending, 0);
+    g_m.irq_pending = 0;
+    machine_slide_set(&g_tm, 1);
+    CHECK_EQ("unchanged reed position raises no IRQ", g_m.irq_pending, 0);
+    machine_slide_set(&g_tm, 0);
+    CHECK_EQ("closing raises IRQ7", g_m.irq_pending, 0x80);
+    CHECK_EQ("closing restores high reed level", mad2_read(&g_tm, 0, genio, 1, 0x02), 0x82);
+}
+
+static void test_8810_slide(void) {
+    fixture();
+    machine_init(&g_tm, model_by_name("8810"));
+    g_m.mem = g_mem;
+    g_m.mem_mask = TEST_RAM_SIZE - 1u;
+    const uint32_t level = MMIO_BASE + 0x31u;
+    const uint32_t source = MMIO_BASE + 0x1Fu;
+    const uint32_t mask = MMIO_BASE + 0x26u;
+    const uint32_t polarity = MMIO_BASE + 0x27u;
+
+    CHECK_EQ("closed 8810 slide reads low", mad2_read(&g_tm, 0, level, 1, 0x1F), 0x1E);
+    g_m.mem[mask] = 1;
+    machine_slide_set(&g_tm, 1);
+    CHECK_EQ("masked 8810 slide still reads high", mad2_read(&g_tm, 0, level, 1, 0x1E), 0x1F);
+    CHECK_EQ("masked 8810 slide edge raises no IRQ", g_m.irq_pending, 0);
+    g_m.mem[mask] = 0;
+    machine_slide_set(&g_tm, 0);
+    CHECK_EQ("8810 falling edge waits for firmware re-arm", g_m.irq_pending, 0);
+    g_m.keypad.src34 = 0x10;
+    machine_slide_set(&g_tm, 1);
+    CHECK_EQ("8810 rising edge raises shared IRQ0", g_m.irq_pending, 1);
+    CHECK_EQ("8810 slide latches its own IRQ source", mad2_read(&g_tm, 0, source, 1, 0xA0), 0xA1);
+    CHECK_EQ("8810 slide preserves matrix IRQ source", mad2_read(&g_tm, 0, MMIO_BASE + 0x34u, 1, 0), 0x10);
+    mad2_write(&g_tm, 0, mask, 1, 1);
+    CHECK_EQ("8810 mask write consumes slide source", mad2_read(&g_tm, 0, source, 1, 0xA0), 0xA0);
+    g_m.irq_pending = 0;
+    g_m.mem[polarity] = 1;
+    machine_slide_set(&g_tm, 0);
+    CHECK_EQ("8810 re-armed closing edge raises IRQ0", g_m.irq_pending, 1);
+    CHECK_EQ("8810 closing edge latches slide source", mad2_read(&g_tm, 0, source, 1, 0), 1);
+}
+
+static uint8_t fixture_cobba_pdata(const void *ctx) {
+    return (uint8_t)*(const uint16_t *)ctx;
+}
+
+static void test_cobba_backlight(void) {
+    static const DspOps dsp = { .cobba_pdata = fixture_cobba_pdata };
+    uint16_t pdata = 0x04;
+    machine_init(&g_tm, model_by_name("3210"));
+    g_tm.dsp_selected = &dsp;
+    g_m.dsp_backend = &pdata;
+    mad2_write(&g_tm, 0, MMIO_BASE + 0x20, 1, 0x40);
+    CHECK_EQ("3210 GPIO write leaves COBBA backlight off", emu_led_bits(&g_tm), 0);
+    pdata = 0x06;
+    CHECK_EQ("3210 PData1 drives LCD", emu_led_bits(&g_tm), 1);
+    pdata = 0x0C;
+    CHECK_EQ("3210 PData3 drives keypad", emu_led_bits(&g_tm), 2);
+
+    g_m.dsp_backend = NULL;
+    machine_init(&g_tm, model_by_name("7110"));
+    g_tm.dsp_selected = &dsp;
+    g_m.dsp_backend = &pdata;
+    CHECK_EQ("7110 PData3 drives common backlight", emu_led_bits(&g_tm), 3);
+    pdata = 0x06;
+    CHECK_EQ("7110 PData1 drives common backlight", emu_led_bits(&g_tm), 3);
+    pdata = 0x0E;
+    CHECK_EQ("7110 both COBBA outputs active", emu_led_bits(&g_tm), 3);
+    g_m.dsp_backend = NULL;
+}
+
 // --- MBUS receive FIFO ------------------------------------------------------
 static void test_mbus(void) {
     printf("[mbus] receive FIFO\n");
@@ -534,6 +614,8 @@ static void test_5110_donor_network_record(void) {
     CHECK("firmware-owned persisted network record is preserved",
           memcmp(&g_m.i2c_eeprom[0x0234], persisted, sizeof persisted) == 0);
 }
+
+#include "test_mad2_accessory.h"
 
 // IRQ4 is the DSP mailbox doorbell (handler 0x2BCEF0), NOT Timer0 — Timer0
 // expiry drives the OS scheduler tick on FIQ4 (Blacksphere section 8). A Timer0
@@ -643,8 +725,6 @@ static void test_ext_eeprom_fsm(void) {
 }
 
 #ifndef __EMSCRIPTEN__
-extern int mad2_dsp_c54x_test_data_store(uint16_t addr, uint16_t value);
-extern int mad2_dsp_c54x_test_snapshot_roundtrip(const char *path);
 extern int mad2_dsp_c54x_test_data_write_relevant(uint16_t addr);
 
 static void test_5110_data_write_filter(void)
@@ -748,7 +828,7 @@ static int capture_first_op80_case(int private_obs, int observer_on,
     int pipefd[2];
     pid_t pid;
     int status;
-    ssize_t n;
+    int captured = 0;
 
     if (pipe(pipefd) != 0)
         return 0;
@@ -768,15 +848,15 @@ static int capture_first_op80_case(int private_obs, int observer_on,
         if (observer_on)
             setenv("DSP54_FIRST_OP80_PRODUCER", "1", 1);
         dsp54_diag_edge_config_reset();
-        dsp = dsp54_create(NULL, 0u);
+        dsp = dsp54_fixture_blank(DSP54_IMAGE_ROM6_PROGRAM);
         if (!dsp)
             _exit(2);
         /* Cursor E2 -> 82 is a wrapped four-slot span: a one-byte record
          * at E2/E3 followed by the first op80 record at slot 80/81. */
-        dsp54_data_poke(dsp, 0x08E2u, 0x0101u);
-        dsp54_data_poke(dsp, 0x08E3u, 0x0000u);
-        dsp54_data_poke(dsp, 0x0880u, 0x0180u);
-        dsp54_set_pc(dsp, 0x0880u);
+        dsp54_fixture_hpi_write(dsp, 0x08E2u, 0x0101u);
+        dsp54_fixture_hpi_write(dsp, 0x08E3u, 0x0000u);
+        dsp54_fixture_hpi_write(dsp, 0x0880u, 0x0180u);
+        dsp54_warm_reset(dsp, 0x0880u);
         saved[0] = dsp54_data_peek(dsp, 0x0880u);
         saved[1] = dsp54_data_peek(dsp, 0x0881u);
         saved[2] = dsp54_data_peek(dsp, 0x2639u);
@@ -798,16 +878,24 @@ static int capture_first_op80_case(int private_obs, int observer_on,
         _exit(ok ? 0 : 1);
     }
     close(pipefd[1]);
-    n = read(pipefd[0], output, output_size ? output_size - 1u : 0u);
-    if (n < 0)
-        n = 0;
-    if (output_size)
-        output[n < (ssize_t)output_size ? n : (ssize_t)output_size - 1] = '\0';
-    close(pipefd[0]);
+    FILE *stream = fdopen(pipefd[0], "r");
+    if (stream) {
+        if (output_size) {
+            const size_t length = fread(output, 1, output_size - 1u, stream);
+            output[length] = '\0';
+        }
+        /* Consume the rest so a long report can finish before the child exits. */
+        while (fgetc(stream) != EOF)
+            ;
+        captured = !ferror(stream);
+        fclose(stream);
+    } else {
+        close(pipefd[0]);
+    }
     if (pid < 0 || waitpid(pid, &status, 0) != pid ||
         !WIFEXITED(status) || WEXITSTATUS(status) != 0)
         return 0;
-    return 1;
+    return captured;
 }
 
 static void test_first_op80_producer_observer(void)
@@ -924,26 +1012,20 @@ static void test_5110_mdisnd_is_diagnostic_only(void)
         uint16_t current[8] = { 0 };
         CobbaRfTxBridgeStats stats;
 
-        /* Snapshot/load replaces the whole C54xState image. The bridge's
-         * registered data-write callback must survive that pointer replacement;
-         * only the explicit TX-lane exception has behavioral authority. */
-        {
-            char snapshot_path[512];
-            const char *tmpdir = getenv("TMPDIR");
-            if (!tmpdir || !*tmpdir)
-                tmpdir = ".";
-            snprintf(snapshot_path, sizeof snapshot_path,
-                     "%s/dct3_mad2_c54x_callback.snap", tmpdir);
-            CHECK("production callback survives C54x snapshot/load",
-                  mad2_dsp_c54x_test_snapshot_roundtrip(snapshot_path) == 1);
-            (void)remove(snapshot_path);
-        }
+        Dsp54BridgeCtx *bridge = g_mach.mad2.dsp_backend;
+        Dsp54 *dsp = bridge ? bridge->dsp : NULL;
+        const size_t size = dsp54_device_state_size();
+        void *snapshot = malloc(size);
+        CHECK("production TX callback survives device snapshot/load",
+              snapshot && dsp54_device_save(dsp, snapshot, size) == 0 &&
+              dsp54_device_restore(dsp, snapshot, size) == 0);
+        free(snapshot);
 
         GsmBtsRach rach_before, rach_after;
         CobbaRfTxBridgeStats callback_before, callback_after;
         cobba_rf_tx_bridge_stats(&g_mach.cobba_rf.radio, &callback_before);
         CHECK("irrelevant DARAM store bypasses TX callback fan-out",
-              mad2_dsp_c54x_test_data_store(0x3000u, 0x1234u) == 1);
+              dsp54_fixture_guest_store(dsp, 0x3000u, 0x1234u) == 1);
         cobba_rf_tx_bridge_stats(&g_mach.cobba_rf.radio, &callback_after);
         CHECK_EQ("irrelevant DARAM store leaves TX callback count unchanged",
                  callback_after.data_write_callbacks,
@@ -954,21 +1036,21 @@ static void test_5110_mdisnd_is_diagnostic_only(void)
          * HPI range.  Even a complete-looking private tuple must not create
          * an RF request without a recovered external transaction. */
         CHECK("registered callback clears old RACH command",
-              mad2_dsp_c54x_test_data_store(0x1838u, 0x0000u) == 1);
+              dsp54_fixture_guest_store(dsp, 0x1838u, 0x0000u) == 1);
         CHECK("old RA store is observation only",
-              mad2_dsp_c54x_test_data_store(0x1967u, 0x0017u) == 1);
+              dsp54_fixture_guest_store(dsp, 0x1967u, 0x0017u) == 1);
         CHECK("old delta store is observation only",
-              mad2_dsp_c54x_test_data_store(0x195eu, 0x0000u) == 1);
+              dsp54_fixture_guest_store(dsp, 0x195eu, 0x0000u) == 1);
         CHECK("old base store is observation only",
-              mad2_dsp_c54x_test_data_store(0x195fu, 0x1df3u) == 1);
+              dsp54_fixture_guest_store(dsp, 0x195fu, 0x1df3u) == 1);
         CHECK("registered callback accepts private RACH command edge",
-              mad2_dsp_c54x_test_data_store(0x1838u, 0x0400u) == 1);
+              dsp54_fixture_guest_store(dsp, 0x1838u, 0x0400u) == 1);
         CHECK("registered callback accepts private RA",
-              mad2_dsp_c54x_test_data_store(0x1967u, 0x0017u) == 1);
+              dsp54_fixture_guest_store(dsp, 0x1967u, 0x0017u) == 1);
         CHECK("registered callback accepts private delta",
-              mad2_dsp_c54x_test_data_store(0x195eu, 0x0006u) == 1);
+              dsp54_fixture_guest_store(dsp, 0x195eu, 0x0006u) == 1);
         CHECK("registered callback accepts private base",
-              mad2_dsp_c54x_test_data_store(0x195fu, 0x2253u) == 1);
+              dsp54_fixture_guest_store(dsp, 0x195fu, 0x2253u) == 1);
         CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&(g_mach.cobba_rf));
         cobba_rf_rach_ledger(&cobba_owner3, &rach_after);
         CHECK_EQ("private RACH stores do not request RF",
@@ -990,28 +1072,28 @@ static void test_5110_mdisnd_is_diagnostic_only(void)
             uint16_t addr = pass1[i];
             uint16_t value = (uint16_t)(0x1000u + i);
             CHECK("registered core callback accepts pass-1 store",
-                  mad2_dsp_c54x_test_data_store(addr, value) == 1);
+                  dsp54_fixture_guest_store(dsp, addr, value) == 1);
             current[addr - 0x0284u] = value;
         }
         for (unsigned i = 0; i < 8u; ++i) {
             uint16_t addr = pass2[i];
             uint16_t value = (uint16_t)(0x2000u + i);
             CHECK("registered core callback accepts pass-2 store",
-                  mad2_dsp_c54x_test_data_store(addr, value) == 1);
+                  dsp54_fixture_guest_store(dsp, addr, value) == 1);
             current[addr - 0x0284u] = value;
         }
         for (unsigned i = 0; i < 4u; ++i) {
             uint16_t addr = repack[i];
             uint16_t value = (uint16_t)(0x3000u + i);
             CHECK("registered core callback accepts repack store",
-                  mad2_dsp_c54x_test_data_store(addr, value) == 1);
+                  dsp54_fixture_guest_store(dsp, addr, value) == 1);
             current[addr - 0x0284u] = value;
         }
         CHECK("registered core callback accepts repack tail store",
-              mad2_dsp_c54x_test_data_store(0x0287u, 0x3004u) == 1);
+              dsp54_fixture_guest_store(dsp, 0x0287u, 0x3004u) == 1);
         current[3] = 0x3004u;
         CHECK("registered core callback accepts TX ready lane",
-              mad2_dsp_c54x_test_data_store(0x0287u,
+              dsp54_fixture_guest_store(dsp, 0x0287u,
                                             (uint16_t)(current[3] | 0x0600u)) == 1);
         cobba_rf_tx_bridge_stats(&g_mach.cobba_rf.radio, &stats);
         CHECK_EQ("permitted TX lane stores publish once",
@@ -1027,9 +1109,6 @@ static void test_5110_mdisnd_is_diagnostic_only(void)
 }
 #endif
 
-// --- Synthetic A3/A8 (RUN GSM ALGORITHM) -------------------------------------
-// The synth SIM runs its own operator A3/A8 over a baked test Ki. Pin: determinism,
-// avalanche, GSM Kc low-10-bits-zero, and a fixed regression vector.
 /* BTS PLMN parses independently of SIM identity (refactor Phase 7.7):
  * "MCC-MNC" decimal into 3-byte LAI packing (MNC filler 0xF iff 2-digit). */
 static void test_bts_plmn_parse(void) {
@@ -1051,23 +1130,20 @@ static void test_bts_plmn_parse(void) {
 }
 
 static void test_sim_auth(void) {
-    printf("[sim] A3/A8 synthetic authentication\n");
-    uint8_t rand0[16]; for (int i = 0; i < 16; ++i) rand0[i] = (uint8_t)i;
-    uint8_t rand1[16]; memcpy(rand1, rand0, 16); rand1[15] ^= 0x01;   // flip one bit
-    uint8_t s0[4], k0[8], s0b[4], k0b[8], s1[4], k1[8];
-    sim_run_gsm_algorithm(rand0, s0, k0);
-    sim_run_gsm_algorithm(rand0, s0b, k0b);
-    sim_run_gsm_algorithm(rand1, s1, k1);
-    CHECK("A3/A8 deterministic (SRES)", memcmp(s0, s0b, 4) == 0);
-    CHECK("A3/A8 deterministic (Kc)",   memcmp(k0, k0b, 8) == 0);
-    CHECK("A3/A8 avalanche: 1-bit RAND flip changes SRES", memcmp(s0, s1, 4) != 0);
-    CHECK("A3/A8 avalanche: 1-bit RAND flip changes Kc",   memcmp(k0, k1, 8) != 0);
-    CHECK("Kc low 10 bits zero (GSM A5)", k0[7] == 0x00 && (k0[6] & 0x03) == 0);
-    // Pinned vector for RAND = 00 01 .. 0F with Ki "NOKIADCT3EMUKI01".
-    static const uint8_t SRES_VEC[4] = {0x8C,0x0E,0x08,0x73};
-    static const uint8_t KC_VEC[8]   = {0xE1,0x71,0x2D,0xEC,0x96,0xA7,0xD8,0x00};
-    CHECK("A3/A8 SRES regression vector", memcmp(s0, SRES_VEC, 4) == 0);
-    CHECK("A3/A8 Kc regression vector",   memcmp(k0, KC_VEC, 8) == 0);
+    printf("[sim] A3/A8 authentication\n");
+    uint8_t key[16], challenge[16], vector[12];
+    memset(key, 0xFF, sizeof key);
+    key[15] = 7;
+    for (int i = 0; i < 16; ++i) challenge[i] = (uint8_t)i;
+    static const uint8_t expected[12] = {
+        0xE6,0xF6,0x04,0xC9,0x2A,0x93,0x6F,0x75,0x50,0x91,0x28,0x00
+    };
+    sim_auth_vector(key, challenge, vector);
+    CHECK("A3/A8 SRES and Kc regression vector", !memcmp(vector, expected, 12));
+    challenge[15] ^= 1;
+    sim_auth_vector(key, challenge, vector);
+    CHECK("challenge affects SRES", memcmp(vector, expected, 4));
+    CHECK("challenge affects Kc", memcmp(vector + 4, expected + 4, 8));
 }
 
 // --- Audio: unified buzzer -> PCM mixer (emu_audio.c) -----------------------
@@ -1402,6 +1478,8 @@ static void test_machine_wrapper(void) {
           machine_mad2(&mach) == &mach.mad2);
 }
 
+#include "test_mad2_charger.h"
+
 int main(void) {
     printf("=== mad2 device-model unit tests ===\n");
     test_reset_request_is_fail_closed();
@@ -1409,14 +1487,36 @@ int main(void) {
     test_flash();
     test_flash_board_pins();
     test_ccont();
+    test_nhm5_charger();
+    test_battery_connectors();
+    test_external_power_reset();
+    test_charger_pack_capacity();
+    test_genio_chaps_charger();
+    test_pcmio_chaps_charger();
+    test_nse6_charger();
+    test_nse6_acp9();
+    test_nse8_charger();
+    test_nse8_acp9();
+    test_charging_wait_deadline();
     test_lcd();
     test_keypad();
+    test_7110_slide();
+    test_8810_slide();
+    test_cobba_backlight();
     test_mbus();
     test_profile_hal();
     test_5110_donor_network_record();
     test_t0_reprogram_preserves_irq4();
     test_t0_destination_match();
     test_nested_interrupt_guard();
+    test_empty_accessory_connector();
+    test_nse5_accessory_adc();
+    test_mad2wd1_connector();
+    test_nse6_headset();
+    test_npm5_headset();
+    test_janette_accessory();
+    test_genio_janette_accessory();
+    test_rm7l_janette_accessory();
     test_ext_eeprom_fsm();
 #ifndef __EMSCRIPTEN__
     test_5110_data_write_filter();

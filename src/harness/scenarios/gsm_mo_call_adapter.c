@@ -278,11 +278,10 @@ static int queue_facch(GsmMoCallP1Adapter *a, const uint8_t *l2,
             cobba_rf_facch_dl_span_clean &&
             !cobba_rf_facch_dl_span_clean(block_fn))
             continue;
-        /* H1-stall avoidance (mirrors the span_clean policy above): teardown
-         * DLs take a diagonal whose span avoids the DSP's per-multiframe
-         * RX-gate skip phase.  In-spec BTS scheduler choice; fail-open
-         * when the SABM anchor is unset (setup paths, unit tests). */
-        if ((kind == PENDING_FACCH_RELEASE ||
+        /* The PLUSSA receive window can skip a traffic burst near SACCH.
+         * Apply its teardown workaround only to that receiver topology. */
+        if (a->rf && a->rf->radio.legacy_rf_rx_window &&
+            (kind == PENDING_FACCH_RELEASE ||
              kind == PENDING_FACCH_CHANNEL_RELEASE ||
              kind == PENDING_FACCH_UA ||
              kind == PENDING_FACCH_NETWORK_DISCONNECT ||
@@ -444,12 +443,8 @@ static void observe_codec(GsmMoCallP1Adapter *a)
         c.arfcn != a->arfcn || c.bsic != a->bsic || c.channel_type != 1u ||
         c.tn != a->tn || c.subslot != a->subslot || c.tsc != a->tsc)
         return;
-    /* The P1 assignment events carry no TX-target stamp on the
-     * plain-successor (same-timeslot) rotation, so the adapter latch still
-     * holds the pre-bind 0 while the live rx assignment has bound the
-     * native op02 era the codec ledger voices. Refresh the anchor from
-     * the live assignment — same-transaction match only, fail closed —
-     * mirroring the SDCCH-DL queue path's live-era read. */
+    /* A same-slot assignment can acquire its receiver epoch after the
+     * adapter saw the grant. Refresh only against that same transaction. */
     {
         GsmBtsRxAssignment live;
         CobbaRfOwner live_owner = cobba_rf_owner_from_state(a->rf);
@@ -698,13 +693,6 @@ static void teardown_result_store(GsmMoCallP1Adapter *a, uint8_t kind,
                kind == PENDING_SDCCH_CHANNEL_RELEASE) {
         a->channel_release_result = *r;
         a->channel_release_result_pending = 1u;
-    } else if (kind == PENDING_FACCH_UA) {
-        a->ua_result = *r;
-        a->ua_result_pending = 1u;
-        /* A queued UA supersedes any Channel Release duplicate still in
-         * flight (DISC-raced or proactive): its late delivery can never
-         * match the UA-occupied pending slot. */
-        a->channel_release_dup_source = 0u;
     } else if (kind == PENDING_FACCH_NETWORK_DISCONNECT ||
                kind == PENDING_SDCCH_NETWORK_DISCONNECT) {
         /* One bearer is ever pending: both twins share the slot. */
@@ -722,7 +710,6 @@ static void teardown_result_store(GsmMoCallP1Adapter *a, uint8_t kind,
                kind == PENDING_SDCCH_NETWORK_UA) {
         a->ua_result = *r;
         a->ua_result_pending = 1u;
-        a->channel_release_dup_source = 0u;
     }
 }
 
@@ -1040,6 +1027,38 @@ static int sdcch_delivery(GsmMoCallP1Adapter *a)
     return 1;
 }
 
+static bool pending_facch_matches(const GsmMoCallP1Adapter *a, const CobbaRfP1Event *e)
+{
+    return a->pending.pending && a->pending.kind >= PENDING_FACCH_CONNECT &&
+           assignment_match(a, e) && e->delivery_fn == a->pending.delivery_fn &&
+           e->block_fn == a->pending.block_fn && e->ul.meta.source_seq == a->pending.source_sequence &&
+           !memcmp(e->ul.l2, a->pending.l2, sizeof a->pending.l2);
+}
+
+static bool defer_connect_ack_after_rr(GsmMoCallP1Adapter *a, const CobbaRfP1Event *e)
+{
+    if (a->call.state != GSM_MO_CALL_WAIT_CONNECT_ACK || !a->pending.pending ||
+        a->pending.kind != PENDING_FACCH_RR_ACK || !a->rr_result_pending)
+        return false;
+
+    /* Prepare against the state the older RR will commit on delivery.
+     * The real state and the older radio reservation remain in place. */
+    GsmMoCall after_rr = a->call;
+    GsmMoCallResult response;
+    if (!gsm_mo_call_commit(&after_rr, &a->rr_result) ||
+        !gsm_mo_call_prepare(&after_rr, e->ul.l2, &response) ||
+        response.after != GSM_MO_CALL_ACTIVE || !response.outbound_valid)
+        return false;
+
+    a->retry_result = response;
+    a->retry_kind = PENDING_FACCH_CONNECT_RR;
+    a->retry_provenance = TX_PROV_CONNECT_RR;
+    a->retry_uplink_fn = e->ul.meta.block_fn;
+    a->connect_ack_nr = (uint8_t)((e->ul.l2[1] >> 5) & 7u);
+    a->retry_valid = 1u;
+    return true;
+}
+
 int gsm_mo_call_p1_service_event(GsmMoCallP1Adapter *a,
                                  const CobbaRfP1Event *e)
 {
@@ -1055,29 +1074,17 @@ int gsm_mo_call_p1_service_event(GsmMoCallP1Adapter *a,
         gsm_mo_call_lifecycle_uplink(a);
     (void)sdcch_delivery(a);
     (void)retry_response(a);
-    /* A failed queue admission owns this observer boundary until the exact
-     * immutable response is admitted.  Consume, but do not interpret, the
-     * current event: otherwise a concurrent handset action could prepare a
-     * second teardown and overwrite retry_result/kind/provenance/uplink_fn.
-     * One exception: an exact delivery confirmation for the duplicate
-     * Channel Release already in flight.  The first copy committed the
-     * teardown and armed the DISC gate, so swallowing this notification
-     * would pin pending forever and deadlock the stashed response behind
-     * the re-drive gate.  Clear the stale pending; the stashed response
-     * (same UA bytes the proactive path would have queued) still re-drives
-     * on the next boundary. */
+    /* An older delivery can unblock a retained response. Other events
+     * cannot overwrite the retry while the radio queue is occupied. */
     if (a->retry_valid) {
-        if (e->type == COBBA_RF_P1_FACCH_DL && a->pending.pending &&
-            a->pending.kind == PENDING_FACCH_CHANNEL_RELEASE &&
-            a->pending.source_sequence == a->channel_release_dup_source &&
-            a->channel_release_dup_source != 0u &&
-            assignment_match(a, e) &&
-            e->delivery_fn == a->pending.delivery_fn &&
-            e->block_fn == a->pending.block_fn &&
-            e->ul.meta.source_seq == a->pending.source_sequence &&
-            !memcmp(e->ul.l2, a->pending.l2, sizeof a->pending.l2))
-            memset(&a->pending, 0, sizeof a->pending);
-        return 0;
+        if (e->type != COBBA_RF_P1_FACCH_DL || !pending_facch_matches(a, e))
+            return 0;
+        const bool rr_before_connect_ack = a->pending.kind == PENDING_FACCH_RR_ACK &&
+            a->retry_kind == PENDING_FACCH_CONNECT_RR;
+        const bool connect_before_rr = a->pending.kind == PENDING_FACCH_CONNECT &&
+            a->retry_kind == PENDING_FACCH_RR_ACK;
+        if (!rr_before_connect_ack && !connect_before_rr)
+            return 0;
     }
     if (a->call.state == GSM_MO_CALL_WAIT_ALERTING_DWELL &&
         a->alerting_delivered && !a->pending.pending &&
@@ -1182,6 +1189,8 @@ int gsm_mo_call_p1_service_event(GsmMoCallP1Adapter *a,
             !gsm_mo_call_p1_target_event_valid(a, e, &target)) {
             return 0;
         }
+        if (traffic && defer_connect_ack_after_rr(a, e))
+            return 1;
         /* The native handset emits an RR/F=0 contention acknowledgement for
          * the automatically delivered SABM UA before Ciphering Command has
          * reached the air.  It is evidence of the completed UA exchange, not
@@ -1312,8 +1321,15 @@ int gsm_mo_call_p1_service_event(GsmMoCallP1Adapter *a,
                            (kind == PENDING_SDCCH_PROCEEDING) ? TX_PROV_PROCEEDING :
                            (kind == PENDING_SDCCH_ALERTING) ? TX_PROV_ALERTING : TX_PROV_CONNECT;
             int queued;
+            if (kind == PENDING_FACCH_CONNECT_RR)
+                a->connect_ack_nr = (uint8_t)((e->ul.l2[1] >> 5) & 7u);
             if (r.target_action == GSM_MO_CALL_TARGET_ACTION_ASSIGNMENT_COMPLETE && !gsm_mo_call_p1_target_promote_physical(a, &target)) return 0;
-            if (traffic || kind == PENDING_FACCH_CONNECT ||
+            if (kind == PENDING_FACCH_RR_ACK && a->pending.pending &&
+                a->pending.kind == PENDING_FACCH_CONNECT) {
+                /* Keep the CONNECT delivery token until its bursts air.
+                 * A reposted assignment can queue its RR after that proof. */
+                queued = 0;
+            } else if (traffic || kind == PENDING_FACCH_CONNECT ||
                 kind == PENDING_FACCH_RELEASE ||
                 kind == PENDING_FACCH_CHANNEL_RELEASE ||
                 kind == PENDING_FACCH_UA ||
@@ -1378,10 +1394,6 @@ int gsm_mo_call_p1_service_event(GsmMoCallP1Adapter *a,
                 a->connect_ack_result_pending = 1u;
                 a->connect_rr_result_pending = 1u;
                 a->connect_ack_seen = 1u;
-                /* The CONNECT ACK uplink is a validated LAPDm I-frame here
-                 * (prepare admitted it); its N(R) is the phone's receive
-                 * frontier. */
-                a->connect_ack_nr = (uint8_t)((e->ul.l2[1] >> 5) & 7u);
             } else if (!gsm_mo_call_commit(&a->call, &r)) {
                 return 0;
             } else if (r.delivery != GSM_MO_CALL_DELIVERY_RR_ACK) {
@@ -1448,9 +1460,7 @@ int gsm_mo_call_p1_service_event(GsmMoCallP1Adapter *a,
         (void)native_replay_pending(a, 0);
         initial_link_progress(a); return 1;
     case COBBA_RF_P1_FACCH_DL:
-        if (!assignment_match(a,e) || !a->pending.pending || a->pending.kind < PENDING_FACCH_CONNECT ||
-            e->delivery_fn != a->pending.delivery_fn || e->block_fn != a->pending.block_fn ||
-            e->ul.meta.source_seq != a->pending.source_sequence || memcmp(e->ul.l2,a->pending.l2,sizeof a->pending.l2)) return 0;
+        if (!pending_facch_matches(a, e)) return 0;
         if (a->pending.kind == PENDING_FACCH_CONNECT) {
             a->connect_delivered=1u; a->traffic_svc_after_connect=0u;
             memset(&a->pending,0,sizeof a->pending);
@@ -1483,60 +1493,12 @@ int gsm_mo_call_p1_service_event(GsmMoCallP1Adapter *a,
                 (kind == PENDING_FACCH_NETWORK_RELEASE_COMPLETE &&
                  a->network_channel_anchor_fn < GSM_UA_FN_MODULUS) ?
                     a->network_channel_anchor_fn : a->pending.block_fn;
-            if ((kind == PENDING_FACCH_CHANNEL_RELEASE ||
-                 (a->proactive_dup_close &&
-                  kind == PENDING_FACCH_NETWORK_CHANNEL_RELEASE)) &&
-                source == a->channel_release_dup_source &&
-                a->channel_release_dup_source != 0u) {
-                /* Duplicate delivery: FMM already advanced on the first
-                 * copy.  Proactively close with a UA (handset left
-                 * without a DISC).  Network-leg form is internet-owned
-                 * only (proactive_dup_close; 5110 four-leg gate). */
-                GsmMoCallResult uar;
-                uint32_t dup_anchor = a->pending.block_fn;
-                memset(&a->pending, 0, sizeof a->pending);
-                if (!gsm_mo_call_prepare_proactive_ua(&a->call, &uar))
-                    return 0;
-                if (!queue_facch(a, uar.outbound, dup_anchor,
-                                 PENDING_FACCH_UA, TX_PROV_UA)) {
-                    a->retry_result = uar;
-                    a->retry_kind = PENDING_FACCH_UA;
-                    a->retry_provenance = TX_PROV_UA;
-                    a->retry_uplink_fn = dup_anchor;
-                    a->retry_valid = 1u;
-                    return 0;
-                }
-                teardown_result_store(a, PENDING_FACCH_UA, &uar);
-                if (!gsm_mo_call_commit(&a->call, &uar))
-                    return 0;
-                tl_after(uar.after);
-                return 1;
-            }
             if (kind == PENDING_FACCH_CHANNEL_RELEASE && !gsm_mo_call_rf_can_admit_channel_release(a, e, source)) return 0;
             if (kind != PENDING_FACCH_OTHER && !teardown_delivery(a, kind, source)) return 0;
             if (kind == PENDING_FACCH_CHANNEL_RELEASE && !gsm_mo_call_rf_admit_channel_release(a, e, source)) return 0;
-            uint8_t dup_l2[GSM_MO_CALL_FRAME_BYTES];
-            uint32_t dup_block = a->pending.block_fn;
-            memcpy(dup_l2, a->pending.l2, sizeof dup_l2);
+            /* Channel Release leaves the FACCH available for the handset's
+             * DISC. A silent link expires under the existing release guard. */
             memset(&a->pending, 0, sizeof a->pending);
-            if (kind == PENDING_FACCH_CHANNEL_RELEASE ||
-                kind == PENDING_FACCH_NETWORK_CHANNEL_RELEASE) {
-                /* Chain the proactive duplicate (same N(S)) for a handset
-                 * whose DSP missed the first copy while exiting voice —
-                 * or which deactivated on the first copy without a DISC
-                 * (the network-leg form: after Channel Release the MS
-                 * simply leaves the channel, and only the duplicate's
-                 * delivery can close the DISC wait).  Best effort: on
-                 * queue backpressure the exchange falls back to today's
-                 * single copy. */
-                if (queue_facch(a, dup_l2, dup_block,
-                                kind, kind == PENDING_FACCH_CHANNEL_RELEASE
-                                    ? TX_PROV_CHANNEL_RELEASE
-                                    : TX_PROV_NETWORK_CHANNEL_RELEASE))
-                    a->channel_release_dup_source = a->pending.source_sequence;
-                else
-                    a->channel_release_dup_source = 0u;
-            }
             if (kind == PENDING_FACCH_NETWORK_RELEASE_COMPLETE) {
                 GsmMoCallResult nr;
                 if (!gsm_mo_call_prepare_network_channel_release(&a->call, &nr))
@@ -1913,6 +1875,59 @@ int gsm_mo_call_p1_service_from_cobba(GsmMoCallP1Adapter *a, unsigned budget) {
 int gsm_mo_call_p1_service_tick(GsmMoCallP1Adapter *a) {
     if (!a || !a->armed) return 0;
     return service_housekeeping(a, 7u); }
+
+bool gsm_mo_call_p1_poll_quiet(const GsmMoCallP1Adapter *a,
+                               uint64_t through)
+{
+    if (!a->armed || !a->rf || a->retry_valid)
+        return false;
+    if (a->call.state == GSM_MO_CALL_WAIT_ALERTING_DWELL) {
+        /* ALERTING has aired. RF service still stops at every SDCCH
+         * air boundary. Only a matching, undelivered assignment leaves
+         * the local adapter with no work until that delivery or P1. */
+        const GsmBtsSdcchDlState *dl = &a->rf->bts.sdcch_dl;
+        const GsmBtsSdcchDl *l = &dl->pub;
+        return a->alerting_delivered && a->assignment_result_pending &&
+               !a->assignment_delivered && !a->traffic_assigned && !a->active &&
+               !a->sacch_stream_on && !a->link_clear_remote && !a->link_clear_local &&
+               a->pending.pending && a->pending.kind == PENDING_SDCCH_ASSIGNMENT &&
+               dl->valid && l->pending && l->delivered == a->pending.delivered_floor &&
+               l->source_seq == a->pending.source_sequence &&
+               l->block_fn == a->pending.block_fn && l->cfg_epoch == a->config_epoch &&
+               l->assignment_generation == a->assignment_generation &&
+               !memcmp(l->l2, a->pending.l2, sizeof l->l2) &&
+               gsm_mo_call_lifecycle_quiet_through(a, through);
+    }
+    if (!a->traffic_assigned || (a->active && !a->codec_valid) ||
+        (a->connect_ack_result_pending && a->connect_delivered &&
+         a->connect_rr_delivered && a->connect_ack_seen))
+        return false;
+    switch (a->call.state) {
+    case GSM_MO_CALL_WAIT_ASSIGNMENT:
+    case GSM_MO_CALL_WAIT_CONNECT_ACK:
+    case GSM_MO_CALL_WAIT_RELEASE_DELIVERY:
+    case GSM_MO_CALL_WAIT_RELEASE_COMPLETE:
+    case GSM_MO_CALL_WAIT_CHANNEL_RELEASE_DELIVERY:
+    case GSM_MO_CALL_WAIT_DISC:
+    case GSM_MO_CALL_WAIT_UA_DELIVERY:
+        break;
+    default:
+        return false;
+    }
+    /* The ordinary P1 pop still owns delivery of these FACCH replies. */
+    if (a->pending.pending && a->pending.kind != PENDING_FACCH_RELEASE &&
+        a->pending.kind != PENDING_FACCH_CONNECT &&
+        a->pending.kind != PENDING_FACCH_CONNECT_RR &&
+        a->pending.kind != PENDING_FACCH_RR_ACK &&
+        a->pending.kind != PENDING_FACCH_CHANNEL_RELEASE &&
+        a->pending.kind != PENDING_FACCH_UA)
+        return false;
+    const GsmBtsSacchDl *sacch = &a->rf->bts.sacch_dl.pub;
+    if (a->sacch_stream_on && a->sacch_anchor_source_seq &&
+        (a->sacch_owner.state != a->rf || (!sacch->pending && !sacch->air_pending)))
+        return false;
+    return gsm_mo_call_lifecycle_quiet_through(a, through);
+}
 
 const char *gsm_mo_call_p1_state_name(const GsmMoCallP1Adapter *a)
 { return a ? gsm_mo_call_state_name(a->call.state) : "invalid"; }

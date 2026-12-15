@@ -1,4 +1,3 @@
-/* Co-simulation RF monitor rendering. */
 #ifdef DCT3_SDL
 
 #include "gui_rf_monitor.h"
@@ -86,37 +85,48 @@ void gui_rf_render_texture_create(GuiRfMonitor *rf)
     rf->panel_dirty = 1;
 }
 
-static void gui_rf_tx_waterfall_rgb(const GuiRfMonitor *rf,
-                                    unsigned display_y, unsigned bin,
-                                    Uint8 *red, Uint8 *green, Uint8 *blue)
+static inline Uint32 rf_opaque_pixel(Uint8 red, Uint8 green, Uint8 blue)
 {
-    uint8_t value = 0u;
+    return 0xff000000u | ((Uint32)red << 16) | ((Uint32)green << 8) | (Uint32)blue;
+}
+
+static inline void rf_accumulate_peaks(uint8_t *peaks, const uint8_t *source,
+                                       unsigned bins)
+{
+    for (unsigned bin = 0; bin < bins; ++bin)
+        if (source[bin] > peaks[bin])
+            peaks[bin] = source[bin];
+}
+
+static void gui_rf_tx_waterfall_row(const GuiRfMonitor *rf, unsigned display_y,
+                                    Uint32 *pixels)
+{
+    uint8_t peaks[GUI_RF_WF_BINS] = {0};
+    const uint8_t *values = peaks;
     int present = 0;
     int valid = 0;
     int gap = 0;
     if (rf->tx_waterfall_detail) {
-        unsigned age = GUI_RF_TX_WF_DISPLAY_ROWS - 1u - display_y;
-        unsigned row = (rf->tx_waterfall_head + GUI_RF_WF_ROWS - 1u - age) %
-                       GUI_RF_WF_ROWS;
-        value = rf->tx_waterfall[row][bin];
+        const unsigned age = GUI_RF_TX_WF_DISPLAY_ROWS - 1u - display_y;
+        const unsigned row = (rf->tx_waterfall_head + GUI_RF_WF_ROWS - 1u - age) %
+                             GUI_RF_WF_ROWS;
+        values = rf->tx_waterfall[row];
         present = rf->tx_waterfall_present[row];
         valid = rf->tx_waterfall_valid[row];
         gap = rf->tx_waterfall_gap[row];
     } else if (rf->tx_overview_have_bucket) {
-        const unsigned group = GUI_RF_TX_OVERVIEW_ROWS /
-                               GUI_RF_TX_WF_DISPLAY_ROWS;
-        unsigned delta = (GUI_RF_TX_WF_DISPLAY_ROWS - 1u - display_y) * group;
+        const unsigned group = GUI_RF_TX_OVERVIEW_ROWS / GUI_RF_TX_WF_DISPLAY_ROWS;
+        const unsigned delta = (GUI_RF_TX_WF_DISPLAY_ROWS - 1u - display_y) * group;
         if (rf->tx_overview_last_bucket >= delta) {
-            uint64_t end = rf->tx_overview_last_bucket - delta;
-            uint64_t start = end >= group - 1u ? end - (group - 1u) : 0u;
+            const uint64_t end = rf->tx_overview_last_bucket - delta;
+            const uint64_t start = end >= group - 1u ? end - (group - 1u) : 0u;
             for (uint64_t bucket = start;; ++bucket) {
-                unsigned row = (unsigned)(bucket % GUI_RF_TX_OVERVIEW_ROWS);
+                const unsigned row = (unsigned)(bucket % GUI_RF_TX_OVERVIEW_ROWS);
                 if (rf->tx_overview_bucket[row] == bucket) {
                     present |= rf->tx_overview_present[row] != 0u;
                     valid |= rf->tx_overview_valid[row] != 0u;
                     gap |= rf->tx_overview_gap[row] != 0u;
-                    if (rf->tx_overview[row][bin] > value)
-                        value = rf->tx_overview[row][bin];
+                    rf_accumulate_peaks(peaks, rf->tx_overview[row], GUI_RF_WF_BINS);
                 }
                 if (bucket == end)
                     break;
@@ -124,16 +134,21 @@ static void gui_rf_tx_waterfall_rgb(const GuiRfMonitor *rf,
         }
     }
 
-    if (gap && !valid) {
-        *red = 115; *green = 48; *blue = 44;
-    } else if (!present) {
-        *red = 22; *green = 27; *blue = 34;
-    } else if (!valid) {
-        *red = 35; *green = 42; *blue = 52;
-    } else {
-        *red = (Uint8)(8 + value / 5u);
-        *green = (Uint8)(24 + value / 2u);
-        *blue = (Uint8)(42 + value * 213u / 255u);
+    if (!present || !valid) {
+        Uint32 color = rf_opaque_pixel(35, 42, 52);
+        if (gap && !valid)
+            color = rf_opaque_pixel(115, 48, 44);
+        else if (!present)
+            color = rf_opaque_pixel(22, 27, 34);
+        for (unsigned bin = 0; bin < GUI_RF_WF_BINS; ++bin)
+            pixels[bin] = color;
+        return;
+    }
+    for (unsigned bin = 0; bin < GUI_RF_WF_BINS; ++bin) {
+        const uint8_t value = values[bin];
+        pixels[bin] = rf_opaque_pixel((Uint8)(8 + value / 5u),
+                                      (Uint8)(24 + value / 2u),
+                                      (Uint8)(42 + value * 213u / 255u));
     }
 }
 
@@ -142,15 +157,9 @@ static void gui_rf_render_tx_waterfall_upload(GuiRfMonitor *rf)
     if (!rf->tx_waterfall_tex || !rf->tx_waterfall_fmt ||
         !rf->tx_waterfall_dirty)
         return;
-    for (unsigned display_y = 0u;
-         display_y < GUI_RF_TX_WF_DISPLAY_ROWS; ++display_y) {
-        for (unsigned bin = 0u; bin < GUI_RF_WF_BINS; ++bin) {
-            Uint8 red, green, blue;
-            gui_rf_tx_waterfall_rgb(rf, display_y, bin, &red, &green, &blue);
-            rf->tx_waterfall_px[display_y * GUI_RF_WF_BINS + bin] =
-                SDL_MapRGBA(rf->tx_waterfall_fmt, red, green, blue, 255);
-        }
-    }
+    for (unsigned display_y = 0u; display_y < GUI_RF_TX_WF_DISPLAY_ROWS; ++display_y)
+        gui_rf_tx_waterfall_row(rf, display_y,
+                                rf->tx_waterfall_px + display_y * GUI_RF_WF_BINS);
     if (SDL_UpdateTexture(rf->tx_waterfall_tex, NULL, rf->tx_waterfall_px,
                           GUI_RF_WF_BINS *
                           (int)sizeof(rf->tx_waterfall_px[0])) != 0) {
@@ -176,15 +185,15 @@ void gui_rf_render_texture_upload(GuiRfMonitor *rf)
             uint8_t value = rf->waterfall[row][bin];
             if (!rf->waterfall_row_id[row])
                 rf->waterfall_px[display_y * GUI_RF_WF_BINS + bin] =
-                    SDL_MapRGBA(rf->waterfall_fmt, 8, 16, 24, 255);
+                    rf_opaque_pixel(8, 16, 24);
             else if (!rf->waterfall_valid[row])
                 rf->waterfall_px[display_y * GUI_RF_WF_BINS + bin] =
-                    SDL_MapRGBA(rf->waterfall_fmt, 98, 44, 44, 255);
+                    rf_opaque_pixel(98, 44, 44);
             else
                 rf->waterfall_px[display_y * GUI_RF_WF_BINS + bin] =
-                    SDL_MapRGBA(rf->waterfall_fmt, (Uint8)(8 + value / 5u),
-                                (Uint8)(24 + value / 2u),
-                                (Uint8)(42 + value * 213u / 255u), 255);
+                    rf_opaque_pixel((Uint8)(8 + value / 5u),
+                                    (Uint8)(24 + value / 2u),
+                                    (Uint8)(42 + value * 213u / 255u));
         }
     }
     if (SDL_UpdateTexture(rf->waterfall_tex, NULL, rf->waterfall_px,
@@ -207,39 +216,35 @@ void gui_rf_render_overview_upload(GuiRfMonitor *rf)
         return;
     for (unsigned display_y = 0u;
          display_y < GUI_RF_OVERVIEW_DISPLAY_ROWS; ++display_y) {
-        uint64_t end_bucket;
-        uint64_t start_bucket;
-        unsigned delta = (GUI_RF_OVERVIEW_DISPLAY_ROWS - 1u - display_y) * group;
-        for (unsigned bin = 0u; bin < GUI_RF_OVERVIEW_BINS; ++bin) {
-            uint8_t value = 0u;
-            int valid = 0;
-            int gap = 0;
-            if (rf->overview_have_bucket && rf->overview_last_bucket >= delta) {
-                end_bucket = rf->overview_last_bucket - delta;
-                start_bucket = end_bucket >= group - 1u
-                             ? end_bucket - (group - 1u) : 0u;
-                for (uint64_t bucket = start_bucket;; ++bucket) {
-                    unsigned row = (unsigned)(bucket % GUI_RF_OVERVIEW_ROWS);
-                    if (rf->overview_valid[row] &&
-                        rf->overview_bucket[row] == bucket) {
-                        valid = 1;
-                        if (rf->overview[row][bin] > value)
-                            value = rf->overview[row][bin];
-                        if (rf->overview_gap[row])
-                            gap = 1;
-                    }
-                    if (bucket == end_bucket)
-                        break;
+        uint8_t peaks[GUI_RF_OVERVIEW_BINS] = {0};
+        int valid = 0;
+        int gap = 0;
+        const unsigned delta = (GUI_RF_OVERVIEW_DISPLAY_ROWS - 1u - display_y) * group;
+        if (rf->overview_have_bucket && rf->overview_last_bucket >= delta) {
+            const uint64_t end = rf->overview_last_bucket - delta;
+            const uint64_t start = end >= group - 1u ? end - (group - 1u) : 0u;
+            for (uint64_t bucket = start;; ++bucket) {
+                const unsigned row = (unsigned)(bucket % GUI_RF_OVERVIEW_ROWS);
+                if (rf->overview_valid[row] && rf->overview_bucket[row] == bucket) {
+                    valid = 1;
+                    gap |= rf->overview_gap[row] != 0u;
+                    rf_accumulate_peaks(peaks, rf->overview[row], GUI_RF_OVERVIEW_BINS);
                 }
+                if (bucket == end)
+                    break;
             }
-            if (!valid || gap)
-                rf->overview_px[display_y * GUI_RF_OVERVIEW_BINS + bin] =
-                    SDL_MapRGBA(rf->overview_fmt, 98, 44, 44, 255);
-            else
-                rf->overview_px[display_y * GUI_RF_OVERVIEW_BINS + bin] =
-                    SDL_MapRGBA(rf->overview_fmt, (Uint8)(18 + value / 4u),
-                                (Uint8)(35 + value / 3u),
-                                (Uint8)(48 + value / 2u), 255);
+        }
+        Uint32 *pixels = rf->overview_px + display_y * GUI_RF_OVERVIEW_BINS;
+        if (!valid || gap) {
+            for (unsigned bin = 0; bin < GUI_RF_OVERVIEW_BINS; ++bin)
+                pixels[bin] = rf_opaque_pixel(98, 44, 44);
+        } else {
+            for (unsigned bin = 0; bin < GUI_RF_OVERVIEW_BINS; ++bin) {
+                const uint8_t value = peaks[bin];
+                pixels[bin] = rf_opaque_pixel((Uint8)(18 + value / 4u),
+                                              (Uint8)(35 + value / 3u),
+                                              (Uint8)(48 + value / 2u));
+            }
         }
     }
     if (SDL_UpdateTexture(rf->overview_tex, NULL, rf->overview_px,
@@ -438,17 +443,18 @@ static void draw_tx_waterfall(GuiRfMonitor *rf, SDL_Rect rect)
              display_y < GUI_RF_TX_WF_DISPLAY_ROWS; ++display_y) {
             int yy = rect.y + 16 + content_h * (int)display_y /
                                       (int)GUI_RF_TX_WF_DISPLAY_ROWS;
+            Uint32 pixels[GUI_RF_WF_BINS];
+            gui_rf_tx_waterfall_row(rf, display_y, pixels);
             for (unsigned bin = 0u; bin < GUI_RF_WF_BINS; ++bin) {
-                Uint8 red, green, blue;
+                const Uint32 color = pixels[bin];
                 SDL_Rect cell = {
                     rect.x + 1 + (rect.w - 3) * (int)bin /
                                     (int)GUI_RF_WF_BINS,
                     yy, (rect.w - 3) / (int)GUI_RF_WF_BINS + 1,
                     content_h / (int)GUI_RF_TX_WF_DISPLAY_ROWS + 1
                 };
-                gui_rf_tx_waterfall_rgb(rf, display_y, bin,
-                                         &red, &green, &blue);
-                SDL_SetRenderDrawColor(rf->renderer, red, green, blue, 255);
+                SDL_SetRenderDrawColor(rf->renderer, (Uint8)(color >> 16),
+                                       (Uint8)(color >> 8), (Uint8)color, 255);
                 SDL_RenderFillRect(rf->renderer, &cell);
             }
         }
@@ -744,8 +750,6 @@ static void draw_cosim_panel(GuiRfMonitor *rf, int x, int y)
                                         &dst) == 0;
         }
         if (!texture_ok) {
-            /* Keep the old bounded raster path usable on renderers that reject
-             * streaming textures or a failed upload. */
             for (unsigned age = 0u; age < GUI_RF_WF_ROWS; ++age) {
                 unsigned row = (rf->waterfall_head + GUI_RF_WF_ROWS - 1u - age) %
                                GUI_RF_WF_ROWS;
@@ -968,10 +972,10 @@ void gui_rf_monitor_draw_toggle(GuiRfMonitor *rf, int x, int y, int scale)
     if (!rf)
         return;
     rf->toggle_btn = (SDL_Rect){ 0, 0, 0, 0 };
-    if (rf->monitor_enabled && rf->provider.snapshot)
-        cosim_button(rf, &rf->toggle_btn, x, y,
-                     rf->panel_visible ? "[F6 RF ON]" : "[F6 RF PANEL]",
-                     scale, rf->panel_visible);
+    if (rf->monitor_enabled && rf->provider.snapshot) {
+        const char *label = rf->qwerty_keys ? "[SHIFT+F6 RF]" : "[F6 RF PANEL]";
+        cosim_button(rf, &rf->toggle_btn, x, y, label, scale, rf->panel_visible);
+    }
 }
 
 static void rf_offset_rects(GuiRfMonitor *rf, int dx, int dy)
@@ -992,8 +996,6 @@ static int rf_render_panel_texture(GuiRfMonitor *rf, int x, int y)
 {
     SDL_Texture *previous;
 
-    if (!rf->panel_tex)
-        return 0;
     previous = SDL_GetRenderTarget(rf->renderer);
     if (SDL_SetRenderTarget(rf->renderer, rf->panel_tex) != 0)
         return 0;

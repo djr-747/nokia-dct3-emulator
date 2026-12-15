@@ -71,7 +71,7 @@ static void install_and_align(void)
 }
 
 /* SDCCH serving assignment + staged TCH ledger target/publication, mirroring
- * the target-era fixture.  Leaves the bind one op02 away. */
+ * the target-era fixture.  Leaves the typed traffic selection pending. */
 static void install_sdcch_serving_with_tch_target(void)
 {
     GsmBtsRxAssignment serving;
@@ -139,7 +139,7 @@ static void enable_silence_filler(void)
     assert(g_rf.radio.tchfill.on && g_rf.radio.tchfill.wave_ready);
 }
 
-static int bind_tch_op02(void)
+static int select_traffic_channel(void)
 {
     CobbaRfNativeChannelConfig config;
 
@@ -197,7 +197,7 @@ static void test_tch_bind_inherits_sync(void)
                                      &sample) == 0);
     }
 
-    assert(bind_tch_op02() == 1);
+    assert(select_traffic_channel() == 1);
     assert(g_rf.radio.rx_assignment.valid == 1u);
     assert(g_rf.radio.rx_assignment.channel_type == 1u);
     uint32_t traffic = g_rf.radio.rx_assignment.generation;
@@ -224,7 +224,7 @@ static void test_tch_bind_drifted_anchor_stays_cleared(void)
     g_rf.radio.timing_map.valid = 0u;
     g_rf.radio.timing_map.phase_qs ^= 0x80000000u;
 
-    assert(bind_tch_op02() == 1);
+    assert(select_traffic_channel() == 1);
     assert(g_rf.radio.rx_assignment.valid == 1u);
     assert(g_rf.radio.rx_assignment.channel_type == 1u);
     assert(g_rf.bts_locked == 0);
@@ -235,6 +235,65 @@ static void test_tch_bind_drifted_anchor_stays_cleared(void)
                                      g_rf.bts_locked, 625u, 0u, 625u, 1u,
                                      &sample) == 0);
         assert(sample == INT16_MIN);
+    }
+}
+
+/* NPM-5 v3.50, ROM6. The handset measures 1 -> NO_MATCH -> 0 -> 1.
+ * The native TCH command can land on either side of the tune to 0.
+ * The same SCH anchor must hold on return, never on another carrier. */
+static void bind_during_measurement(CobbaRfOwner *owner, uint16_t channel)
+{
+    install_and_align();
+    install_sdcch_serving_with_tch_target();
+    g_rf.radio.legacy_rf_rx_window = 0u;
+    enable_silence_filler();
+    *owner = cobba_rf_owner_from_state(&g_rf);
+    g_rf.bts_locked = 0;
+    g_rf.radio.timing_map.valid = 0u;
+    cobba_rf_receiver_tune(owner, COBBA_RF_ARFCN_NO_MATCH);
+    cobba_rf_receiver_tune(owner, channel);
+    assert(g_rf.handset.synth_arfcn == channel);
+    assert(select_traffic_channel());
+    assert(g_rf.radio.rx_assignment.channel_type == 1u);
+    assert(!g_rf.bts_locked && !g_rf.radio.timing_map.valid);
+}
+
+static void test_tch_return_after_bind(void)
+{
+    CobbaRfOwner owner;
+    bind_during_measurement(&owner, 0u);
+    GsmBtsRxAssignment assignment;
+    memcpy(&assignment, &g_rf.radio.rx_assignment, sizeof assignment);
+    const uint64_t qs = g_rf.bts.clock.qs;
+    cobba_rf_receiver_tune(&owner, 1u);
+    assert(g_rf.bts_locked && g_rf.radio.timing_map.valid);
+    assert(!memcmp(&assignment, &g_rf.radio.rx_assignment, sizeof assignment));
+    assert(g_rf.bts.clock.qs == qs);
+    assert_tch_serves();
+
+    bind_during_measurement(&owner, 23u);
+    cobba_rf_receiver_tune(&owner, 24u);
+    assert(!g_rf.bts_locked && !g_rf.radio.timing_map.valid);
+    cobba_rf_receiver_tune(&owner, 1u);
+    assert_tch_serves();
+}
+
+static void test_tch_return_requires_live_binding(void)
+{
+    CobbaRfOwner owner;
+    for (unsigned i = 0; i < 7; ++i) {
+        bind_during_measurement(&owner, 0u);
+        switch (i) {
+        case 0: ++g_rf.radio.timing_map.phase_qs; break;
+        case 1: ++g_rf.radio.timing_map.bts_epoch; break;
+        case 2: ++g_rf.radio.timing_map.rpf; break;
+        case 3: ++g_rf.radio.rx_assignment.generation; break;
+        case 4: ++g_rf.radio.native_channel.generation; break;
+        case 5: g_rf.radio.rx_assignment.locked = 0; break;
+        case 6: g_rf.radio.rx_assignment.arfcn = 42u; break;
+        }
+        cobba_rf_receiver_tune(&owner, 1u);
+        assert(!g_rf.bts_locked && !g_rf.radio.timing_map.valid);
     }
 }
 
@@ -250,7 +309,9 @@ int main(void)
 
     test_tch_bind_inherits_sync();
     test_tch_bind_drifted_anchor_stays_cleared();
+    test_tch_return_after_bind();
+    test_tch_return_requires_live_binding();
 
-    puts("cobba_tch_sync_inherit: bind-inherit + drifted fail-closed PASS");
+    puts("cobba_tch_sync_inherit: bind, retune, stale assignment and drift checks PASS");
     return 0;
 }

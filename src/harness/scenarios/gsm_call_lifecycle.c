@@ -9,8 +9,6 @@ extern void cobba_rf_page_ledger(CobbaRfOwner *, GsmBtsPage *) __attribute__((we
 extern const GsmBtsSacchDl *cobba_rf_sacch_dl_ledger(CobbaRfOwner *, GsmBtsSacchDl *) __attribute__((weak));
 extern void dct3_mt_timeline_note(const char *, const char *) __attribute__((weak));
 
-#define RELEASE_GUARD_CYCLES (UINT64_C(5) * 13000000u)
-
 static int owns_epoch(const GsmCallP1Adapter *a)
 {
     const GsmBtsRxAssignment *rx = &a->rf->radio.rx_assignment;
@@ -20,26 +18,10 @@ static int owns_epoch(const GsmCallP1Adapter *a)
                           rx->config_epoch == a->config_epoch));
 }
 
-static unsigned release_phase(const GsmCallP1Adapter *a)
-{
-    if (a->call.stage != GSM_CALL_IDLE) return GSM_MT_RELEASE_GUARD_NONE;
-    switch (a->mt_call.state) {
-    case GSM_MT_CALL_WAIT_NETWORK_CHANNEL_RELEASE:
-        return GSM_MT_RELEASE_GUARD_ADMISSION;
-    case GSM_MT_CALL_WAIT_CHANNEL_RELEASE:
-        return a->channel_release.pending ? GSM_MT_RELEASE_GUARD_TRANSMIT
-                                         : GSM_MT_RELEASE_GUARD_QUIET;
-    case GSM_MT_CALL_WAIT_UA_DELIVERY:
-        return GSM_MT_RELEASE_GUARD_QUIET;
-    default:
-        return GSM_MT_RELEASE_GUARD_NONE;
-    }
-}
-
 void gsm_call_lifecycle_uplink(GsmCallP1Adapter *a)
 {
     if (a && a->rf && a->release_guard_phase == GSM_MT_RELEASE_GUARD_QUIET &&
-        release_phase(a) == GSM_MT_RELEASE_GUARD_QUIET && owns_epoch(a))
+        gsm_call_release_phase(a) == GSM_MT_RELEASE_GUARD_QUIET && owns_epoch(a))
         a->release_guard_since_cycle = a->rf->bts.clock.cycle;
 }
 
@@ -115,21 +97,12 @@ static void retire_release(GsmCallP1Adapter *a, unsigned phase)
  * at 30 s too. Reposted RR/I frames do not restart these CC timers.
  * A failed timeout queue gets five further BTS seconds before local
  * radio deactivation, without inventing a peer reply or air completion. */
-static unsigned cc_phase(const GsmCallP1Adapter *a)
-{
-    switch (a->mt_call.state) {
-    case GSM_MT_CALL_WAIT_NETWORK_RELEASE: return 2u;
-    case GSM_MT_CALL_WAIT_RELEASE_COMPLETE: return 3u;
-    default: return 0u;
-    }
-}
-
 static int cc_tick(GsmCallP1Adapter *a)
 {
-    const uint64_t interval = UINT64_C(30) * 13000000u;
+    const uint64_t interval = GSM_MT_CC_GUARD_CYCLES;
     const uint64_t grace = UINT64_C(5) * 13000000u;
     uint64_t now;
-    unsigned phase = cc_phase(a);
+    unsigned phase = gsm_call_cc_phase(a);
     GsmCallTimeout action;
     if (!phase) {
         if (a->cc_guard_phase) a->cc_guard_phase = a->cc_release_retries = 0u;
@@ -175,7 +148,7 @@ int gsm_call_lifecycle_tick(GsmCallP1Adapter *a)
     if (!a || !a->rf || !a->provisioned) return 0;
     work = sdcch_delivery(a);
     work += cc_tick(a);
-    phase = release_phase(a);
+    phase = gsm_call_release_phase(a);
     if (!phase) {
         if (a->release_guard_phase) a->release_guard_phase = GSM_MT_RELEASE_GUARD_NONE;
         return work;
@@ -186,7 +159,7 @@ int gsm_call_lifecycle_tick(GsmCallP1Adapter *a)
         a->release_guard_since_cycle = now;
         return work;
     }
-    if (now - a->release_guard_since_cycle < RELEASE_GUARD_CYCLES ||
+    if (now - a->release_guard_since_cycle < GSM_MT_RELEASE_GUARD_CYCLES ||
         !gsm_mt_call_admit_release_timeout(&a->mt_call)) return work;
     a->release_guard_phase = GSM_MT_RELEASE_GUARD_NONE;
     retire_release(a, phase);

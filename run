@@ -51,10 +51,8 @@ fw_curated() {
     # trailer seed.  The former FAID-off image erased that seed and stopped at
     # "SIM not valid" before RF identity/registration could begin.
     3410)   echo "firmware/3410/NHM-2/v5.46/Nokia 3410 NHM-2 v5.46 (assembled).fls" ;;
-    # Raw v5.11 MCU+PPM dump (no 3610 EEPROM survives). Stock form is
-    # geometry-gated (spins the reason-1 loop); the CONTACT SERVICE baseline
-    # is the padded.tmp derivation (recipe in),
-    # not this file. Standby needs record provisioning on top of that.
+    # Preserve the original partial v5.11 image. The default launch loads
+    # the registered EEPROM window separately at the profile partition.
     3610)   echo "firmware/3610/NAM-1/v5.11/Nokia 3610 NAM-1 v5.11 A.fls" ;;
     5110)   echo "firmware/5110/NSE-1/v5.30/Nokia 5110 NSE-1 v5.30 A.fls" ;;
     5110i)  echo "firmware/5110i/NSE-2/v5.53/Nokia 5110i NSE-2 v5.53 A.fls" ;;
@@ -119,7 +117,6 @@ all_models() {
     done
   } | sort -uV | tr '\n' ' '
 }
-MODELS="$(all_models)"
 
 # ── scenario → (binary, default steps, knobs, one-line description) ───────
 # Each scenario sets: BIN, STEPS, KNOBS (space-separated VAR=VAL), DESC.
@@ -133,7 +130,7 @@ scenario() {
       DESC="live SDL GUI (auto-dummy video when headless)" ;;
     gui-pgo)
       BIN=build/pgo/gui/lean/dct3_boot_trace_gui_pgo_use; STEPS=400000000; KNOBS="GUI=1"
-      DESC="profile-guided SDL GUI (build with make pgo-gui-use)" ;;
+      DESC="profile-guided SDL GUI (build with make gui-pgo)" ;;
     gui-reset)
       BIN=build/dct3_boot_trace_gui; STEPS=60000000
       KNOBS="GUI=1 GUIKEYLOG=1 GUIREBOOTAT=30000000"
@@ -162,7 +159,7 @@ usage() {
   cat <<EOF
 dct3 launcher — ./run <model> <scenario> [steps] [extra passthrough args]
 
-  models:     $MODELS
+  models:     $(all_models)
     profiled (known-good): $PROFILED
     others resolve to the newest firmware/<model>/*/v*/*.fls (build with
     tools/build_fls_library.py --go) and run experimentally — the emulator
@@ -181,17 +178,39 @@ EOF
   examples:
     ./run 3410 gui-reset
     ./run 3310 boot
+    ./run 5510 fbus               # pre-boot UART firmware and identity check
+    ./run 3310 fbus cosim=0 --warm --repeat 2
+    ./run 3310 gammu              # external Gammu --identify over a Unix PTY
+    ./run 5510 gui FBUSPTY=1      # 115200 8N1 service UART, prints the peer path
+    ./run 3310 gui FBUSBRIDGE=1   # tty0tty or PTY, FBUSPORT=/dev/ttyUSB0 for a device
+    ./run 5510 music /path/to/flash  # one-time setup from a local DSP Repair Tool
+    ./run 5510 music --verify        # verify installed MU4 firmware and bundled songs
+    ./run 5510 gui                   # first boot seeds four tracks, Ctrl+F10 for stereo
+    ./run 5510 gui music=mix         # four songs on a separate save
+    ./run 5510 gui music=demo   # separate NAND with a stereo test track, Ctrl+F10 for headphones
     ./run 3410 reset-recover
     TRACE=sim,dsp ./run 8850 boot 120000000   # extra knobs pass through
+    SIM_PROFILE=optus ./run 3310 gui          # default, telstra or optus
+    SIM_IN=card.d3sim SIM_OUT=copy.d3sim ./run 3310 boot
 
   environment overrides work either inline (WRWATCH=0x101C8 ./run …)
     or as a trailing VAR=VAL (./run 3310 boot WRWATCH=0x101C8); both reach the binary.
+  ./run 3310 gui cosim=1  opens the paced native C54x GUI with inline execution.
 EOF
 }
 
 [ $# -lt 2 ] && { usage; exit "$([ $# -eq 0 ] && echo 0 || echo 2)"; }
 
 MODEL="$1"; SCEN="$2"; shift 2
+if [[ "$MODEL" == 5510 && "$SCEN" == music ]]; then
+  exec python3 tools/dsp/mu4_provision.py "$@"
+fi
+if [[ "$SCEN" == fbus ]]; then
+  exec python3 tools/fbus_startup.py "$MODEL" "$@"
+fi
+if [[ "$SCEN" == gammu ]]; then
+  exec python3 tools/fbus_startup.py "$MODEL" "$@" --gammu
+fi
 
 # VER= override: boot a non-pinned version tree (./run 8210 boot VER=5.27).
 # Parsed before fw_for so the pin resolves to the version dir; swallowed below
@@ -231,7 +250,7 @@ esac
 # (making env-passed FW silently lose — the FW=... arg form is unaffected).
 FW_INHERITED=""; FW_INHERITED_SET=0
 [ "${FW+x}" ] && { FW_INHERITED="$FW"; FW_INHERITED_SET=1; }
-FW="$(fw_for "$MODEL")" || { echo "run: unknown model '$MODEL' (have: $MODELS)" >&2; exit 2; }
+FW="$(fw_for "$MODEL")" || { echo "run: unknown model '$MODEL' (have: $(all_models))" >&2; exit 2; }
 scenario "$SCEN"        || { echo "run: unknown scenario '$SCEN' (have: $SCENARIOS  |  tools: noktool eeprom faid koci nfree rolis)" >&2; exit 2; }
 
 # ── model-specific knobs (appended to the scenario's KNOBS) ───────────────
@@ -252,7 +271,7 @@ scenario "$SCEN"        || { echo "run: unknown scenario '$SCEN' (have: $SCENARI
 case "$MODEL" in
   5110)
     # DSP engine: DEFAULT is the ROM-4 network engine (accepts SIM + camps/registers with
-    # swSIM, like the 3210). The real C54x co-sim is now OPT-IN — pass DSP54_COSIM=1 to run
+    # the built-in SIM, like the 3210). The real C54x co-sim is now OPT-IN — pass DSP54_COSIM=1 to run
     # it. mad2_init treats the var's PRESENCE as the opt-in and picks ROM-4 when it is unset,
     # so the run script must NOT force it on; a user-passed DSP54_COSIM=1 is forwarded by the
     # global KEY=VAL arg loop below (and DSP54_COSIM=0 is dropped there, staying on ROM-4).
@@ -273,7 +292,7 @@ case "$MODEL" in
     #), same family as the 5110, so the real C54x co-sim CAN
     # run it (proven 2026-06-17) — but, exactly as for the 5110, it is now OPT-IN: pass
     # DSP54_COSIM=1 (forwarded by the global KEY=VAL arg loop below). Co-sim uses the
-    # verified ROM-4 NVRAM sidecar when present; the default HLE path remains unchanged.
+    # verified ROM-4 NVRAM sidecar when present.
     : ;;
 esac
 
@@ -281,8 +300,21 @@ esac
 PASS=(); ENVK=(); STEPS_EXPLICIT=0
 COSIM_ENABLED=0
 COSIM_FORCED_OFF=0
+if [ "${DSP54_COSIM+x}" != x ]; then
+  if [ "${COSIM+x}" = x ]; then DSP54_COSIM="$COSIM"
+  elif [ "${cosim+x}" = x ]; then DSP54_COSIM="$cosim"; fi
+fi
+HLE_COLD_BOOT_EFFECTIVE="${HLE_COLD_BOOT:-0}"
+SIMABSENT_EFFECTIVE="${SIMABSENT+x}"
+SIMBRIDGE_EFFECTIVE="${SIMBRIDGE-}"
+HLE_EXPLICIT=0
+[ "${HLE_COLD_BOOT+x}" ] && HLE_EXPLICIT=1
 EEPROM_EXPLICIT=0
 IMAGE_EXPLICIT=0
+MU4_DIR_EFFECTIVE=${MU4_DIR-firmware/5510/NPM-5/dsp/mu4/R061}
+MU4_STATE_EXPLICIT=${MU4_STATE+x}
+MU4_MODE=
+REPLAY_EFFECTIVE=${REPLAY-}
 FW_EXPLICIT=0
 FW_REQ=""
 [ "${EEPROM+x}" ] && EEPROM_EXPLICIT=1
@@ -292,7 +324,15 @@ for a in "$@"; do
   case "$a" in
     VER=*)                    : ;;   # consumed pre-fw_for; never reaches the binary
     FW=*)                     FW_EXPLICIT=1; FW_REQ="${a#FW=}" ;;  # explicit image override (not passed through)
-    DSP54_COSIM=*)            export DSP54_COSIM="${a#*=}" ;;
+    DSP54_COSIM=*|COSIM=*|cosim=*) export DSP54_COSIM="${a#*=}" ;;
+    HLE_COLD_BOOT=*)          HLE_COLD_BOOT_EFFECTIVE="${a#*=}"; HLE_EXPLICIT=1; ENVK+=("$a") ;;
+    SIMABSENT=*)              SIMABSENT_EFFECTIVE=x; ENVK+=("$a") ;;
+    SIMBRIDGE=*)              SIMBRIDGE_EFFECTIVE="${a#*=}"; ENVK+=("$a") ;;
+    MU4_DIR=*)                MU4_DIR_EFFECTIVE="${a#*=}"; ENVK+=("$a") ;;
+    MU4_STATE=*)              MU4_STATE_EXPLICIT=x; ENVK+=("$a") ;;
+    music=demo|music=mix)     MU4_MODE="${a#*=}" ;;
+    music=*)                  echo "run: use music=mix or music=demo for the Nokia 5510" >&2; exit 2 ;;
+    REPLAY=*)                 REPLAY_EFFECTIVE="${a#*=}"; ENVK+=("$a") ;;
     *)
       if   [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
         ENVK+=("$a")                                      # VAR=VAL → debug knob (env)
@@ -316,10 +356,6 @@ if [ "${DSP54_COSIM+x}" = x ]; then
   fi
 fi
 
-# 7110's selected stock image has an in-flash EEPROM partition.  The verified
-# ROM-4 co-sim pairing supplies that partition as a sidecar; HLE keeps the
-# stock image and its existing EEPROM behavior.  Never synthesize or overwrite
-# a caller's explicit EEPROM choice, including an intentional empty value.
 # Explicit image override (derived .tmp images, grafts, test variants).
 # Fails loudly on a missing file — an explicit choice must never silently
 # fall back to the curated pin.
@@ -327,38 +363,41 @@ if [ "$FW_EXPLICIT" = 1 ]; then
   if [ -f "$FW_REQ" ]; then FW="$FW_REQ"; FW_NOTE="override";
   else echo "run: FW image missing: $FW_REQ" >&2; exit 2; fi
 fi
-if [ "$MODEL" = 7110 ] && [ "$COSIM_ENABLED" = 1 ] &&
+# Use HLE v2 for canonical native firmware when the caller leaves the
+# backend open. Keep the diagnostic image and version overrides opt-in.
+if [ "$COSIM_ENABLED" = 0 ] && [ "$HLE_EXPLICIT" = 0 ] &&
+   [ "$FW_EXPLICIT" = 0 ] && [ -z "$FW_VER" ] && [ "$MODEL" != 3310v6 ]; then
+  if fw_curated "$MODEL" >/dev/null; then
+    HLE_COLD_BOOT_EFFECTIVE=1
+    ENVK+=("HLE_COLD_BOOT=1")
+  fi
+fi
+
+# Both native ROM4 backends use the same verified stock EEPROM pairing.
+# Preserve explicit caller choices, including an empty override.
+if [ "$MODEL" = 7110 ] &&
+   { [ "$COSIM_ENABLED" = 1 ] || [ "$HLE_COLD_BOOT_EFFECTIVE" = 1 ]; } &&
    [ "$EEPROM_EXPLICIT" = 0 ] &&
    [ -f firmware/7110/NSE-5/nvram/nse-5-rom4-nvram.bin ]; then
   ENVK+=("EEPROM=firmware/7110/NSE-5/nvram/nse-5-rom4-nvram.bin")
 fi
 
-# 8290/8890 (NSB US-band pair) only clear CONTACT SERVICE under the faithful
-# C54x co-sim DSP: the HLE DSP never completes the MCU code-upload handshake
-# (dsp_uploaded stays 0, verdict bit6 cleared → MMI parks on CONTACT SERVICE).
-# Auto-engage the Oct-20 recipe (stitched ROM6 image + 7:2 ratio) unless the
-# caller explicitly set DSP54_COSIM/DSP54_IMAGE (DSP54_COSIM=0 opts out).
-if { [ "$MODEL" = 3610 ] || [ "$MODEL" = 8290 ] || [ "$MODEL" = 8890 ]; } && [ "$COSIM_ENABLED" = 0 ] && [ "$COSIM_FORCED_OFF" = 0 ]; then
+# Retain the stock default for diagnostic launches on these profiles.
+case "$MODEL" in
+  3610|8290|8890) STOCK_DIAGNOSTIC_DEFAULT=1 ;;
+  *) STOCK_DIAGNOSTIC_DEFAULT=0 ;;
+esac
+if [ "$STOCK_DIAGNOSTIC_DEFAULT" = 1 ] &&
+   [ "$HLE_COLD_BOOT_EFFECTIVE" != 1 ] && [ "$HLE_EXPLICIT" = 0 ] &&
+   [ "$COSIM_ENABLED" = 0 ] && [ "$COSIM_FORCED_OFF" = 0 ]; then
   COSIM_ENABLED=1
   ENVK+=("DSP54_COSIM=1")
   COSIM_NOTE="faithful C54x co-sim (upload handshake; clears CONTACT SERVICE)"
   if [ "$IMAGE_EXPLICIT" = 0 ] && [ -f build/rom6_full_stitched.bin ]; then
     ENVK+=("DSP54_IMAGE=build/rom6_full_stitched.bin")
   fi
-  if { [ "$MODEL" = 8290 ] || [ "$MODEL" = 8890 ]; } && [ -z "${DSP54_RATIO_NUM+x}" ] && [ -z "${DSP54_RATIO_DEN+x}" ]; then
+  if [ -z "${DSP54_RATIO_NUM+x}" ] && [ -z "${DSP54_RATIO_DEN+x}" ]; then
     ENVK+=("DSP54_RATIO_NUM=7" "DSP54_RATIO_DEN=2")
-  fi
-fi
-
-# 5110i under co-sim: the recovered 5110 DSP image decodes the SIMlock set
-# with the COBBA serial from its hardware regs. The 5110i records are bound to
-# its pinned COBBA 00511043 (reg5 0x511/reg6 0x043); the 00160010 modeling
-# defaults decode them to noise → "SIM card not accepted". Pin the regs when
-# co-sim was explicitly requested and the caller did not set them. HLE-only
-# boots keep the defaults (the DSP self-test validator range-checks them).
-if [ "$MODEL" = 5110i ] && [ "$COSIM_ENABLED" = 1 ]; then
-  if [ -z "${DSP54_COBBA_REG5+x}" ] && [ -z "${DSP54_COBBA_REG6+x}" ]; then
-    ENVK+=("DSP54_COBBA_REG5=1297" "DSP54_COBBA_REG6=67")
   fi
 fi
 
@@ -376,38 +415,77 @@ if [ "$MODEL" = 3315 ]; then
   fi
 fi
 
-# 3610 has no surviving EEPROM: default to the borrowed 2100 base carried in
-# the 3610 tree (provenance + hands-off-the-original rules in that dir's
-#). Never override an explicit caller choice.
+# The stock 3610 dump excludes EEPROM. Its separately provisioned
+# window carries the profile's persistent identity and boot records.
 if [ "$MODEL" = 3610 ]; then
   ENVK+=("MODEL=3610")
-  if [ "$EEPROM_EXPLICIT" = 0 ] &&
-     [ -f "firmware/3610/NAM-1/nvram/3610 NAM-1 EEPROM base (borrowed 2100 NAM-2).bin" ]; then
-    ENVK+=("EEPROM=firmware/3610/NAM-1/nvram/3610 NAM-1 EEPROM base (borrowed 2100 NAM-2).bin")
-    EE_NOTE="borrowed 2100 EEPROM base (no 3610 EEPROM survives)"
-  elif [ "$EEPROM_EXPLICIT" = 1 ]; then
-    EE_NOTE="caller-provided (self-contained flash needs no sidecar)"
+  if [ "$EEPROM_EXPLICIT" = 1 ]; then
+    EE_NOTE="caller-provided"
+  elif [ "$FW_EXPLICIT" = 0 ] && [ -z "${FW_VER:-}" ]; then
+    NAM1_EEPROM="firmware/3610/NAM-1/nvram/3610 NAM-1 EEPROM window (baked 00361042).bin"
+    if [ ! -f "$NAM1_EEPROM" ]; then
+      echo "run: 3610 EEPROM sidecar missing: $NAM1_EEPROM" >&2
+      exit 2
+    fi
+    ENVK+=("EEPROM=$NAM1_EEPROM")
+    EE_NOTE="registered NAM-1 window (baked 00361042)"
   fi
 fi
 
-if [[ $COSIM_ENABLED == 1 &&
-      ( $BIN == build/dct3_boot_trace_gui || $SCEN == gui-pgo ) ]]; then
+GUI_SCENARIO=0
+if [[ $BIN == build/dct3_boot_trace_gui || $SCEN == gui-pgo ]]; then GUI_SCENARIO=1; fi
+
+if [[ $COSIM_ENABLED == 1 && $GUI_SCENARIO == 1 ]]; then
   # Inherited knob values take precedence over these defaults; trailing
   # NAME=VALUE arguments are applied last through ENVK.
-  for setting in DSP54_EXEC=threaded DSP54_THREAD_SCHED=parallel DSP54_THREAD_WINDOW=64 \
-                 DSP54_C16_INTRINSIC=1 DSP54_JIT=0 GUIVSYNC=0 GUI_RENDER_HZ=15; do
+  # The 5510 runs the GSM scheduler alongside the MCU and the MU4 worker.
+  # Its parallel scheduler can group idle grants up to a hardware deadline.
+  gui_dsp_exec=inline
+  if [[ $MODEL == 5510 ]]; then gui_dsp_exec=threaded; fi
+  for setting in DSP54_EXEC="$gui_dsp_exec" DSP54_THREAD_SCHED=parallel DSP54_THREAD_WINDOW=64 \
+                 DCT3_GUI_MCU_WORKER=1 \
+                 GUICOSIM=1 GUIVSYNC=0 GUI_RENDER_HZ=15; do
     name=${setting%%=*}
     if [ -z "${!name+x}" ]; then KNOBS+=" $setting"; fi
   done
+  # The BTS test subscriber is provisioned on the built-in software SIM.
+  if [[ -z $SIMABSENT_EFFECTIVE && -z $SIMBRIDGE_EFFECTIVE &&
+        -z ${GSM_BTS_CIPHER+x} ]]; then
+    KNOBS+=" GSM_BTS_CIPHER=A5/1"
+  fi
 fi
 
-# Prefer a validated current-source PGO build for ordinary GUI scenarios.
-# Missing/stale optimized artifacts retain the normal build without changing
-# any emulator setting. Explicit gui-pgo keeps its existing binary choice.
-if [[ "$BIN" == build/dct3_boot_trace_gui ]] &&
-   [ -f tools/perf/gui_binary.py ] && command -v python3 >/dev/null; then
-  BIN=$(python3 tools/perf/gui_binary.py select)
+if [[ -n $MU4_MODE && ( -n $REPLAY_EFFECTIVE || -n $MU4_STATE_EXPLICIT ) ]]; then
+  echo "run: music=$MU4_MODE uses its own NAND. Omit REPLAY and MU4_STATE." >&2
+  exit 2
 fi
+if [[ $MODEL == 5510 && $GUI_SCENARIO == 1 && -n $MU4_DIR_EFFECTIVE ]] &&
+   [[ $COSIM_ENABLED == 1 || $HLE_COLD_BOOT_EFFECTIVE == 1 ]]; then
+  ENVK=("MU4_DIR=$MU4_DIR_EFFECTIVE" "${ENVK[@]}")
+  MU4_SETUP=(python3 tools/dsp/mu4_provision.py)
+  if [[ -z $REPLAY_EFFECTIVE && -z $MU4_STATE_EXPLICIT ]]; then
+    if [[ -n $MU4_MODE ]]; then MU4_SETUP+=("--$MU4_MODE"); fi
+    MU4_SAVE=$(MU4_DIR="$MU4_DIR_EFFECTIVE" "${MU4_SETUP[@]}" --print-state)
+    ENVK=("MU4_STATE=$MU4_SAVE" "${ENVK[@]}")
+  else
+    # Replays and explicit checkpoints own their writable NAND.
+    MU4_DIR="$MU4_DIR_EFFECTIVE" "${MU4_SETUP[@]}" --firmware-only
+  fi
+  MU4_NOTE="Ctrl+F10 for stereo, then Music > Music player. F10 is mono."
+  if [[ $MU4_MODE == demo ]]; then
+    MU4_NOTE="Stereo Test on demo NAND. Ctrl+F10, then Music > Music player."
+  elif [[ $MU4_MODE == mix ]]; then
+    MU4_NOTE="Four-track mix on separate NAND. Ctrl+F10, then Music > Music player."
+  fi
+elif [[ -n $MU4_MODE ]]; then
+  echo "run: music=$MU4_MODE requires the 5510 GUI with MU4 enabled" >&2
+  exit 2
+fi
+
+sources_newer_than() {
+  find src third_party tools mk Makefile \( -name '*.c' -o -name '*.h' -o -name '*.inc' -o -name '*.mk' -o -name Makefile \) \
+    -newer "$1" -print -quit 2>/dev/null | grep -q .
+}
 
 # GUI binaries deliberately run until close, but an explicit numeric budget is
 # a caller-requested termination boundary.  Thread it through the existing
@@ -416,7 +494,7 @@ fi
 # GUIQUITAT (environment or trailing KEY=VALUE) retains final precedence.
 GUI_BUDGET_KNOB=""
 if [ "$STEPS_EXPLICIT" = 1 ] &&
-   [[ "$BIN" == build/dct3_boot_trace_gui || "$BIN" == build/pgo/gui/*/dct3_boot_trace_gui_pgo_use ]] &&
+   [ "$GUI_SCENARIO" = 1 ] &&
    [ -z "${GUIQUITAT+x}" ]; then
   GUI_BUDGET_KNOB="GUIQUITAT=$STEPS"
 fi
@@ -425,7 +503,7 @@ fi
 if [ ! -f "$FW" ]; then
   echo "run: firmware image missing: $FW" >&2
   case "$MODEL" in
-    3410) echo " rebuild: tools/fls_assemble.py -o \"$FW\" <MCU> <PPM> <eeprom> (see docs/archive/3410-)" >&2;;
+    3410) echo "     rebuild: tools/fls_assemble.py -o \"$FW\" <MCU> <PPM> <eeprom>  (see docs/archive/3410-bringup-HANDOFF.md)" >&2 ;;
     *)    case "$FW" in
             firmware/[0-9]*) echo "     rebuild the library:  tools/build_fls_library.py --model $MODEL --go" >&2 ;;
           esac ;;
@@ -436,7 +514,7 @@ if [ ! -x "$BIN" ]; then
   echo "run: binary missing: $BIN" >&2
   case "$BIN" in
     build/dct3_boot_trace_gui) echo "     build:  make gui" >&2 ;;
-    build/pgo/gui/*/dct3_boot_trace_gui_pgo_use) echo "     build:  make pgo-gui-use" >&2 ;;
+    build/pgo/gui/*/dct3_boot_trace_gui_pgo_use) echo "     build:  make gui-pgo" >&2 ;;
     *) echo "     build:  make trace" >&2 ;;
   esac
   exit 1
@@ -445,7 +523,7 @@ fi
 # built 73 min before the PCMCAP per-write tap "proved" a tone-capture gap that did
 # not exist). Warn when any emulator source is newer than the chosen binary.
 STALE_NOTE=""
-if find src third_party tools \( -name '*.c' -o -name '*.h' \) -newer "$BIN" -print -quit 2>/dev/null | grep -q .; then
+if sources_newer_than "$BIN"; then
   STALE_NOTE="⚠ STALE — sources newer than binary; rebuild: make $BIN"
 fi
 
@@ -454,7 +532,7 @@ fi
 # under SDL_VIDEODRIVER=dummy it launches but never practically finishes. Fail
 # fast with the headless alternatives instead of silently grinding forever.
 VIDEO_NOTE=""
-if [[ "$BIN" == build/dct3_boot_trace_gui || "$BIN" == build/pgo/gui/*/dct3_boot_trace_gui_pgo_use ]] && [[ $OSTYPE != darwin* && -z "${DISPLAY:-}" ]]; then
+if [[ $GUI_SCENARIO == 1 && $OSTYPE != darwin* && -z "${DISPLAY:-}" ]]; then
   if [ -z "${SDL_VIDEODRIVER:-}" ]; then
     echo "run: scenario '$SCEN' needs a real display (\$DISPLAY is unset)." >&2
     echo "     headless? use a non-GUI scenario:  ./run $MODEL boot   |   ./run $MODEL reset-recover" >&2
@@ -479,6 +557,7 @@ printf  "│  steps     %s\n" "$STEPS"
 [ -n "$GUI_BUDGET_KNOB" ] && printf "│  gui exit  %s\n" "$GUI_BUDGET_KNOB"
 [ -n "${EE_NOTE:-}" ] && printf "│  eeprom    %s\n" "$EE_NOTE"
 [ -n "${COSIM_NOTE:-}" ] && printf "│  dsp       %s\n" "$COSIM_NOTE"
+[ -n "${MU4_NOTE:-}" ] && printf "│  music     %s\n" "$MU4_NOTE"
 printf  "│  knobs     %s\n" "${KNOBS:-(none)}"
 [ ${#ENVK[@]} -gt 0 ] && printf "│  user      %s\n" "${ENVK[*]}"
 [ -n "$VIDEO_NOTE" ] && printf "│  video     %s\n" "$VIDEO_NOTE"

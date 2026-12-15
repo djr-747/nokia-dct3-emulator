@@ -968,6 +968,25 @@ int test_gsm_call_adapter(void)
            queued[3].l2[8] == 0x00 && queued[3].l2[9] == 0x63 &&
            queued[3].l2[10] == 0x01 && queued[3].block_fn == 7956);
 
+    /* Exercise the old SDCCH independently, keeping the main scenario
+     * on its original standalone RR path. No CC response on this link. */
+    {
+        GsmCallP1Adapter crossed = a;
+        EvidenceQueue last = {0};
+        crossed.next_opaque = &last;
+        i_frame(&last.e[last.n++], 10, 7973, 0x66, 0x07);
+        last.e[0].ul.meta.cfg_epoch++;
+        assert(!gsm_call_p1_service(&crossed, 1));
+        assert(!crossed.mt_call.connect_before_assignment);
+        i_frame(&last.e[last.n++], 11, 7973, 0x66, 0x07);
+        assert(gsm_call_p1_service(&crossed, 1) == 1);
+        assert(crossed.call.stage == GSM_CALL_ACCEPT_WAIT);
+        assert(crossed.mt_call.state == GSM_MT_CALL_WAIT_ASSIGNMENT);
+        assert(crossed.mt_call.connect_before_assignment);
+        assert(!crossed.mt_call.traffic_link_admitted && !crossed.codec_voice_armed);
+        assert(queue_calls == 4);
+    }
+
     /* A wrong LAPDm kind is retained by the stream but cannot synthesize a
      * response. */
     before = queue_calls;

@@ -119,33 +119,4 @@ void dsp_mailbox_tick(Mad2* m, DspDriverState *drv) {
             drv->st_req = 0;                                    // request consumed
         }
     }
-    // A low-rate MDIRCV record feeds the firmware's MDI activity watchdog.
-    // Wait for the self-test reply and use only free words in the ring.
-    if (!m->mem || m->dsp_selftest_off || drv->no_keepalive)
-        return;
-    if (!drv->running || !drv->selftest_replied) {
-        drv->hb_next_cyc = 0;
-        return;
-    }
-    if (drv->hb_next_cyc && m->rtc_mono < drv->hb_next_cyc)
-        return;
-
-    uint32_t hp = m->fw.mdircv_head & m->mem_mask;
-    uint32_t tp = m->fw.mdircv_tail & m->mem_mask;
-    uint16_t head = (uint16_t)((m->mem[hp] << 8) | m->mem[hp + 1]);
-    uint16_t tail = (uint16_t)((m->mem[tp] << 8) | m->mem[tp + 1]);
-    uint16_t next = tail == 0xE3 ? 0x80 : (uint16_t)(tail + 1u);
-    if (head < 0x80 || head >= 0xE4 || tail < 0x80 || tail >= 0xE4 || next == head)
-        return;
-
-    uint32_t q = m->fw.mdircv_q & m->mem_mask;
-    uint32_t offset = (uint32_t)(tail - 0x80) * 2u;
-    m->mem[q + offset] = 0x03;  // high byte is the MDI group
-    m->mem[q + offset + 1] = 0; // low byte is the record ID
-    m->mem[tp] = (uint8_t)(next >> 8);
-    m->mem[tp + 1] = (uint8_t)next;
-    mad2_raise_fiq(m, 0);
-    drv->hb_last = m->rtc_mono;
-    drv->hb_next_cyc = m->rtc_mono + 25000000u;
-    drv->hb_pulses++;
 }

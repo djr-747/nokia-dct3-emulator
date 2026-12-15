@@ -1,6 +1,7 @@
 #ifndef DCT3_GUI_AUDIO_PLAYBACK_H
 #define DCT3_GUI_AUDIO_PLAYBACK_H
 
+#include <stdatomic.h>
 #include <stdint.h>
 
 enum {
@@ -52,5 +53,38 @@ uint32_t gui_audio_playback_render(GuiAudioPlayback *playback,
     const int16_t *ring, uint32_t capacity, uint32_t head,
     double input_rate, double device_rate, int16_t *out, uint32_t count,
     GuiAudioPlaybackMetrics *metrics);
+
+/* The MU4 headphone jack has a separate sample clock. Mix its stereo
+ * frames into the existing handset output using one shared phase. */
+/* A 290 ms reserve plus a 128 ms device stall can exceed 18,000 frames
+ * at 44.1 kHz. Use a power of two so cursor wrap preserves ring indices. */
+enum { GUI_STEREO_CAPACITY = 32768 };
+typedef struct {
+    uint32_t phase;
+    uint32_t played;
+    int32_t fill_error;
+    int primed;
+    unsigned peak[2]; /* Last callback, resampled jack only, before the mono mix. */
+} GuiStereoPlayback;
+
+uint32_t gui_audio_stereo_mix(GuiStereoPlayback *playback,
+    const int16_t ring[][2], uint32_t head, uint32_t tail,
+    uint32_t input_rate, uint32_t device_rate, int16_t *out, uint32_t frames);
+
+/* One producer on the music board and one consumer on the audio device. */
+typedef struct {
+    int16_t ring[GUI_STEREO_CAPACITY][2];
+    uint64_t cycle[GUI_STEREO_CAPACITY];
+    _Atomic uint32_t head, tail;
+    GuiStereoPlayback playback;
+} GuiStereoQueue;
+
+void gui_stereo_queue_push(GuiStereoQueue *q, uint64_t cycle, int16_t left, int16_t right);
+/* Consumer only. Zero when no headset frame is ready for this callback. */
+uint64_t gui_stereo_queue_cycle(const GuiStereoQueue *q, uint32_t input_rate);
+void gui_stereo_queue_mix(GuiStereoQueue *q, uint32_t input_rate, uint32_t device_rate,
+                          int16_t *out, uint32_t frames);
+/* Run on the consumer or with the device callback locked out. */
+void gui_stereo_queue_discard(GuiStereoQueue *q);
 
 #endif

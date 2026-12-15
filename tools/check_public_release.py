@@ -26,9 +26,9 @@ MAX_MEMBERS = 10000
 MAX_DEPTH = 4
 DENIED_ROOTS = {'firmware', 'flash', 're', 'ref', '.local', '.aws', '.git',
                 '.evidence', '.codex', '.claude', '.planning'}
-DENIED_SUFFIXES = {'.fls', '.mcu', '.ppm', '.pmm', '.rom', '.drom', '.snap',
+DENIED_SUFFIXES = {'.fls', '.mcu', '.ppm', '.pmm', '.rom', '.drom', '.snap', '.a00', '.lse',
                    '.pem', '.key', '.p12', '.pfx', '.sqlite', '.sqlite3',
-                   '.gcda', '.profraw'}
+                   '.d3sim', '.swsim', '.swiccfs', '.gcda', '.profraw'}
 FIRMWARE_MARKERS = frozenset({
     'firmware/2100/NAM-2/v5.84/.gitkeep',
     'firmware/3210/NSE-8/v6.00/.gitkeep',
@@ -46,6 +46,7 @@ FIRMWARE_MARKERS = frozenset({
     'firmware/5190/NSB-1/v6.71/.gitkeep',
     'firmware/5210/NSM-5/v5.40/.gitkeep',
     'firmware/5510/NPM-5/v3.50/.gitkeep',
+    'firmware/5510/NPM-5/dsp/mu4/.gitkeep',
     'firmware/6110/NSE-3/v5.48/.gitkeep',
     'firmware/6130/NSK-3/v5.61/.gitkeep',
     'firmware/6150/NSM-1/v5.23/.gitkeep',
@@ -68,6 +69,24 @@ FIRMWARE_DIRECTORIES = frozenset(
     parent.as_posix() for name in FIRMWARE_MARKERS
     for parent in PurePosixPath(name).parents
 )
+
+
+def mu4_digests(root):
+    """Read both denial lists from the local music firmware catalogue."""
+    images = json.loads((root / 'tools/dsp/mu4_hashes.json').read_text())
+    if not isinstance(images, dict) or not images:
+        raise ValueError('missing MU4 firmware fingerprints')
+    sha1, sha256 = set(), set()
+    for name, image in images.items():
+        if (not isinstance(image, dict)
+                or not isinstance(image.get('sha1'), str)
+                or not isinstance(image.get('sha256'), str)
+                or not re.fullmatch('[0-9a-f]{40}', image['sha1'])
+                or not re.fullmatch('[0-9a-f]{64}', image['sha256'])):
+            raise ValueError('invalid MU4 firmware fingerprints for ' + name)
+        sha1.add(image['sha1'])
+        sha256.add(image['sha256'])
+    return sha1, sha256
 
 
 def check_empty_firmware_layout(root):
@@ -94,7 +113,7 @@ def path_error(name):
     if any(part.lower() in DENIED_ROOTS and not (flash_driver and part.lower() == 'flash')
            for part in p.parts):
         return 'private directory'
-    if p.suffix.lower() in DENIED_SUFFIXES:
+    if p.suffix.lower() in DENIED_SUFFIXES or name.lower().endswith(('.pages.bin', '.pages.bin.lock')):
         return 'firmware, credential or runtime artifact'
     if p.name.lower() in {'creds.txt', '.env', 'credentials', 'id_rsa', 'id_ed25519',
                           'admin-token', 'directory-key', 'secret.hex'}:

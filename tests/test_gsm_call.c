@@ -41,6 +41,10 @@ static void test_incoming_call_requires_menu_and_voice_evidence(void)
     e = ev(GSM_CALL_EV_VOICE_READY); e.native_voice_ready = 0; e.tch_ready = 1;
     assert(gsm_call_step(&c, &e, &out) == GSM_CALL_REJECTED);
     assert(c.stage == GSM_CALL_TCH);
+    GsmCall silent = c;
+    step(&silent, GSM_CALL_EV_RELEASE, GSM_CALL_INTENT_RELEASE);
+    step(&silent, GSM_CALL_EV_RELEASE_COMPLETE, GSM_CALL_INTENT_NONE);
+    assert(silent.stage == GSM_CALL_IDLE);
     e.native_voice_ready = 1;
     assert(gsm_call_step(&c, &e, &out) == GSM_CALL_OK);
     assert(c.stage == GSM_CALL_AUDIO_LOOP && out.intent == GSM_CALL_INTENT_AUDIO_TONE);

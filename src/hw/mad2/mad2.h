@@ -33,7 +33,7 @@
 typedef struct Dct3Machine Dct3Machine;
 #endif
 
-typedef int (*Dct3AudioInput)(Mad2 *, int, int16_t *);
+typedef int (*Dct3AudioInput)(Mad2 *, int, uint64_t sample_cycle, int16_t *);
 
 struct Mad2 {
     int verbose;                // log decoded CCONT/LCD transactions
@@ -81,13 +81,14 @@ struct Mad2 {
     // leaves the backlight stuck on (firmware times backlight-off ~30 s off it).
     uint64_t rtc_mono;          // monotonic cycle accumulator (undoes the core's rebase)
     uint32_t rtc_last_cyc;      // last raw cpu->cycles seen (for the delta)
+    uint32_t battery_rise_remaining; // Charge still needed for one voltage step while current is off
 
     // CCONT interrupt cascade -> MAD IRQ2 (regs 0x0E lines / 0x0F mask, in
     // ccont above). The 3310 firmware unmasks ONLY CHARGER (mask 0xF0): it
     // software-clocks the RTC rather than taking the per-second INT4. We pulse
     // INT3 on a charger plug/unplug edge so the firmware re-reads the charger
     // ADC and runs its charge UI.
-    uint64_t vbatt_rise_next_cyc; // next asynchronous battery-voltage rise event (0 = disarmed)
+    uint64_t battery_deadline; // next voltage step or end of supply hold-up (0 = disarmed)
     uint32_t rtc_last_min;      // last RTC minute index seen, for the RTC-MIN (INT5) edge
     uint64_t rtc_sec_next;      // next-second target for the RTC-SEC (INT4) edge (bitplane fires per-second)
     uint64_t rtc_min_edges;     // count of RTC-MIN (INT5) interrupts raised (diagnostic)
@@ -109,7 +110,7 @@ struct Mad2 {
     // CPU during normal boot — power-off is surfaced as state only (POWEROFF env
     // can make a genuine WDT=0 power-off latch the flush + stop, off by default).
     uint8_t  clk_gates;         // CCONT reg 0x0D clock-gate shadow (sleep/clock control)
-    uint8_t  power_off;         // clean power-off requested (WDT/reg05 = 0x00 written)
+    uint8_t  power_off;         // WDT/reg05 shutdown or loss of the battery supply
     uint8_t  power_off_commit;  // NVRAM flush committed on the clean power-off (diagnostic)
     uint8_t  power_off_armed;   // POWEROFF env: let a clean WDT=0 actually stop (default 0)
 
@@ -170,10 +171,7 @@ struct Mad2 {
     // receive FIFO — hw/mbus/mbus.h carries the register/behavior contract
     // (held by value; zeroed with the machine).
     MbusState mbus;
-    // Accessory / pop-port (headset) detect: a GenIO line shows whether anything is
-    // plugged into the system connector / headset jack. We model "nothing connected"
-    // deterministically so a presence poll reads absent (no phantom accessory).
-    uint8_t  accessory_present; // 0 = nothing in the pop-port / no headset (deterministic)
+    uint8_t  audio_accessory; // Physical attachment, hook and GenIO edge state. Zero is empty.
 
     // Keep these slots at their original offsets in the MCORE snapshot.
     uint32_t retired_fiq4_period;
@@ -204,12 +202,6 @@ struct Mad2 {
     // Reserved slots for the retired boot-indication injector in MCORE.
     uint8_t  reserved_dsp_msg_config[35];
     uint32_t reserved_dsp_msg_delay;
-
-    // DSP heartbeat test (DSP-watchdog hypothesis verification). Periodic IRQ4/FIQ0
-    // pulse from the DSP side; gated by DSPHEARTBEAT_CYC env knob. See
-    // src/mad2/dsp/dsp_rom4.c for the resolver. dsp_hb_last is monotonic cycle of the
-    // most recent pulse; dsp_hb_pulses is a count for diagnostics.
-    // (F-A: the heartbeat test block moved into DspDriverState.)
 
     // per-offset access counters for the 256-byte MMIO window. Set
     // env MMIOAUDIT=1 to enable. mad2_mmio_audit_dump() prints the table at end of
@@ -551,7 +543,7 @@ int dsp_resolve_34_msid(const struct DspSimPort* sim, const uint8_t seed[4],
 // DSP-radio responder, called from the live dsp_mailbox_tick path and
 // self-gated by env GSMBRIDGE=1 (default OFF -> no effect). The broadcast
 // tick path was deleted in Phase 8.9a (no production callers).
-// Decode the selected synthetic/default home PLMN. Kept for callers which do
+// Return the built-in test profile home PLMN. Kept for callers which do
 // not own a Mad2 instance.
 void mad2_sim_home_plmn(uint8_t out[3]);
 // Decode the active home PLMN from the subscriber identity actually returned
@@ -563,20 +555,6 @@ int mad2_plmn_parse(const char *s, uint8_t out[3]);
 // Return the active subscriber identity learned from EF_IMSI. The result is
 // always NUL terminated; before the first card read it is the selected default.
 void mad2_sim_current_imsi(const Mad2* m, char out[16]);
-// Select the SIM's EF_IMSI by active DSP type: both engines select the
-// Telstra 505-01 identity. Call after dsp_override is set.
-// `dsp` is the resolved backend (10A-9): the init body passes its selection,
-// SIM never reads the dsp_override mirror itself. (The DSP54_COSIM presence
-// read stays until RuntimeConfig plumbing, Phase 11.)
-void mad2_sim_select_plmn(Mad2* m, const struct DspOps *dsp);
-
-// Whole-machine snapshot support (tools/boot_trace SNAPSHOT_*): raw save/load
-// of the SIM EF-overlay table (host-knob-driven EF overrides, POD). The card
-// filesystem itself lives in the swSIM backend and is captured separately.
-int      mad2_sim_overlay_snapshot_size(void);
-int      mad2_sim_overlay_snapshot_save(void* buf, size_t len);
-int      mad2_sim_overlay_snapshot_load(const void* buf, size_t len);
-
 // --- Interrupt fabric (CTSI) -------------------------------------------------
 // Peripherals raise/ack their interrupt LINE through these instead of poking
 // fiq_pending/irq_pending directly (: peripherals signal via
@@ -608,7 +586,10 @@ uint64_t mad2_next_event_cycle(Mad2* m, const struct DspOps *dsp);
 // Host-side power inputs are edges, not polled globals. These setters update
 // the ADC surface and arm the corresponding CCONT/battery events immediately.
 void mad2_set_battery_adc(Mad2* m, uint16_t adc);
-void mad2_set_charger_adc(Mad2* m, uint16_t adc);
+void mad2_service_charger(Mad2* m);
+enum { MAD2_ACCESSORY_HOOK_PRESSED = 0x80 };
+bool mad2_accessory_is_handsfree(uint8_t state);
+bool mad2_accessory_hookdet_high(uint8_t state);
 void mad2_set_headset(Mad2* m, int connected);
 void mad2_sim_set_present(Mad2* m, int present);
 // Lowest unmasked pending IRQ/FIQ number (0..7), or -1 if none.

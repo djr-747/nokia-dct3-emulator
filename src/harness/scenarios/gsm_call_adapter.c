@@ -86,7 +86,9 @@ static void tl_ul_note(GsmMtCallState before, GsmMtCallState after)
     if (before == after) return;
     if (after == GSM_MT_CALL_WAIT_ALERTING)
         tl_note("confirmed-ul");
-    else if (after == GSM_MT_CALL_WAIT_CIPHER_COMPLETE)
+    else if (before == GSM_MT_CALL_WAIT_ALERTING &&
+             (after == GSM_MT_CALL_WAIT_CIPHER_COMPLETE ||
+              after == GSM_MT_CALL_WAIT_ASSIGNMENT))
         tl_note("alerting-ul");
     else if (after == GSM_MT_CALL_WAIT_UA_DELIVERY)
         tl_note("disc-ul");
@@ -717,34 +719,41 @@ static int traffic_link_phase(const GsmCallP1Adapter *a)
            a->mt_call.state == GSM_MT_CALL_WAIT_ASSIGNMENT;
 }
 
-static int maybe_queue_setup(GsmCallP1Adapter *a)
+static int admit_setup(GsmCallP1Adapter *a, const uint8_t *setup)
 {
-    uint8_t setup[GSM_MT_CALL_FRAME_BYTES];
-    uint32_t setup_block_fn;
-
-    if (!a || a->setup_queued || !a->sabm_seen ||
-        !a->bts_ua_seen ||
-        a->call.stage != GSM_CALL_SETUP ||
-        a->bts_ua_block_fn >= GSM_UA_FN_MODULUS)
-        return 0;
-    if (!gsm_mt_call_configure_tch(&a->mt_call, a->arfcn, a->tsc,
-                                   a->tn) ||
-        !gsm_ua_next_sdcch8_block_after(a->bts_ua_block_fn,
-                                        &setup_block_fn) ||
-        !gsm_call_caller_id_build_setup(setup, a->setup_info, a->setup_info_len) ||
-        !queue_downlink(a, setup, a->sabm_block_fn, setup_block_fn,
-                        GSM_CALL_TX_PROVENANCE_SETUP, NULL))
-        return 0;
-
-    /* Endpoint admission is the only edge which admits the pure MT model and
-     * advances the host scenario to ALERTING.  Neither native UA receipt nor
-     * the BTS UA ledger marker claims firmware ringing/UI. */
-    if (!gsm_mt_call_admit_setup(&a->mt_call) ||
-        !step(a, GSM_CALL_EV_SETUP, setup, sizeof setup))
+    if (!step(a, GSM_CALL_EV_SETUP, setup, GSM_MT_CALL_FRAME_BYTES))
         return 0;
     a->setup_queue_attempted = 1u;
     a->setup_queued = 1u;
     return 1;
+}
+
+static int maybe_queue_initial_downlink(GsmCallP1Adapter *a)
+{
+    uint8_t frame[GSM_MT_CALL_FRAME_BYTES];
+    uint32_t block_fn;
+
+    if (!a || a->setup_queued || !a->sabm_seen || !a->bts_ua_seen ||
+        a->call.stage != GSM_CALL_SETUP ||
+        a->mt_call.state != GSM_MT_CALL_READY ||
+        a->bts_ua_block_fn >= GSM_UA_FN_MODULUS)
+        return 0;
+    if (!gsm_mt_call_configure_tch(&a->mt_call, a->arfcn, a->tsc, a->tn) ||
+        !gsm_ua_next_sdcch8_block_after(a->bts_ua_block_fn, &block_fn))
+        return 0;
+
+    /* Establish A5/1 on the paging-response link before sending the caller
+     * identity and letting the handset present the incoming call. */
+    if (a->mt_call.cipher_algorithm)
+        return gsm_mt_call_build_ciphering_command(&a->mt_call, frame) &&
+               queue_downlink(a, frame, a->sabm_block_fn, block_fn,
+                              GSM_CALL_TX_PROVENANCE_CIPHER, NULL) &&
+               gsm_mt_call_admit_initial_cipher(&a->mt_call);
+
+    return gsm_call_caller_id_build_setup(frame, a->setup_info, a->setup_info_len) &&
+           queue_downlink(a, frame, a->sabm_block_fn, block_fn,
+                          GSM_CALL_TX_PROVENANCE_SETUP, NULL) &&
+           gsm_mt_call_admit_setup(&a->mt_call) && admit_setup(a, frame);
 }
 
 static int maybe_progress_current_link(GsmCallP1Adapter *a)
@@ -756,7 +765,7 @@ static int maybe_progress_current_link(GsmCallP1Adapter *a)
             return 0;
         return gsm_mt_call_admit_traffic_link(&a->mt_call);
     }
-    return maybe_queue_setup(a);
+    return maybe_queue_initial_downlink(a);
 }
 
 /* Network timer periods in 13 MHz BTS cycles, parsed only on first arm.
@@ -1079,6 +1088,28 @@ int gsm_call_p1_queue_timeout(GsmCallP1Adapter *a, GsmCallTimeout t)
     return 1;
 }
 
+static int queue_ciphered_setup(GsmCallP1Adapter *a, const GsmCallP1Evidence *e)
+{
+    const GsmBtsCipher *cipher = &a->rf->bts.cipher;
+    uint8_t setup[GSM_MT_CALL_FRAME_BYTES];
+    GsmMtCallResult result;
+    uint32_t uplink_fn = evidence_block_fn(e);
+    uint32_t downlink_fn;
+
+    /* The BTS enables downlink encryption when it decodes the first
+     * ciphered reply, before publishing the uplink to this adapter. */
+    if (cipher->generation != a->assignment_generation ||
+        cipher->downlink_frame == UINT64_MAX ||
+        !gsm_ua_next_sdcch8_block(uplink_fn, &downlink_fn) ||
+        !gsm_call_caller_id_build_setup(setup, a->setup_info, a->setup_info_len) ||
+        !gsm_mt_call_prepare_ciphered_setup(&a->mt_call, e->ul.l2, setup, &result) ||
+        !queue_downlink(a, result.outbound, uplink_fn, downlink_fn,
+                        GSM_CALL_TX_PROVENANCE_SETUP, NULL) ||
+        !gsm_mt_call_commit(&a->mt_call, &result))
+        return 0;
+    return admit_setup(a, result.outbound);
+}
+
 static int handle_mt_uplink(GsmCallP1Adapter *a,
                             const GsmCallP1Evidence *e)
 {
@@ -1089,15 +1120,10 @@ static int handle_mt_uplink(GsmCallP1Adapter *a,
 
     int supervisory;
     int release_disc;
-    if (!a || !e) {
-                return 0;
-    }
-    if (!ul_metadata_matches(a, e)) {
-                return 0;
-    }
-    if (!a->setup_queued) {
-                return 0;
-    }
+    if (a->mt_call.state == GSM_MT_CALL_WAIT_INITIAL_CIPHER)
+        return queue_ciphered_setup(a, e);
+    if (!a->setup_queued)
+        return 0;
     if (a->mt_call.state != GSM_MT_CALL_WAIT_CONFIRMED &&
         a->mt_call.state != GSM_MT_CALL_WAIT_ALERTING &&
         a->mt_call.state != GSM_MT_CALL_WAIT_CIPHER_COMPLETE &&
@@ -1109,13 +1135,8 @@ static int handle_mt_uplink(GsmCallP1Adapter *a,
         a->mt_call.state != GSM_MT_CALL_WAIT_NETWORK_RELEASE &&
         a->mt_call.state != GSM_MT_CALL_WAIT_NETWORK_CHANNEL_RELEASE &&
         a->mt_call.state != GSM_MT_CALL_WAIT_CHANNEL_RELEASE &&
-        a->mt_call.state != GSM_MT_CALL_WAIT_UA_DELIVERY) {
-                return 0;
-    }
-    if (e->ul.decode_result != GSM_UL_DECODE_OK ||
-        e->ul.lapdm.sapi != 0u) {
-                return 0;
-    }
+        a->mt_call.state != GSM_MT_CALL_WAIT_UA_DELIVERY)
+        return 0;
     supervisory = (a->mt_call.state == GSM_MT_CALL_COMPLETE ||
                    a->mt_call.state == GSM_MT_CALL_WAIT_RELEASE_COMPLETE ||
                    a->mt_call.state == GSM_MT_CALL_WAIT_NETWORK_RELEASE) &&
@@ -1124,15 +1145,19 @@ static int handle_mt_uplink(GsmCallP1Adapter *a,
         (a->mt_call.state == GSM_MT_CALL_WAIT_CHANNEL_RELEASE ||
          a->mt_call.state == GSM_MT_CALL_WAIT_UA_DELIVERY) &&
         e->ul.lapdm.kind == GSM_UL_LAPDM_DISC;
-    if (e->ul.lapdm.kind != GSM_UL_LAPDM_I && !supervisory &&
-        !release_disc) {
-                return 0;
-    }
-    uplink_fn = evidence_block_fn(e);
-    if (uplink_fn >= GSM_UA_FN_MODULUS ||
-        !gsm_mt_call_prepare(&a->mt_call, e->ul.l2, &result)) {
+    if (e->ul.lapdm.kind != GSM_UL_LAPDM_I && !supervisory && !release_disc)
         return 0;
+    uplink_fn = evidence_block_fn(e);
+    /* The last SDCCH I-frame can carry both the assignment ACK and
+     * the answer. The radio has already retired its old downlink. */
+    if (a->channel_type >= 8u && a->channel_type <= 15u &&
+        a->call.stage == GSM_CALL_ALERTING &&
+        gsm_mt_call_admit_assignment_connect(&a->mt_call, e->ul.l2)) {
+        gsm_call_lifecycle_uplink(a);
+        return step(a, GSM_CALL_EV_MENU_PRESS, e->ul.l2, GSM_MT_CALL_FRAME_BYTES);
     }
+    if (!gsm_mt_call_prepare(&a->mt_call, e->ul.l2, &result))
+        return 0;
     gsm_call_lifecycle_uplink(a);
     if ((result.after == GSM_MT_CALL_WAIT_CONNECT ||
          (result.after == GSM_MT_CALL_COMPLETE &&

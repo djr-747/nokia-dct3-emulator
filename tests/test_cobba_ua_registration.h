@@ -163,6 +163,41 @@ static void test_registration_ledger_snapshot(void)
     assert(ledger.lu_accept.delivered == 0u &&
            ledger.lu_accept.history_valid == 0u);
     cobba_rf_state_init(&g_test_rf_state);
+
+    /* An idle retune discards the transmit waves and retains the linked
+     * completion records. A mismatched acknowledgement cannot survive. */
+    owner = cobba_rf_owner_from_state(&g_test_rf_state);
+    cobba_rf_install_bts_config(&owner, &cfg);
+    GsmBtsState *bts = &g_test_rf_state.bts;
+    CobbaRadio *radio = &g_test_rf_state.radio;
+    bts->lu_accept = (GsmBtsLuAccept){
+        .delivered = 1u, .history_valid = 1u, .cfg_epoch = bts->epoch,
+        .assignment_generation = 7u, .seq = 1u, .source_seq = 4u,
+    };
+    bts->release = (GsmBtsRelease){
+        .delivered = 1u, .history_valid = 1u, .wave_valid = 1u,
+        .ack_valid = 1u, .disc_ack_valid = 1u, .cfg_epoch = bts->epoch,
+        .assignment_generation = 7u, .seq = 1u,
+        .source_seq = 5u, .ack_source_seq = 5u, .disc_ack_source_seq = 6u,
+    };
+    bts->disc = (GsmBtsDisc){
+        .delivered = 1u, .history_valid = 1u, .wave_valid = 1u,
+        .cfg_epoch = bts->epoch, .assignment_generation = 7u,
+        .seq = 1u, .source_seq = 7u, .release_ack_source_seq = 6u,
+    };
+    radio->release_history_valid = radio->disc_history_valid = 1u;
+
+    cobba_rf_reset_acquisition(&owner);
+    assert(bts->release.delivered && bts->disc.delivered);
+    assert(bts->release.disc_ack_source_seq == bts->disc.release_ack_source_seq);
+    assert(!radio->rx_assignment.valid);
+    assert(!radio->release_history_valid && !radio->disc_history_valid);
+    assert(!bts->release.wave_valid && !bts->disc.wave_valid);
+
+    bts->disc.release_ack_source_seq++;
+    cobba_rf_reset_acquisition(&owner);
+    assert(!bts->release.delivered && !bts->disc.delivered);
+    cobba_rf_state_init(&g_test_rf_state);
 }
 
 #endif

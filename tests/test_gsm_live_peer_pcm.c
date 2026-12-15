@@ -14,9 +14,11 @@ static int fixture_init(void)
     return 1;
 }
 
-static int fixture_source(Mad2 *machine, int channel, int16_t *sample)
+static int fixture_source(Mad2 *machine, int channel, uint64_t sample_cycle,
+                          int16_t *sample)
 {
     (void)machine;
+    (void)sample_cycle;
     (void)channel;
     (void)sample;
     return 1;

@@ -27,6 +27,7 @@ void dsp54_bridge_rf_counter_init(Dsp54BridgeRfCounter *state)
     state->rejected_write_n = 0u;
     state->unbound_read_n = 0u;
     state->epoch_scale = 0u;
+    state->frame_anchor_epoch = 0u;
 }
 
 void dsp54_bridge_rf_counter_note_scale(Dsp54BridgeRfCounter *state,
@@ -35,6 +36,7 @@ void dsp54_bridge_rf_counter_note_scale(Dsp54BridgeRfCounter *state,
     if (!state || !scale)
         return;
     if (state->epoch_scale && state->epoch_scale != scale) {
+        state->frame_anchor_epoch = 0u;
         uint32_t epoch = state->counter.epoch_generation;
         state->counter.epoch_generation =
             epoch == UINT32_MAX ? 1u : epoch + 1u;
@@ -55,17 +57,42 @@ int dsp54_bridge_rf_counter_legacy_selected(uint8_t protocol,
            protocol == (uint8_t)DSP54_RF_PROTOCOL_ROM4;
 }
 
+/* PA0E is an inclusive terminal. A one-tick trim of a running frame
+ * preserves the interleaver across both the correction and its removal.
+ * Scans and a terminal below the current count break that continuity. */
+static uint32_t frame_anchor_after_top(const Dsp54RfCounter *before,
+                                       uint32_t anchor, uint32_t top,
+                                       uint64_t rtc_mono)
+{
+    const uint32_t nominal = GSM_QS_PER_FRAME - 1u;
+    const int trim = before->top == nominal &&
+                     (top == nominal - 1u || top == nominal + 1u);
+    const int restore = anchor && top == nominal;
+    uint16_t count;
+    if ((!trim && !restore) ||
+        dsp54_rf_counter_read(before, rtc_mono / GSM_QS_PER_MCU_CYCLE,
+                              &count) != DSP54_RF_COUNTER_OK ||
+        count > before->top || count > top)
+        return 0u;
+    return anchor ? anchor : before->epoch_generation;
+}
+
 Dsp54RfCounterStatus dsp54_bridge_rf_counter_write_top(
     Dsp54BridgeRfCounter *state, uint32_t top, uint64_t rtc_mono)
 {
     if (!state)
         return DSP54_RF_COUNTER_INVALID_ARGUMENT;
+    const Dsp54RfCounter before = state->counter;
     Dsp54RfCounterStatus status = dsp54_rf_counter_configure(
         &state->counter, top,
         rtc_mono / (uint64_t)GSM_QS_PER_MCU_CYCLE);
-    if (status == DSP54_RF_COUNTER_OK)
+    if (status == DSP54_RF_COUNTER_OK) {
+        if (before.top != top)
+            state->frame_anchor_epoch = frame_anchor_after_top(
+                &before, state->frame_anchor_epoch, top, rtc_mono);
         state->timing_generation = state->timing_generation == UINT64_MAX
             ? 1u : state->timing_generation + 1u;
+    }
     return status;
 }
 
@@ -74,9 +101,12 @@ Dsp54RfCounterStatus dsp54_bridge_rf_counter_write_load(
 {
     if (!state)
         return DSP54_RF_COUNTER_INVALID_ARGUMENT;
+    const uint32_t epoch = state->counter.epoch_generation;
     Dsp54RfCounterStatus status = dsp54_rf_counter_load(
         &state->counter, count,
         rtc_mono / (uint64_t)GSM_QS_PER_MCU_CYCLE);
+    if (state->counter.epoch_generation != epoch)
+        state->frame_anchor_epoch = 0u;
     if (status == DSP54_RF_COUNTER_OK)
         state->timing_generation = state->timing_generation == UINT64_MAX
             ? 1u : state->timing_generation + 1u;
@@ -104,23 +134,21 @@ Dsp54RfCounterStatus dsp54_bridge_rf_counter_read(
 }
 
 static Dsp54RfCounterStatus counter_deadline(
-    const Dsp54BridgeRfCounter *state, uint64_t rtc_mono,
+    const Dsp54RfCounter *counter, uint16_t target, uint64_t rtc_mono,
     Dsp54RfCounterEqualityPolicy policy, uint64_t *deadline_rtc_mono,
     int signed_phase)
 {
     uint64_t deadline_tick;
     Dsp54RfCounterStatus status;
 
-    if (!state || !deadline_rtc_mono)
+    if (!counter || !deadline_rtc_mono)
         return DSP54_RF_COUNTER_INVALID_ARGUMENT;
-    if (!state->compare_valid)
-        return DSP54_RF_COUNTER_NO_MATCH;
     status = (signed_phase
         ? dsp54_rf_counter_next_signed_phase_equality_tick
         : dsp54_rf_counter_next_equality_tick)(
-        &state->counter,
+        counter,
         rtc_mono / (uint64_t)GSM_QS_PER_MCU_CYCLE,
-        state->compare, policy, &deadline_tick);
+        target, policy, &deadline_tick);
     if (status != DSP54_RF_COUNTER_OK)
         return status;
     if (deadline_tick > UINT64_MAX / (uint64_t)GSM_QS_PER_MCU_CYCLE)
@@ -134,14 +162,19 @@ Dsp54RfCounterStatus dsp54_bridge_rf_counter_deadline(
     const Dsp54BridgeRfCounter *state, uint64_t rtc_mono,
     Dsp54RfCounterEqualityPolicy policy, uint64_t *deadline_rtc_mono)
 {
-    return counter_deadline(state, rtc_mono, policy, deadline_rtc_mono, 0);
+    if (!state || !deadline_rtc_mono)
+        return DSP54_RF_COUNTER_INVALID_ARGUMENT;
+    if (!state->compare_valid)
+        return DSP54_RF_COUNTER_NO_MATCH;
+    return counter_deadline(&state->counter, state->compare, rtc_mono,
+                             policy, deadline_rtc_mono, 0);
 }
 
-Dsp54RfCounterStatus dsp54_bridge_rf_counter_signed_phase_deadline(
-    const Dsp54BridgeRfCounter *state, uint64_t rtc_mono,
+Dsp54RfCounterStatus dsp54_rf_counter_capture_deadline(
+    const Dsp54RfCounter *counter, uint16_t target, uint64_t rtc_mono,
     Dsp54RfCounterEqualityPolicy policy, uint64_t *deadline_rtc_mono)
 {
-    return counter_deadline(state, rtc_mono, policy, deadline_rtc_mono, 1);
+    return counter_deadline(counter, target, rtc_mono, policy, deadline_rtc_mono, 1);
 }
 
 static void emit_counter_event(

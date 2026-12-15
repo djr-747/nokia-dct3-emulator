@@ -13,6 +13,9 @@
 #define DCT3_MODEL_H
 
 #include <stdint.h>
+
+#include "models/audio_connector.h"
+#include "models/battery_pack.h"
 #include <stddef.h>
 #include "core/dct3_flash_id.h"
 #include "dsp/host/dsp_services.h"   // DspHostServices: every hook's second parameter (10C flip)
@@ -104,7 +107,7 @@ typedef struct {
     // loader 0x271AF4 requires [0x10004]==[0x10006] before it builds the DSP branch table
     // and sets the dsp_uploaded flag; without a matching second word the table is malformed
     // and "DSP ROM MISMATCH" persists). mad2 returns dsp_boot_ready for it too. 0 = unused
-    // (3310/8850 loaders have no such cross-check). See docs/archive/5110-dsp/dsp-.
+    // (3310/8850 loaders have no such cross-check). See docs/archive/5110-dsp/dsp-5110-mad1.md §7e/§8e.
     uint32_t dsp_boot_status2; // second ready word (5110 = 0x10006); 0 = none
     // Reset/reboot path (mad2 catches [0x20001]|=4 and discriminates by reason; see
     //). All three addresses are sig-located so the
@@ -250,6 +253,9 @@ typedef struct {
 } MemMap;
 
 // --- LCD ----------------------------------------------------------------------
+// GD40 (UE4/UE4S) horizontal-to-vertical dot pitch, measured on two working panels.
+#define LCD_GD40_PIXEL_ASPECT 0.857f
+
 typedef enum {
     LCD_PCD8544 = 0,    // 3310: 84x48 monochrome, GENSIO data/cmd. 3410 uses the same
                         // PCD8544-compatible controller/command set — only the geometry
@@ -289,6 +295,9 @@ typedef struct {
     // at write time; writes outside the window scan to no glass and are dropped.
     // 0 = window starts at DDRAM col 0 (and is the PCD8544 don't-care default).
     uint8_t  col_offset;
+    // Physical dot pitch, horizontal / vertical. Zero means unmeasured. Used
+    // for presentation only; controller addressing and DDRAM stay in pixels.
+    float pixel_aspect;
 } LcdSpec;
 
 // --- Keypad -------------------------------------------------------------------
@@ -366,6 +375,8 @@ typedef enum {
                           // upper-row scan PHASE, not a power special-scan
 } KeypadScan;
 
+enum { KP_SLIDE_IRQ0 = 1, KP_SLIDE_IRQ7, KP_SLIDE_SERIAL_IRQ0 };
+
 typedef struct {
     uint8_t      power_special_cols;  // m->kbd_special_cols at reset (3310 = 0x02, col 1)
     KeypadFamily family;              // GUI visual-layout selector
@@ -378,9 +389,7 @@ typedef struct {
     uint8_t        uif_irq;           // 1 = the IRQ0 dispatcher source-decodes a matrix
                                       // interrupt-source register (I/O 0x2B read / 0x6B ack).
                                       // 0 = IRQ0 routes straight to the keypad ISR.
-    uint8_t        has_slide;         // 1 = slide phone with a reed-switch cover sensor:
-                                      // cover line (I/O 0x28 bit0) + cover interrupt source
-                                      // (I/O 0x29 bit0, acked via IM_R 0x69).
+    uint8_t        has_slide;         // KP_SLIDE_* reed input wiring, or 0 if absent.
     uint8_t        reg33_im_c;        // 1 = I/O 0x33 is the keypad interrupt-MASK register
                                       // (IM_C, RAM-backed); 0 = it is the keypad-LED line.
     uint8_t        irq_src34;         // 1 = the keypad IRQ handler gates on a matrix interrupt-
@@ -399,14 +408,6 @@ typedef struct {
     uint8_t        row_port;          // ROW-select wr  (3310-class 0x28 / serial 0x31; 0 -> 0x28)
     uint8_t        dir_port;          // ROW-dir wr     (3310-class 0xA8 / serial 0x2F; 0 -> 0xA8)
 } KeypadSpec;
-
-// --- Battery / CCONT A/D reset defaults ---------------------------------------
-typedef struct {
-    uint16_t vbatt;     // adc[2] battery voltage  (3310 good = 0x2C0)
-    uint16_t bsi;       // adc[3] battery type/BSI (3310 NiMH BMC-3 = 0x026)
-    uint16_t temp;      // adc[4] battery temp     (3310 nominal = 0x200)
-    uint16_t charger;   // adc[5] charger voltage  (none = 0x000)
-} BatterySpec;
 
 // --- Backlight LED colour (presentation data, period-correct per model) -------
 // 0xRRGGBB; 0 = the classic Nokia yellow-green default (harness fallback). The
@@ -432,6 +433,8 @@ typedef struct {
     // GUI hides the corresponding indicator glyph so it can't show a dead/always-off tile.
     uint8_t  no_kbd_led; // 1 = model genuinely has no keypad illumination
     uint8_t  no_vibra;   // 1 = model has no vibra motor (5110 NSE-1: no internal vibra)
+    uint8_t  cobba_lcd_mask; // COBBA PData output for LCD lights, 0 = use MAD2 wiring.
+    uint8_t  cobba_kbd_mask; // COBBA PData output for keypad lights.
 } LedSpec;
 
 // --- Factory identity (MSID / COBBA / IMEI) -----------------------------------
@@ -461,6 +464,7 @@ typedef struct {
                             // NULL = none pinned. The IMEI lives in an EEPROM record, so
                             // this is the value tools/dct3_reprovision.py writes via B6 —
                             // it is not injected behind the firmware's back.
+    uint8_t use_board_cobba;  // the device's serial bank derives from the pinned MSID
 } IdentitySpec;
 
 // --- GENSIO / serial-bus transport ports (per-model addressing) ---------------
@@ -487,15 +491,16 @@ typedef struct {
                            // 3310 v5.79 = 0xA1 (real-HW confirmed). Firmware copies it to
                            // the DSP shared-mem ASIC-ID slot 0x101E2 (0x2BB6DE) + NetMonitor.
                            // 0 = unset -> read falls through to RAM (legacy behaviour).
-    uint8_t dsp_reset_running;  // I/O 0x20002 (DSP reset ctrl) read-back once the firmware
-                           // has released the DSP (sets dsp_release_mask). Real HW brings the
-                           // DSP up and asserts the clock/ready/API status bits -> 3310 reads
-                           // 0x53 after a fresh boot. We only RAM-back the release bit, so model
-                           // the HW status bits here. 0 = unset -> legacy RAM-back.
+    uint8_t dsp_reset_running;  // I/O 0x20002 after firmware releases the DSP.
+                           // Clock, ready and API bits give 0x53 on a fresh 3310 boot.
+                           // Zero retains the legacy RAM-backed release bit alone.
     uint8_t dsp_release_mask;   // which [0x20002] bit the firmware sets to release the DSP,
                            // gating the dsp_reset_running status read-back. 3310 releases via
                            // bit0 (0x2BAE22); the 3410 releases via bit2 then polls bit4 for
                            // ready. 0 = default 0x01 (bit0) so existing models are unchanged.
+    uint8_t hookdet_mask;  // HookDet bit in the CTSI trigger input register.
+    uint8_t headdet_mask;  // Active-low HeadDet bit for the legacy system connector.
+    uint32_t dsp_accif_baud; // DSP-facing FBUS cadence, 0 if the transport is unmodeled.
 } AsicConfig;
 
 // --- Boot / HLE knobs ---------------------------------------------------------
@@ -525,7 +530,7 @@ int dsp_hle_tone(const DspHostServices* svc, int* f1_hz, int* f2_hz);
 // 3210 + variants (src/mad2/dsp/dsp_rom4.c, cosim-grounded), ROM 6 = the faithful engine
 // (src/mad2/dsp/dsp_rom6.c) for the whole v6 family incl. 7110 and 6210/6250. Distinct TUs so
 // ROM-4 fidelity work can't regress the guarded ROM-6 boots. See
-// docs/research/5110-.
+// docs/research/5110-cosim-vs-hle-conversation.md.
 extern const DspOps mad2_dsp_rom4;      // ROM-4 (5110/6110/3210 + variants) engine — shared
 extern const DspOps mad2_dsp_rom6;      // ROM-6 faithful engine (also declared in mad2/dsp/dsp_rom6.h)
 // (The former per-model responders mad2_dsp_7110 / mad2_dsp_6210 and the legacy shared
@@ -533,7 +538,7 @@ extern const DspOps mad2_dsp_rom6;      // ROM-6 faithful engine (also declared 
 // 6210/6250 — runs the faithful rom6 engine, whose own SIML + self-test paths cover them.)
 // The native and opt-in browser compositions include the C54x backend.
 struct Mad2; // opaque platform type used by bus hooks on native and wasm
-#if !defined(__EMSCRIPTEN__) || defined(DCT3_WEB_COSIM)
+#if !defined(DCT3_HLE_ONLY) && (!defined(__EMSCRIPTEN__) || defined(DCT3_WEB_COSIM))
 #define DCT3_HAS_C54X 1
 #else
 #define DCT3_HAS_C54X 0
@@ -582,6 +587,7 @@ typedef struct ModelProfile {
     LedSpec        led;           // backlight colours (0 = classic yellow-green)
     GensioSpec     gensio;        // CCONT bus transport ports (0 = MAD2 default)
     IdentitySpec   identity;      // minted MSID/IMEI (all-zero/NULL = none -> DSP seed echo)
+    Dct3AudioConnector audio_connector;  // Modeled physical audio attachment wiring.
     AsicConfig     asic;          // per-model ASIC values (version, DSP-reset readback, IRQ width)
     FwAddrs        fw;            // constant fallbacks for every firmware address
     const SigResolve* sigs;       // signature overrides (signature-first)
@@ -623,6 +629,8 @@ typedef struct ModelProfile {
                                 // ROM scan calibration — 7 SEARCH rounds +
                                 // excursion drop; other ROM4s depend on the
                                 // zero floor, so default 0, opt in per model)
+    int8_t       rf_adc_full_scale_dbm; // input-referred ADC scale at unity gain
+                                      // (0 selects the shared lab default)
     uint8_t      serve_defer;     // serving-cycle report pacing in frames (0 = legacy
                                 // 51): strict revalidators (8810/6130/6190) need
                                 // the COSIM-dense 5-frame stream or they drop
@@ -647,11 +655,11 @@ typedef struct ModelProfile {
     // for the current boot-trace edge until its scan migration lands. New code
     // should use rom6_identity below and locate the active block from image bytes.
     uint32_t       rom6_identity_off;
-    // Scan-located ROM6 identity opt-in. Verified models set this nonzero;
-    // unverified models remain fail-closed. The identity service never derives
-    // a block address from this flag.
-    int             rom6_identity;
+    // Verified ROM6 models opt in. The service scans the image for the active block.
+    int rom6_identity;
     const EepromAudioDefaults* flash_audio_defaults; // NULL: no verified factory audio baseline
+    int origimei_journal; // the original-identity checksum follows Store A deltas
+    uint32_t ringing_profiles_fnv1a; // zero disables factory profile discovery
     // DSP HPI bulk code-upload window alias (C54x co-sim only; NATIVE). Most DCT3 map the
     // DSP DARAM upload window at the SAME MCU base as the control/mailbox cells (0x10000),
     // so the firmware writes uploaded DSP code into 0x10000-0x10FFF (DSP word = 0x800 + k).
@@ -702,16 +710,10 @@ typedef struct ModelProfile {
     // CCONT A/D channel MUX routing. The firmware selects a CCONT A/D channel N (reg-0
     // bits[6:4]) and the model returns m->adc[N]. The MAD2/3310 standard wiring is
     // VBATT=ch2, BSI=ch3, BTEMP=ch4, VCHAR=ch5 — and m->adc[] is indexed by that
-    // convention (adc[2]=vbatt, ...). A few oddball models wire the divider chain to
-    // DIFFERENT physical channels: the 3210 (NSE-8) routes VBATT to channel 0 (RE'd:
-    // its boot battery reader 0x2A84B0 reads ch0 and gates it to the VBATT window
-    // [0x2BE..0x314] that brackets the modelled 0x2C0; the per-quantity channel-map
-    // table at flash 0x2E2D74 = {00 04 05 06 07 03 02 01} confirms index0->ch0). This
-    // is the same oddball-shifted-I/O signature as its DSP HPI alias / I2C SCL bit /
-    // CCONT power button. adc_route[N] != 0 remaps a firmware-selected channel N to the
-    // m->adc[] index that holds its quantity; 0 = identity (adc[N]). An all-zero array =
-    // the standard wiring (every other model). ccont_read consults it. (3210: route ch0
-    // -> adc[2] so the VBATT divider on ch0 reads the modelled battery voltage.)
+    // convention (adc[2]=vbatt, ...). On the 3210 (NSE-8), channel 0 measures
+    // EAD and channel 1 measures VBATT using the input normally wired for RSSI.
+    // adc_route[N] != 0 remaps a firmware-selected channel to the adc[] index
+    // holding its input. An entry of zero retains the identity mapping.
     uint8_t        adc_route[8];   // CCONT A/D channel -> m->adc[] index (0 = identity)
     // In-flash RF-calibration checksum repair (the in-flash analog of the 5110's external tune-
     // checksum fix in ext_eeprom.c). A library-extract flash image can ship an RF-calibration
@@ -747,7 +749,7 @@ typedef struct ModelProfile {
     // the ROM6 DSP is single-page (fetch ignores XPC; far CALLs push PC-only,
     // FRET pops PC-only), while ROM4 keeps the banked 0x8000-0xDFFF window +
     // 2-word far frames. 0 = legacy banked behavior (current; ROM4 profiles
-    // leave this unset), nonzero = single-page. See c542 in calypso_c54x.h.
+    // leave this unset), nonzero = single-page.
     uint8_t        dsp_c542;
 } ModelProfile;
 
@@ -765,6 +767,11 @@ static inline int model_dsp_c542(const ModelProfile* prof) {
 
 // Registry / selection.
 const ModelProfile* model_default(void);                  // 3310
+static inline const uint8_t *model_board_cobba_msid(const ModelProfile *model)
+{
+    return model && model->identity.use_board_cobba ? model->identity.msid : NULL;
+}
+
 const ModelProfile* model_by_name(const char* name);      // NULL if unknown
 const ModelProfile* model_detect(const uint8_t* flash, uint32_t len);  // autodetect, NULL if none
 int                 model_count(void);

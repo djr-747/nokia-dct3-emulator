@@ -265,20 +265,20 @@ static void test_synth_tx_selector_pair_skips_rx_retune(void)
     save194a = dsp54_data_peek(c->dsp, 0x194Au);
     save194b = dsp54_data_peek(c->dsp, 0x194Bu);
     save216c = dsp54_data_peek(c->dsp, 0x216Cu);
-    dsp54_data_poke(c->dsp, 0x216Cu, 5050u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x216Cu, 5050u));
 
     /* TX builder: N=5051 == ch1 + TX offset, flags clear -> no RX retune
      * (legacy blanket-decodes this as RX ch11). */
-    dsp54_data_poke(c->dsp, 0x1931u, 1u);
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0000u);
-    dsp54_data_poke(c->dsp, 0x194Bu, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, 1u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0000u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, 0x0000u));
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x273Bu));
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
     CHECK(rf->handset.synth_arfcn == COBBA_RF_ARFCN_UNTUNED);
 
     /* RX selector: flag bit set -> same pair tunes RX ch11. */
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0200u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0200u));
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x273Bu));
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
@@ -286,7 +286,7 @@ static void test_synth_tx_selector_pair_skips_rx_retune(void)
 
     /* RX scan pair: N=5041 is not TX-consistent (5041-5050 underflows) ->
      * tunes RX ch1 even with the TX channel programmed and flags clear. */
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0000u));
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x2731u));
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
@@ -294,7 +294,7 @@ static void test_synth_tx_selector_pair_skips_rx_retune(void)
 
     /* Channel-0 runt: N=5050 == 0 + TX offset, flags clear -> no RX retune
      * (legacy blanket-decodes this as RX ch10). */
-    dsp54_data_poke(c->dsp, 0x1931u, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, 0x0000u));
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x273Au));
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
@@ -309,10 +309,10 @@ static void test_synth_tx_selector_pair_skips_rx_retune(void)
     CHECK(rf->handset.synth_arfcn == 11u);
     c->dsp = savedsp;
 
-    dsp54_data_poke(c->dsp, 0x1931u, save1931);
-    dsp54_data_poke(c->dsp, 0x194Au, save194a);
-    dsp54_data_poke(c->dsp, 0x194Bu, save194b);
-    dsp54_data_poke(c->dsp, 0x216Cu, save216c);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, save1931));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, save194a));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, save194b));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x216Cu, save216c));
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 
     /* Legacy 5110 tie case: TX residue present but the formula ties on the
@@ -332,15 +332,15 @@ static void test_synth_tx_selector_pair_skips_rx_retune(void)
     rf->radio.on = 1;
     save1931 = dsp54_data_peek(c->dsp, 0x1931u);
     save194a = dsp54_data_peek(c->dsp, 0x194Au);
-    dsp54_data_poke(c->dsp, 0x1931u, 1u);
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0000u);
-    dsp54_data_poke(c->dsp, 0x194Bu, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, 1u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0000u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, 0x0000u));
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x2727u));
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
     CHECK(rf->handset.synth_arfcn == 1u);
-    dsp54_data_poke(c->dsp, 0x1931u, save1931);
-    dsp54_data_poke(c->dsp, 0x194Au, save194a);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, save1931));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, save194a));
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 }
 
@@ -379,10 +379,10 @@ static void test_legacy_synth_camped_tx_swallow(void)
     save194b = dsp54_data_peek(c->dsp, 0x194Bu);
     save216c = dsp54_data_peek(c->dsp, 0x216Cu);
     /* Measured live words at the 6110 send-time pair. */
-    dsp54_data_poke(c->dsp, 0x216Cu, 5030u);
-    dsp54_data_poke(c->dsp, 0x1931u, 1u);
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0400u);
-    dsp54_data_poke(c->dsp, 0x194Bu, 0x0401u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x216Cu, 5030u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, 1u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0400u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, 0x0401u));
 
     /* Camped on ch1: TX-built pair consumed, carrier and lock untouched. */
     rf->handset.synth_arfcn = 1u;
@@ -405,12 +405,12 @@ static void test_legacy_synth_camped_tx_swallow(void)
     CHECK(rf->handset.synth_arfcn == 60u);
 
     /* RX selector (flag bit set): fail-safe to the RX tune. */
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0200u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0200u));
     rf->handset.synth_arfcn = 1u;
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x27A2u));
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
     CHECK(rf->handset.synth_arfcn == 60u);
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0400u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0400u));
 
     /* Formula tie (2727/0030, N=5031 == ch1 + offset): RX wins, tunes. */
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
@@ -418,10 +418,10 @@ static void test_legacy_synth_camped_tx_swallow(void)
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
     CHECK(rf->handset.synth_arfcn == 1u);
 
-    dsp54_data_poke(c->dsp, 0x1931u, save1931);
-    dsp54_data_poke(c->dsp, 0x194Au, save194a);
-    dsp54_data_poke(c->dsp, 0x194Bu, save194b);
-    dsp54_data_poke(c->dsp, 0x216Cu, save216c);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, save1931));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, save194a));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, save194b));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x216Cu, save216c));
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 }
 
@@ -460,10 +460,10 @@ static void test_dualband_synth_tx_pair_swallow_on_invalid_decode(void)
     save194a = dsp54_data_peek(c->dsp, 0x194Au);
     save194b = dsp54_data_peek(c->dsp, 0x194Bu);
     save216c = dsp54_data_peek(c->dsp, 0x216Cu);
-    dsp54_data_poke(c->dsp, 0x216Cu, 5050u);
-    dsp54_data_poke(c->dsp, 0x1931u, 1u);
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0000u);
-    dsp54_data_poke(c->dsp, 0x194Bu, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x216Cu, 5050u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, 1u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0000u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, 0x0000u));
 
     /* Camped TCH receiver: TX pair swallowed, carrier and fresh lock kept
      * (pre-fix: REJECT untunes to dead air). */
@@ -482,14 +482,14 @@ static void test_dualband_synth_tx_pair_swallow_on_invalid_decode(void)
 
     /* Same pair under the RX selector: non-TX invalid, still REJECTs. */
     CHECK(!dsp54_rf_synth_port_write(c, 0x0Cu, 0x0000u));
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0200u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0200u));
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x273Bu));
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
     CHECK(rf->handset.synth_arfcn == COBBA_RF_ARFCN_UNTUNED);
 
     /* Dedicated/TCH: even a camping-era-stale lock survives the TX swallow
      * (pure no-op consume — receiver stays tuned, lock untouched). */
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0000u));
     rf->radio.rx_assignment.valid = 1u;
     rf->radio.rx_assignment.channel_type = 1u;
     rf->handset.synth_arfcn = 1u;
@@ -516,10 +516,10 @@ static void test_dualband_synth_tx_pair_swallow_on_invalid_decode(void)
     CHECK(rf->handset.synth_arfcn == 1u);
     CHECK(rf->bts_locked == 0);
 
-    dsp54_data_poke(c->dsp, 0x1931u, save1931);
-    dsp54_data_poke(c->dsp, 0x194Au, save194a);
-    dsp54_data_poke(c->dsp, 0x194Bu, save194b);
-    dsp54_data_poke(c->dsp, 0x216Cu, save216c);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, save1931));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, save194a));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, save194b));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x216Cu, save216c));
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 }
 
@@ -654,13 +654,13 @@ static void test_nsk_nsb_synth_tx_swallow(void)
     save194a = dsp54_data_peek(c->dsp, 0x194Au);
     save194b = dsp54_data_peek(c->dsp, 0x194Bu);
     save216c = dsp54_data_peek(c->dsp, 0x216Cu);
-    dsp54_data_poke(c->dsp, 0x216Cu, 6039u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x216Cu, 6039u));
 
     /* Channel-0 runt N=6039 == 0 + TX offset, flags clear -> swallowed
      * (pre-fix LEGACY blanket-decodes this as RX ch1009). */
-    dsp54_data_poke(c->dsp, 0x1931u, 0u);
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0000u);
-    dsp54_data_poke(c->dsp, 0x194Bu, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, 0u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0000u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, 0x0000u));
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x2F17u));
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
@@ -684,7 +684,7 @@ static void test_nsk_nsb_synth_tx_swallow(void)
     CHECK(rf->handset.synth_arfcn == 600u);
 
     /* RX selector: flag bit set -> the same runt pair tunes RX ch1009. */
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0200u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0200u));
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x2F17u));
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
@@ -693,17 +693,17 @@ static void test_nsk_nsb_synth_tx_swallow(void)
     /* Fail-safe: unreadable selector (no core) keeps the legacy RX tune. */
     savedsp = c->dsp;
     c->dsp = NULL;
-    dsp54_data_poke(savedsp, 0x194Au, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(savedsp, 0x194Au, 0x0000u));
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x2F17u));
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
     CHECK(rf->handset.synth_arfcn == 1009u);
     c->dsp = savedsp;
 
-    dsp54_data_poke(c->dsp, 0x1931u, save1931);
-    dsp54_data_poke(c->dsp, 0x194Au, save194a);
-    dsp54_data_poke(c->dsp, 0x194Bu, save194b);
-    dsp54_data_poke(c->dsp, 0x216Cu, save216c);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, save1931));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, save194a));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, save194b));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x216Cu, save216c));
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 
     /* NSB twin: runt N=6739 == 0 + 6739 swallowed; N=7304 tunes PCS 600. */
@@ -726,10 +726,10 @@ static void test_nsk_nsb_synth_tx_swallow(void)
     save194a = dsp54_data_peek(c->dsp, 0x194Au);
     save194b = dsp54_data_peek(c->dsp, 0x194Bu);
     save216c = dsp54_data_peek(c->dsp, 0x216Cu);
-    dsp54_data_poke(c->dsp, 0x216Cu, 6739u);
-    dsp54_data_poke(c->dsp, 0x1931u, 0u);
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0000u);
-    dsp54_data_poke(c->dsp, 0x194Bu, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x216Cu, 6739u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, 0u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0000u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, 0x0000u));
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x3493u));
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
@@ -748,10 +748,10 @@ static void test_nsk_nsb_synth_tx_swallow(void)
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x3908u));
     CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
     CHECK(rf->handset.synth_arfcn == 600u);
-    dsp54_data_poke(c->dsp, 0x1931u, save1931);
-    dsp54_data_poke(c->dsp, 0x194Au, save194a);
-    dsp54_data_poke(c->dsp, 0x194Bu, save194b);
-    dsp54_data_poke(c->dsp, 0x216Cu, save216c);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, save1931));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, save194a));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, save194b));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x216Cu, save216c));
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 }
 
@@ -791,10 +791,10 @@ static void test_synth_tx_lock_only_releases_stale_lock(void)
     save194a = dsp54_data_peek(c->dsp, 0x194Au);
     save194b = dsp54_data_peek(c->dsp, 0x194Bu);
     save216c = dsp54_data_peek(c->dsp, 0x216Cu);
-    dsp54_data_poke(c->dsp, 0x216Cu, 5050u);
-    dsp54_data_poke(c->dsp, 0x1931u, 1u);
-    dsp54_data_poke(c->dsp, 0x194Au, 0x0000u);
-    dsp54_data_poke(c->dsp, 0x194Bu, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x216Cu, 5050u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, 1u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, 0x0000u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, 0x0000u));
 
     /* Stale lock (lock2 mapping fn=1207, air now fn=1627): the TX pair
      * releases the flag without retuning RX or touching meas state. */
@@ -862,10 +862,10 @@ static void test_synth_tx_lock_only_releases_stale_lock(void)
     CHECK(rf->radio.rx_assignment.valid == 0u);
     rf->bts.rach.request_count = 0u;
 
-    dsp54_data_poke(c->dsp, 0x1931u, save1931);
-    dsp54_data_poke(c->dsp, 0x194Au, save194a);
-    dsp54_data_poke(c->dsp, 0x194Bu, save194b);
-    dsp54_data_poke(c->dsp, 0x216Cu, save216c);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x1931u, save1931));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Au, save194a));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x194Bu, save194b));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x216Cu, save216c));
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 }
 

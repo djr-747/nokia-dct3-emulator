@@ -26,7 +26,8 @@ typedef enum { GSM_MT_CALL_READY = 0, GSM_MT_CALL_WAIT_CONFIRMED,
                GSM_MT_CALL_WAIT_CHANNEL_RELEASE,
                GSM_MT_CALL_WAIT_UA_DELIVERY,
                GSM_MT_CALL_RELEASED,
-               GSM_MT_CALL_FAILED } GsmMtCallState;
+               GSM_MT_CALL_FAILED,
+               GSM_MT_CALL_WAIT_INITIAL_CIPHER } GsmMtCallState;
 typedef enum { GSM_MT_CALL_REASON_NONE = 0, GSM_MT_CALL_REASON_BAD_ARGUMENT,
                GSM_MT_CALL_REASON_BAD_ADDRESS, GSM_MT_CALL_REASON_BAD_CONTROL,
                GSM_MT_CALL_REASON_BAD_LENGTH, GSM_MT_CALL_REASON_BAD_MESSAGE,
@@ -80,9 +81,19 @@ int gsm_mt_call_configure_tch(GsmMtCall *call, uint16_t arfcn,
 /* TEMP-DIAG no-cipher A/B (revert with verdict). */
 void gsm_mt_call_set_no_cipher(GsmMtCall *call, int on);
 int gsm_mt_call_configure_ciphering(GsmMtCall *call, unsigned algorithm);
-/* Admit the BTS SETUP only after the generic physical endpoint has accepted
- * its immutable block.  This is the sole READY -> WAIT_CONFIRMED edge. */
+/* Admit the first dedicated command only after the physical endpoint has
+ * queued it. A5/1 starts with CIPHERING MODE COMMAND. */
+int gsm_mt_call_admit_initial_cipher(GsmMtCall *call);
 int gsm_mt_call_admit_setup(GsmMtCall *call);
+/* Prepare the caller's SETUP in the sequence space established by the
+ * handset's CIPHERING MODE COMPLETE. Commit after queue admission. */
+int gsm_mt_call_prepare_ciphered_setup(const GsmMtCall *call,
+                                      const uint8_t uplink[GSM_MT_CALL_FRAME_BYTES],
+                                      const uint8_t setup[GSM_MT_CALL_FRAME_BYTES],
+                                      GsmMtCallResult *result);
+/* CC CONNECT can be the SDCCH I-frame acknowledging Assignment.
+ * Its CC response still waits for the fresh FACCH link. */
+int gsm_mt_call_admit_assignment_connect(GsmMtCall *call, const uint8_t *uplink);
 /* Admit the post-Assignment-Command LAPDm link only after the handset's
  * traffic SABM has received a physically delivered UA on the configured
  * TCH/F.  SABM establishes a fresh sequence space for FACCH signalling. */

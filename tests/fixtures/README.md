@@ -1,5 +1,23 @@
 # Mixed-chain replay fixture
 
+## Native 3310 and 6150 four-leg replays
+
+`make native-four-leg-test` runs both stock co-simulation and HLE v2 with
+the 3310 single-Navi T9 fixture and the 6150 dual-softkey multi-tap fixture.
+To substitute the outgoing SMS leg, pass a JSON array of keys for the
+chosen handset layout. Each event uses the existing `leg`, `after`,
+`key`, and `hold` fields. Set `leg` to `mo-sms-1` and use emulated
+cycles relative to that leg's arm time.
+
+```sh
+python3 tools/guards/check_native_four_leg.py --binary build/dct3_boot_trace_gui \
+  --out build/four-leg-sms-override --mo-sms 3310 multitap /path/to/3310-multitap.json
+```
+
+The entry mode selects the exact SMS payload expected by a build with
+`GSM_MO_SMS_ENTRY`. The script keeps the other three legs and records
+the original fixture, replacement keys, and composed replay hashes.
+
 ## Pinned 5110 four-leg reference
 
 On Nokia 5110 NSE-1 v5.30, `mixed-chain-4leg-replay-relative.json`
@@ -9,28 +27,27 @@ legacy mixed coordinator and the MO network-clear policy enabled.
 
 ```sh
 capture=$(rtk proxy mktemp -d "$PWD/build/5110-four-leg.XXXXXX")
-rtk proxy tools/safe_run.sh --runtime 15m -- \
-  tools/cap.sh -m 64 "$capture/run.log" -- \
-  env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 \
-    DSP54_COSIM=1 DSP54_PRIVATE_OBS=1 DSP54_EXEC=threaded MDILOG=2 \
-    DSP54_THREAD_SCHED=parallel DSP54_THREAD_WINDOW=64 \
-    DSP54_JIT=0 DSP54_C16_INTRINSIC=1 \
-    GSM_MIXED_CHAIN=1 GSM_LIVE_PEER=0 GSM_CALL_MO_NETWORK_CLEAR=1 \
-    REPLAY="$PWD/tests/fixtures/mixed-chain-4leg-replay-relative.json" \
-    LCDOUT="$capture/lcd.pgm" \
-    "$PWD/build/dct3_boot_trace_gui" \
-    'firmware/5110/NSE-1/v5.30/Nokia 5110 NSE-1 v5.30 A.fls' 500000000
+rtk proxy tools/safe_run.sh --kind run --runtime 30m -- \
+    env PATH="$PATH" python3 tools/guards/check_5110_four_leg.py --out "$capture"
 ```
 
-Expect four completed handoffs, `FINAL VERDICT=PASS transitions=4 replay=37/37`,
-and final `REGISTERED` with zero resets. The TCH reference decodes 24
-nonsilent frames with codec hash `B15F8DDD` and `errors=0/0/0`.
-The C54x long circular-addressing correction changes the encoded frame
-checksum from `DF61F2C8`. Both call directions independently reproduce
-the earpiece speech reference.
+The replay completes both calls and both SMS legs, reports
+`FINAL VERDICT=PASS transitions=4 replay=37/37`, and finishes
+`REGISTERED` with zero resets on each connector setting. With the BLS-2
+pack, both routes span source generations 1189 through 2060 and radio
+frames 5148 through 8929.
 
-The earlier 23-frame `EC6E2812` pin predates the conditional-store
-correction. [Conditional-store investigation](../../docs/worklog-)
+| Connector setting | Non-silent uplink frames | Codec hash | Errors |
+| --- | --- | --- | --- |
+| Empty, launcher default | 18 | `54754D39` | `0/0/0` |
+| HFU-1 analog handsfree | 18 | `769AEBD3` | `0/0/0` |
+
+The original 17-frame prefixes end at FN 8908 with hashes `3562B5BC`
+and `96786252` respectively. The receiver now follows the air exchange
+through release. It decodes the speech block spanning FN 8922–8929,
+which overlaps Channel Release at FN 8925 and ends before the phone
+sends DISC at FN 8931. Both call directions also have independent
+earpiece PCM guards. See the NSE-1 connector and survey.
 
 ## Ten-leg stress fixtures
 

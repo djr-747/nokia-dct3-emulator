@@ -14,6 +14,9 @@ typedef struct Dsp54BridgeRfCounter {
     uint16_t compare;
     uint8_t compare_valid;
     uint8_t compare_armed;
+    /* A live frame trim changes the comparator epoch while preserving
+     * the channel's time origin. Zero selects the raw counter epoch. */
+    uint32_t frame_anchor_epoch;
     uint64_t timing_generation;
     uint32_t epoch_scale;
     uint16_t trace_n;
@@ -35,6 +38,12 @@ typedef struct Dsp54BridgeRfCounter {
     uint8_t cache_compare_armed;
     uint8_t cache_valid;
 } Dsp54BridgeRfCounter;
+
+static inline uint32_t dsp54_bridge_rf_anchor_epoch(const Dsp54BridgeRfCounter *state)
+{
+    return state->frame_anchor_epoch ? state->frame_anchor_epoch
+                                     : state->counter.epoch_generation;
+}
 
 /* Scalar bridge context for timestamped observations and scheduling.  The
  * adapter receives no machine/core pointer; callers project these values at
@@ -81,10 +90,10 @@ Dsp54RfCounterStatus dsp54_bridge_rf_counter_read(
 Dsp54RfCounterStatus dsp54_bridge_rf_counter_deadline(
     const Dsp54BridgeRfCounter *state, uint64_t rtc_mono,
     Dsp54RfCounterEqualityPolicy policy, uint64_t *deadline_rtc_mono);
-/* The P0F interrupt comparator explicitly uses the provisional signed-phase
- * encoding; shared callers of the unsigned deadline above do not inherit it. */
-Dsp54RfCounterStatus dsp54_bridge_rf_counter_signed_phase_deadline(
-    const Dsp54BridgeRfCounter *state, uint64_t rtc_mono,
+/* The PA09 capture comparator uses the provisional signed-phase encoding
+ * with a target independent of the P0F interrupt comparator. */
+Dsp54RfCounterStatus dsp54_rf_counter_capture_deadline(
+    const Dsp54RfCounter *counter, uint16_t target, uint64_t rtc_mono,
     Dsp54RfCounterEqualityPolicy policy, uint64_t *deadline_rtc_mono);
 /* Update the bridge-owned one-shot deadline and optionally emit a bounded
  * observer row. The pure counter remains independent of timer delivery. */

@@ -20,6 +20,20 @@
 #define GSM_UL_COMPLETED_BLOCKS  8u
 #define GSM_UL_RECENT_BLOCKS     8u
 
+enum { GSM_SCH_CODED_BITS = 78 };
+
+/* Decode the two 39-symbol data fields in wire order. Positive soft
+ * values favour zero. The ROM4 soft receiver keeps the higher predecessor
+ * on a metric tie and retains the decoded bits even when parity fails.
+ * Return SCH validity. */
+int gsm_sch_decode_soft(const int8_t coded[GSM_SCH_CODED_BITS], uint32_t *fn, uint8_t *bsic,
+                        uint8_t decoded[35]);
+
+/* Takes 148 hard symbols. On success, optionally returns the 35 decoded
+ * information and parity bits used by the receiver's report. */
+int gsm_sch_decode_burst(const uint8_t burst[148], uint32_t *fn, uint8_t *bsic,
+                         uint8_t decoded[35]);
+
 typedef struct GsmTchF96Rx {
     uint64_t newest;
     uint64_t stamp[GSM_TCH_F96_BURSTS];
@@ -32,6 +46,13 @@ typedef struct GsmTchF96Rx {
 int gsm_tch_f96_rx_burst(GsmTchF96Rx *rx, uint64_t air_frame,
                         const uint8_t bits[GSM_TCH_F96_BURST_BITS],
                         unsigned steal_mask, uint8_t frame[GSM_TCH_F96_INFO_BITS]);
+
+/* Retain demodulator confidence. A NULL burst advances the air clock with
+ * a full erasure, including a missing burst at a block's final boundary. */
+int gsm_tch_f96_rx_soft_burst(GsmTchF96Rx *rx, uint64_t air_frame,
+                             const int8_t soft[GSM_TCH_F96_BURST_BITS],
+                             unsigned steal_mask,
+                             uint8_t frame[GSM_TCH_F96_INFO_BITS]);
 
 enum GsmUlSource {
     GSM_UL_SOURCE_NATIVE = 0,

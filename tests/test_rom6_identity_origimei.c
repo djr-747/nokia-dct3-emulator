@@ -266,12 +266,72 @@ static void test_origimei_8250_slot_mirrors_bcd_and_reseals(void) {
     puts("[rom6id-origimei] 8250 slot 0x13C mirrors donor BCD and reseals");
 }
 
+static uint8_t delta_check(unsigned off, const uint8_t *payload, size_t n) {
+    unsigned value = (off >> 8) + (off & 255);
+    while (n--) value += *payload++;
+    return (uint8_t)value;
+}
+
+static int prepare_partition(uint8_t *img, uint32_t slot) {
+    return rom6_identity_prepare_partition(img, IMG_LEN, 0, EE_OFF, EE_LEN,
+        MSID_5210, "49015420521001", slot, 1, 0, NULL, NULL, NULL, NULL, NULL);
+}
+
+static void test_saved_identity_checksum(void) {
+    uint8_t *img = malloc(IMG_LEN), *original = malloc(IMG_LEN);
+    assert(img && original);
+    init_store(img);
+    test_csum_write_field(img, test_csum_D(img));
+    // Earlier web builds baked the identity without filling the mirror.
+    assert(prepare_partition(img, 0) == ROM6_ID_BAKED);
+    assert(img[STORED_OFF(0x13c)] == 0xff);
+    uint8_t *delta = img + PAYLOAD_OFF + 0x7000;
+    uint8_t window[WINLEN + 2];
+    memcpy(window, img+WINBASE, sizeof window);
+    // The phone changed a byte in the covered window, then saved the new sum.
+    window[0x161-0x120] = 0x12;
+    delta[0] = 4; delta[2] = 1; delta[3] = 0x61; delta[4] = 0x12;
+    delta[1] = delta_check(0x161, delta+4, 1);
+    delta[6] = 8; delta[8] = 2; delta[9] = 0x54;
+    uint16_t sum = test_csum_D_at(window, 0);
+    delta[10] = (uint8_t)(sum>>8); delta[11] = (uint8_t)sum;
+    delta[7] = delta_check(0x254, delta+10, 2);
+    // Bad or full journal must not leave a newly inconsistent identity.
+    delta[7] ^= 1;
+    memcpy(original, img, IMG_LEN);
+    assert(prepare_partition(img, 0x13c) == ROM6_ID_CONSISTENT);
+    assert(!memcmp(original, img, IMG_LEN));
+    delta[7] ^= 1;
+    delta[29] = 0;
+    memcpy(original, img, IMG_LEN);
+    assert(prepare_partition(img, 0x13c) == ROM6_ID_CONSISTENT);
+    assert(!memcmp(original, img, IMG_LEN));
+    delta[29] = 0xff;
+    memcpy(original, img, IMG_LEN);
+    assert(prepare_partition(img, 0x13c) == ROM6_ID_CONSISTENT);
+    assert(!memcmp(original, img, (size_t)(delta-img) + 12));
+    assert(delta[12] == 32 && delta[14] == 1 && delta[15] == 0x44);
+    assert(delta_check(0x144, delta+16, 8) == delta[13]);
+    assert(!memcmp(delta+16, EXPECT_STORED, 8));
+    memcpy(window+0x144-0x120, delta+16, 8);
+    assert(delta[24] == 8 && delta[26] == 2 && delta[27] == 0x54);
+    assert(delta_check(0x254, delta+28, 2) == delta[25]);
+    assert(test_csum_D_at(window, 0) == (uint16_t)(delta[28]*256 + delta[29]));
+    memcpy(original, img, IMG_LEN);
+    assert(prepare_partition(img, 0x13c) == ROM6_ID_CONSISTENT);
+    assert(!memcmp(original, img, IMG_LEN));
+    free(img);
+    free(original);
+    puts("[rom6id-origimei] saved checksum and slot replay together, repeat identical");
+}
+
 int main(void) {
     test_origimei_virgin_bcd_fills_without_reseal();
     test_origimei_bunk_slot_mirrors_bcd_and_reseals();
     test_origimei_consistent_path_fills_virgin_slot();
     test_origimei_disabled_slot_is_ignored();
     test_origimei_8250_slot_mirrors_bcd_and_reseals();
+    test_saved_identity_checksum();
     puts("rom6_identity OrigIMEI slot rule: PASS");
     return 0;
 }

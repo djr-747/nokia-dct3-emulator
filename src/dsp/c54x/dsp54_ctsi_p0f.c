@@ -42,6 +42,20 @@ uint32_t dsp54_ctsi_p0f_phase_delta(uint32_t phase_qs,
     return delta ? delta : 5000u;
 }
 
+uint32_t dsp54_ctsi_p0f_compare_phase(Dsp54BridgeCtx *c,
+                                    Dsp54MachineStamp now, uint16_t target_qs,
+                                    int *retained_bank)
+{
+    const uint32_t phase = dsp54_ctsi_p0f_phasebank_value(c, now);
+    /* During the extended P0E period, the 0x1072 compare starts the
+     * event sequence. If the retained phase has already passed it while
+     * the running P10 counter has it ahead, use the running counter for
+     * this arm. The retained bank continues advancing for later events. */
+    *retained_bank = !(target_qs == 0x1072u && c->counter.period > 5000u &&
+                       c->counter.count < target_qs && phase >= target_qs);
+    return *retained_bank ? phase : c->counter.count;
+}
+
 uint32_t dsp54_ctsi_p0f_phasebank_delta(Dsp54BridgeCtx *c,
                                         Dsp54MachineStamp now,
                                         uint16_t target_qs)
@@ -343,31 +357,27 @@ void dsp54_ctsi_p0f_retire_for_assignment(Dsp54BridgeCtx *ctx,
                                           uint16_t arfcn,
                                           uint8_t bsic)
 {
-    static uint32_t retired_generation;
-    static unsigned have_cell;
-    static uint16_t last_arfcn;
-    static uint8_t last_bsic;
-    Dsp54BridgeCtx *c;
+    Dsp54BridgeCtx *c = ctx ? ctx : dsp54_bridge_active_ctx();
     int same_cell;
     int preserve;
 
-    if (!valid || !generation || generation == retired_generation)
+    if (!c || !valid || !generation ||
+        generation == c->sem.ctsi_p0f_assignment_generation)
         return;
-    same_cell = have_cell && arfcn != 0u && last_arfcn == arfcn &&
-                last_bsic == bsic;
-    retired_generation = generation;
-    have_cell = 1u;
-    last_arfcn = arfcn;
-    last_bsic = bsic;
-    c = ctx ? ctx : dsp54_bridge_active_ctx();
-    preserve = same_cell && c &&
+    same_cell = c->sem.ctsi_p0f_assignment_generation && arfcn != 0u &&
+                c->sem.ctsi_p0f_assignment_arfcn == arfcn &&
+                c->sem.ctsi_p0f_assignment_bsic == bsic;
+    c->sem.ctsi_p0f_assignment_generation = generation;
+    c->sem.ctsi_p0f_assignment_arfcn = arfcn;
+    c->sem.ctsi_p0f_assignment_bsic = bsic;
+    preserve = same_cell &&
                c->ctsi_p0f_phasebank.valid &&
                c->ctsi_port0f_phasebank_selected ==
                    DSP54_CTSI_P0F_SELECTED_PRE_TRAFFIC;
     {
         CtsiBankBefore before = ctsi_banktrace_snap(c);
 
-        (void)dsp54_ctsi_p0f_new_assignment_inner(ctx, preserve);
+        (void)dsp54_ctsi_p0f_new_assignment_inner(c, preserve);
         ctsi_banktrace_log(c,
                            preserve ? "retire-for-assignment-preserved"
                                     : "retire-for-assignment",

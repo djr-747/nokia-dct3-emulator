@@ -211,16 +211,55 @@ void test_p1_agch_done_queue(void)
     assert(!rf.radio.p1_stream.poisoned);
 }
 
+static void check_assignment_ack(GsmUlBlock block)
+{
+    const GsmBtsRxAssignment *a = &rf.radio.rx_assignment;
+    GsmBtsTrafficAssignmentState *s = &rf.bts.traffic_assignment;
+    CobbaRfSdcchDlRequest req = {
+        .assignment_generation = a->generation,
+        .native_config_epoch = a->native_config_epoch,
+        .block_fn = 150u,
+        .meta = {.cfg_epoch = a->config_epoch, .source_seq = 21u,
+                 .arfcn = a->arfcn, .bsic = a->bsic},
+        .l2 = {0x03u, 0x64u, 0x21u, 0x06u, 0x2eu, 0x09u,
+               0xa0u, 0x01u, 0u, 0x63u, 0x01u},
+    };
+    memset(req.l2 + 11, 0x2b, sizeof req.l2 - 11u);
+    rf_traffic_assignment_queue(s, a, &req, 750000u, 765625u);
+    assert(s->pub.pending && !s->pub.physically_delivered);
+    block.lapdm.kind = GSM_UL_LAPDM_RR;
+    block.l2[0] = 0x03u;
+    block.l2[1] = 0x61u;
+    block.meta.block_fn = 168u;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    GsmBtsSdcchDlState sent = { .pub = {
+        .history_valid = 1u, .source_seq = req.meta.source_seq,
+        .block_fn = req.block_fn, .block_start_qs = 750000u, .block_end_qs = 765625u,
+        .cfg_epoch = a->config_epoch, .assignment_generation = a->generation,
+        .native_config_epoch = a->native_config_epoch,
+    }};
+    memcpy(sent.pub.l2, req.l2, sizeof sent.pub.l2);
+    rf_traffic_assignment_delivered(s, &sent);
+    assert(s->pub.physically_delivered);
+    block.l2[1] = 0x41u;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    block.l2[1] = 0x61u;
+    block.meta.block_fn = 152u;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    block.meta.block_fn = 168u;
+    s->target.source_seq++;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    s->target.source_seq--;
+    assert(rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    /* The caller retires the old collector only after consuming this block. */
+    assert(!s->pub.bound && a->channel_type == 8u);
+}
+
 void test_p1_ul_bind_sdcch_era(void)
 {
     GsmBtsAgch queued;
     GsmUlBlock block;
-    const uint8_t op02[] = {
-        0x04u, 0x05u, 0x05u, 0x00u, 0x02u, 0x71u, 0x01u, 0x80u,
-        0x80u, 0x00u, 0x00u, 0x01u, 0x40u, 0x00u, 0x00u, 0x00u,
-        0x00u, 0x00u, 0x00u, 0x00u
-    };
-    CobbaRfNativeChannelConfig config;
+    CobbaRfNativeChannelConfig config = { .logical_channel = 0x80u, .arfcn = 1u };
     CobbaRfNativeChannelState native;
     uint32_t gen_before, gen_after;
 
@@ -236,22 +275,6 @@ void test_p1_ul_bind_sdcch_era(void)
     cobba_rf_native_channel_state(&rf.radio, &native);
     assert(!native.valid && native.generation == gen_before);
 
-    assert(cobba_rf_native_channel_parse(op02, sizeof op02, &config) == 1);
-    assert(config.logical_channel == 0x80u && config.arfcn == 1u &&
-           config.channel_type == 0u);
-    {
-        CobbaRfOwner owner = cobba_rf_owner_from_state(&rf);
-        assert(cobba_rf_native_channel_configure(&owner, &config) == 1);
-    }
-    gen_after = gen_before + 1u;
-    if (!gen_after)
-        gen_after = 1u;
-    cobba_rf_native_channel_state(&rf.radio, &native);
-    assert(native.valid && native.generation == gen_after &&
-           native.logical_channel == config.logical_channel &&
-           native.arfcn == config.arfcn);
-    assert(rf.radio.rx_assignment.native_config_epoch == gen_after);
-
     memset(&block, 0, sizeof block);
     block.decode_result = GSM_UL_DECODE_OK;
     block.lapdm.sapi = 0u;
@@ -262,9 +285,42 @@ void test_p1_ul_bind_sdcch_era(void)
     block.meta.tn = rf.radio.rx_assignment.tn;
     block.meta.subslot = rf.radio.rx_assignment.subslot;
     block.meta.tsc = rf.radio.rx_assignment.tsc;
+    block.lapdm.kind = GSM_UL_LAPDM_SABM;
+    block.l2[0] = 0x01u;
+    block.l2[1] = 0x3fu;
+    block.l2[2] = 0x01u;
+    block.meta.cfg_epoch++;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    block.meta.cfg_epoch--;
+    block.meta.tn ^= 1u;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    block.meta.tn ^= 1u;
+    block.decode_result = GSM_UL_DECODE_BAD_FIRE;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    block.decode_result = GSM_UL_DECODE_OK;
+    block.lapdm.sapi = 3u;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    block.lapdm.sapi = 0u;
+    block.l2[2] = 0xffu;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    assert(!rf.radio.rx_assignment.native_config_epoch);
+    assert(rf.radio.native_channel.generation == gen_before);
+
+    block.l2[2] = 1u;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    gen_after = gen_before + 1u;
+    if (!gen_after)
+        gen_after = 1u;
+    cobba_rf_native_channel_state(&rf.radio, &native);
+    assert(native.valid && native.generation == gen_after &&
+           native.logical_channel == config.logical_channel &&
+           native.arfcn == config.arfcn);
+    assert(rf.radio.rx_assignment.native_config_epoch == gen_after);
+
     assert(rf_p1_ul_enqueue(&rf.radio, &block,
                             &rf.radio.rx_assignment) == 1);
-    /* A phone UL preserves the config-bound native era; it cannot create one. */
+    /* A retransmitted SABM preserves the binding and queued evidence. */
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
     assert(rf.radio.native_channel.generation == gen_after);
     assert(rf.radio.rx_assignment.native_config_epoch == gen_after);
     /* Later ULs keep the accepted config stable. */
@@ -287,6 +343,8 @@ void test_p1_ul_bind_sdcch_era(void)
         assert(receiver.assignment_native_config_epoch == gen_after);
     }
 
+    check_assignment_ack(block);
+
     /* A stale/mismatched accepted config retires the era without binding. */
     config.arfcn++;
     {
@@ -299,22 +357,69 @@ void test_p1_ul_bind_sdcch_era(void)
            !rf.radio.rx_assignment.valid);
 }
 
-/* An identical op-02 re-post (the MCU's TCH-cfg/SDCCH-confirm retry when no
- * DL has arrived yet) is an idempotent success: it must not mint a new
- * native era, must not unbind the live assignment, and must not disturb the
- * queued SDCCH DL the retry is waiting for.  The pre-fix code treats every
- * accepted op-02 as a fresh epoch (P1 UL queue reset, SDCCH-DL invalidate,
- * UA invalidate, generation bump), so a retry destroys the very DL state it
- * waits on and flaps every epoch-gated observer. */
+static void check_sdcch_handoff(void)
+{
+    const GsmBtsRxAssignment prior = rf.radio.rx_assignment;
+    GsmUlBlock block = {
+        .decode_result = GSM_UL_DECODE_OK,
+        .meta = {.cfg_epoch = prior.generation, .source_seq = 77u, .block_fn = 168u,
+                 .arfcn = prior.arfcn, .bsic = prior.bsic, .tn = prior.tn,
+                 .subslot = prior.subslot, .tsc = prior.tsc},
+    };
+    CobbaRfP1Event event;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&rf);
+    baseline_p1();
+    block.l2[2] = 1u;
+    check_assignment_ack(block);
+    const GsmBtsTrafficAssignment *p = &rf.bts.traffic_assignment.pub;
+    const CobbaRfNativeChannelConfig target = {
+        .channel_type = p->channel_type, .tn = p->tn, .arfcn = p->arfcn,
+        .logical_channel = p->logical_channel,
+    };
+    const uint8_t answer[] = {0x01u, 0x66u, 0x09u, 0x83u, 0x07u};
+    memset(block.l2, 0x2b, sizeof block.l2);
+    memcpy(block.l2, answer, sizeof answer);
+    assert(!gsm_ul_classify_l2(block.l2, &block.lapdm));
+    assert(rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    block.l2[1] = 0x46u;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    block.l2[1] = 0x64u;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    block.l2[1] = 0x66u;
+    block.l2[2] |= 2u;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    block.l2[2] = 9u;
+    block.lapdm.sapi = 3u;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    block.lapdm.sapi = 0u;
+    block.meta.block_fn = 152u;
+    assert(!rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    block.meta.block_fn = 168u;
+    assert(rf_sdcch_uplink_received(&rf.bts, &rf.radio, &block));
+    assert(rf_p1_ul_enqueue(&rf.radio, &block, &prior));
+    assert(cobba_rf_native_channel_configure(&owner, &target));
+    assert(!rf.radio.p1_ul_queue.count && p->bound);
+    assert(!rf_p1_ul_enqueue(&rf.radio, &block, &prior));
+    GsmBtsRxAssignment stale = prior;
+    stale.native_config_epoch++;
+    rf_p1_ul_handoff(&rf.bts, &rf.radio, &block, &stale);
+    assert(!rf.radio.p1_ul_queue.count);
+    rf_p1_ul_handoff(&rf.bts, &rf.radio, &block, &prior);
+    assert(p1_pop(&event) && event.type == COBBA_RF_P1_UL_BLOCK);
+    assert(event.assignment_generation == prior.generation && event.channel_type == 8u);
+    assert(event.ul.meta.source_seq == 77u && !memcmp(event.ul.l2, block.l2, sizeof block.l2));
+    assert(p1_pop(&event) && event.type == COBBA_RF_P1_ASSIGNMENT);
+    assert(event.assignment_generation == p->bound_assignment_generation && event.channel_type == 1u);
+    rf_p1_ul_handoff(&rf.bts, &rf.radio, &block, &prior);
+    assert(!rf.radio.p1_ul_queue.count && !p1_pop(&event));
+}
+
+/* Repeating a high-level receiver selection must preserve the live link
+ * and the queued downlink. */
 void test_p1_ul_bind_sdcch_era_idempotent_repost(void)
 {
     GsmBtsAgch queued;
-    const uint8_t op02[] = {
-        0x04u, 0x05u, 0x05u, 0x00u, 0x02u, 0x71u, 0x01u, 0x80u,
-        0x80u, 0x00u, 0x00u, 0x01u, 0x40u, 0x00u, 0x00u, 0x00u,
-        0x00u, 0x00u, 0x00u, 0x00u
-    };
-    CobbaRfNativeChannelConfig config;
+    CobbaRfNativeChannelConfig config = { .logical_channel = 0x80u, .arfcn = 1u };
     CobbaRfNativeChannelState native;
     uint32_t gen_after, rx_gen, rx_epoch;
 
@@ -322,7 +427,6 @@ void test_p1_ul_bind_sdcch_era_idempotent_repost(void)
     queued = queue_agch(0u);
     deliver_agch(&queued);
     assert(rf.radio.rx_assignment.channel_type == 8u);
-    assert(cobba_rf_native_channel_parse(op02, sizeof op02, &config) == 1);
     {
         CobbaRfOwner owner = cobba_rf_owner_from_state(&rf);
         assert(cobba_rf_native_channel_configure(&owner, &config) == 1);
@@ -335,7 +439,7 @@ void test_p1_ul_bind_sdcch_era_idempotent_repost(void)
     rx_gen = rf.radio.rx_assignment.generation;
     rx_epoch = rf.radio.rx_assignment.native_config_epoch;
 
-    /* Identical retry: same payload, same config. */
+    /* Identical typed selection. */
     {
         CobbaRfOwner owner = cobba_rf_owner_from_state(&rf);
         assert(cobba_rf_native_channel_configure(&owner, &config) == 1);
@@ -345,4 +449,5 @@ void test_p1_ul_bind_sdcch_era_idempotent_repost(void)
     assert(rf.radio.rx_assignment.valid);
     assert(rf.radio.rx_assignment.generation == rx_gen);
     assert(rf.radio.rx_assignment.native_config_epoch == rx_epoch);
+    check_sdcch_handoff();
 }

@@ -15,4 +15,10 @@ int rom6_audio_provision(uint8_t* image, size_t image_len,
                          const EepromAudioDefaults* defaults,
                          void (*emit)(void*, const char*), void* emit_ctx);
 
+// Recover an entirely zero-filled bank of six ringing profiles from the
+// loaded MCU. A model with no measured reference supplies a zero signature.
+int rom6_ringing_provision(uint8_t *image, size_t image_len,
+                           size_t eeprom_off, size_t eeprom_len, uint32_t fnv1a,
+                           void (*emit)(void*, const char*), void *emit_ctx);
+
 #endif

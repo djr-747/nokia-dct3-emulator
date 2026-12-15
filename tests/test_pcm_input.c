@@ -202,6 +202,30 @@ static void test_invalid_configuration(void)
     assert(!pcm_input_configure(&a,storage,4,48000,0,0));
 }
 
+static void test_recording_sample(void)
+{
+    PcmInputAdapter adapter;
+    int16_t storage[4];
+    const int16_t recording[] = { 0, 25, -100, INT16_MIN, 50 };
+    int16_t sample;
+
+    assert(pcm_input_configure(&adapter, storage, 4, 8000, 8000, 0));
+    assert(pcm_input_push(&adapter, recording, 4) == 4);
+    assert(pcm_input_recording_sample(&adapter, 0, &sample) && sample == 0);
+    assert(pcm_input_recording_sample(&adapter, 3, &sample) && sample == INT16_MIN);
+    assert(!pcm_input_recording_sample(&adapter, 4, &sample));
+    assert(pcm_input_recording_sample(&adapter, 1, &sample) && sample == 25);
+    assert(adapter.metrics.output_samples == 3 && adapter.metrics.nonzero_samples == 2);
+    assert(adapter.metrics.peak == 32768 && adapter.metrics.underflows == 1);
+    assert(pcm_input_next(&adapter, &sample) && sample == 0);
+
+    assert(pcm_input_push(&adapter, recording + 4, 1) == 1);
+    assert(!pcm_input_recording_sample(&adapter, 0, &sample));
+    assert(pcm_input_configure(&adapter, storage, 4, 48000, 8000, 0));
+    assert(pcm_input_push(&adapter, recording, 4) == 4);
+    assert(!pcm_input_recording_sample(&adapter, 0, &sample));
+}
+
 int main(void)
 {
     test_fir_matches_scalar_definition();
@@ -210,6 +234,7 @@ int main(void)
     test_streaming_matches_finite();
     test_live_latency_and_overflow();
     test_invalid_configuration();
+    test_recording_sample();
     puts("pcm input adapter tests: ok");
     return 0;
 }

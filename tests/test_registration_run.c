@@ -265,6 +265,85 @@ static void test_full_join_registers(void)
     assert(registration_run_verdict(&run) == REGISTRATION_REGISTERED);
 }
 
+static void test_idle_snapshot_reproves_registration(void)
+{
+    RegistrationRun run;
+    GsmBtsRegistrationLedger ledger = base_ledger();
+    ReadFixture read = {0x80u, 0};
+    ServingFixture serving = {1u, 0};
+    RegistrationSourceConfig cfg = bound_config(&read, &serving);
+    uint64_t step = 0;
+
+    registration_run_init(&run, 3u, 1u);
+    registration_run_bind_source(&run, &cfg);
+    drive_bts_complete(&run, &ledger, &step);
+    ledger.lu_accept.block_start_qs = 100u;
+    ledger.release.block_start_qs = 200u;
+    ledger.disc.block_start_qs = 300u;
+    ledger.bts_locked = 0u; /* ROM6 acquires through the DSP. */
+
+    registration_run_barrier(&run, GSM_BTS_REGISTRATION_LOAD_BARRIER, ++step);
+    registration_run_bind_source(&run, &cfg);
+    GsmBtsRegistrationLedger invalid = ledger;
+    invalid.disc.release_ack_source_seq++;
+    registration_run_restore_idle(&run, &invalid, step);
+    assert(!run.have_completion && !registration_observer_is_armed(&run.handset));
+
+    const uint64_t sequence = run.bts.next_sequence;
+    registration_run_restore_idle(&run, &ledger, step);
+    assert(run.have_completion && run.bts.next_sequence == sequence);
+    assert(registration_run_verdict(&run) == REGISTRATION_SEARCHING);
+    registration_run_step(&run, &ledger, 1, ++step);
+    registration_run_step(&run, &ledger, 1, ++step);
+    assert(registration_run_verdict(&run) == REGISTRATION_SEARCHING);
+    registration_run_step(&run, &ledger, 1, ++step);
+    assert(registration_run_verdict(&run) == REGISTRATION_REGISTERED);
+    assert(run.bts.next_sequence == sequence);
+}
+
+static void test_active_snapshot_requires_matching_completed_lu(void)
+{
+    RegistrationRun run;
+    GsmBtsRegistrationLedger ledger = base_ledger();
+    ReadFixture read = {0x80u, 0};
+    ServingFixture serving = {1u, 0};
+    RegistrationSourceConfig cfg = bound_config(&read, &serving);
+    uint64_t step = 0;
+
+    registration_run_init(&run, 3u, 1u);
+    registration_run_bind_source(&run, &cfg);
+    drive_bts_complete(&run, &ledger, &step);
+    const RegistrationCompletion saved = run.completion;
+    assert(saved.step && saved.lu_seq && saved.lu_source_seq);
+    install_assignment(&ledger, 21u);
+    memset(&ledger.release, 0, sizeof ledger.release);
+    memset(&ledger.disc, 0, sizeof ledger.disc);
+
+    ++step;
+    registration_run_barrier(&run, GSM_BTS_REGISTRATION_LOAD_BARRIER, step);
+    registration_run_bind_source(&run, &cfg);
+    registration_run_restore_idle(&run, &ledger, step);
+    assert(!run.have_completion);
+
+    RegistrationCompletion invalid = saved;
+    invalid.lu_source_seq++;
+    registration_run_restore_completion(&run, &invalid, &ledger, step);
+    assert(!run.have_completion && !registration_observer_is_armed(&run.handset));
+    invalid = saved;
+    invalid.config_epoch++;
+    registration_run_restore_completion(&run, &invalid, &ledger, step);
+    assert(!run.have_completion && !registration_observer_is_armed(&run.handset));
+
+    registration_run_restore_completion(&run, &saved, &ledger, step);
+    assert(run.have_completion && run.completion.step == saved.step);
+    assert(registration_run_verdict(&run) == REGISTRATION_SEARCHING);
+    registration_run_step(&run, &ledger, 1, ++step);
+    registration_run_step(&run, &ledger, 1, ++step);
+    assert(registration_run_verdict(&run) == REGISTRATION_SEARCHING);
+    registration_run_step(&run, &ledger, 1, ++step);
+    assert(registration_run_verdict(&run) == REGISTRATION_REGISTERED);
+}
+
 /* Atomic DISC delivery + teardown in one sample (the production same-tick
  * path) still joins to REGISTERED once the handset proves stability. */
 static void test_atomic_disc_teardown_registers(void)
@@ -421,12 +500,14 @@ int main(void)
     test_bound_but_unsampled_census_remains_unknown();
     test_message_only_never_registers();
     test_full_join_registers();
+    test_idle_snapshot_reproves_registration();
+    test_active_snapshot_requires_matching_completed_lu();
     test_atomic_disc_teardown_registers();
     test_serving_loss_drops_and_reproves();
     test_reset_is_sticky();
     test_cell_change_blocks_verdict();
     test_blocked_never_registers();
     test_gui_required_gates_verdict();
-    printf("registration-run: 10 tests passed\n");
+    printf("registration-run: 11 tests passed\n");
     return 0;
 }

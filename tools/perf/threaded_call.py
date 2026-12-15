@@ -11,6 +11,8 @@ ROM4 = ROOT / "firmware/5110/NSE-1/v5.30/Nokia 5110 NSE-1 v5.30 A.fls"
 FW_HASH = "6dcb794862da4d37faad3173ee02cb277a99317b6599ee15c268edc0ad7eb71e"
 OBSERVER = Path(__file__).with_name("threaded_call.gdb")
 CLEAN_ENV = {"PATH": os.defpath, "HOME": str(Path.home()), "LC_ALL": "C"}
+if os.environ.get("TMPDIR"):
+    CLEAN_ENV["TMPDIR"] = os.environ["TMPDIR"]
 
 
 def require(condition, message):
@@ -32,7 +34,9 @@ def logged(log, command, *, env=None, timeout=1200):
 
 
 def one_row(text, prefix):
-    rows = [line for line in text.splitlines() if line.startswith(prefix)]
+    # Stdout can flush a partial LCD row into the same file as a stderr record.
+    lines = (line.lstrip(".#") for line in text.splitlines())
+    rows = [line for line in lines if line.startswith(prefix)]
     require(len(rows) == 1, f"Expected one {prefix} record, found {len(rows)}")
     return dict(re.findall(r"([\w-]+)=([^\s]+)", rows[0]))
 
@@ -41,11 +45,11 @@ def call(directory, binary, mode, budget, input_so, pcm, *, observe,
          realtime=False, vsync=False, render_hz=15):
     directory.mkdir()
     prefix = directory / "capture"
-    env = dict(CLEAN_ENV, GUI="1", GUICOSIM="1", DSP54_COSIM="1", DSP54_EXEC="threaded",
-               DSP54_THREAD_SCHED="parallel", DSP54_THREAD_WINDOW="64", DSP54_JIT="0",
-               DSP54_C16_INTRINSIC="1", SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
+    env = dict(CLEAN_ENV, GUI="1", GUICOSIM="1", DCT3_GUI_MCU_WORKER="1",
+               DSP54_COSIM="1", DSP54_EXEC="inline",
+               SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
                GUI_RENDERER="software", GUIVSYNC=str(int(vsync)), GUIREALTIME=str(int(realtime)),
-               GUI_PERF="1", GUI_RENDER_HZ=str(render_hz), GUIQUITAT=str(budget),
+               GUI_RENDER_HZ=str(render_hz), GUIQUITAT=str(budget),
                LCDOUT=str(prefix.with_suffix(".pgm")),
                CAPTURE_PREFIX=str(prefix), DEBUGINFOD_URLS="")
     if mode != "idle":
@@ -66,8 +70,6 @@ def call(directory, binary, mode, budget, input_so, pcm, *, observe,
     require(text.count("[sdl-keys] phase=") == 9, f"Missing call input in {log}")
     tch = one_row(text, "[a1-tch] decoded=")
     require(tch["errors"] == "0/0/0" and int(tch["non_silence"]) > 0, f"Bad TCH in {log}")
-    chunks = one_row(text, "[dual] chunks=")
-    require(int(chunks["chunks"]) > 0 and chunks["experiment"] == "1", f"C16 inactive in {log}")
     media = {"tch": tch}
     if mode == "file":
         audio = one_row(text, "[pcmin-file] input=")

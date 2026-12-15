@@ -1,4 +1,5 @@
 #include "gsm/l3/gsm_mo_call.h"
+#include "gsm/l3/gsm_mo_call_lapdm.h"
 #include <string.h>
 
 static int clearing_state(GsmMoCallState s)
@@ -38,10 +39,7 @@ int gsm_mo_call_prepare_timeout(const GsmMoCall *c, GsmCallTimeout t,
         cause = c->timeout_release_cause;
     } else if (t == GSM_CALL_TIMEOUT_RELEASE_EXHAUSTED) {
         if (!clearing_state(c->state)) return 0;
-        memset(r->outbound, GSM_MO_CALL_FILL, sizeof r->outbound);
-        r->outbound[0] = 0x03u; r->outbound[1] = 0x02u;
-        r->outbound[2] = 0x0du; r->outbound[3] = 0x06u;
-        r->outbound[4] = 0x0du; r->outbound[5] = 0u;
+        gsm_mo_lapdm_channel_release(ns, c->rx_ns, 0u, r->outbound);
         r->delivery = GSM_MO_CALL_DELIVERY_NETWORK_CHANNEL_RELEASE;
         r->after = GSM_MO_CALL_WAIT_NETWORK_CHANNEL_RELEASE_DELIVERY;
         r->outbound_valid = 1u;

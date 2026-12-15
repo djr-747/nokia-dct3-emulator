@@ -62,6 +62,8 @@ enum {
 // Engine state machine — held by value in struct Mad2, zeroed by the core memset.
 typedef struct Rom4Dsp {
     uint8_t  phase;              // ROM4_BOOT .. ROM4_READY (diagnostic)
+    uint8_t  cobba_pdata;        // Output pins committed by the direct COBBA command.
+    uint16_t cobba_audio_control; // Register 8 committed by the same mailbox.
     uint64_t currentCycles;      // last cycle delivered by DspOps.advance_to/sync_cycle
     // MCU/DSP driver handshake state, backend-owned (9A-2/9A-3/F-A):
     // mailbox acks, MDISND cursor, code-block upload, self-test, heartbeat,

@@ -19,23 +19,6 @@
 #include "harness/rf_trace.h"
 
 /* Cross-file helpers arrive via gsm/radio/radio_ports.h above. */
-static int rf_service_assignment_matches(const GsmBtsState *bts,
-                                         const GsmBtsRxAssignment *a,
-                                         unsigned cfg_epoch,
-                                         unsigned generation,
-                                         uint16_t arfcn, uint8_t bsic,
-                                         uint8_t tn, uint8_t subslot,
-                                         uint8_t tsc)
-{
-    return bts && bts->assignment_generation != 0u &&
-           a && a->valid && a->locked && a->config_frozen &&
-           cfg_epoch != 0u && generation != 0u &&
-           a->config_epoch == cfg_epoch && a->generation == generation &&
-           a->generation == bts->assignment_generation &&
-           a->arfcn == arfcn && a->bsic == bsic && a->tn == tn &&
-           a->subslot == subslot && a->tsc == tsc;
-}
-
 int rf_agch_enqueue(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int bts_on, int bts_locked,
                            uint32_t bts_phase_qs, uint32_t bts_lock_fn, uint64_t bts_lock_read, uint64_t source_seq, uint8_t ra,
                            uint32_t rach_fn, uint32_t request_ref_fn,
@@ -410,13 +393,7 @@ static void rf_facch_dl_service_inner(GsmBtsState *bts, CobbaRadio *radio, Cobba
         return;
     }
     if (!cobba_rf_rach_lock_valid(bts, bts_on, bts_locked) ||
-        s->pub.cfg_epoch != bts->epoch ||
-        !rf_service_assignment_matches(bts, a, s->pub.cfg_epoch,
-                                       s->pub.assignment_generation,
-                                       s->pub.arfcn, s->pub.bsic,
-                                       s->pub.tn, s->pub.subslot,
-                                       s->pub.tsc) ||
-        a->channel_type != 1u || a->subslot != 0u) {
+        !rf_facch_dl_serving_tuple(bts, a)) {
         ++s->pub.rejected_count;
         rf_facch_dl_invalidate(bts, radio, obs, 1u);
         return;
@@ -653,8 +630,6 @@ void rf_disc_service(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverState *ob
                                        bts->disc.tsc)) {
         ++bts->disc.rejected_count;
         rf_disc_invalidate(bts, radio, obs, 1u);
-        rf_disc_mo_deferred_teardown(bts, radio, obs, bts_on, bts_locked,
-                                     now_s, 0);
         return;
     }
 
@@ -672,9 +647,6 @@ void rf_disc_service(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverState *ob
                                      : "MISSED-CROSSING";
             rf_disc_drop_pending(bts, radio, obs, reason, prev_s, now_s);
         }
-        if (!bts->disc.pending && !bts->disc.air_pending)
-            rf_disc_mo_deferred_teardown(bts, radio, obs, bts_on,
-                                         bts_locked, now_s, 0);
     }
 
     if (bts->disc.air_pending && !emitted_now && have_prev &&
@@ -692,24 +664,24 @@ void rf_disc_service(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverState *ob
     }
 }
 
-/* Phase 9.8w: SACCH-DL service BTS-owned since 9.11n. */
-void rf_sacch_dl_invalidate(GsmBtsState *bts, unsigned count);
+bool rf_sacch_dl_assignment_current(const GsmBtsState *bts, const CobbaRadio *radio)
+{
+    const GsmBtsSacchDl *block = &bts->sacch_dl.pub;
+    const GsmBtsRxAssignment *a = &radio->rx_assignment;
+    return bts->frozen && block->cfg_epoch == bts->epoch &&
+           rf_service_assignment_matches(bts, a, block->cfg_epoch,
+                                         block->assignment_generation, block->arfcn,
+                                         block->bsic, block->tn, block->subslot, block->tsc) &&
+           a->channel_type == 1u && a->subslot == 0u;
+}
 
 void rf_sacch_dl_service(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverState *obs, int bts_on, int bts_locked, uint64_t now_qs)
 {
     GsmBtsSacchDlState *t = &bts->sacch_dl;
-    const GsmBtsRxAssignment *a = &radio->rx_assignment;
 
     if (!t->valid)
         return;
-    if (!bts_on || !bts_locked || !bts->frozen ||
-        t->pub.cfg_epoch != bts->epoch ||
-        !rf_service_assignment_matches(bts, a, t->pub.cfg_epoch,
-                                       t->pub.assignment_generation,
-                                       t->pub.arfcn, t->pub.bsic,
-                                       t->pub.tn, t->pub.subslot,
-                                       t->pub.tsc) ||
-        a->channel_type != 1u || a->subslot != 0u) {
+    if (!bts_on || !bts_locked || !rf_sacch_dl_assignment_current(bts, radio)) {
         ++t->pub.rejected_count;
         rf_sacch_dl_invalidate(bts, 1u);
         return;

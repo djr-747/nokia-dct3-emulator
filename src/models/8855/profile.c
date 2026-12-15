@@ -12,6 +12,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared MAD2 RTOS firmware-address signatures
+#define NSM_A_POWER_MASK 0x10  // The fifth special-table entry decodes POWER in this build.
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (shared with the 8850)
 
 const ModelProfile model_8855 = {
@@ -31,11 +32,13 @@ const ModelProfile model_8855 = {
     .lcd = {
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = 0.784f,  // NSM-4 startup bitmap registered against a powered handset.
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
+    .led = { .lcd_rgb = 0xFFFFFF, .kbd_rgb = 0xFFFFFF },
     .keypad = {
         // NSM Family-A keypad, shared with the 8850. 8855 is a slide (like the 8850).
-        .power_special_cols = 0x02,
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
@@ -51,9 +54,13 @@ const ModelProfile model_8855 = {
     },
     .rom6_identity = 1,
     .battery = {
-        // Shared NSM Li-ion (BLB-2) battery-type window (== 8850/5210).
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        // BLB-3. Equivalent BSI from the firmware capacity curve.
+        .vbatt = 0x244, .bsi = 0x366, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
+        .pack = DCT3_BATTERY_PACK_BLB3,
     },
+    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .audio_connector = DCT3_AUDIO_CONNECTOR_GENIO_JANETTE,
     .asic = {
         .irq_sources = 16,
     },

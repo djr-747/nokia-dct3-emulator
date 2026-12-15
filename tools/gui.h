@@ -47,7 +47,7 @@ struct GsmLinkWorker;
  * interface. RX IQ records are paired complex samples; unpaired P27 reads
  * cross separately as gap records and never masquerade as complex samples.
  */
-#define GUI_COSIM_ABI_VERSION       9u
+#define GUI_COSIM_ABI_VERSION       14u
 #define GUI_COSIM_NUMBER_MAX        20u
 #define GUI_COSIM_SMS_TEXT_MAX      160u
 #define GUI_COSIM_STATE_NAME_MAX    31u
@@ -200,6 +200,16 @@ typedef struct GuiCosimDspStatus {
     uint8_t valid, idle;
 } GuiCosimDspStatus;
 
+typedef struct GuiCosimEventDspStatus {
+    uint64_t next_wake, halt_rtc;
+    uint16_t mdi_consumer, mdi_producer, short_event;
+    uint16_t halt_short_word;
+    uint8_t rom_version, mdi_posted, halted, halt_opcode, halt_length;
+    uint8_t rom4_traffic_tx_power, rom4_traffic_tx_power_staged;
+    uint8_t rom4_traffic_audio_enabled;
+    char phase[24];
+} GuiCosimEventDspStatus;
+
 typedef struct GuiCosimSnapshot {
     uint32_t abi_version;
     uint64_t emulated_qs;
@@ -208,6 +218,8 @@ typedef struct GuiCosimSnapshot {
     uint16_t arfcn;
     GuiCosimProtocolStatus protocol;
     GuiCosimDspStatus dsp;
+    GuiCosimEventDspStatus event_dsp;
+    uint8_t codec_mic_open;
 
     /* In/out record views.  Providers may preserve the GUI buffers or return
      * their own stable bounded arrays; see the lifetime contract above. */
@@ -297,9 +309,14 @@ typedef enum GuiInternetStatus {
     GUI_INTERNET_CONFIG_ERROR
 } GuiInternetStatus;
 
+typedef enum GuiAudioOutput {
+    GUI_AUDIO_HANDSET, GUI_AUDIO_HEADSET, GUI_AUDIO_HANDSFREE, GUI_AUDIO_STEREO
+} GuiAudioOutput;
+
 typedef struct GuiHostStatus {
-    unsigned mic_peak, speaker_peak;
+    unsigned mic_peak, speaker_peak, external_peak, buzzer_peak, headphone_peak[2];
     uint8_t mic_enabled, speaker_enabled, mic_routed;
+    GuiAudioOutput audio_output;
     GuiInternetStatus internet;
     char internet_extension[33]; /* authenticated relay assignment */
 } GuiHostStatus;
@@ -322,11 +339,14 @@ typedef struct {
 #ifdef DCT3_SDL
 
 // Real overlay (tools/gui_sdl.c).
-void     gui_init(const struct ModelProfile* prof);
+struct SimHost;
+void     gui_sim_bind(struct SimHost *host);
+int      gui_run_on_worker(int (*run)(int, char **), int argc, char **argv);
+void     gui_init(const struct ModelProfile* prof, int music_board);
 // Host-clock pacing reads only this MCU-owned guest timestamp.
 void     gui_pace_frame(uint64_t guest_cycles);
-GuiInput gui_frame(struct Mad2* m, struct ARMCore* cpu, long long step,
-                   const char* halt_reason);
+GuiInput gui_frame(struct Dct3Machine* mach, struct ARMCore* cpu,
+                   uint8_t* roller_phase, long long step, const char* halt_reason);
 // Lightweight close-event probe for the emulator's busy path.  It pumps SDL
 // events but only peeks for SDL_QUIT, leaving ordinary keypad/mouse events for
 // gui_frame() so their emulated-time semantics stay unchanged.
@@ -348,6 +368,8 @@ void     gui_link_status_update(const struct GsmLinkWorker *worker, const char *
 // samples (ch1) play out the host audio device opened in gui_init. ch0/other
 // channels are ignored. Safe to call before the device opens (drops samples).
 void     gui_pcm_sink(struct Mad2* m, int ch, int16_t sample);
+void     gui_mu4_headphone_sample(void *opaque, uint64_t cycle, int16_t left, int16_t right);
+void     gui_audio_set_observer(void (*observe)(struct Mad2*, int, int16_t));
 #ifndef DCT3_RELEASE
 int gui_timed_playback_available(int codec_capture_requested);
 void gui_timed_playback_attach(struct Dct3Machine *mach);
@@ -361,7 +383,7 @@ void     gui_pcm_activity(int active);
 // Optional SDL capture source (GUIMIC=1). Samples are resampled to the phone's
 // codec rate before crossing the same EmuHost pcm_source seam used by fixtures.
 int      gui_pcm_source_active(void);
-int      gui_pcm_source(struct Mad2* m, int ch, int16_t* sample);
+int      gui_pcm_source(struct Mad2* m, int ch, uint64_t sample_cycle, int16_t* sample);
 // Startup-cached nearby-speaker RF pickup level (0 disabled). The GUI owns
 // environment parsing; the machine receives only this immutable value.
 uint16_t gui_speaker_interference_strength(void);
@@ -375,11 +397,14 @@ int      gui_pcm_selftest(void);
 // NO-OP stubs: boot_trace.c compiles unchanged, no SDL linkage. The GUI=1 env
 // path in boot_trace is itself DCT3_SDL-guarded, so these are never reached in
 // the headless build — they exist only to keep the single source compiling.
-static inline void gui_init(const struct ModelProfile* prof) { (void)prof; }
+static inline void gui_init(const struct ModelProfile* prof, int music_board) {
+    (void)prof; (void)music_board;
+}
 static inline void gui_pace_frame(uint64_t guest_cycles) { (void)guest_cycles; }
-static inline GuiInput gui_frame(struct Mad2* m, struct ARMCore* cpu,
-                                 long long step, const char* halt_reason) {
-    (void)m; (void)cpu; (void)step; (void)halt_reason;
+static inline GuiInput gui_frame(struct Dct3Machine* mach, struct ARMCore* cpu,
+                                 uint8_t* roller_phase, long long step,
+                                 const char* halt_reason) {
+    (void)mach; (void)cpu; (void)roller_phase; (void)step; (void)halt_reason;
     GuiInput gi = {0, 0, 0};
     return gi;
 }
@@ -397,8 +422,9 @@ static inline void gui_pcm_sink(struct Mad2* m, int ch, int16_t sample) {
 }
 static inline void gui_pcm_activity(int active) { (void)active; }
 static inline int gui_pcm_source_active(void) { return 0; }
-static inline int gui_pcm_source(struct Mad2* m, int ch, int16_t* sample) {
-    (void)m; (void)ch; (void)sample; return 0;
+static inline int gui_pcm_source(struct Mad2* m, int ch, uint64_t sample_cycle,
+                                 int16_t* sample) {
+    (void)m; (void)ch; (void)sample_cycle; (void)sample; return 0;
 }
 static inline int gui_pcm_selftest(void) { return 0; }
 static inline uint16_t gui_speaker_interference_strength(void) { return 0u; }

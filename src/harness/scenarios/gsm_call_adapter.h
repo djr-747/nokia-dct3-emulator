@@ -10,6 +10,13 @@
 #include "mad2/cobba.h"
 #include "harness/scenarios/gsm_call_caller_id.h"
 
+enum {
+    GSM_MT_RELEASE_GUARD_NONE = 0,
+    GSM_MT_RELEASE_GUARD_QUIET,
+    GSM_MT_RELEASE_GUARD_ADMISSION,
+    GSM_MT_RELEASE_GUARD_TRANSMIT
+};
+
 /* P1 is deliberately an evidence adapter, not another radio model.  A host
  * supplies one already-decoded physical ledger item at a time. */
 typedef enum {

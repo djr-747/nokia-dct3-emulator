@@ -14,30 +14,31 @@ CC   ?= cc
 # Failed compilers/linkers must not leave a partial target considered current.
 .DELETE_ON_ERROR:
 
-# Toolchain scratch (cc/ld @files, LTO objects, mktemp defaults) honors
-# $TMPDIR. The surrounding tmpfs is quota-capped and flakes big links with
-# EDQUOT/ENOSPC, so every build below runs with TMPDIR in repo tmp/ (roomy,
-# gitignored). Production code does not read TMPDIR (DEBT-DIAG-001), so this
-# changes only where the toolchain parks temp files.
+# Default toolchain and test scratch to the checkout's ignored tmp directory.
+# Parallel jobs can override TMPDIR with their own disk-backed directories.
 export TMPDIR ?= $(CURDIR)/tmp
-$(shell mkdir -p $(CURDIR)/tmp)
+ifneq ($(shell mkdir -p -- "$(TMPDIR)" || echo failed),)
+$(error Could not create TMPDIR)
+endif
+ifneq ($(filter tmpfs ramfs,$(shell for dir in "$(CURDIR)" "$(CURDIR)/build" "$(TMPDIR)"; do findmnt -n -o FSTYPE -T "$$dir" 2>/dev/null; done)),)
+$(error Checkout, build output and TMPDIR must use disk-backed storage)
+endif
 
 CORE_INC := -Ithird_party/mgba-arm/include
 APP_INC  := -Isrc $(CORE_INC)
 DEFS     := -DENABLE_DEBUGGERS          # compile in the vendored disassembler
 
 # Real C54x interpreter and device bridge shared by native and opt-in web builds.
-C54X_DIR  := third_party/c54x
-C54X_IRQ_CONTRACT_HDR := $(C54X_DIR)/calypso_c54x_irq_contract.h
 DSP_C54X_DIR := src/dsp/c54x
-C54X_IRQ_TRACE_SRC := $(C54X_DIR)/calypso_c54x_irq_trace.c
-C54X_COREPCWHEN_DIAG_SRC := $(C54X_DIR)/calypso_c54x_corepcwhen_diag.c
-C54X_IRQ_CONTRACT_SRC := $(C54X_DIR)/calypso_c54x_irq_contract.c
-C54X_CORE_SUPPORT_SRCS := $(C54X_IRQ_TRACE_SRC) $(C54X_COREPCWHEN_DIAG_SRC) $(C54X_IRQ_CONTRACT_SRC) $(C54X_DIR)/calypso_c54x_jit.c $(C54X_DIR)/calypso_c54x_native.c $(C54X_DIR)/calypso_c54x_native_x64.c
+C54_SRCS := src/lib/c54/run.c
+C54_HDRS := $(wildcard src/lib/c54/*.h src/lib/c54/ops/*.inc src/lib/c54/generated/*.inc)
+VC5416_DIR := $(DSP_C54X_DIR)/chips/vc5416
+VC5416_SRCS := $(VC5416_DIR)/vc5416.c $(VC5416_DIR)/boot.c $(VC5416_DIR)/dma.c
 C54X_DIAGNOSTIC_COMPAT_SRCS := $(DSP_C54X_DIR)/dsp54_diag_tx_ram_oracle.c
-C54X_POINTER_OBSERVER_SRC := src/dsp/c54x/dsp54_core_pointer_observer.c
-C54X_BRIDGE_DIAG_SRCS := $(DSP_C54X_DIR)/dsp54_bridge_diag.c $(C54X_POINTER_OBSERVER_SRC)
+C54X_BRIDGE_DIAG_SRCS := $(DSP_C54X_DIR)/dsp54_bridge_diag.c
 C54X_BRIDGE_REQUESTS_SRC := $(DSP_C54X_DIR)/dsp54_bridge_requests.c
+C54X_MU4_SRCS := $(DSP_C54X_DIR)/mu4/board.c $(DSP_C54X_DIR)/mu4/nand.c $(VC5416_SRCS) $(C54_SRCS)
+C54X_ACCIF_SRC := $(DSP_C54X_DIR)/dsp54_accif.c $(DSP_C54X_DIR)/dsp54_bridge_accif.c $(C54X_MU4_SRCS)
 C54X_CODED_XCCH_TX_SRC := $(DSP_C54X_DIR)/dsp54_coded_xcch_tx.c
 C54X_PRODUCTION_RF_SRCS := $(C54X_CODED_XCCH_TX_SRC)
 C54X_PRODUCTION_RF_HEADERS := $(DSP_C54X_DIR)/dsp54_coded_xcch_tx.h
@@ -53,7 +54,7 @@ C54X_BRIDGE_TICK_PA09_SRCS := \
 	$(DSP_C54X_DIR)/dsp54_bridge_tick_pa09_recover.c \
 	$(DSP_C54X_DIR)/dsp54_bridge_tick_pa09_live_edge.c \
 	$(DSP_C54X_DIR)/dsp54_bridge_tick_pa09_service.c
-C54X_BRIDGE_SUPPORT_SRCS := $(C54X_BRIDGE_DIAG_SRCS) $(C54X_BRIDGE_REQUESTS_SRC) $(C54X_PRODUCTION_RF_SRCS) $(C54X_ORACLE_SRCS) $(C54X_BRIDGE_TICK_PA09_SRCS)
+C54X_BRIDGE_SUPPORT_SRCS := $(C54X_BRIDGE_DIAG_SRCS) $(C54X_BRIDGE_REQUESTS_SRC) $(C54X_ACCIF_SRC) $(C54X_PRODUCTION_RF_SRCS) $(C54X_ORACLE_SRCS) $(C54X_BRIDGE_TICK_PA09_SRCS)
 C54X_TRACE_EDGE_SRCS := src/harness/diagnostics/dsp54_rf_refill_trace_edge.c src/harness/diagnostics/dsp54_voice_trace_edge.c src/harness/diagnostics/dsp54_comm_trace.c src/harness/diagnostics/dsp54_hpi_trace.c src/harness/diagnostics/dsp54_lifecycle_trace.c src/harness/diagnostics/dsp54_hpi_report_trace.c src/harness/diagnostics/dsp54_upload_trace.c src/harness/diagnostics/dsp54_reset_trace.c src/harness/diagnostics/dsp54_synth_trace.c src/harness/diagnostics/dsp54_diag_edge_io.c
 C54X_RF_EDGE_SRCS := $(DSP_C54X_DIR)/dsp54_bridge_rf_edge.c \
     $(DSP_C54X_DIR)/dsp54_bridge_pa09_acquisition.c \
@@ -74,7 +75,7 @@ C54X_HPI_REPORT_TRACE_SRC := src/harness/diagnostics/dsp54_hpi_report_trace.c
 C54X_TRACE_EDGE_SRCS += src/harness/diagnostics/dsp54_rf_edge_trace.c
 C54X_TRACE_EDGE_SRCS += src/harness/diagnostics/dsp54_rf_schedule_trace.c
 C54X_TRACE_EDGE_SRCS += src/harness/diagnostics/dsp54_rf_counter_trace.c
-C54X_AUX_SRCS := $(DSP_C54X_DIR)/dsp54_rssi_sweep_trace.c $(DSP_C54X_DIR)/dsp54_pay5110.c $(DSP_C54X_DIR)/dsp54_rf_refill_trace.c $(DSP_C54X_DIR)/dsp54_voice_trace.c $(DSP_C54X_DIR)/dsp54_bridge_port_trace.c $(DSP_C54X_DIR)/dsp54_rf_signal_join_bridge.c src/harness/diagnostics/dsp54_fcch_signal_observer.c src/harness/diagnostics/dsp54_rf_signal_join.c $(DSP_C54X_DIR)/dsp54_rf_schedule_trace.c $(C54X_TRACE_EDGE_SRCS)
+C54X_AUX_SRCS := $(DSP_C54X_DIR)/dsp54_rssi_sweep_trace.c $(DSP_C54X_DIR)/dsp54_rf_refill_trace.c $(DSP_C54X_DIR)/dsp54_bridge_port_trace.c $(DSP_C54X_DIR)/dsp54_rf_signal_join_bridge.c src/harness/diagnostics/dsp54_fcch_signal_observer.c src/harness/diagnostics/dsp54_rf_signal_join.c $(DSP_C54X_DIR)/dsp54_rf_schedule_trace.c $(C54X_TRACE_EDGE_SRCS)
 C54X_RF_MONITOR_SRCS := $(DSP_C54X_DIR)/dsp54_rf_monitor_bridge.c
 C54X_RF_MONITOR_SUPPORT := $(C54X_RF_MONITOR_SRCS) $(DSP_C54X_DIR)/dsp54_rf_monitor_bridge.h
 C54X_TX_MONITOR_SRCS := $(DSP_C54X_DIR)/dsp54_bridge_tx_monitor.c
@@ -82,14 +83,16 @@ C54X_TX_MONITOR_SUPPORT := $(C54X_TX_MONITOR_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_
 C54X_SYNC_PROBE_SRC := $(DSP_C54X_DIR)/dsp54_sync_probe.c
 C54X_SYNC_PROBE_HOST_SRC := src/harness/diagnostics/dsp54_sync_probe.c
 C54X_DIAG_SUPPORT_SRCS := $(C54X_AUX_SRCS) $(C54X_SYNC_PROBE_SRC) $(C54X_SYNC_PROBE_HOST_SRC)
-C54X_SRCS := $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c $(DSP_C54X_DIR)/dct3_dsp54.c $(DSP_C54X_DIR)/dsp54_hpi_observer.c $(DSP_C54X_DIR)/dsp54_drom_loader.c $(C54X_BRIDGE_SUPPORT_SRCS) $(C54X_AUX_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_ctsi.c $(DSP_C54X_DIR)/dsp54_ctsi_p0f.c $(DSP_C54X_DIR)/dsp54_bridge_tick.c $(C54X_SYNC_PROBE_SRC) $(DSP_C54X_DIR)/dsp54_bridge_cobba.c $(DSP_C54X_DIR)/dsp54_bridge_ports.c $(C54X_RF_MONITOR_SRCS) $(C54X_TX_MONITOR_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_image.c $(DSP_C54X_DIR)/dsp54_bridge_startup_diag.c $(DSP_C54X_DIR)/dsp54_bridge_lifecycle.c $(DSP_C54X_DIR)/dsp54_bridge_hpi.c $(DSP_C54X_DIR)/dsp54_rf_synth.c $(DSP_C54X_DIR)/dsp54_bridge_synth.c $(DSP_C54X_DIR)/dsp54_bridge_timed_output.c $(DSP_C54X_DIR)/dsp54_bridge_txlanes.c $(DSP_C54X_DIR)/mad2_dsp_c54x.c $(DSP_C54X_DIR)/tick_pump.c
+C54_BASEBAND_SRCS := $(DSP_C54X_DIR)/chips/baseband/mad2_dsp.c $(DSP_C54X_DIR)/chips/timer_port.c \
+    $(DSP_C54X_DIR)/dsp54_device.c $(DSP_C54X_DIR)/dsp54_device_state.c $(DSP_C54X_DIR)/dsp54_drom_loader.c
+C54X_SRCS := $(C54_BASEBAND_SRCS) $(C54X_BRIDGE_SUPPORT_SRCS) $(C54X_AUX_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_ctsi.c $(DSP_C54X_DIR)/dsp54_ctsi_p0f.c $(DSP_C54X_DIR)/dsp54_bridge_tick.c $(DSP_C54X_DIR)/dsp54_bridge_tick_quiet.c $(C54X_SYNC_PROBE_SRC) $(DSP_C54X_DIR)/dsp54_bridge_cobba.c $(DSP_C54X_DIR)/dsp54_bridge_ports.c $(C54X_RF_MONITOR_SRCS) $(C54X_TX_MONITOR_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_image.c $(DSP_C54X_DIR)/dsp54_bridge_lifecycle.c $(DSP_C54X_DIR)/dsp54_bridge_hpi.c $(DSP_C54X_DIR)/dsp54_rf_synth.c $(DSP_C54X_DIR)/dsp54_bridge_synth.c $(DSP_C54X_DIR)/dsp54_bridge_timed_output.c $(DSP_C54X_DIR)/dsp54_bridge_txlanes.c $(DSP_C54X_DIR)/mad2_dsp_c54x.c $(DSP_C54X_DIR)/tick_pump.c
 C54X_SRCS += $(C54X_RF_EDGE_SRCS)
 C54X_SRCS += $(C54X_A5_P0F_CONTRACT_SRC)
 C54X_RF_COUNTER_SRCS := $(DSP_C54X_DIR)/dsp54_rf_counter.c $(DSP_C54X_DIR)/dsp54_bridge_rf_counter.c
 C54X_SRCS += $(C54X_RF_COUNTER_SRCS)
 C54X_SLOTTIMER_SRC := $(DSP_C54X_DIR)/dsp54_bridge_slottimer.c
-C54X_MDISND_INJECT_SRC := $(DSP_C54X_DIR)/dsp54_mdisnd_inject.c
-C54X_SRCS += $(C54X_SLOTTIMER_SRC) $(C54X_MDISND_INJECT_SRC)
+C54X_MDI_DIAG_SRCS := $(DSP_C54X_DIR)/dsp54_mdisnd_inject.c $(DSP_C54X_DIR)/dsp54_mdircv_replace.c
+C54X_SRCS += $(C54X_SLOTTIMER_SRC) $(C54X_MDI_DIAG_SRCS)
 C54X_BRIDGE_SNAPSHOT_SRC := $(DSP_C54X_DIR)/dsp54_bridge_snapshot.c
 DSP54_BRIDGE_CONTRACT_TEST_SRCS := \
 	tests/test_dsp54_bridge_descriptor_oracle.c \
@@ -113,7 +116,7 @@ C54X_DIAG_DEFS := -DC54X_DIAGNOSTIC_BUILD=1
 else
 C54X_DIAG_DEFS := -DC54X_DIAGNOSTIC_BUILD=0
 endif
-C54X_INC  := -I$(C54X_DIR) -I$(C54X_DIR)/inc -I$(DSP_C54X_DIR) $(C54X_DIAG_DEFS)
+C54X_INC  := -I$(DSP_C54X_DIR) $(C54X_DIAG_DEFS)
 
 # Host formatters required by native test closures that link NAT_MAD2_DSP.
 # Keep these outside C54X_SRCS so production/native/web compositions do not
@@ -140,26 +143,22 @@ NATIVE_ONLY_SRCS := src/harness/snapshot.c \
     src/harness/provenance/provenance.c \
     src/harness/mixed_chain_runner.c \
     src/harness/provenance/replay_runner.c \
-    src/dsp/c54x/dct3_dsp54.c \
-    src/dsp/c54x/dsp54_hpi_observer.c \
     src/dsp/c54x/dsp54_drom_loader.c \
     src/dsp/c54x/dsp54_bridge_snapshot.c \
     src/dsp/c54x/dsp54_bridge_cobba.c \
     src/dsp/c54x/dsp54_bridge_ctsi.c \
     src/dsp/c54x/dsp54_ctsi_p0f.c \
     src/dsp/c54x/dsp54_rf_refill_trace.c \
-    src/dsp/c54x/dsp54_voice_trace.c \
     src/dsp/c54x/dsp54_bridge_port_trace.c \
     src/dsp/c54x/dsp54_rf_signal_join_bridge.c \
     src/harness/diagnostics/dsp54_fcch_signal_observer.c \
     src/dsp/c54x/dsp54_bridge_slottimer.c \
-    src/dsp/c54x/dsp54_mdisnd_inject.c \
+    $(C54X_MDI_DIAG_SRCS) \
     src/dsp/c54x/dsp54_bridge_diag.c \
     src/dsp/c54x/dsp54_coded_xcch_tx.c \
     src/dsp/c54x/dsp54_diag_rx_conjugation.c \
     src/harness/diagnostics/dsp54_rx_conjugation_control.c \
     src/harness/diagnostics/dsp54_tx_ram_oracle_observer.c \
-    src/dsp/c54x/dsp54_core_pointer_observer.c \
     src/dsp/c54x/dsp54_rf_schedule_trace.c \
     src/harness/diagnostics/dsp54_rf_refill_trace_edge.c \
     src/harness/diagnostics/dsp54_voice_trace_edge.c \
@@ -176,12 +175,14 @@ NATIVE_ONLY_SRCS := src/harness/snapshot.c \
     src/dsp/c54x/dsp54_rf_counter.c \
     src/dsp/c54x/dsp54_bridge_rf_counter.c \
     src/dsp/c54x/dsp54_bridge_requests.c \
+    src/dsp/c54x/dsp54_accif.c \
+    src/dsp/c54x/dsp54_bridge_accif.c \
+    $(C54X_MU4_SRCS) \
     src/dsp/c54x/dsp54_descriptor_oracle.c \
     src/dsp/c54x/dsp54_descriptor_oracle_bridge.c \
     src/dsp/c54x/dsp54_bridge_timed_output.c \
     src/dsp/c54x/dsp54_sync_probe.c \
     src/dsp/c54x/dsp54_rssi_sweep_trace.c \
-    src/dsp/c54x/dsp54_pay5110.c \
     src/dsp/c54x/dsp54_bridge_hpi.c \
     src/dsp/c54x/dsp54_rf_synth.c \
     src/dsp/c54x/dsp54_bridge_synth.c \
@@ -193,14 +194,16 @@ NATIVE_ONLY_SRCS := src/harness/snapshot.c \
     $(C54X_RF_EDGE_SRCS) \
     src/dsp/c54x/dsp54_rf_monitor_bridge.c \
     src/dsp/c54x/dsp54_bridge_tx_monitor.c \
-    src/dsp/c54x/dsp54_bridge_tick.c \
+    src/dsp/c54x/dsp54_bridge_tick.c src/dsp/c54x/dsp54_bridge_tick_quiet.c \
     $(C54X_BRIDGE_TICK_PA09_SRCS) \
     src/dsp/c54x/dsp54_bridge_txlanes.c \
     src/dsp/c54x/mad2_dsp_c54x.c \
-    src/dsp/c54x/stubs.c \
-    src/dsp/c54x/tick_pump.c \
-    src/dsp/c54x/dsp54_tape.c
+    src/dsp/c54x/tick_pump.c
 NATIVE_ONLY_SRCS += src/dsp/c54x/dsp54_bridge_reset.c
+NATIVE_ONLY_SRCS += src/dsp/c54x/mu4/worker.c
+NATIVE_ONLY_SRCS += $(DSP_C54X_DIR)/chips/baseband/mad2_dsp.c
+NATIVE_ONLY_SRCS += $(DSP_C54X_DIR)/chips/timer_port.c
+NATIVE_ONLY_SRCS += $(DSP_C54X_DIR)/dsp54_device.c $(DSP_C54X_DIR)/dsp54_device_state.c
 # Internet-handset link wire codec: native-only (worker + tests), never in the web bundle.
 NATIVE_ONLY_SRCS += src/net/gsm_link_wire.c src/net/gsm_link_wire_sms.c
 NATIVE_ONLY_SRCS += src/net/gsm_link_agent.c src/net/gsm_link_agent_stream.c src/net/gsm_link_agent_sms.c
@@ -219,15 +222,24 @@ ifneq ($(sort $(WEBAPP_SRCS) $(NATIVE_ONLY_SRCS) $(C54X_DIAGNOSTIC_COMPAT_SRCS))
 $(error WEBAPP_SRCS drifted from src glob — update mk/components/web.mk; diff: $(filter-out $(sort $(WEBAPP_SRCS) $(NATIVE_ONLY_SRCS) $(C54X_DIAGNOSTIC_COMPAT_SRCS)),$(_WEBAPP_GLOB)) missing from manifests / $(filter-out $(_WEBAPP_GLOB),$(sort $(WEBAPP_SRCS) $(NATIVE_ONLY_SRCS) $(C54X_DIAGNOSTIC_COMPAT_SRCS))) removed from tree)
 endif
 APP_SRCS  := $(WEBAPP_SRCS)
+# The regular browser uses the event DSP and the live radio. Preserve the
+# explicit legacy and C54x builds. Never apply web defines to native objects.
+ifeq ($(origin WEB_COSIM),undefined)
+WEB_COSIM := 1
+WEB_HLE ?= 1
+endif
 ifeq ($(WEB_COSIM),1)
 WEB_COSIM_DIR := cosim
-ifeq ($(WEB_THREADS),1)
+WEB_DSP_INC := $(C54X_INC) -DDCT3_WEB_COSIM=1
+ifeq ($(WEB_HLE),1)
+WEB_COSIM_DIR := hle
+WEB_DSP_INC += -DDCT3_WEB_HLE=1
+else ifeq ($(WEB_THREADS),1)
 WEB_COSIM_DIR := cosim-threaded
 WEB_THREAD_FLAGS := -pthread
 endif
 OBJDIR := build/web-$(WEB_COSIM_DIR)/obj
-APP_SRCS := $(sort $(APP_SRCS) $(C54X_SRCS))
-APP_INC += $(C54X_INC) -DDCT3_WEB_COSIM=1
+APP_SRCS := $(sort $(APP_SRCS) $(C54X_SRCS) $(GSM_FR_CODEC_SRCS))
 endif
 APP_OBJS  := $(patsubst %.c,$(OBJDIR)/%.o,$(APP_SRCS))
 # Explicit native composition (refactor Phase 3): same components as the web
@@ -240,29 +252,19 @@ NAT_FRONTEND_HEADERS += src/harness/diagnostics/dsp54_a5_p0f_contract.h $(C54X_O
 RF_CAPTURE_GEOMETRY_HEADERS := $(DSP_C54X_DIR)/dsp54_rf_edge_contract.h src/gsm/radio/clocks.h
 NAT_FRONTEND_HEADERS += $(RF_CAPTURE_GEOMETRY_HEADERS)
 include mk/components/gsm_tests.mk
-_NAT_GLOB := $(sort $(shell find src/mad2 src/models src/services src/harness src/core src/gsm src/hw src/machine src/host src/dsp/hle src/dsp/mdi src/hw/mbus src/hw/keypad src/hw/flash src/hw/display src/hw/ccont -name '*.c' 2>/dev/null))
+_NAT_GLOB := $(sort $(shell find src/mad2 src/lib src/models src/services src/harness src/core src/gsm src/hw src/machine src/host src/dsp/hle src/dsp/mdi src/hw/mbus src/hw/keypad src/hw/flash src/hw/display src/hw/ccont -name '*.c' 2>/dev/null) $(wildcard third_party/gsm610/*.c))
+# The DSP and MU4 targets link the shared C54 engine separately.
+_NAT_GLOB := $(filter-out $(C54_SRCS),$(_NAT_GLOB))
 ifneq ($(sort $(NAT_ALL)),$(_NAT_GLOB))
 $(error NAT_ALL drifted from src globs — update mk/components/native.mk; diff: $(filter-out $(sort $(NAT_ALL)),$(_NAT_GLOB)) missing from manifest / $(filter-out $(_NAT_GLOB),$(sort $(NAT_ALL))) removed from tree)
 endif
 APP_HDRS  := $(shell find src -name '*.h' 2>/dev/null)
+APP_HDRS += $(filter %.inc,$(C54_HDRS))
+APP_HDRS += $(wildcard third_party/gsm610/*.h)
 APP_HDRS += third_party/mgba-arm/include/mgba/internal/arm/arm.h third_party/mgba-arm/include/mgba/internal/arm/isa-inlines.h
-APP_HDRS += $(C54X_IRQ_CONTRACT_HDR) $(C54X_DIR)/calypso_c54x_inspect.h $(C54X_DIR)/calypso_c54x.h $(C54X_DIR)/calypso_c54x_program_map.h
-APP_HDRS += $(C54X_DIR)/calypso_c54x_alu.h
-APP_HDRS += $(C54X_DIR)/calypso_c54x_jit.h $(C54X_DIR)/calypso_c54x_native.h $(C54X_DIR)/calypso_c54x_native_guard.h $(C54X_DIR)/calypso_c54x_records.h
-C54X_DISPATCH_INCLUDES := $(C54X_DIR)/calypso_c54x_dispatch_table.inc $(C54X_DIR)/calypso_c54x_dispatch_handlers.inc
-APP_HDRS += $(C54X_DISPATCH_INCLUDES)
-NAT_FRONTEND_HEADERS += $(C54X_IRQ_CONTRACT_HDR) $(C54X_DISPATCH_INCLUDES)
-NAT_FRONTEND_HEADERS += $(C54X_DIR)/calypso_c54x_alu.h
+NAT_FRONTEND_HEADERS += $(C54_HDRS)
 CORE_SRCS := $(shell find third_party/mgba-arm/src -name '*.c' 2>/dev/null)
 CORE_OBJS := $(patsubst %.c,$(OBJDIR)/%.o,$(CORE_SRCS))
-
-# swSIM software-SIM sources — shared by the native trace/gui targets AND the wasm/web
-# build (see the SWSIM sections below for the wiring rationale). Defined up here, ABOVE
-# the $(OUT_JS) rule, so SWSIM_WASM_OBJS is non-empty when that rule's prerequisites are
-# expanded (make expands prereqs when the rule is read). net.c (socket transport) excluded.
-SWSIM_INC       := -Ithird_party/swicc/include -Ithird_party/swicc/src -Ithird_party/swsim/include
-SWSIM_SRCS      := $(filter-out third_party/swicc/src/net.c,$(wildcard third_party/swicc/src/*.c) $(wildcard third_party/swicc/src/fs/*.c) $(wildcard third_party/swicc/src/dbg/*.c)) $(wildcard third_party/swsim/src/*.c) third_party/swsim/sim_swsim.c
-SWSIM_WASM_OBJS := $(patsubst %.c,$(OBJDIR)/%.o,$(SWSIM_SRCS))
 
 # The header-dependency rule below is the FIRST explicit rule in the file, which
 # would silently become make's default goal ("make" = build one .o, not the wasm
@@ -273,21 +275,23 @@ SWSIM_WASM_OBJS := $(patsubst %.c,$(OBJDIR)/%.o,$(SWSIM_SRCS))
 # records its own .h closure (-MMD -MP in the %.o rules below); make includes
 # them here. This replaces the old every-object-depends-on-every-header rule,
 # so a struct change rebuilds only its real dependents. (Caught by `make webtest`.)
-WASM_OBJS := $(APP_OBJS) $(CORE_OBJS) $(SWSIM_WASM_OBJS)
+WASM_OBJS := $(APP_OBJS) $(CORE_OBJS)
 WASM_DEPS := $(WASM_OBJS:.o=.d)
 -include $(WASM_DEPS)
 
 OUT_DIR := web
 ifeq ($(WEB_COSIM),1)
+ifneq ($(WEB_HLE),1)
 OUT_DIR := web/$(WEB_COSIM_DIR)
+endif
 endif
 OUT_JS  := $(OUT_DIR)/dct3.js
 
-CFLAGS      := -std=gnu11 -O2 -flto -Wall -Wextra $(APP_INC) $(SWSIM_INC) $(DEFS) -DSWSIM_BUILD   # -DSWSIM_BUILD: activate the hw/sim/sim.c swSIM intercept in the wasm build (web default SIM)
+CFLAGS      := -std=gnu11 -O2 -flto -Wall -Wextra $(APP_INC) $(WEB_DSP_INC) $(DEFS)
 CORE_CFLAGS := -std=c99 -O2 -flto -Wall $(CORE_INC) $(DEFS)   # -O2 (was -Os): faster ARM core
 
 # C functions exposed to JS: boot + run loop + framebuffer + keypad.
-EXPORTS := _malloc,_free,_dct3_version,_dct3_web_setenv,_dct3_web_boot,_dct3_web_run,_dct3_web_run_cycles,_dct3_web_cycles,_dct3_web_fb,_dct3_web_step,_dct3_web_powered_off,_dct3_web_reset_request,_dct3_web_reset_last_reason,_dct3_web_reset_total,_dct3_web_reset_recovered,_dct3_web_reset_count,_dct3_web_reset_last_pc,_dct3_web_reset_last_cpsr,_dct3_web_warm_reset,_dct3_web_reg,_dct3_web_lcd_writes,_dct3_web_lcd_mode,_dct3_web_leds,_dct3_web_led_rgb,_dct3_web_buzzer_on,_dct3_web_buzzer_div,_dct3_web_buzzer_vol,_dct3_web_buzzer_chirp,_dct3_web_pcm_read,_dct3_web_pcm_ptr,_dct3_web_pcm_rate,_dct3_web_tone_hz,_dct3_web_tone_hz2,_dct3_web_tone_amp,_dct3_web_vibra_on,_dct3_web_set_battery,_dct3_web_get_battery,_dct3_web_set_charger,_dct3_web_get_charger,_dct3_web_set_sim,_dct3_web_get_sim,_dct3_web_sim_apdus,_dct3_web_incoming_call,_dct3_web_incoming_sms,_dct3_web_set_sim_pin_enabled,_dct3_web_set_sim_pin,_dct3_web_set_sim_puk,_dct3_web_sim_pin_state,_dct3_web_ccont_mask,_dct3_web_ccont_lines,_dct3_web_rtc_now,_dct3_web_rtc_min_edges,_dct3_web_rtc_writes,_dct3_web_rtc_raw,_dct3_web_rtc_wr_pc,_dct3_web_getstr_on,_dct3_web_getstr_dump,_dct3_web_key,_dct3_web_key_logical,_dct3_web_key_logical_raw,_dct3_web_power,_dct3_web_pc,_dct3_web_t0_ticks,_dct3_web_t1_edges,_dct3_web_fiq8_ticks,_dct3_web_t0_counter,_dct3_web_t1_counter,_dct3_web_fiqs,_dct3_web_irqs,_dct3_web_ram,_dct3_web_kbd,_dct3_web_key_raw,_dct3_web_dbg_watch,_dct3_web_dbg_count,_dct3_web_set_key_hold,_dct3_web_get_key_hold,_dct3_web_msglog_pc,_dct3_web_msglog_buf,_dct3_web_msglog_size,_dct3_web_msglog_w,_dct3_web_ram_ptr,_dct3_web_msglog_lrbuf,_dct3_web_stub_add,_dct3_web_stub_clear,_dct3_web_stub_hits,_dct3_web_wrwatch_on,_dct3_web_wrwatch_npc,_dct3_web_wrwatch_pc,_dct3_web_wrwatch_net,_dct3_web_wrwatch_cnt,_dct3_web_wrwatch_lr,_dct3_web_wrwatch_szn,_dct3_web_wrwatch_sz,_dct3_web_wrwatch_sza,_dct3_web_wrwatch_szf,_dct3_web_acall_window,_dct3_web_acall_n,_dct3_web_acall_lr,_dct3_web_acall_cnt,_dct3_web_acall_egsz,_dct3_web_call,_dct3_web_call_count,_dct3_web_call_result,_dct3_web_seccode_reset,_dct3_web_regspike,_dct3_web_regspike_count,_dct3_web_cap_set,_dct3_web_cap_val,_dct3_web_cap_hits,_dct3_web_ccw,_dct3_web_difftrace,_dct3_web_sendlog_on,_dct3_web_sendlog_w,_dct3_web_sendlog_at,_dct3_web_sendlog_lr,_dct3_web_eeprom_off,_dct3_web_eeprom_size,_dct3_web_eeprom_writes,_dct3_web_i2c_eeprom_ptr,_dct3_web_i2c_eeprom_size,_dct3_web_i2c_eeprom_writes,_dct3_web_sim_writes,_dct3_web_sim_snapshot,_dct3_web_sim_snapshot_len,_dct3_web_sim_restore,_dct3_web_sim_write_ef,_dct3_web_reprovision,_dct3_web_reprovision_state,_dct3_web_reprovision_status,_dct3_web_reprovision_progress,_dct3_web_has_identity,_dct3_web_flash_cmds,_dct3_web_flash_programs,_dct3_web_flash_last_addr,_dct3_web_model,_dct3_web_flash_hi,_dct3_web_lcd_w,_dct3_web_lcd_h,_dct3_web_lcd_banks,_dct3_web_kp_family,_dct3_web_pcring_crashed,_dct3_web_pcring_w,_dct3_web_pcring_n,_dct3_web_pcring_at,_dct3_web_pcring_cpsr,_dct3_web_set_recover,_dct3_web_get_recover,_dct3_web_set_wdt_service,_dct3_web_get_wdt_service,_dct3_web_wdt_inhibited,_dct3_web_set_reboot_early,_dct3_web_get_reboot_early,_dct3_web_postmortem_buf,_dct3_web_postmortem_len,_dct3_web_assert_count,_dct3_web_heap_fail_count,_dct3_web_heap_fail_lr,_dct3_web_leak_on,_dct3_web_heapcurve_on,_dct3_web_heap_used,_dct3_web_leak_count,_dct3_web_leak_dump,_dct3_web_leak_buf,_dct3_web_leak_len,_dct3_web_heapcurve_count,_dct3_web_heapcurve_step,_dct3_web_heapcurve_used,_dct3_web_trace_on,_dct3_web_trace_count,_dct3_web_trace_cyc,_dct3_web_trace_step,_dct3_web_trace_pc,_dct3_web_trace_cpsr,_dct3_web_trace_fiq,_dct3_web_trace_irq,_dct3_web_branch_on,_dct3_web_branch_arm,_dct3_web_branch_count,_dct3_web_branch_pc,_dct3_web_branch_target,_dct3_web_branch_lr,_dct3_web_branch_sp,_dct3_web_branch_step,_dct3_web_branch_type,_dct3_web_branch_depth,_dct3_web_branch_cpsr_mode,_dct3_web_branch_r0,_dct3_web_branch_r1,_dct3_web_branch_r4,_dct3_web_branch_r9,_dct3_web_irq_mask,_dct3_web_fiq_mask,_dct3_web_irq_pending,_dct3_web_fiq_pending
+EXPORTS := _malloc,_free,_dct3_version,_dct3_web_setenv,_dct3_web_boot,_dct3_web_run,_dct3_web_run_cycles,_dct3_web_cycles,_dct3_web_fb,_dct3_web_step,_dct3_web_powered_off,_dct3_web_reset_request,_dct3_web_reset_last_reason,_dct3_web_reset_total,_dct3_web_reset_recovered,_dct3_web_reset_count,_dct3_web_reset_last_pc,_dct3_web_reset_last_cpsr,_dct3_web_warm_reset,_dct3_web_reg,_dct3_web_lcd_writes,_dct3_web_lcd_mode,_dct3_web_leds,_dct3_web_led_rgb,_dct3_web_buzzer_on,_dct3_web_buzzer_div,_dct3_web_buzzer_vol,_dct3_web_buzzer_chirp,_dct3_web_pcm_read,_dct3_web_pcm_ptr,_dct3_web_pcm_rate,_dct3_web_tone_hz,_dct3_web_tone_hz2,_dct3_web_tone_amp,_dct3_web_vibra_on,_dct3_web_set_battery,_dct3_web_get_battery,_dct3_web_set_charger,_dct3_web_get_charger,_dct3_web_set_sim,_dct3_web_get_sim,_dct3_web_sim_apdus,_dct3_web_incoming_call,_dct3_web_incoming_sms,_dct3_web_set_sim_pin_enabled,_dct3_web_set_sim_pin,_dct3_web_set_sim_puk,_dct3_web_sim_pin_state,_dct3_web_ccont_mask,_dct3_web_ccont_lines,_dct3_web_rtc_now,_dct3_web_rtc_min_edges,_dct3_web_rtc_writes,_dct3_web_rtc_raw,_dct3_web_rtc_wr_pc,_dct3_web_getstr_on,_dct3_web_getstr_dump,_dct3_web_key,_dct3_web_key_logical,_dct3_web_key_logical_raw,_dct3_web_power,_dct3_web_pc,_dct3_web_t0_ticks,_dct3_web_t1_edges,_dct3_web_fiq8_ticks,_dct3_web_t0_counter,_dct3_web_t1_counter,_dct3_web_fiqs,_dct3_web_irqs,_dct3_web_ram,_dct3_web_kbd,_dct3_web_key_raw,_dct3_web_dbg_watch,_dct3_web_dbg_count,_dct3_web_set_key_hold,_dct3_web_get_key_hold,_dct3_web_msglog_pc,_dct3_web_msglog_buf,_dct3_web_msglog_size,_dct3_web_msglog_w,_dct3_web_ram_ptr,_dct3_web_msglog_lrbuf,_dct3_web_stub_add,_dct3_web_stub_clear,_dct3_web_stub_hits,_dct3_web_wrwatch_on,_dct3_web_wrwatch_npc,_dct3_web_wrwatch_pc,_dct3_web_wrwatch_net,_dct3_web_wrwatch_cnt,_dct3_web_wrwatch_lr,_dct3_web_wrwatch_szn,_dct3_web_wrwatch_sz,_dct3_web_wrwatch_sza,_dct3_web_wrwatch_szf,_dct3_web_acall_window,_dct3_web_acall_n,_dct3_web_acall_lr,_dct3_web_acall_cnt,_dct3_web_acall_egsz,_dct3_web_call,_dct3_web_call_count,_dct3_web_call_result,_dct3_web_seccode_reset,_dct3_web_regspike,_dct3_web_regspike_count,_dct3_web_cap_set,_dct3_web_cap_val,_dct3_web_cap_hits,_dct3_web_ccw,_dct3_web_difftrace,_dct3_web_sendlog_on,_dct3_web_sendlog_w,_dct3_web_sendlog_at,_dct3_web_sendlog_lr,_dct3_web_eeprom_off,_dct3_web_eeprom_size,_dct3_web_eeprom_writes,_dct3_web_i2c_eeprom_ptr,_dct3_web_i2c_eeprom_size,_dct3_web_i2c_eeprom_writes,_dct3_web_sim_writes,_dct3_web_sim_save,_dct3_web_sim_load,_dct3_web_sim_new,_dct3_web_sim_profile,_dct3_web_sim_pending,_dct3_web_sim_set_digits,_dct3_web_sim_set_spn,_dct3_web_reprovision,_dct3_web_reprovision_state,_dct3_web_reprovision_status,_dct3_web_reprovision_progress,_dct3_web_has_identity,_dct3_web_flash_cmds,_dct3_web_flash_programs,_dct3_web_flash_last_addr,_dct3_web_model,_dct3_web_flash_hi,_dct3_web_lcd_pixel_aspect,_dct3_web_lcd_w,_dct3_web_lcd_h,_dct3_web_lcd_banks,_dct3_web_kp_family,_dct3_web_pcring_crashed,_dct3_web_pcring_w,_dct3_web_pcring_n,_dct3_web_pcring_at,_dct3_web_pcring_cpsr,_dct3_web_set_recover,_dct3_web_get_recover,_dct3_web_set_wdt_service,_dct3_web_get_wdt_service,_dct3_web_wdt_inhibited,_dct3_web_set_reboot_early,_dct3_web_get_reboot_early,_dct3_web_postmortem_buf,_dct3_web_postmortem_len,_dct3_web_assert_count,_dct3_web_heap_fail_count,_dct3_web_heap_fail_lr,_dct3_web_leak_on,_dct3_web_heapcurve_on,_dct3_web_heap_used,_dct3_web_leak_count,_dct3_web_leak_dump,_dct3_web_leak_buf,_dct3_web_leak_len,_dct3_web_heapcurve_count,_dct3_web_heapcurve_step,_dct3_web_heapcurve_used,_dct3_web_trace_on,_dct3_web_trace_count,_dct3_web_trace_cyc,_dct3_web_trace_step,_dct3_web_trace_pc,_dct3_web_trace_cpsr,_dct3_web_trace_fiq,_dct3_web_trace_irq,_dct3_web_branch_on,_dct3_web_branch_arm,_dct3_web_branch_count,_dct3_web_branch_pc,_dct3_web_branch_target,_dct3_web_branch_lr,_dct3_web_branch_sp,_dct3_web_branch_step,_dct3_web_branch_type,_dct3_web_branch_depth,_dct3_web_branch_cpsr_mode,_dct3_web_branch_r0,_dct3_web_branch_r1,_dct3_web_branch_r4,_dct3_web_branch_r9,_dct3_web_irq_mask,_dct3_web_fiq_mask,_dct3_web_irq_pending,_dct3_web_fiq_pending
 EXPORTS := $(EXPORTS),_dct3_web_set_headset,_dct3_web_get_headset
 EXPORTS := $(EXPORTS),_dct3_web_extui_traf_on,_dct3_web_extui_traf_w,_dct3_web_extui_traf_at
 
@@ -299,39 +303,82 @@ WEB_FW ?=
 
 LDFLAGS := -O2 -flto --no-entry \
            -sWASM=1 -sMODULARIZE=1 -sEXPORT_NAME=DCT3Module \
-           -sALLOW_MEMORY_GROWTH=1 \
+           -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=$(if $(filter 1,$(WEB_COSIM)),1MB,256KB) \
            -sEXPORTED_FUNCTIONS=$(EXPORTS) \
            -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,HEAPU8,HEAP16,HEAPU32,FS
 
-# swSIM card fixture, preloaded into MEMFS at the shim's default fopen path so the
-# browser (no host FS) resolves third_party/swsim/gsm.json. Preloaded (not embedded)
-# because this emcc makes --preload/--embed mutually exclusive and the firmware already
-# uses --preload-file; both land in web/dct3.data.
-ifneq ($(filter 1,$(WEB_COSIM))$(strip $(WEB_FW)),)
-SWSIM_PRELOAD := --preload-file "third_party/swsim/gsm.json@/third_party/swsim/gsm.json"
-else
-SWSIM_PRELOAD := --embed-file "third_party/swsim/gsm.json@/third_party/swsim/gsm.json"
-endif
+WEB_PRELOAD :=
 
-.PHONY: all serve clean check-core test threaded-frontier-test webtest sizecheck archcheck archcheck-test trace gui gui-release deb disfw simprobe fw-manifest nse1-capture-test gsm-mt-sms-test gsm-mt-sms-adapter-test gsm-mo-sms-test gsm-mo-sms-adapter-test gsm-sms-loopback-test gsm-mixed-chain-test registration-observer-test registration-sources-test registration-bts-observer-test registration-bts-trace-test registration-setup-test gsm-live-peer-audio-test gsm-live-peer-pcm-test gui-key-record-test cosim-live-peer-actions-test cosim-live-peer-mo-prelude-test cosim-rf-monitor-test cosim-gui-rf-test cosim-rf-spectrum-test cosim-monitor-determinism-test swsim-update-observer-test gsm-radio-fcch-detector-test cobba-rf-fcch-test cobba-rf-sch-test cobba-laurent-roundtrip-test dsp54-fcch-signal-observer-test dsp54-rf-signal-join-test cobba-rf-phase-contract-test pgo-trace-gen pgo-trace-use pgo-gui-gen pgo-gui-use pgo-trace-check pgo-gui-check pgo-check pgo-clean FORCE
-.PHONY: swsim-fs-fallback-test
+.PHONY: all serve clean check-core test threaded-frontier-test webtest sizecheck archcheck archcheck-test trace gui gui-release deb disfw simprobe fw-manifest nse1-capture-test gsm-mt-sms-test gsm-mt-sms-adapter-test gsm-mo-sms-test gsm-mo-sms-adapter-test gsm-sms-loopback-test gsm-mixed-chain-test registration-observer-test registration-sources-test registration-bts-observer-test registration-bts-trace-test registration-setup-test gsm-live-peer-audio-test gsm-live-peer-pcm-test gui-key-record-test cosim-live-peer-actions-test cosim-live-peer-mo-prelude-test cosim-rf-monitor-test cosim-gui-rf-test cosim-rf-spectrum-test cosim-monitor-determinism-test gsm-radio-fcch-detector-test cobba-rf-fcch-test cobba-rf-sch-test cobba-laurent-roundtrip-test dsp54-fcch-signal-observer-test dsp54-rf-signal-join-test cobba-rf-phase-contract-test pgo-trace-gen pgo-trace-use pgo-gui-gen pgo-gui-use pgo-trace-check pgo-gui-check pgo-check pgo-clean FORCE
+.PHONY: sim-card sim-tools-test gsm-sim-lib gsm-sim-test sim-bench
+sim-card: build/sim_card
+
+sim-tools-test: build/sim_card build/simprobe
+	@python3 tests/test_sim_tools.py
+test: sim-tools-test
+
+.PHONY: web-sim-test
+web-sim-test: build/sim_card $(OUT_JS) web/sim-cards.js tests/test_web_sim.mjs
+	@node tests/test_web_sim.mjs
+
+.PHONY: web-mu4-test
+web-mu4-test: $(OUT_JS) web/mu4.js tests/test_web_mu4.mjs
+	@node tests/test_web_mu4.mjs "$(OUT_DIR)"
+
+# Embeddable host library. Both test programs and the CLI link this
+# same archive, without MAD2, a serial reader, or a handset configuration.
+GSM_SIM_OBJECTS := $(patsubst src/lib/gsm_sim/%.c,build/gsm-sim/%.o,$(GSM_SIM_SRCS))
+GSM_SIM_CFLAGS := -std=c11 -pedantic -O2 -Wall -Wextra -Isrc/lib/gsm_sim
+gsm-sim-lib: build/libgsm_sim.a
+
+build/gsm-sim/%.o: src/lib/gsm_sim/%.c $(GSM_SIM_HDRS)
+	@mkdir -p $(@D)
+	$(CC) $(GSM_SIM_CFLAGS) -c $< -o $@
+
+build/libgsm_sim.a: $(GSM_SIM_OBJECTS) mk/components/gsm.mk
+	@rm -f $@.tmp
+	$(AR) rcs $@.tmp $(GSM_SIM_OBJECTS)
+	@mv -f $@.tmp $@
+
+build/sim_card: tools/sim_card.c tools/sim_store.c tools/sim_store.h build/libgsm_sim.a
+	$(CC) $(GSM_SIM_CFLAGS) -Isrc -Itools tools/sim_card.c tools/sim_store.c build/libgsm_sim.a -o $@
+
+gsm-sim-test: build/test_gsm_sim build/test_sim_migration
+	@./build/test_gsm_sim
+	@./build/test_sim_migration
+
+build/test_gsm_sim build/test_sim_migration: build/%: tests/%.c build/libgsm_sim.a
+	$(CC) $(GSM_SIM_CFLAGS) $< build/libgsm_sim.a -o $@
+
+sim-bench:
+	@tools/perf/bench_sim.sh
 MANIFEST := $(OUT_DIR)/asset-manifest.json
 
 all: $(MANIFEST)
 
-.PHONY: web-cosim web-cosim-threaded
+.PHONY: handset-shells
+handset-shells:
+	python3 tools/generate_handset_shells.py
+
+.PHONY: web-hle web-cosim web-cosim-threaded
+# Use the live radio and the event-driven GSM DSP without any preloaded
+# handset, DSP or media file. Keep the co-simulator's object graph separate.
+web-hle:
+	$(MAKE) WEB_COSIM=1 WEB_HLE=1 WEB_THREADS=0 WEB_FW= OUT_DIR=web/hle all
+
 web-cosim-threaded:
-	$(MAKE) WEB_COSIM=1 WEB_THREADS=1 all
+	$(MAKE) WEB_COSIM=1 WEB_HLE=0 WEB_THREADS=1 all
 
 web-cosim:
-	$(MAKE) WEB_COSIM=1 all
+	$(MAKE) WEB_COSIM=1 WEB_HLE=0 all
 
 ifeq ($(WEB_COSIM),1)
+ifneq ($(WEB_HLE),1)
 WEB_DSP_IMAGES := $(foreach rom,rom4 rom6,$(addprefix firmware/dsp/$(rom)/,program.be16 drom.txt))
-SWSIM_PRELOAD += $(foreach image,$(WEB_DSP_IMAGES),--preload-file $(image)@/$(image))
+WEB_PRELOAD += $(foreach image,$(WEB_DSP_IMAGES),--preload-file $(image)@/$(image))
 WEB_CALL_FIXTURE := tests/fixtures/gsm-fr-audio/fish.fr
-SWSIM_PRELOAD += --preload-file $(WEB_CALL_FIXTURE)@/$(WEB_CALL_FIXTURE)
-LDFLAGS += -sSTACK_SIZE=1MB
+WEB_PRELOAD += --preload-file $(WEB_CALL_FIXTURE)@/$(WEB_CALL_FIXTURE)
+endif
 ifeq ($(WEB_THREADS),1)
 CFLAGS += $(WEB_THREAD_FLAGS)
 CORE_CFLAGS += $(WEB_THREAD_FLAGS)
@@ -343,27 +390,27 @@ endif
 # No firmware committed to this repo — without one, the module builds firmware-free
 # and the page loads a flash image the user supplies (drop it in as web/dct3.data,
 # or via the UI). See README "Firmware — bring your own".
-$(OUT_JS): $(APP_OBJS) $(CORE_OBJS) $(SWSIM_WASM_OBJS) $(WEB_DSP_IMAGES) $(WEB_CALL_FIXTURE)
+$(OUT_JS): $(APP_OBJS) $(CORE_OBJS) $(WEB_DSP_IMAGES) $(WEB_CALL_FIXTURE)
 	@mkdir -p $(dir $@)
 	@if [ -f "$(WEB_FW)" ]; then \
 	  echo "[web] preloading firmware: $(WEB_FW)"; \
-	  $(EMCC) $(LDFLAGS) --preload-file "$(WEB_FW)@/fw.fls" $(SWSIM_PRELOAD) $(APP_OBJS) $(CORE_OBJS) $(SWSIM_WASM_OBJS) -o $(OUT_JS); \
+	  $(EMCC) $(LDFLAGS) --preload-file "$(WEB_FW)@/fw.fls" $(WEB_PRELOAD) $(APP_OBJS) $(CORE_OBJS) -o $(OUT_JS); \
 	else \
 	  echo "[web] no firmware at '$(WEB_FW)' — building firmware-free module (supply web/dct3.data yourself)"; \
-	  $(EMCC) $(LDFLAGS) $(SWSIM_PRELOAD) $(APP_OBJS) $(CORE_OBJS) $(SWSIM_WASM_OBJS) -o $(OUT_JS); \
+	  $(EMCC) $(LDFLAGS) $(WEB_PRELOAD) $(APP_OBJS) $(CORE_OBJS) -o $(OUT_JS); \
 	fi
 
 # Content-address the immutable web assets (hashed filenames + no-store manifest)
 # so the browser can never serve a stale core. Re-runs when the wasm, the UI
 # harness, or the loader change. See tools/web_fingerprint.mjs.
-$(MANIFEST): $(OUT_JS) web/main.js web/index.html tools/web_fingerprint.mjs
+$(MANIFEST): $(OUT_JS) web/main.js web/sim-cards.js web/mu4.js web/index.html tools/web_fingerprint.mjs
 	@node tools/web_fingerprint.mjs $(OUT_DIR)
 
 $(OBJDIR)/src/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(EMCC) $(CFLAGS) -MMD -MP -MF "$(@:.o=.d)" -c $< -o $@
 
-$(OBJDIR)/third_party/c54x/%.o: third_party/c54x/%.c
+$(OBJDIR)/third_party/gsm610/%.o: third_party/gsm610/%.c
 	@mkdir -p $(dir $@)
 	$(EMCC) $(CFLAGS) -MMD -MP -MF "$(@:.o=.d)" -c $< -o $@
 
@@ -455,8 +502,6 @@ TEST_COSIM_RF_MONITOR_BIN := build/dct3_test_cosim_rf_monitor
 TEST_COSIM_GUI_RF_BIN := build/dct3_test_gui_rf_monitor
 TEST_COSIM_RF_SPECTRUM_BIN := build/dct3_test_cosim_rf_spectrum
 COSIM_LIVE_PEER_MO_PRELUDE_UA_STUB_OBJ := build/cosim_live_peer_mo_ua_ledger.o
-TEST_SWSIM_UPDATE_OBSERVER_BIN := build/dct3_test_swsim_update_observer
-TEST_SWSIM_FS_FALLBACK_BIN := build/dct3_test_swsim_fs_fallback
 TEST_NATIVE_D2M_BIN := build/dct3_test_native_d2m
 TEST_NATIVE_D2M_ADAPTER_BIN := build/dct3_test_native_d2m_adapter
 TEST_NSE1_CAPTURE_BIN := build/dct3_test_nse1_capture
@@ -516,6 +561,24 @@ registration-run-test: $(TEST_REGISTRATION_RUN_BIN)
 registration-setup-test: tests/test_registration_setup.py
 	@python3 tests/test_registration_setup.py
 
+build/dct3_test_fiasco: tests/test_fiasco.c tools/fiasco.h
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) tests/test_fiasco.c -o $@
+
+.PHONY: fiasco-test
+fiasco-test: build/dct3_test_fiasco
+	@./build/dct3_test_fiasco
+.PHONY: fbus-client-test fbus-startup-test
+fbus-client-test: tests/test_fbus_identify.py tools/fbus_identify.py tools/fbus_startup.py
+	@python3 tests/test_fbus_identify.py
+
+# Requires local stock firmware, MU4 and a GUI build. Keep each handset
+# in its own process and preserve a private, bounded wire capture per run.
+fbus-startup-test: gui
+	@set -e; for model in 5510 3310; do for backend in 1 0; do \
+	  ./run $$model fbus cosim=$$backend --warm --repeat 2 --negative; \
+	done; done
+
 threaded-frontier-test: build/dct3_boot_trace tests/test_threaded_frontier.py
 	@python3 tests/test_threaded_frontier.py
 
@@ -573,9 +636,6 @@ cosim-monitor-determinism-test: tests/test_cosim_monitor_determinism.py
 	@COSIM_MONITOR_PROFILE="$(COSIM_MONITOR_PROFILE)" COSIM_MONITOR_OFF_BIN="$(COSIM_MONITOR_OFF_BIN)" \
 		COSIM_MONITOR_ON_BIN="$(COSIM_MONITOR_ON_BIN)" ./tests/test_cosim_monitor_determinism.py
 
-swsim-update-observer-test: $(TEST_SWSIM_UPDATE_OBSERVER_BIN)
-	@./$(TEST_SWSIM_UPDATE_OBSERVER_BIN)
-
 gsm-radio-fcch-detector-test: $(TEST_GSM_FCCH_DETECTOR_BIN)
 	@./$(TEST_GSM_FCCH_DETECTOR_BIN)
 
@@ -596,9 +656,6 @@ dsp54-rf-signal-join-test: $(TEST_DSP54_RF_SIGNAL_JOIN_BIN)
 
 cobba-rf-phase-contract-test: $(TEST_COBBA_RF_PHASE_CONTRACT_BIN)
 	@./$(TEST_COBBA_RF_PHASE_CONTRACT_BIN)
-
-swsim-fs-fallback-test: $(TEST_SWSIM_FS_FALLBACK_BIN)
-	@./$(TEST_SWSIM_FS_FALLBACK_BIN)
 
 $(TEST_GSM_MT_SMS_ADAPTER_BIN): $(GSM_MT_SMS_ADAPTER_TEST)
 	@mkdir -p build
@@ -665,9 +722,9 @@ $(TEST_GUI_KEY_RECORD_BIN): $(GUI_KEY_RECORD_TEST)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(filter %.c,$(GUI_KEY_RECORD_TEST)) -o $@
 
-$(TEST_COSIM_LIVE_PEER_ACTIONS_BIN): $(COSIM_LIVE_PEER_ACTIONS_TEST) tests/test_cosim_live_peer_audio.h
+$(TEST_COSIM_LIVE_PEER_ACTIONS_BIN): $(COSIM_LIVE_PEER_ACTIONS_TEST) tests/test_cosim_live_peer_audio.h tests/test_cosim_live_peer_actions_lifecycle.h
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -Ithird_party/c54x -ffunction-sections -fdata-sections $(filter %.c,$(COSIM_LIVE_PEER_ACTIONS_TEST)) -Wl,--gc-sections -o $@
+	$(CC) $(TEST_CFLAGS) -ffunction-sections -fdata-sections $(filter %.c,$(COSIM_LIVE_PEER_ACTIONS_TEST)) -Wl,--gc-sections -o $@
 
 $(COSIM_LIVE_PEER_MO_PRELUDE_UA_STUB_OBJ): Makefile src/gsm/bts/gsm_bts_ports.h
 	@mkdir -p build
@@ -700,13 +757,6 @@ $(TEST_COSIM_RF_SPECTRUM_BIN): $(COSIM_RF_SPECTRUM_TEST)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -ffunction-sections -fdata-sections $(filter %.c,$(COSIM_RF_SPECTRUM_TEST)) -Wl,--gc-sections -lm -o $@
 
-$(TEST_SWSIM_UPDATE_OBSERVER_BIN): tests/test_swsim_update_observer.c third_party/swsim/include/sim_swsim.h $(SWSIM_SRCS)
-	@mkdir -p build
-	$(CC) -std=gnu11 -O1 -g -Wall $(SWSIM_INC) tests/test_swsim_update_observer.c $(SWSIM_SRCS) -o $@
-
-$(TEST_SWSIM_FS_FALLBACK_BIN): tests/test_swsim_fs_fallback.c third_party/swsim/include/sim_swsim.h $(SWSIM_SRCS)
-	@mkdir -p build
-	$(CC) -std=gnu11 -O1 -g -Wall $(SWSIM_INC) tests/test_swsim_fs_fallback.c $(SWSIM_SRCS) -o $@
 TEST_COBBA_RACH_BIN := build/dct3_test_cobba_rach
 TEST_COBBA_P1_DONE_BIN := build/dct3_test_cobba_p1_done
 TEST_COBBA_TX_BIN := build/dct3_test_cobba_tx_bridge
@@ -732,10 +782,7 @@ TEST_COBBA_TCH_SACCH_SERVE_BIN := build/dct3_test_cobba_tch_sacch_serve
 TEST_BTS_OWNERSHIP_BIN := build/dct3_test_bts_config_ownership
 TEST_C54X_RF_BIN := build/dct3_test_c54x_rf_transport
 TEST_BRIDGE_CONTRACTS_BIN := build/dct3_test_dsp54_bridge_contracts
-$(TEST_BRIDGE_CONTRACTS_BIN): tests/test_dsp54_codec_audio.h src/hw/cobba/cobba_audio.h
-$(TEST_BRIDGE_CONTRACTS_BIN): C54X_BRIDGE_SUPPORT_SRCS += $(DSP_C54X_DIR)/dsp54_bridge_reset.c
-$(TEST_BRIDGE_CONTRACTS_BIN): $(DSP_C54X_DIR)/dsp54_bridge_reset.c
-TEST_DSP54_POINTER_OBSERVER_BIN := build/dct3_test_dsp54_pointer_observer
+$(TEST_BRIDGE_CONTRACTS_BIN): tests/test_dsp54_bridge_clock_grants.h tests/test_dsp54_codec_audio.h src/hw/cobba/cobba_audio.h
 TEST_A5_P0F_CONTRACT_BIN := build/dct3_test_dsp54_a5_p0f_contract
 TEST_DSP54_DIAG_EDGE_IO_BIN := build/dct3_test_dsp54_diag_edge_io
 
@@ -759,14 +806,9 @@ $(TEST_A5_P0F_CONTRACT_BIN): tests/test_dsp54_a5_p0f_contract.c $(C54X_A5_P0F_CO
 
 $(TEST_DSP54_DIAG_EDGE_IO_BIN): tests/test_dsp54_diag_edge_io.c src/harness/diagnostics/dsp54_diag_edge_io.c src/harness/diagnostics/dsp54_diag_edge_io.h
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -ffunction-sections -fdata-sections -Isrc -I$(C54X_DIR) \
+	$(CC) $(TEST_CFLAGS) -ffunction-sections -fdata-sections -Isrc \
 		tests/test_dsp54_diag_edge_io.c src/harness/diagnostics/dsp54_diag_edge_io.c \
 		-Wl,--gc-sections -o $@
-
-TEST_DSP54_POINTER_OBSERVER_SRCS := tests/test_dsp54_pointer_observer.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c $(C54X_BRIDGE_DIAG_SRCS)
-$(TEST_DSP54_POINTER_OBSERVER_BIN): $(TEST_DSP54_POINTER_OBSERVER_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS -ffunction-sections -fdata-sections $(C54X_INC) -Isrc -Itools -I$(C54X_DIR) $(TEST_DSP54_POINTER_OBSERVER_SRCS) -Wl,--gc-sections -o $@
 
 TEST_ROM4_ALLRSSI_BIN := build/dct3_test_rom4_allrssi
 TEST_DSP_BACKEND_SELECT_BIN := build/dct3_test_dsp_backend_select
@@ -775,7 +817,6 @@ TEST_DSP_IMAGE_SELECT_BIN := build/dct3_test_dsp_image_select
 TEST_DSP_IMAGE_CATALOG_BIN := build/dct3_test_dsp_image_catalog
 TEST_DSP54_RF_SYNTH_ROUTE_BIN := build/dct3_test_dsp54_rf_synth_route
 TEST_DSP_MDI_TRACE_BIN := build/dct3_test_dsp_mdi_trace
-TEST_DSP54_IDLE_TRACE_BIN := build/dct3_test_dsp54_idle_trace
 TEST_DSP54_HPI_TRACE_BIN := build/dct3_test_dsp54_hpi_trace
 TEST_DSP54_UPLOAD_TRACE_BIN := build/dct3_test_dsp54_upload_trace
 TEST_DSP54_RESET_TRACE_BIN := build/dct3_test_dsp54_reset_trace
@@ -785,45 +826,13 @@ TEST_DSP54_RF_SCHEDULE_TRACE_BIN := build/dct3_test_dsp54_rf_schedule_trace
 TEST_ROM6_CSD_TRACE_BIN := build/dct3_test_rom6_csd_trace
 TEST_DSP54_HPI_REPORT_TRACE_BIN := build/dct3_test_dsp54_hpi_report_trace
 TEST_MO_TCH_DIAG_BIN := build/dct3_test_mo_tch_diag
-TEST_NATIVE_OP02_PARSE_BIN := build/dct3_test_native_op02_parse
-TEST_COSIM_IDLE_HB_BIN := build/dct3_test_cosim_idle_hb
 TEST_CTSI_SLOTTIMER_BIN := build/dct3_test_ctsi_slottimer
 TEST_DSP54_TX_RAM_ORACLE_BIN := build/dct3_test_dsp54_diag_tx_ram_oracle
 TEST_DSP54_RX_CONJUGATION_BIN := build/dct3_test_dsp54_diag_rx_conjugation
 TEST_DSP54_RF_COUNTER_BIN := build/dct3_test_dsp54_rf_counter
 TEST_DSP54_TIMED_OUTPUT_BIN := build/dct3_test_dsp54_timed_output
-TEST_DSP_OVLY_WINDOW_BIN := build/dct3_test_dsp_ovly_window
-TEST_C54X_LOCKSTEP_BIN := build/dct3_test_c54x_lockstep
-TEST_C54X_JIT_CACHE_BIN := build/dct3_test_c54x_jit_cache
-TEST_C54X_JIT_GATE_BIN := build/dct3_test_c54x_jit_gate
-TEST_C54X_JIT_RUN_BIN := build/dct3_test_c54x_jit_run
-TEST_C54X_PORT_HOOKS_BIN := build/dct3_test_c54x_port_hooks
-TEST_DSP_FRETE_BIN := build/dct3_test_dsp_frete
-TEST_DSP_FAROPS_BIN := build/dct3_test_dsp_farops
-TEST_DSP_IRQ_XPC_BIN := build/dct3_test_dsp_irq_xpc
-TEST_DSP_EDXX_RESERVED_BIN := build/dct3_test_dsp_edxx_reserved
-TEST_DSP_RCD_BIO_BIN := build/dct3_test_dsp_rcd_bio
-TEST_DSP_COND_AND_BIN := build/dct3_test_dsp_cond_and
-TEST_DSP_C542_MIRROR_BIN := build/dct3_test_dsp_c542_mirror
-TEST_DSP_PROGRAM_PAGE1_BIN := build/dct3_test_dsp_program_page1
 TEST_DSP_IMAGE_PAGE1_BIN := build/dct3_test_dsp_image_page1
 TEST_RACH_RETRIGGER_BIN := build/dct3_test_rach_retrigger_gate
-TEST_DSP_SUB_HIGH_CARRY_BIN := build/dct3_test_dsp_sub_high_carry
-TEST_DSP_BOOTCOPY_BIN := build/dct3_test_dsp_bootcopy
-TEST_DSP_FRAMEHALT_BIN := build/dct3_test_dsp_framehalt
-TEST_DSP_FRAMEHALT_LEAN_BIN := build/dct3_test_dsp_framehalt_lean
-TEST_DSP_L3PLANT_BIN := build/dct3_test_dsp_l3plant
-TEST_DSP_L3PLANT_LEAN_BIN := build/dct3_test_dsp_l3plant_lean
-TEST_DSP_OVLY0BUS_BIN := build/dct3_test_dsp_ovly0bus
-TEST_DSP_OVLY0BUS_LEAN_BIN := build/dct3_test_dsp_ovly0bus_lean
-TEST_DSP_PROGWRITE_BIN := build/dct3_test_dsp_progwrite
-TEST_DSP_PROGWRITE_LEAN_BIN := build/dct3_test_dsp_progwrite_lean
-TEST_DSP_HPI_CONFLICT_BIN := build/dct3_test_dsp_hpi_conflict
-TEST_DSP_HPI_CONFLICT_LEAN_BIN := build/dct3_test_dsp_hpi_conflict_lean
-TEST_DSP_HPI_OBSERVE_BIN := build/dct3_test_dsp_hpi_observe
-TEST_DSP_HPI_OBSERVE_LEAN_BIN := build/dct3_test_dsp_hpi_observe_lean
-TEST_DSP_SMEAR_BIN := build/dct3_test_dsp_smear
-TEST_DSP_SMEAR_LEAN_BIN := build/dct3_test_dsp_smear_lean
 TEST_POSTMORTEM_BIN := build/dct3_test_postmortem
 TEST_SNAPSHOT_SECTIONS_BIN := build/dct3_test_snapshot_sections
 TEST_SIMLOCK_PROVISION_BIN := build/dct3_test_simlock_provision
@@ -844,8 +853,8 @@ TEST_KEYPAD_BOOT_HOLD_BIN := build/dct3_test_keypad_boot_hold
 TEST_3610_MEMMAP_BIN := build/dct3_test_3610_memmap
 DBGCON_BIN := build/dct3_dbgcon_selftest
 
-TEST_TARGETS :=  $(TEST_BIN) $(TEST_WR_BIN) $(TEST_MAD2_BIN) $(TEST_MDI_BIN) $(TEST_MDI_GSM_STATE_BIN) $(TEST_MDI_QUEUE_BIN) $(TEST_GSM_DL_BIN) $(TEST_GSM_GMSK_BIN) $(TEST_GSM_RACH_BIN) $(TEST_GSM_AGCH_BIN) $(TEST_GSM_UL_BIN) $(TEST_GSM_UA_BIN) $(TEST_GSM_CLOCKS_BIN) $(TEST_GSM_BTS_BIN) $(TEST_GSM_BTS_SI_BIN) $(TEST_GSM_BTS_AIR_BIN) $(TEST_GSM_BTS_CLOCK_BIN) $(TEST_GSM_BTS_HLE_BIN) $(TEST_GSM_CALL_BIN) $(TEST_GSM_MT_CALL_BIN) $(TEST_GSM_CALL_ADAPTER_BIN) $(TEST_GSM_CALL_P1_RETRY_BIN) $(TEST_GSM_LIVE_PEER_AUDIO_BIN) $(TEST_GSM_LINK_PORTS_BIN) $(TEST_GSM_LIVE_PEER_PCM_BIN) $(TEST_GUI_KEY_RECORD_BIN) $(TEST_COSIM_LIVE_PEER_ACTIONS_BIN) $(TEST_COSIM_LIVE_PEER_MO_PRELUDE_BIN) $(TEST_GSM_LIVE_PEER_LINK_MT_BIN) $(TEST_COSIM_RF_MONITOR_BIN) $(TEST_COSIM_GUI_RF_BIN) $(TEST_COSIM_RF_SPECTRUM_BIN) cosim-monitor-determinism-test $(TEST_GSM_MO_CALL_BIN) $(TEST_GSM_MO_CALL_ADAPTER_BIN) $(TEST_GSM_LINK_WIRE_BIN) $(TEST_GSM_LINK_AGENT_BIN)    $(TEST_GSM_LINK_QUIC_BIN) $(TEST_GSM_LINK_WORKER_BIN)  $(TEST_GSM_SMS_BIN) $(TEST_GSM_MT_SMS_BIN) $(TEST_GSM_MT_SMS_ADAPTER_BIN) $(TEST_GSM_MO_SMS_BIN) $(TEST_GSM_MO_SMS_ADAPTER_BIN) $(TEST_GSM_SMS_LOOPBACK_BIN) $(TEST_GSM_MM_BIN) $(TEST_GSM_MIXED_CHAIN_BIN) $(TEST_SWSIM_UPDATE_OBSERVER_BIN) $(TEST_NATIVE_D2M_BIN) $(TEST_NATIVE_D2M_ADAPTER_BIN) $(TEST_NSE1_CAPTURE_BIN) $(TEST_COBBA_RACH_BIN) $(TEST_COBBA_P1_DONE_BIN) $(TEST_COBBA_TX_BIN) $(TEST_COBBA_UA_BIN) $(TEST_COBBA_TARGET_ARM_BIN) $(TEST_COBBA_CAPTURE_POISON_BIN) $(TEST_COBBA_FACCH_DL_TARGET_ERA_BIN) $(TEST_COBBA_FCCH_FRAMING_BIN) $(TEST_COBBA_HOLD_SCH_DECODE_BIN) $(TEST_COBBA_BCCH_CATCHUP_BIN) $(TEST_COBBA_MO_DISC_BIN) $(TEST_COBBA_MO_DISC_LATE_BIN) $(TEST_COBBA_MO_DISC_DEFERRED_BIN) $(TEST_COBBA_CONTRACT_BIN) $(TEST_COBBA_RF_FCCH_BIN) $(TEST_COBBA_SDCCH_DL_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) $(TEST_COBBA_TCH_SACCH_SERVE_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_C54X_RF_BIN) $(TEST_DSP54_RF_SIGNAL_JOIN_BIN) $(TEST_COBBA_RF_PHASE_CONTRACT_BIN) $(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_DSP54_POINTER_OBSERVER_BIN) $(TEST_ROM4_ALLRSSI_BIN) $(TEST_DSP_BACKEND_SELECT_BIN) $(TEST_DSP_DROM_SELECT_BIN) $(TEST_DSP_IMAGE_SELECT_BIN) $(TEST_CTSI_SLOTTIMER_BIN) $(TEST_RACH_RETRIGGER_BIN) $(TEST_DSP_OVLY_WINDOW_BIN) $(TEST_DSP_FRETE_BIN) $(TEST_DSP_FAROPS_BIN) $(TEST_DSP_IRQ_XPC_BIN) $(TEST_DSP_EDXX_RESERVED_BIN) $(TEST_DSP_RCD_BIO_BIN) $(TEST_DSP_COND_AND_BIN) $(TEST_DSP_C542_MIRROR_BIN) $(TEST_DSP_SUB_HIGH_CARRY_BIN) $(TEST_DSP_BOOTCOPY_BIN) $(TEST_DSP_FRAMEHALT_BIN) $(TEST_DSP_FRAMEHALT_LEAN_BIN) $(TEST_DSP_L3PLANT_BIN) $(TEST_DSP_L3PLANT_LEAN_BIN) $(TEST_DSP_OVLY0BUS_BIN) $(TEST_DSP_OVLY0BUS_LEAN_BIN) $(TEST_DSP_PROGWRITE_BIN) $(TEST_DSP_PROGWRITE_LEAN_BIN) $(TEST_DSP_HPI_CONFLICT_BIN) $(TEST_DSP_HPI_CONFLICT_LEAN_BIN) $(TEST_DSP_HPI_OBSERVE_BIN) $(TEST_DSP_HPI_OBSERVE_LEAN_BIN) $(TEST_DSP_SMEAR_BIN) $(TEST_DSP_SMEAR_LEAN_BIN) $(TEST_POSTMORTEM_BIN) $(TEST_SNAPSHOT_SECTIONS_BIN) $(TEST_SIMLOCK_PROVISION_BIN) $(TEST_ROM6_IDENTITY_BIN) $(TEST_ROM6_MANIFEST_BIN) $(TEST_BOOT_TRACE_CONFIG_BIN) $(TEST_LINK_BOOTSTRAP_BIN) $(TEST_OBSERVATION_BIN) $(TEST_DSP_TRANSPORT_BIN) $(TEST_DSP_DOMAIN_WORKER_BIN) $(TEST_PCM_LOOPBACK_BIN) $(TEST_PCM_INPUT_BIN) $(TEST_RF_INTERFERENCE_BIN) $(TEST_5510_DIGIT_BRIDGE_BIN) $(TEST_5510_SOFTKEY_WEDGE_BIN) $(TEST_5510_COMMS_LIVENESS_BIN) $(DBGCON_BIN) $(TEST_DSP54_TIMED_OUTPUT_BIN) $(TEST_DSP54_RX_CONJUGATION_BIN)
-TEST_TARGETS += $(TEST_ROM6_IDENTITY_PROFILES_BIN) $(TEST_2100_KEYPAD_MATRIX_BIN) $(TEST_KEYPAD_BOOT_HOLD_BIN) $(TEST_3610_MEMMAP_BIN) $(TEST_SWSIM_FS_FALLBACK_BIN)
+TEST_TARGETS :=  $(TEST_BIN) $(TEST_WR_BIN) $(TEST_MAD2_BIN) $(TEST_MDI_BIN) $(TEST_MDI_GSM_STATE_BIN) $(TEST_MDI_QUEUE_BIN) $(TEST_GSM_DL_BIN) $(TEST_GSM_GMSK_BIN) $(TEST_GSM_RACH_BIN) $(TEST_GSM_AGCH_BIN) $(TEST_GSM_UL_BIN) $(TEST_GSM_UA_BIN) $(TEST_GSM_CLOCKS_BIN) $(TEST_GSM_BTS_BIN) $(TEST_GSM_BTS_SI_BIN) $(TEST_GSM_BTS_AIR_BIN) $(TEST_GSM_BTS_CLOCK_BIN) $(TEST_GSM_BTS_HLE_BIN) $(TEST_GSM_CALL_BIN) $(TEST_GSM_MT_CALL_BIN) $(TEST_GSM_CALL_ADAPTER_BIN) $(TEST_GSM_CALL_P1_RETRY_BIN) $(TEST_GSM_LIVE_PEER_AUDIO_BIN) $(TEST_GSM_LINK_PORTS_BIN) $(TEST_GSM_LIVE_PEER_PCM_BIN) $(TEST_GUI_KEY_RECORD_BIN) $(TEST_COSIM_LIVE_PEER_ACTIONS_BIN) $(TEST_COSIM_LIVE_PEER_MO_PRELUDE_BIN) $(TEST_GSM_LIVE_PEER_LINK_MT_BIN) $(TEST_COSIM_RF_MONITOR_BIN) $(TEST_COSIM_GUI_RF_BIN) $(TEST_COSIM_RF_SPECTRUM_BIN) cosim-monitor-determinism-test $(TEST_GSM_MO_CALL_BIN) $(TEST_GSM_MO_CALL_ADAPTER_BIN) $(TEST_GSM_LINK_WIRE_BIN) $(TEST_GSM_LINK_AGENT_BIN)    $(TEST_GSM_LINK_QUIC_BIN) $(TEST_GSM_LINK_WORKER_BIN)  $(TEST_GSM_SMS_BIN) $(TEST_GSM_MT_SMS_BIN) $(TEST_GSM_MT_SMS_ADAPTER_BIN) $(TEST_GSM_MO_SMS_BIN) $(TEST_GSM_MO_SMS_ADAPTER_BIN) $(TEST_GSM_SMS_LOOPBACK_BIN) $(TEST_GSM_MM_BIN) $(TEST_GSM_MIXED_CHAIN_BIN) build/test_gsm_sim $(TEST_NATIVE_D2M_BIN) $(TEST_NATIVE_D2M_ADAPTER_BIN) $(TEST_NSE1_CAPTURE_BIN) $(TEST_COBBA_RACH_BIN) $(TEST_COBBA_P1_DONE_BIN) $(TEST_COBBA_TX_BIN) $(TEST_COBBA_UA_BIN) $(TEST_COBBA_TARGET_ARM_BIN) $(TEST_COBBA_CAPTURE_POISON_BIN) $(TEST_COBBA_FACCH_DL_TARGET_ERA_BIN) $(TEST_COBBA_FCCH_FRAMING_BIN) $(TEST_COBBA_HOLD_SCH_DECODE_BIN) $(TEST_COBBA_BCCH_CATCHUP_BIN) $(TEST_COBBA_MO_DISC_BIN) $(TEST_COBBA_MO_DISC_LATE_BIN) $(TEST_COBBA_MO_DISC_DEFERRED_BIN) $(TEST_COBBA_CONTRACT_BIN) $(TEST_COBBA_RF_FCCH_BIN) $(TEST_COBBA_SDCCH_DL_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) $(TEST_COBBA_TCH_SACCH_SERVE_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_C54X_RF_BIN) $(TEST_DSP54_RF_SIGNAL_JOIN_BIN) $(TEST_COBBA_RF_PHASE_CONTRACT_BIN) $(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_ROM4_ALLRSSI_BIN) $(TEST_DSP_BACKEND_SELECT_BIN) $(TEST_DSP_DROM_SELECT_BIN) $(TEST_DSP_IMAGE_SELECT_BIN) $(TEST_CTSI_SLOTTIMER_BIN) $(TEST_RACH_RETRIGGER_BIN) $(TEST_POSTMORTEM_BIN) $(TEST_SNAPSHOT_SECTIONS_BIN) $(TEST_SIMLOCK_PROVISION_BIN) $(TEST_ROM6_IDENTITY_BIN) $(TEST_ROM6_MANIFEST_BIN) $(TEST_BOOT_TRACE_CONFIG_BIN) $(TEST_LINK_BOOTSTRAP_BIN) $(TEST_OBSERVATION_BIN) $(TEST_DSP_TRANSPORT_BIN) $(TEST_DSP_DOMAIN_WORKER_BIN) $(TEST_PCM_LOOPBACK_BIN) $(TEST_PCM_INPUT_BIN) $(TEST_RF_INTERFERENCE_BIN) $(TEST_5510_DIGIT_BRIDGE_BIN) $(TEST_5510_SOFTKEY_WEDGE_BIN) $(TEST_5510_COMMS_LIVENESS_BIN) $(DBGCON_BIN) $(TEST_DSP54_TIMED_OUTPUT_BIN) $(TEST_DSP54_RX_CONJUGATION_BIN)
+TEST_TARGETS += $(TEST_ROM6_IDENTITY_PROFILES_BIN) $(TEST_2100_KEYPAD_MATRIX_BIN) $(TEST_KEYPAD_BOOT_HOLD_BIN) $(TEST_3610_MEMMAP_BIN) build/test_sim_migration
 TEST_TARGETS += $(TEST_MACHINE_WARM_RESET_BIN)
 TEST_TARGETS += $(TEST_COBBA_RF_SCH_BIN)
 TEST_TARGETS += $(TEST_COBBA_LAURENT_ROUNDTRIP_BIN)
@@ -863,12 +872,11 @@ TEST_TARGETS += $(TEST_FLASH_FETCH_BIN)
 TEST_TARGETS += $(TEST_FLASH_LOCK_BIN)
 TEST_TARGETS += $(TEST_FLASH_SHARP_BIN)
 test: $(TEST_TARGETS)
-test: $(TEST_C54X_LOCKSTEP_BIN) $(TEST_C54X_JIT_CACHE_BIN) $(TEST_C54X_JIT_GATE_BIN) $(TEST_C54X_JIT_RUN_BIN)
-TEST_EXTRA_TARGETS := $(TEST_DSP_IMAGE_CATALOG_BIN) $(TEST_DSP_MDI_TRACE_BIN) $(TEST_DSP54_IDLE_TRACE_BIN) $(TEST_DSP54_HPI_TRACE_BIN) $(TEST_DSP54_UPLOAD_TRACE_BIN) $(TEST_DSP54_RESET_TRACE_BIN) $(TEST_DSP54_LIFECYCLE_TRACE_BIN) $(TEST_DSP54_SYNTH_TRACE_BIN) $(TEST_DSP54_RF_SCHEDULE_TRACE_BIN) $(TEST_ROM6_CSD_TRACE_BIN) $(TEST_DSP54_HPI_REPORT_TRACE_BIN) $(TEST_MO_TCH_DIAG_BIN) $(TEST_NATIVE_OP02_PARSE_BIN) $(TEST_COSIM_IDLE_HB_BIN) $(TEST_DSP54_RF_SYNTH_ROUTE_BIN) $(TEST_C54X_PORT_HOOKS_BIN)
+test: c54-test
+TEST_EXTRA_TARGETS := $(TEST_DSP_IMAGE_CATALOG_BIN) $(TEST_DSP_MDI_TRACE_BIN) $(TEST_DSP54_HPI_TRACE_BIN) $(TEST_DSP54_UPLOAD_TRACE_BIN) $(TEST_DSP54_RESET_TRACE_BIN) $(TEST_DSP54_LIFECYCLE_TRACE_BIN) $(TEST_DSP54_SYNTH_TRACE_BIN) $(TEST_DSP54_RF_SCHEDULE_TRACE_BIN) $(TEST_ROM6_CSD_TRACE_BIN) $(TEST_DSP54_HPI_REPORT_TRACE_BIN) $(TEST_MO_TCH_DIAG_BIN) $(TEST_DSP54_RF_SYNTH_ROUTE_BIN)
 test: $(TEST_EXTRA_TARGETS)
-test: $(TEST_DSP_PROGRAM_PAGE1_BIN)
 test: $(TEST_DSP_IMAGE_PAGE1_BIN)
-test: registration-setup-test
+test: registration-setup-test fbus-client-test fiasco-test
 test: threaded-frontier-test
 test: cap-test
 test: $(TEST_A5_P0F_CONTRACT_BIN)
@@ -888,7 +896,6 @@ test: $(TEST_DSP54_RF_COUNTER_BIN) $(TEST_DSP54_TX_RAM_ORACLE_BIN) $(TEST_DSP54_
 	@./$(TEST_DSP_IMAGE_SELECT_BIN)
 	@./$(TEST_DSP_IMAGE_CATALOG_BIN)
 	@./$(TEST_DSP_MDI_TRACE_BIN)
-	@./$(TEST_DSP54_IDLE_TRACE_BIN)
 	@./$(TEST_DSP54_HPI_TRACE_BIN)
 	@./$(TEST_DSP54_UPLOAD_TRACE_BIN)
 	@./$(TEST_DSP54_RESET_TRACE_BIN)
@@ -898,8 +905,6 @@ test: $(TEST_DSP54_RF_COUNTER_BIN) $(TEST_DSP54_TX_RAM_ORACLE_BIN) $(TEST_DSP54_
 	@./$(TEST_ROM6_CSD_TRACE_BIN)
 	@./$(TEST_DSP54_HPI_REPORT_TRACE_BIN)
 	@./$(TEST_MO_TCH_DIAG_BIN)
-	@./$(TEST_NATIVE_OP02_PARSE_BIN)
-	@./$(TEST_COSIM_IDLE_HB_BIN)
 	@./$(TEST_DSP54_RF_SYNTH_ROUTE_BIN)
 	@./$(TEST_CTSI_SLOTTIMER_BIN)
 	@CTSI_SLOTTIMER_KNOBOFF=1 DSP54_CTSI_P0E_PERIODIC=0 ./$(TEST_CTSI_SLOTTIMER_BIN)
@@ -908,42 +913,7 @@ test: $(TEST_DSP54_RF_COUNTER_BIN) $(TEST_DSP54_TX_RAM_ORACLE_BIN) $(TEST_DSP54_
 	@./$(TEST_DSP54_TX_RAM_ORACLE_BIN)
 	@./$(TEST_DSP54_RX_CONJUGATION_BIN)
 	@./$(TEST_DSP54_TIMED_OUTPUT_BIN)
-	@./$(TEST_DSP_OVLY_WINDOW_BIN)
-	@./$(TEST_C54X_LOCKSTEP_BIN)
-	@./$(TEST_C54X_JIT_CACHE_BIN)
-	@./$(TEST_C54X_JIT_GATE_BIN)
-	@JIT_GATE_CASE=fbwatch CALYPSO_FBWATCH=1 ./$(TEST_C54X_JIT_GATE_BIN)
-	@JIT_GATE_CASE=orphan CALYPSO_ORPHAN=1 ./$(TEST_C54X_JIT_GATE_BIN)
-	@JIT_GATE_CASE=framehalt DSP54_FRAMEHALT=1 ./$(TEST_C54X_JIT_GATE_BIN)
-	@./$(TEST_C54X_JIT_RUN_BIN)
-	@./build/dct3_test_c54x_native
-	@./build/dct3_test_c54x_jit_admission
-	@./$(TEST_C54X_PORT_HOOKS_BIN)
-	@./$(TEST_DSP_FRETE_BIN)
-	@./$(TEST_DSP_FAROPS_BIN)
-	@./$(TEST_DSP_IRQ_XPC_BIN)
-	@./$(TEST_DSP_EDXX_RESERVED_BIN)
-	@./$(TEST_DSP_RCD_BIO_BIN)
-	@./$(TEST_DSP_COND_AND_BIN)
-	@./$(TEST_DSP_C542_MIRROR_BIN)
-	@./$(TEST_DSP_PROGRAM_PAGE1_BIN)
 	@./$(TEST_DSP_IMAGE_PAGE1_BIN)
-	@./$(TEST_DSP_SUB_HIGH_CARRY_BIN)
-	@./$(TEST_DSP_BOOTCOPY_BIN)
-	@./$(TEST_DSP_FRAMEHALT_BIN)
-	@./$(TEST_DSP_FRAMEHALT_LEAN_BIN)
-	@./$(TEST_DSP_L3PLANT_BIN)
-	@./$(TEST_DSP_L3PLANT_LEAN_BIN)
-	@./$(TEST_DSP_OVLY0BUS_BIN)
-	@./$(TEST_DSP_OVLY0BUS_LEAN_BIN)
-	@./$(TEST_DSP_PROGWRITE_BIN)
-	@./$(TEST_DSP_PROGWRITE_LEAN_BIN)
-	@./$(TEST_DSP_HPI_CONFLICT_BIN)
-	@./$(TEST_DSP_HPI_CONFLICT_LEAN_BIN)
-	@./$(TEST_DSP_HPI_OBSERVE_BIN)
-	@./$(TEST_DSP_HPI_OBSERVE_LEAN_BIN)
-	@./$(TEST_DSP_SMEAR_BIN)
-	@./$(TEST_DSP_SMEAR_LEAN_BIN)
 	@./$(TEST_SIMLOCK_PROVISION_BIN)
 	@./$(TEST_SELFTEST_PROVISION_BIN)
 	@./$(TEST_ROM6_IDENTITY_BIN)
@@ -1007,7 +977,7 @@ test: $(TEST_DSP54_RF_COUNTER_BIN) $(TEST_DSP54_TX_RAM_ORACLE_BIN) $(TEST_DSP54_
 	@./$(TEST_REGISTRATION_BTS_OBSERVER_BIN)
 	@./$(TEST_REGISTRATION_BTS_TRACE_BIN)
 	@./$(TEST_REGISTRATION_RUN_BIN)
-	@./$(TEST_SWSIM_UPDATE_OBSERVER_BIN)
+	@./build/test_gsm_sim
 	@./$(TEST_NATIVE_D2M_BIN)
 	@./$(TEST_NATIVE_D2M_ADAPTER_BIN)
 	@./$(TEST_NSE1_CAPTURE_BIN)
@@ -1034,7 +1004,6 @@ test: $(TEST_DSP54_RF_COUNTER_BIN) $(TEST_DSP54_TX_RAM_ORACLE_BIN) $(TEST_DSP54_
 	@./$(TEST_BTS_OWNERSHIP_BIN)
 	@./$(TEST_C54X_RF_BIN)
 	@./$(TEST_BRIDGE_CONTRACTS_BIN)
-	@./$(TEST_DSP54_POINTER_OBSERVER_BIN)
 	@DSP54_COSIM=1 DSP54_BIT1LATCH=1 DSP54_P1CLRBIT1=1 DSP54_DRAIN_CLEAR_TEST=1 ./$(TEST_BRIDGE_CONTRACTS_BIN)
 	@./$(TEST_ROM4_ALLRSSI_BIN)
 	@./$(TEST_PCM_LOOPBACK_BIN)
@@ -1046,7 +1015,7 @@ test: $(TEST_DSP54_RF_COUNTER_BIN) $(TEST_DSP54_TX_RAM_ORACLE_BIN) $(TEST_DSP54_
 	@./$(TEST_2100_KEYPAD_MATRIX_BIN)
 	@./$(TEST_KEYPAD_BOOT_HOLD_BIN)
 	@./$(TEST_3610_MEMMAP_BIN)
-	@./$(TEST_SWSIM_FS_FALLBACK_BIN)
+	@./build/test_sim_migration
 	@./$(DBGCON_BIN)
 
 # Boot-trace config seam (Phase-2 J): every knob resolves through the table,
@@ -1067,9 +1036,13 @@ $(TEST_DSP_TRANSPORT_BIN): tests/test_dsp_transport.c src/machine/dsp_transport.
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -pthread tests/test_dsp_transport.c src/machine/dsp_transport.c -o $@
 
-$(TEST_DSP_DOMAIN_WORKER_BIN): tests/test_dsp_domain_worker.c tests/test_dsp_sync_stats.h tools/dsp_sync_stats.c tools/dsp_sync_stats.h src/machine/dsp_domain_worker.c src/machine/dsp_sync_observer.c src/machine/dsp_domain_worker.h src/machine/dsp_sync_observer.h
+$(TEST_DSP_DOMAIN_WORKER_BIN): tests/test_dsp_domain_worker.c tests/test_dsp_sync_stats.h \
+    tools/dsp_sync_stats.c tools/dsp_sync_stats.h src/machine/dsp_domain_worker.c \
+    src/machine/dsp_event_worker.c src/machine/dsp_transport.c src/machine/dsp_sync_observer.c \
+    src/machine/dsp_domain_worker.h src/machine/dsp_transport.h src/machine/dsp_sync_observer.h \
+    src/dsp/hle/upload_verify.c src/dsp/hle/upload_verify.h src/dsp/host/dsp_hpi.h
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -Itools -pthread tests/test_dsp_domain_worker.c src/machine/dsp_domain_worker.c src/machine/dsp_sync_observer.c tools/dsp_sync_stats.c -o $@
+	$(CC) $(TEST_CFLAGS) -Itools -pthread $(filter %.c,$^) -o $@
 
 $(TEST_PCM_LOOPBACK_BIN): tests/test_pcm_loopback.c src/host/pcm_loopback.c src/host/pcm_loopback.h
 	@mkdir -p build
@@ -1122,7 +1095,14 @@ build/dct3_test_gui_mic: tests/test_gui_mic.c tests/fixtures/gui_mic_sdl/SDL.h t
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DDCT3_SDL -Itests/fixtures/gui_mic_sdl tests/test_gui_mic.c tools/gui_mic.c src/host/pcm_input.c -lm -o $@
 
-.PHONY: gui-audio-playback-test gui-mic-test
+build/dct3_test_gui_pacing: tests/test_gui_pacing.c tools/gui_pacing.h
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) -UNDEBUG -Itools $< -o $@
+
+.PHONY: gui-audio-playback-test gui-mic-test gui-pacing-test
+gui-pacing-test: build/dct3_test_gui_pacing
+	@./build/dct3_test_gui_pacing
+
 gui-audio-playback-test: build/dct3_test_gui_audio_playback build/dct3_test_gui_audio_playback_timing
 	@./build/dct3_test_gui_audio_playback
 	@./build/dct3_test_gui_audio_playback_timing
@@ -1130,7 +1110,15 @@ gui-audio-playback-test: build/dct3_test_gui_audio_playback build/dct3_test_gui_
 gui-mic-test: build/dct3_test_gui_mic
 	@./build/dct3_test_gui_mic
 
-test: gui-audio-playback-test gui-mic-test
+build/dct3_test_gui_host_inputs: tests/test_gui_host_inputs.c tools/gui_host_inputs.c tools/gui_host_inputs.h tools/gui_host_wifi.h src/models/battery_pack.c src/models/battery_pack.h
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) -UNDEBUG $(filter %.c,$^) -o $@
+
+.PHONY: gui-host-inputs-test
+gui-host-inputs-test: build/dct3_test_gui_host_inputs
+	@./build/dct3_test_gui_host_inputs
+
+test: gui-pacing-test gui-audio-playback-test gui-mic-test gui-host-inputs-test
 
 $(TEST_5510_DIGIT_BRIDGE_BIN): tests/test_5510_digit_bridge.c src/hw/extui/extui.c src/hw/extui/extui.h src/models/5510/keymap.c src/models/5510/keymap.h
 	@mkdir -p build
@@ -1248,7 +1236,7 @@ $(TEST_GSM_CALL_P1_RETRY_BIN): $(GSM_CALL_P1_RETRY_TEST)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(filter %.c,$(GSM_CALL_P1_RETRY_TEST)) -o $@
 
-$(TEST_GSM_MO_CALL_BIN): $(GSM_MO_CALL_TEST) src/gsm/l3/gsm_mo_call_lapdm.h tests/test_gsm_mo_call_held_clear.h tests/test_gsm_mo_call_assignment_repost.h tests/test_gsm_mo_call_csd.h
+$(TEST_GSM_MO_CALL_BIN): $(GSM_MO_CALL_TEST) src/gsm/l3/gsm_mo_call_lapdm.h tests/test_gsm_mo_call_held_clear.h tests/test_gsm_mo_call_assignment_repost.h tests/test_gsm_mo_call_csd.h tests/test_gsm_mo_call_emergency.h
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(filter %.c,$(GSM_MO_CALL_TEST)) -o $@
 
@@ -1308,9 +1296,9 @@ $(TEST_NATIVE_D2M_BIN): tests/test_native_d2m.c src/harness/d2m_observe.c src/ha
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) tests/test_native_d2m.c src/harness/d2m_observe.c -o $@ src/hw/cobba/cobba_rf_owner.c
 
-$(TEST_NATIVE_D2M_ADAPTER_BIN): tests/test_native_d2m_adapter.c src/harness/scenarios/gsm_call_adapter.c src/harness/scenarios/gsm_call_lifecycle.c src/harness/scenarios/gsm_call_target_adapter.c src/harness/scenarios/gsm_call_adapter.h src/harness/scenarios/gsm_call_caller_id.c src/harness/scenarios/gsm_call_caller_id.h src/harness/d2m_observe.h src/gsm/l3/gsm_call.c src/gsm/l3/gsm_mt_call.c src/gsm/l3/gsm_mt_call_timeout.c src/gsm/l3/gsm_mt_call_link.c src/gsm/l3/gsm_mt_call.h src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_ul.c src/hw/cobba/cobba_rf_owner.c
+$(TEST_NATIVE_D2M_ADAPTER_BIN): tests/test_native_d2m_adapter.c src/harness/scenarios/gsm_call_adapter.c src/harness/scenarios/gsm_call_lifecycle.c src/harness/scenarios/gsm_call_target_adapter.c src/harness/scenarios/gsm_call_adapter.h src/harness/scenarios/gsm_call_caller_id.c src/harness/scenarios/gsm_call_caller_id.h src/harness/d2m_observe.h src/gsm/l3/gsm_call.c src/gsm/l3/gsm_mt_call.c src/gsm/l3/gsm_mt_call_timeout.c src/gsm/l3/gsm_mt_call_link.c src/gsm/l3/gsm_mt_call.h src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_dl.h src/hw/cobba/cobba_rf_owner.c
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) tests/test_native_d2m_adapter.c src/harness/scenarios/gsm_call_adapter.c src/harness/scenarios/gsm_call_lifecycle.c src/harness/scenarios/gsm_call_target_adapter.c src/harness/scenarios/gsm_call_caller_id.c src/gsm/l3/gsm_call.c src/gsm/l3/gsm_mt_call.c src/gsm/l3/gsm_mt_call_timeout.c src/gsm/l3/gsm_mt_call_link.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_ul.c -o $@ src/hw/cobba/cobba_rf_owner.c
+	$(CC) $(TEST_CFLAGS) tests/test_native_d2m_adapter.c src/harness/scenarios/gsm_call_adapter.c src/harness/scenarios/gsm_call_lifecycle.c src/harness/scenarios/gsm_call_target_adapter.c src/harness/scenarios/gsm_call_caller_id.c src/gsm/l3/gsm_call.c src/gsm/l3/gsm_mt_call.c src/gsm/l3/gsm_mt_call_timeout.c src/gsm/l3/gsm_mt_call_link.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_dl.c -o $@ src/hw/cobba/cobba_rf_owner.c
 
 $(TEST_NSE1_CAPTURE_BIN): tests/test_nse1_capture.c src/harness/nse1_capture.c src/harness/nse1_capture.h src/harness/d2m_observe.h
 	@mkdir -p build
@@ -1324,7 +1312,8 @@ $(TEST_COBBA_P1_DONE_BIN): $(COBBA_P1_DONE_TEST)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(filter %.c,$(COBBA_P1_DONE_TEST)) -o $@
 
-$(TEST_COBBA_TX_BIN): $(COBBA_TX_TEST)
+$(TEST_COBBA_TX_BIN): $(COBBA_TX_TEST) tests/test_cobba_tx_bridge_facch_deadlines.h \
+                      tests/test_cobba_tx_bridge_sdcch_lane.h tests/test_cobba_tx_bridge_tch_diagonal.h
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(filter %.c,$(COBBA_TX_TEST)) -o $@
 
@@ -1369,118 +1358,89 @@ $(TEST_COBBA_MO_DISC_DEFERRED_BIN): tests/test_cobba_mo_disc_deferred.c $(COBBA_
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) tests/test_cobba_mo_disc_deferred.c $(COBBA_UA_CAPTURE_TEST_SRC) $(filter-out tests/test_cobba_ua.c,$(filter %.c,$(COBBA_MO_DISC_DEFERRED_TEST))) -o $@
 
-$(TEST_COBBA_CONTRACT_BIN): $(COBBA_CONTRACT_TEST)
+$(TEST_COBBA_CONTRACT_BIN): $(COBBA_CONTRACT_TEST) tests/test_cobba_gain_contract.h
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(filter %.c,$(COBBA_CONTRACT_TEST)) -o $@
+	$(CC) $(TEST_CFLAGS) $(filter %.c,$(COBBA_CONTRACT_TEST)) $(NATIVE_COBBA_EDGE_LDFLAGS) -o $@
 
 $(TEST_COBBA_SDCCH_DL_BIN): tests/test_cobba_sdcch_dl.c tests/test_cobba_sms_withdraw.h src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/mad2/cobba.h src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts.h src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_dl.h src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_ul.h src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_rach.h src/gsm/l1/gsm_agch.c src/gsm/l1/gsm_agch.h src/gsm/l2/gsm_ua.c src/gsm/l2/gsm_ua.h src/gsm/l1/gsm_pch.c src/gsm/l1/gsm_pch.h src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/bts/gsm_bts_si.h src/harness/rf_trace.c src/dsp/c54x/dsp54_rf_synth.c
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_cobba_sdcch_dl.c src/dsp/c54x/dsp54_rf_synth.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
+	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_cobba_sdcch_dl.c src/dsp/c54x/dsp54_rf_synth.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
 
 $(TEST_COBBA_FACCH_DL_SERVE_BIN): tests/test_cobba_facch_dl_serve.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/mad2/cobba.h src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts.h src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_dl.h src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_ul.h src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_rach.h src/gsm/l1/gsm_agch.c src/gsm/l1/gsm_agch.h src/gsm/l2/gsm_ua.c src/gsm/l2/gsm_ua.h src/gsm/l1/gsm_pch.c src/gsm/l1/gsm_pch.h src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/bts/gsm_bts_si.h src/harness/rf_trace.c
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_cobba_facch_dl_serve.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
+	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_cobba_facch_dl_serve.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
 
 $(TEST_COBBA_TCHFILL_SERVE_BIN): tests/test_cobba_tchfill_serve.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/mad2/cobba.h src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts.h src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_dl.h src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_ul.h src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_rach.h src/gsm/l1/gsm_agch.c src/gsm/l1/gsm_agch.h src/gsm/l2/gsm_ua.c src/gsm/l2/gsm_ua.h src/gsm/l1/gsm_pch.c src/gsm/l1/gsm_pch.h src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/bts/gsm_bts_si.h src/harness/rf_trace.c
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_cobba_tchfill_serve.c src/gsm/bts/gsm_link_endpoint.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
 $(TEST_COBBA_TCH_SYNC_INHERIT_BIN): tests/test_cobba_tch_sync_inherit.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/mad2/cobba.h src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts.h src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_dl.h src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_ul.h src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_rach.h src/gsm/l1/gsm_agch.c src/gsm/l1/gsm_agch.h src/gsm/l2/gsm_ua.c src/gsm/l2/gsm_ua.h src/gsm/l1/gsm_pch.c src/gsm/l1/gsm_pch.h src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/bts/gsm_bts_si.h src/harness/rf_trace.c
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_cobba_tch_sync_inherit.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
+	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_cobba_tch_sync_inherit.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
 $(TEST_COBBA_TCH_SACCH_SERVE_BIN): tests/test_cobba_tch_sacch_serve.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/mad2/cobba.h src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts.h src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_dl.h src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_ul.h src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_rach.h src/gsm/l1/gsm_agch.c src/gsm/l1/gsm_agch.h src/gsm/l2/gsm_ua.c src/gsm/l2/gsm_ua.h src/gsm/l1/gsm_pch.c src/gsm/l1/gsm_pch.h src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/bts/gsm_bts_si.h src/harness/rf_trace.c
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_cobba_tch_sacch_serve.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
+	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_cobba_tch_sacch_serve.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
 $(TEST_COBBA_TCH_RETUNE_READ_BIN): tests/test_cobba_tch_retune_read.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/mad2/cobba.h src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts.h src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_dl.h src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_ul.h src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_rach.h src/gsm/l1/gsm_agch.c src/gsm/l1/gsm_agch.h src/gsm/l2/gsm_ua.c src/gsm/l2/gsm_ua.h src/gsm/l1/gsm_pch.c src/gsm/l1/gsm_pch.h src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/bts/gsm_bts_si.h src/harness/rf_trace.c
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_cobba_tch_retune_read.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
+	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_cobba_tch_retune_read.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
 
 $(TEST_BTS_OWNERSHIP_BIN): tests/test_bts_config_ownership.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/mad2/cobba.h src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts.h src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/bts/gsm_bts_si.h src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_dl.h src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_ul.h src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_rach.h src/gsm/l1/gsm_agch.c src/gsm/l1/gsm_agch.h src/gsm/l2/gsm_ua.c src/gsm/l2/gsm_ua.h src/gsm/l1/gsm_pch.c src/gsm/l1/gsm_pch.h src/harness/rf_trace.c
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_bts_config_ownership.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
+	$(CC) $(TEST_CFLAGS) -DCOBBA_RF_TEST_HOOKS tests/test_bts_config_ownership.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c -o $@
 
 .PHONY: cobba-sdcch-dl-test
 cobba-sdcch-dl-test: $(TEST_COBBA_SDCCH_DL_BIN)
 	@./$(TEST_COBBA_SDCCH_DL_BIN)
 
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): TEST_CFLAGS += $(C54X_RF_EDGE_SRCS) $(C54X_DIAG_SUPPORT_SRCS) $(C54X_RF_MONITOR_SRCS) $(C54X_TX_MONITOR_SRCS)
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): TEST_CFLAGS += $(C54X_SLOTTIMER_SRC) $(C54X_MDISND_INJECT_SRC)
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): $(C54X_SLOTTIMER_SRC) $(C54X_MDISND_INJECT_SRC)
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): TEST_CFLAGS += $(C54X_A5_P0F_CONTRACT_SRC)
-TEST_MDI_TRACE_FORMATTER_SRC := src/harness/diagnostics/dsp_mdi_trace.c
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): TEST_CFLAGS += $(TEST_MDI_TRACE_FORMATTER_SRC)
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): $(TEST_MDI_TRACE_FORMATTER_SRC)
-TEST_ROM6_CSD_FORMATTER_SRC := src/harness/diagnostics/dsp_rom6_csd_trace.c
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_ROM4_ALLRSSI_BIN) $(TEST_C54X_RF_BIN): TEST_CFLAGS += $(TEST_ROM6_CSD_FORMATTER_SRC)
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_ROM4_ALLRSSI_BIN) $(TEST_C54X_RF_BIN): $(TEST_ROM6_CSD_FORMATTER_SRC)
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_ROM4_ALLRSSI_BIN) $(TEST_C54X_RF_BIN): TEST_CFLAGS += $(C54X_BRIDGE_SNAPSHOT_SRC)
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_ROM4_ALLRSSI_BIN) $(TEST_C54X_RF_BIN): $(C54X_BRIDGE_SNAPSHOT_SRC)
-$(TEST_BRIDGE_CONTRACTS_BIN): TEST_CFLAGS += $(DSP54_BRIDGE_CONTRACT_TEST_SRCS)
-$(TEST_BRIDGE_CONTRACTS_BIN): $(DSP54_BRIDGE_CONTRACT_TEST_SRCS) tests/dsp54_bridge_test_common.h
-$(TEST_BRIDGE_CONTRACTS_BIN): tests/test_dsp54_bridge_threaded_sync.h tests/test_dsp54_bridge_memory_effects.h tests/test_dsp54_bridge_tick_services.h tests/test_dsp_sync_observer.h
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): $(DSP_C54X_DIR)/dsp54_trace_range.h
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): $(C54X_RF_EDGE_SUPPORT) $(C54X_RF_SCHEDULE_TRACE_SUPPORT) $(C54X_DIAG_SUPPORT_SRCS) $(C54X_RF_MONITOR_SUPPORT) $(C54X_TX_MONITOR_SUPPORT)
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): $(C54X_A5_P0F_CONTRACT_SUPPORT)
-
-# These inline closures compile the radio TX/TCH fill sources directly; inherit
-# the same monitor/audio support fragments as the manifest-backed COBBA tests.
-$(TEST_COBBA_SDCCH_DL_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) $(TEST_COBBA_TCH_SACCH_SERVE_BIN) $(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): TEST_CFLAGS += $(GSM_RADIO_TX_MONITOR_SRCS) $(GSM_RADIO_TCH_AUDIO_SRCS)
-$(TEST_COBBA_SDCCH_DL_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) $(TEST_COBBA_TCH_SACCH_SERVE_BIN) $(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): $(GSM_RADIO_TX_MONITOR_SUPPORT) $(GSM_RADIO_TCH_AUDIO_SUPPORT)
-$(TEST_COBBA_SDCCH_DL_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) $(TEST_COBBA_TCH_SACCH_SERVE_BIN) $(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): TEST_CFLAGS += $(GSM_RADIO_ASSIGNED_IDLE_SUPPORT)
-$(TEST_COBBA_SDCCH_DL_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) $(TEST_COBBA_TCH_SACCH_SERVE_BIN) $(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): $(GSM_RADIO_ASSIGNED_IDLE_SUPPORT)
-
-# These closures compile cobba.c directly; carry its pure signal-join helper
-# explicitly so the new init call is linked in every focused native target.
-COBBA_RF_SIGNAL_JOIN_CLOSURES := \
-    $(TEST_COBBA_SDCCH_DL_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) \
-    $(TEST_COBBA_TCH_SACCH_SERVE_BIN) $(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) \
-    $(TEST_ROM4_ALLRSSI_BIN)
-$(TEST_COBBA_SDCCH_DL_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) $(TEST_COBBA_TCH_SACCH_SERVE_BIN): TEST_CFLAGS += $(DSP54_RF_SIGNAL_JOIN_SRC)
-$(COBBA_RF_SIGNAL_JOIN_CLOSURES): $(DSP54_RF_SIGNAL_JOIN_SUPPORT)
-
-$(DSPREPLAY_BIN): TEST_CFLAGS += $(GSM_RADIO_TX_MONITOR_SRCS)
-$(DSPREPLAY_BIN): $(GSM_RADIO_TX_MONITOR_SUPPORT)
-$(DSPREPLAY_BIN): TEST_CFLAGS += $(GSM_RADIO_ASSIGNED_IDLE_SUPPORT)
-$(DSPREPLAY_BIN): $(GSM_RADIO_ASSIGNED_IDLE_SUPPORT) $(DSP54_RF_SIGNAL_JOIN_SUPPORT)
-
-# BTS RACH and radio receive now build real IQ through these shared sources.
-# Keep their source files in each inline link closure and their headers as deps.
+# These COBBA tests link the radio directly, outside the handset.
+COBBA_RADIO_TESTS := \
+    $(TEST_COBBA_SDCCH_DL_BIN) $(TEST_BTS_OWNERSHIP_BIN) \
+    $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) \
+    $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) \
+    $(TEST_COBBA_TCH_SACCH_SERVE_BIN)
 GSM_RADIO_TX_IQ_SRCS := $(filter %.c,$(GSM_RADIO_TX_IQ_SUPPORT))
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_ROM4_ALLRSSI_BIN) $(TEST_C54X_RF_BIN): $(C54X_RF_COUNTER_SRCS) $(C54X_IRQ_CONTRACT_HDR)
-$(TEST_COBBA_SDCCH_DL_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) $(TEST_COBBA_TCH_SACCH_SERVE_BIN) $(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): TEST_CFLAGS += $(GSM_RADIO_TX_IQ_SRCS)
-$(TEST_COBBA_SDCCH_DL_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) $(TEST_COBBA_TCH_SACCH_SERVE_BIN) $(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): $(GSM_RADIO_TX_IQ_SUPPORT)
-$(TEST_BRIDGE_CONTRACTS_BIN): C54X_INC := $(filter-out -DC54X_DIAGNOSTIC_BUILD=%,$(C54X_INC)) -DC54X_DIAGNOSTIC_BUILD=1
-$(TEST_BRIDGE_CONTRACTS_BIN): C54X_BRIDGE_SUPPORT_SRCS += $(filter %.c,$(COBBA_RF_FCCH_SUPPORT))
-# New cobba_rf_fcch.c defines gsm_radio_fcch_tune_reset, called from
-# gsm_radio_sync.c.  Every closure linking the sync source needs the FCCH
-# production sources: bridge-pattern mirror for the C54X_BRIDGE_SUPPORT_SRCS
-# consumers, CFLAGS/prereq mirror for the inline COBBA closures.
-$(TEST_C54X_RF_BIN): C54X_BRIDGE_SUPPORT_SRCS += $(filter %.c,$(COBBA_RF_FCCH_SUPPORT))
-$(TEST_ROM4_ALLRSSI_BIN): C54X_BRIDGE_SUPPORT_SRCS += $(filter %.c,$(COBBA_RF_FCCH_SUPPORT))
-$(TEST_C54X_RF_BIN): C54X_BRIDGE_SUPPORT_SRCS += src/hw/cobba/cobba_rf_sch.c
-$(TEST_ROM4_ALLRSSI_BIN): C54X_BRIDGE_SUPPORT_SRCS += src/hw/cobba/cobba_rf_sch.c
-$(TEST_C54X_RF_BIN): src/hw/cobba/cobba_rf_sch.c src/hw/cobba/cobba_rf_sch.h
-$(TEST_ROM4_ALLRSSI_BIN): src/hw/cobba/cobba_rf_sch.c src/hw/cobba/cobba_rf_sch.h
-$(TEST_COBBA_SDCCH_DL_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) $(TEST_COBBA_TCH_SACCH_SERVE_BIN): TEST_CFLAGS += $(filter %.c,$(COBBA_RF_FCCH_SUPPORT))
-$(TEST_COBBA_SDCCH_DL_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) $(TEST_COBBA_TCH_SACCH_SERVE_BIN): $(COBBA_RF_FCCH_SUPPORT)
-$(TEST_BRIDGE_CONTRACTS_BIN): C54X_BRIDGE_SUPPORT_SRCS += src/hw/cobba/cobba_rf_sch.c
-$(TEST_BRIDGE_CONTRACTS_BIN): src/hw/cobba/cobba_rf_sch.c src/hw/cobba/cobba_rf_sch.h
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): $(C54X_DIR)/calypso_c54x_inspect.h
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): src/gsm/l3/gsm_mo_call_setup.c src/gsm/l3/gsm_mo_call_setup.h
-$(TEST_BRIDGE_CONTRACTS_BIN): tests/test_dsp54_bridge_contracts_pa09_physical.h tests/test_dsp54_bridge_contracts_pa09_cadence.h tests/test_dsp54_bridge_contracts_pa09_contracts.h tests/test_dsp54_bridge_contracts_fcch_trace.h
-$(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_C54X_RF_BIN) $(TEST_ROM4_ALLRSSI_BIN): src/machine/dsp_domain.c src/machine/dsp_domain_worker.c src/machine/dsp_sync_observer.c src/machine/dsp_transport.c src/machine/dsp_domain.h src/machine/dsp_domain_worker.h src/machine/dsp_sync_observer.h src/machine/dsp_transport.h
+$(COBBA_RADIO_TESTS): TEST_CFLAGS += $(GSM_RADIO_TX_MONITOR_SRCS) $(GSM_RADIO_TCH_AUDIO_SRCS) \
+    $(GSM_RADIO_ASSIGNED_IDLE_SUPPORT) $(DSP54_RF_SIGNAL_JOIN_SRC) $(GSM_RADIO_TX_IQ_SRCS) \
+    $(filter %.c,$(COBBA_RF_FCCH_SUPPORT))
+$(COBBA_RADIO_TESTS): $(GSM_RADIO_TX_MONITOR_SUPPORT) $(GSM_RADIO_TCH_AUDIO_SUPPORT) \
+    $(GSM_RADIO_ASSIGNED_IDLE_SUPPORT) $(DSP54_RF_SIGNAL_JOIN_SUPPORT) \
+    $(GSM_RADIO_TX_IQ_SUPPORT) $(COBBA_RF_FCCH_SUPPORT) \
+    src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h
 
-$(TEST_BRIDGE_CONTRACTS_BIN): tests/test_dsp54_bridge_contracts.c tests/test_dsp54_rf_edge_faults.c tests/test_dsp54_bridge_typed_fixtures.c tests/test_cobba_serial_contracts.c tests/test_dsp54_snapshot_observer.c src/hw/mad2/bus.c src/machine/machine.c src/machine/dsp_image_selection.c src/machine/scheduler.c src/hw/mad2/timer.c src/harness/d2m_observe.c src/harness/d2m_observe.h src/hw/flash/flash.c src/hw/ccont/ccont.c src/harness/diagnostics/diag.c src/hw/keypad/keypad.c src/hw/display/display.c src/hw/sim/sim.c src/hw/mbus/mbus.c src/host/audio.c src/host/buzzer.c src/hw/eeprom/ext_eeprom.c src/hw/eeprom/eeprom.c src/models/eeprom_blobs.c src/host/ppp.c src/host/wap_gateway.c src/host/rlp.c src/host/wap.c src/dsp/hle/rom4.c src/dsp/hle/rom6.c src/dsp/hle/rom6_csd_trace.c src/dsp/mdi/mdi_transport.c src/dsp/hle/hle_compat.c $(DSP_C54X_DIR)/tick_pump.c src/dsp/mdi/mdi_queue.c src/dsp/mdi/mdi_trace.c $(C54X_BRIDGE_SUPPORT_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_ctsi.c $(DSP_C54X_DIR)/dsp54_ctsi_p0f.c $(DSP_C54X_DIR)/dsp54_bridge_tick.c $(DSP_C54X_DIR)/dsp54_bridge_cobba.c $(DSP_C54X_DIR)/dsp54_bridge_ports.c $(DSP_C54X_DIR)/dsp54_bridge_image.c $(DSP_C54X_DIR)/dsp54_bridge_startup_diag.c $(DSP_C54X_DIR)/dsp54_bridge_lifecycle.c $(DSP_C54X_DIR)/dsp54_bridge_hpi.c $(DSP_C54X_DIR)/dsp54_rf_synth.c $(DSP_C54X_DIR)/dsp54_bridge_synth.c $(DSP_C54X_DIR)/dsp54_bridge_timed_output.c $(DSP_C54X_DIR)/dsp54_bridge_txlanes.c $(DSP_C54X_DIR)/mad2_dsp_c54x.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(C54X_DIR)/calypso_c54x_irq_trace.h src/gsm/l3/gsm_mo_call_target.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c $(DSP_C54X_DIR)/dsp54_backend_internal.h $(DSP_C54X_DIR)/dsp54_drom_loader.c
+# Handset tests use the same MAD2 device, radio and single C54 engine
+# as the native build. Keep test sources out of the compiler flags.
+$(TEST_CTSI_SLOTTIMER_BIN) $(TEST_MAD2_BIN) $(TEST_BRIDGE_CONTRACTS_BIN): tests/dsp54_test_device.h
+
+DSP_HANDSET_TEST_SRCS := $(NAT_MAD2) $(NAT_MAD2_DSP) $(GSM_L1) $(GSM_L2) \
+    $(GSM_L3) $(GSM_BTS) $(NAT_MODELS) $(NAT_SERVICES) $(NAT_MACHINE) \
+    tools/sim_bridge.c src/harness/rf_trace.c src/harness/diagnostics/diag.c \
+    $(DSP_TRACE_FORMATTER_SRCS) src/harness/diagnostics/tx_event_monitor.c \
+    $(C54X_SRCS) $(C54X_SYNC_PROBE_HOST_SRC)
+
+DSP_BRIDGE_TEST_SRCS := tests/test_dsp54_bridge_contracts.c \
+    tests/test_dsp54_rf_edge_faults.c tests/test_dsp54_bridge_typed_fixtures.c \
+    tests/test_cobba_serial_contracts.c tests/test_dsp54_snapshot_observer.c \
+    $(DSP54_BRIDGE_CONTRACT_TEST_SRCS)
+# The bridge suite also exercises the optional host trace sinks.
+$(TEST_BRIDGE_CONTRACTS_BIN): C54X_INC := -I$(DSP_C54X_DIR) -DC54X_DIAGNOSTIC_BUILD=1
+$(TEST_BRIDGE_CONTRACTS_BIN): $(DSP_BRIDGE_TEST_SRCS) $(DSP_HANDSET_TEST_SRCS) $(APP_HDRS) \
+    tests/dsp54_bridge_test_common.h $(wildcard tests/test_dsp54_bridge_*.h) tests/test_dsp_sync_observer.h
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) -Itools -I$(C54X_DIR) tests/test_dsp54_bridge_contracts.c tests/test_dsp54_rf_edge_faults.c tests/test_dsp54_bridge_typed_fixtures.c tests/test_cobba_serial_contracts.c tests/test_dsp54_snapshot_observer.c src/hw/mad2/bus.c src/machine/machine.c src/machine/dsp_image_selection.c src/machine/scheduler.c src/machine/dsp_domain.c src/machine/dsp_domain_worker.c src/machine/dsp_sync_observer.c src/machine/dsp_transport.c src/hw/mad2/timer.c src/harness/d2m_observe.c src/hw/flash/flash.c src/hw/ccont/ccont.c src/harness/diagnostics/diag.c src/hw/keypad/keypad.c src/hw/display/display.c src/hw/sim/sim.c src/hw/mbus/mbus.c src/host/audio.c src/host/buzzer.c src/host/rf_interference.c src/hw/eeprom/ext_eeprom.c src/hw/eeprom/eeprom.c src/models/eeprom_blobs.c src/host/ppp.c src/host/wap_gateway.c src/host/rlp.c src/host/wap.c src/dsp/hle/rom4.c src/dsp/hle/rom6.c src/dsp/hle/rom6_csd_trace.c src/dsp/mdi/mdi_transport.c src/dsp/hle/hle_compat.c $(DSP_C54X_DIR)/tick_pump.c src/dsp/mdi/mdi_queue.c src/dsp/mdi/mdi_trace.c src/dsp/hle/tone.c src/dsp/mdi/mdi_gsm.c $(MODEL_SRCS) src/services/eeprom_provision.c src/services/identity_provision.c src/services/dct3_calcul.c src/services/cobba_serial.c tools/sim_bridge.c $(C54X_BRIDGE_SUPPORT_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_ctsi.c $(DSP_C54X_DIR)/dsp54_ctsi_p0f.c $(DSP_C54X_DIR)/dsp54_bridge_tick.c $(DSP_C54X_DIR)/dsp54_bridge_cobba.c $(DSP_C54X_DIR)/dsp54_bridge_ports.c $(DSP_C54X_DIR)/dsp54_bridge_image.c $(DSP_C54X_DIR)/dsp54_bridge_startup_diag.c $(DSP_C54X_DIR)/dsp54_bridge_lifecycle.c $(DSP_C54X_DIR)/dsp54_bridge_hpi.c $(DSP_C54X_DIR)/dsp54_rf_synth.c $(DSP_C54X_DIR)/dsp54_bridge_synth.c $(DSP_C54X_DIR)/dsp54_bridge_timed_output.c $(DSP_C54X_DIR)/dsp54_bridge_txlanes.c $(DSP_C54X_DIR)/mad2_dsp_c54x.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c $(DSP_C54X_DIR)/dct3_dsp54.c $(DSP_C54X_DIR)/dsp54_hpi_observer.c $(DSP_C54X_DIR)/dsp54_drom_loader.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/bts/gsm_bts_hle.c src/gsm/l3/gsm_mm.c src/gsm/l3/gsm_mo_call.c src/gsm/l3/gsm_mo_call_timeout.c src/gsm/l3/gsm_mo_call_link.c src/gsm/l3/gsm_mo_call_setup.c src/gsm/l3/gsm_mo_call_target.c src/gsm/l3/gsm_mt_call.c src/gsm/l3/gsm_mt_call_timeout.c src/gsm/l3/gsm_mt_call_link.c src/gsm/l3/gsm_sms.c src/gsm/l3/gsm_sms_rp_result.c src/gsm/l3/gsm_sms_status_report.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c $(C54X_RF_COUNTER_SRCS) -o $@
-$(TEST_ROM4_ALLRSSI_BIN): tests/test_rom4_allrssi.c src/hw/mad2/bus.c src/machine/machine.c src/machine/dsp_image_selection.c src/machine/scheduler.c src/hw/mad2/timer.c src/harness/d2m_observe.c src/harness/d2m_observe.h src/hw/flash/flash.c src/hw/ccont/ccont.c src/harness/diagnostics/diag.c src/hw/keypad/keypad.c src/hw/display/display.c src/hw/sim/sim.c src/hw/mbus/mbus.c src/host/audio.c src/host/buzzer.c src/host/rf_interference.c src/hw/eeprom/ext_eeprom.c src/hw/eeprom/eeprom.c src/models/eeprom_blobs.c src/host/ppp.c src/host/wap_gateway.c src/host/rlp.c src/host/wap.c src/dsp/hle/rom4.c src/dsp/hle/rom6.c src/dsp/hle/rom6_csd_trace.c src/dsp/mdi/mdi_transport.c src/dsp/hle/hle_compat.c $(DSP_C54X_DIR)/tick_pump.c src/dsp/mdi/mdi_queue.c src/dsp/mdi/mdi_trace.c $(C54X_BRIDGE_SUPPORT_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_ctsi.c $(DSP_C54X_DIR)/dsp54_ctsi_p0f.c $(DSP_C54X_DIR)/dsp54_bridge_tick.c $(DSP_C54X_DIR)/dsp54_bridge_cobba.c $(DSP_C54X_DIR)/dsp54_bridge_ports.c $(DSP_C54X_DIR)/dsp54_bridge_image.c $(DSP_C54X_DIR)/dsp54_bridge_startup_diag.c $(DSP_C54X_DIR)/dsp54_bridge_lifecycle.c $(DSP_C54X_DIR)/dsp54_bridge_reset.c $(DSP_C54X_DIR)/dsp54_bridge_hpi.c $(DSP_C54X_DIR)/dsp54_rf_synth.c $(DSP_C54X_DIR)/dsp54_bridge_synth.c $(DSP_C54X_DIR)/dsp54_bridge_timed_output.c $(DSP_C54X_DIR)/dsp54_bridge_txlanes.c $(DSP_C54X_DIR)/mad2_dsp_c54x.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(C54X_DIR)/calypso_c54x_irq_trace.h src/gsm/l3/gsm_mo_call_target.c src/hw/cobba/cobba_rf_owner.c $(DSP_C54X_DIR)/dsp54_backend_internal.h $(DSP_C54X_DIR)/dsp54_drom_loader.c
+	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) -Itools \
+	    $(DSP_BRIDGE_TEST_SRCS) $(DSP_HANDSET_TEST_SRCS) $(NAT_MAD2_LIBS) -o $@
+
+# The RSSI fixture already includes rom4.c to exercise its static peer.
+$(TEST_ROM4_ALLRSSI_BIN): tests/test_rom4_allrssi.c $(DSP_HANDSET_TEST_SRCS) $(APP_HDRS)
 	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) -Itools \
+	    $< $(filter-out src/dsp/hle/rom4.c,$(DSP_HANDSET_TEST_SRCS)) $(NAT_MAD2_LIBS) -o $@
 
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) -Itools -I$(C54X_DIR) tests/test_rom4_allrssi.c src/hw/mad2/bus.c src/machine/machine.c src/machine/dsp_image_selection.c src/machine/scheduler.c src/machine/dsp_domain.c src/machine/dsp_domain_worker.c src/machine/dsp_sync_observer.c src/machine/dsp_transport.c src/hw/mad2/timer.c src/harness/d2m_observe.c src/hw/flash/flash.c src/hw/ccont/ccont.c src/harness/diagnostics/diag.c src/hw/keypad/keypad.c src/hw/display/display.c src/hw/sim/sim.c src/hw/mbus/mbus.c src/host/audio.c src/host/buzzer.c src/host/rf_interference.c src/hw/eeprom/ext_eeprom.c src/hw/eeprom/eeprom.c src/models/eeprom_blobs.c src/host/ppp.c src/host/wap_gateway.c src/host/rlp.c src/host/wap.c src/dsp/hle/rom6.c src/dsp/hle/rom6_csd_trace.c src/dsp/mdi/mdi_transport.c src/dsp/hle/hle_compat.c $(DSP_C54X_DIR)/tick_pump.c src/dsp/mdi/mdi_queue.c src/dsp/mdi/mdi_trace.c src/dsp/hle/tone.c src/dsp/mdi/mdi_gsm.c $(MODEL_SRCS) src/services/eeprom_provision.c src/services/identity_provision.c src/services/dct3_calcul.c src/services/cobba_serial.c tools/sim_bridge.c $(C54X_BRIDGE_SUPPORT_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_ctsi.c $(DSP_C54X_DIR)/dsp54_ctsi_p0f.c $(DSP_C54X_DIR)/dsp54_bridge_tick.c $(DSP_C54X_DIR)/dsp54_bridge_cobba.c $(DSP_C54X_DIR)/dsp54_bridge_ports.c $(DSP_C54X_DIR)/dsp54_bridge_image.c $(DSP_C54X_DIR)/dsp54_bridge_startup_diag.c $(DSP_C54X_DIR)/dsp54_bridge_lifecycle.c $(DSP_C54X_DIR)/dsp54_bridge_reset.c $(DSP_C54X_DIR)/dsp54_bridge_hpi.c $(DSP_C54X_DIR)/dsp54_rf_synth.c $(DSP_C54X_DIR)/dsp54_bridge_synth.c $(DSP_C54X_DIR)/dsp54_bridge_timed_output.c $(DSP_C54X_DIR)/dsp54_bridge_txlanes.c $(DSP_C54X_DIR)/mad2_dsp_c54x.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c $(DSP_C54X_DIR)/dct3_dsp54.c $(DSP_C54X_DIR)/dsp54_hpi_observer.c $(DSP_C54X_DIR)/dsp54_drom_loader.c src/hw/cobba/cobba.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/bts/gsm_bts_hle.c src/gsm/l3/gsm_mm.c src/gsm/l3/gsm_mo_call.c src/gsm/l3/gsm_mo_call_timeout.c src/gsm/l3/gsm_mo_call_link.c src/gsm/l3/gsm_mo_call_setup.c src/gsm/l3/gsm_mo_call_target.c src/gsm/l3/gsm_mt_call.c src/gsm/l3/gsm_mt_call_timeout.c src/gsm/l3/gsm_mt_call_link.c src/gsm/l3/gsm_sms.c src/gsm/l3/gsm_sms_rp_result.c src/gsm/l3/gsm_sms_status_report.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/harness/rf_trace.c $(C54X_RF_COUNTER_SRCS) -o $@ src/hw/cobba/cobba_rf_owner.c
-
-
-$(TEST_C54X_RF_BIN): tests/test_c54x_rf_transport.c tests/test_c54x_rf_transport_cipher.h tests/test_c54x_rf_transport_contracts.c tests/test_c54x_fcch_lifecycle.c tests/test_c54x_speech_arithmetic.c tests/test_c54x_parallel_add_sub.c tests/test_c54x_interrupts.c src/host/rf_interference.c $(C54X_BRIDGE_SUPPORT_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_ctsi.c $(DSP_C54X_DIR)/dsp54_ctsi_p0f.c $(DSP_C54X_DIR)/dsp54_bridge_tick.c $(DSP_C54X_DIR)/dsp54_bridge_cobba.c $(DSP_C54X_DIR)/dsp54_bridge_ports.c $(DSP_C54X_DIR)/dsp54_bridge_image.c $(DSP_C54X_DIR)/dsp54_bridge_startup_diag.c $(DSP_C54X_DIR)/dsp54_bridge_lifecycle.c $(DSP_C54X_DIR)/dsp54_bridge_reset.c $(DSP_C54X_DIR)/dsp54_bridge_hpi.c $(DSP_C54X_DIR)/dsp54_rf_synth.c $(DSP_C54X_DIR)/dsp54_bridge_synth.c $(DSP_C54X_DIR)/dsp54_bridge_timed_output.c $(DSP_C54X_DIR)/dsp54_bridge_txlanes.c $(DSP_C54X_DIR)/dsp54_bridge_txlanes.h $(DSP_C54X_DIR)/dct3_dsp54.c $(DSP_C54X_DIR)/dsp54_hpi_observer.c $(DSP_C54X_DIR)/dsp54_drom_loader.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) src/dsp/mdi/mdi_trace.c src/dsp/mdi/mdi_transport.c src/dsp/hle/hle_compat.c $(DSP_C54X_DIR)/tick_pump.c src/dsp/hle/rom4.c src/dsp/mdi/mdi_queue.c src/dsp/hle/tone.c src/dsp/hle/rom6.c src/dsp/hle/rom6_csd_trace.c src/host/ppp.c src/host/wap_gateway.c src/host/rlp.c src/host/wap.c src/dsp/mdi/mdi_gsm.c src/hw/sim/sim.c src/harness/d2m_observe.c src/harness/d2m_observe.h tools/sim_bridge.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/bts/gsm_bts_hle.c src/gsm/l3/gsm_mm.c src/gsm/l3/gsm_mo_call.c src/gsm/l3/gsm_mo_call_timeout.c src/gsm/l3/gsm_mo_call_link.c src/gsm/l3/gsm_mo_call_setup.c src/gsm/l3/gsm_mo_call_target.c src/gsm/l3/gsm_mt_call.c src/gsm/l3/gsm_mt_call_timeout.c src/gsm/l3/gsm_mt_call_link.c src/gsm/l3/gsm_sms.c src/gsm/l3/gsm_sms_rp_result.c src/gsm/l3/gsm_sms_status_report.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_ul.h src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_rach.h src/gsm/l1/gsm_agch.c src/gsm/l1/gsm_agch.h src/gsm/l2/gsm_ua.c src/gsm/l2/gsm_ua.h src/harness/rf_trace.c $(C54X_DIR)/calypso_c54x_irq_trace.h src/models/dsp_image_catalog.c src/models/sha1.c $(DSP_C54X_DIR)/dsp54_backend_internal.h
+DSP_RF_TEST_SRCS := tests/test_c54x_rf_transport.c tests/test_c54x_fcch_lifecycle.c
+$(TEST_C54X_RF_BIN): $(DSP_RF_TEST_SRCS) tests/test_c54x_rf_transport_cipher.h \
+    $(DSP_HANDSET_TEST_SRCS) $(APP_HDRS)
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) tests/test_c54x_rf_transport.c tests/test_c54x_fcch_lifecycle.c tests/test_c54x_speech_arithmetic.c tests/test_c54x_parallel_add_sub.c tests/test_c54x_interrupts.c src/host/rf_interference.c $(C54X_BRIDGE_SUPPORT_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_ctsi.c $(DSP_C54X_DIR)/dsp54_ctsi_p0f.c $(DSP_C54X_DIR)/dsp54_bridge_tick.c $(DSP_C54X_DIR)/dsp54_bridge_cobba.c $(DSP_C54X_DIR)/dsp54_bridge_ports.c $(DSP_C54X_DIR)/dsp54_bridge_image.c $(DSP_C54X_DIR)/dsp54_bridge_startup_diag.c $(DSP_C54X_DIR)/dsp54_bridge_lifecycle.c $(DSP_C54X_DIR)/dsp54_bridge_reset.c $(DSP_C54X_DIR)/dsp54_bridge_hpi.c $(DSP_C54X_DIR)/dsp54_rf_synth.c $(DSP_C54X_DIR)/dsp54_bridge_synth.c $(DSP_C54X_DIR)/dsp54_bridge_timed_output.c $(DSP_C54X_DIR)/dsp54_bridge_txlanes.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c src/dsp/mdi/mdi_transport.c src/dsp/hle/hle_compat.c $(DSP_C54X_DIR)/tick_pump.c src/dsp/mdi/mdi_trace.c src/dsp/hle/rom4.c src/dsp/mdi/mdi_gsm.c src/hw/sim/sim.c src/harness/d2m_observe.c src/dsp/mdi/mdi_queue.c src/dsp/hle/tone.c src/dsp/hle/rom6.c src/dsp/hle/rom6_csd_trace.c src/host/ppp.c src/host/wap_gateway.c src/host/rlp.c src/host/wap.c src/hw/eeprom/ext_eeprom.c src/hw/eeprom/eeprom.c src/models/eeprom_blobs.c src/services/eeprom_provision.c src/services/identity_provision.c src/services/dct3_calcul.c src/services/cobba_serial.c src/hw/mbus/mbus.c src/hw/mad2/bus.c src/hw/ccont/ccont.c src/machine/machine.c src/machine/dsp_image_selection.c src/machine/scheduler.c src/machine/dsp_domain.c src/machine/dsp_domain_worker.c src/machine/dsp_sync_observer.c src/machine/dsp_transport.c src/hw/mad2/timer.c src/hw/flash/flash.c src/hw/keypad/keypad.c src/hw/display/display.c src/harness/diagnostics/diag.c src/host/audio.c src/host/buzzer.c tools/sim_bridge.c $(DSP_C54X_DIR)/dct3_dsp54.c $(DSP_C54X_DIR)/dsp54_hpi_observer.c $(DSP_C54X_DIR)/dsp54_drom_loader.c src/hw/cobba/cobba.c src/hw/cobba/cobba_rf_owner.c src/machine/cobba_snapshot.c src/gsm/bts/gsm_bts_ledger.c src/gsm/bts/gsm_link_endpoint.c src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h src/gsm/radio/gsm_radio_tx.c src/gsm/radio/gsm_radio_tx_traffic.c src/harness/diagnostics/tx_trace.c src/hw/cobba/cobba_synth.c src/harness/p1_stream.c src/gsm/radio/gsm_radio_tch_fill.c src/host/tchfill_playlist.c src/gsm/bts/gsm_bts_sacch_dl.c src/gsm/radio/gsm_radio_native.c src/gsm/radio/gsm_radio_tx_sched.c src/gsm/radio/gsm_radio_tx_target.c src/gsm/radio/gsm_radio_tx_receive.c src/gsm/bts/gsm_bts_sdcch_dl.c src/gsm/bts/gsm_bts_withdraw.c src/gsm/bts/gsm_bts_facch_dl.c src/gsm/bts/gsm_bts_rach.c src/gsm/bts/gsm_bts_page.c src/gsm/bts/gsm_bts_ua.c src/gsm/bts/gsm_bts_ded.c src/gsm/bts/gsm_bts_disc_teardown.c src/gsm/bts/gsm_bts_svc.c src/hw/cobba/cobba_capture.c src/hw/cobba/cobba_capture_image.c src/hw/cobba/cobba_sync.c src/hw/cobba/cobba_latch.c src/hw/cobba/cobba_tx_service.c src/gsm/radio/gsm_radio_sync.c src/gsm/bts/gsm_bts_traffic.c src/gsm/bts/gsm_bts_sch.c src/gsm/bts/gsm_bts_config.c src/harness/diagnostics/contract.c src/gsm/bts/gsm_bts.c src/gsm/bts/gsm_bts_si.c src/gsm/bts/gsm_bts_clock.c src/gsm/l1/gsm_dl.c src/gsm/l1/gsm_ul.c src/gsm/l1/gsm_rach.c src/gsm/l1/gsm_agch.c src/gsm/l2/gsm_ua.c src/gsm/l1/gsm_pch.c src/gsm/bts/gsm_bts_hle.c src/gsm/l3/gsm_mm.c src/gsm/l3/gsm_mo_call.c src/gsm/l3/gsm_mo_call_timeout.c src/gsm/l3/gsm_mo_call_link.c src/gsm/l3/gsm_mo_call_setup.c src/gsm/l3/gsm_mo_call_target.c src/gsm/l3/gsm_mt_call.c src/gsm/l3/gsm_mt_call_timeout.c src/gsm/l3/gsm_mt_call_link.c src/gsm/l3/gsm_sms.c src/gsm/l3/gsm_sms_rp_result.c src/gsm/l3/gsm_sms_status_report.c $(DSP_C54X_DIR)/mad2_dsp_c54x.c -o build/dct3_test_c54x_rf_transport $(C54X_RF_COUNTER_SRCS) src/models/dsp_image_catalog.c src/models/sha1.c src/harness/rf_trace.c
+	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) \
+	    $(DSP_RF_TEST_SRCS) $(DSP_HANDSET_TEST_SRCS) $(NAT_MAD2_LIBS) -o $@
+
 # Shared MDI ring/frame helpers (src/dsp/mdi/mdi.h) — pure, header-only, no Mad2 dep.
 $(TEST_MDI_BIN): tests/test_mdi.c src/dsp/mdi/mdi.h
 	@mkdir -p build
@@ -1501,14 +1461,10 @@ $(DBGCON_BIN): $(DBGCON_SRCS) $(APP_HDRS)
 dbgcon-selftest: $(DBGCON_BIN)
 	@./$(DBGCON_BIN)
 
-# Regression gate: the full boot set (3310 250M + 3410 250M + 5110 30M +
-# 5110cosim 50M + 6110cosim 50M boots + unit suites + fast gates). Pinned
-# hashes + recipe in tools/check_guardrails.sh; GATES="3310" to run a subset.
-# (SCOPE CUT 2026-09-06, dev velocity: 3410/5110-HLE out of the default set
-# while ownership slices land; `make guard-full` runs the full set and the cut
-# is reinstated before any phase-exit commit. Prior cut 2026-09-03 was
-# reinstated at the (since superseded) Phase 13 exit 2026-09-06.)
-# Architecture guard (docs/architecture/architecture-,
+# Regression gate: stock registration and audio checks, paired native service
+# replays, and unit suites. Pinned inputs live in tools/check_guardrails.sh and
+# tools/guards/check_native_four_leg.py.
+# Architecture guard (docs/architecture/architecture-guard-and-debt-plan.md,
 # Unit 4): firmware-independent, no build tree. `archcheck` runs only the
 # checker (manifest schema validation is inside it); `archcheck-test` runs the
 # checker's negative-fixture self-tests (also firmware-free, seconds).
@@ -1525,7 +1481,7 @@ archcheck-test:
 	@python3 tests/architecture/run.py
 
 guard: build/dct3_boot_trace gui $(TEST_BIN) $(TEST_WR_BIN) $(TEST_MAD2_BIN)
-	@GATES="sizecheck test 3310cosim 5110cosim keyedreg 5130cosim 6130cosim 5510hold 6110cosim 6150boot hotpath native84rom callaudio hlequiet rfbts replay snapshot gsmpurity mad2manifest" tools/check_guardrails.sh
+	@GATES="sizecheck test 3310cosim 5110cosim keyedreg 5130cosim 6130cosim 6110cosim 6150boot hotpath native84rom callaudio nativefourleg hlequiet rfbts replay snapshot gsmpurity mad2manifest" tools/check_guardrails.sh
 
 # Dev-loop gate for the threaded DSP/BTS programme: 3310 (ROM6) only.
 # The multi-model cosim boots dominate guard wall-time; per-slice commits
@@ -1542,18 +1498,16 @@ guard-3310: build/dct3_boot_trace $(TEST_BIN) $(TEST_WR_BIN) $(TEST_MAD2_BIN)
 # or the C54x core outside the Phase-6 threading scope, and before any
 # phase-exit commit (the scope cut above is lifted there).
 guard-full: build/dct3_boot_trace gui $(TEST_BIN) $(TEST_WR_BIN) $(TEST_MAD2_BIN)
-	@GATES="sizecheck test 3310cosim 3410 5110cosim keyedreg 5510hold 6110cosim 5130cosim 6130cosim 6150cosim 7110cosim 8810cosim 6150boot hotpath native84rom callaudio hlequiet rfbts replay snapshot gsmpurity mad2manifest sigresolve" tools/check_guardrails.sh
+	@GATES="sizecheck test 3310cosim 5110cosim keyedreg 6110cosim 5130cosim 6130cosim 6150cosim 7110cosim 8810cosim 6150boot hotpath native84rom callaudio nativefourleg hlequiet rfbts replay snapshot gsmpurity mad2manifest sigresolve" tools/check_guardrails.sh
 
 # Backend-family profiles: one selector per DSP path. The firmware-free gates
 # (archcheck, fwpurity, bridge-hygiene, private-observations, tx-provenance)
 # run unconditionally inside the script regardless of profile.
-guard-raw: build/dct3_boot_trace	# HLE raw boots
-	@GATES="3410 5510hold" tools/check_guardrails.sh
 guard-rom4: build/dct3_boot_trace	# cosim ROM4 hold pins + handshake
 	@GATES="5110cosim keyedreg 6110cosim 5130cosim 6130cosim 6150cosim 7110cosim 8810cosim 6150boot" tools/check_guardrails.sh
 guard-rom6: build/dct3_boot_trace	# cosim ROM6 hold pins
 	@GATES="3310cosim 3310reg 3330reg 3350reg 3410reg 5510reg 5210reg 2100reg 8210reg 8250reg 8850reg 8855reg 8890reg 6210reg 6250reg" tools/check_guardrails.sh
-.PHONY: guard guard-3310 guard-full guard-raw guard-rom4 guard-rom6 archcheck archcheck-public archcheck-test
+.PHONY: guard guard-3310 guard-full guard-rom4 guard-rom6 archcheck archcheck-public archcheck-test
 
 # Web boot regression test: build the wasm, then boot it headlessly (cycle-paced, like
 # the browser) under node and assert the 3310 reaches a LIVE boot — catches a blank/stuck
@@ -1577,7 +1531,7 @@ $(TEST_BIN): $(TEST_SRCS)
 # file-statics), so only the test source compiles here — the instruments reference
 # Mad2/ARMCore struct fields only (no mad2/core functions to link). TEST_WR_BIN is
 # declared up by TEST_BIN so the `test` target can list it as a prerequisite.
-TEST_WR_SRCS := tests/test_harness_wr.c
+TEST_WR_SRCS := tests/test_harness_wr.c src/harness/fault.c
 $(TEST_WR_BIN): $(TEST_WR_SRCS) $(HARNESS_SRCS) src/hw/mad2/mad2.h
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(TEST_WR_SRCS) -o $@
@@ -1595,7 +1549,7 @@ $(TEST_MDI_GSM_STATE_BIN): $(TEST_MDI_GSM_STATE_SRCS) $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_MDI_GSM_STATE_SRCS) $(NAT_MAD2_LIBS) -o $@
 
-$(TEST_MAD2_BIN): $(TEST_MAD2_SRCS) $(APP_HDRS)
+$(TEST_MAD2_BIN): $(TEST_MAD2_SRCS) $(APP_HDRS) tests/test_mad2_accessory.h tests/test_mad2_charger.h
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_MAD2_SRCS) $(NAT_MAD2_LIBS) -o $@
 
@@ -1621,19 +1575,24 @@ $(TEST_MACHINE_WARM_RESET_BIN): $(TEST_MACHINE_WARM_RESET_SRCS) $(APP_HDRS)
 
 # DSP backend-selection precedence (refactor Phase 2 characterization): same
 # link closure as test_mad2 (device model + profiles, no ARM core).
-TEST_DSP_BACKEND_SELECT_SRCS := tests/test_dsp_backend_select.c $(NAT_MAD2) $(NAT_MAD2_DSP) $(GSM_L1) $(GSM_L2) $(GSM_L3) $(GSM_BTS) $(NAT_MODELS) $(NAT_SERVICES) $(NAT_MACHINE) tools/sim_bridge.c src/harness/rf_trace.c src/harness/diagnostics/diag.c $(DSP_TRACE_FORMATTER_SRCS) src/harness/diagnostics/tx_event_monitor.c $(C54X_SRCS) $(C54X_SYNC_PROBE_HOST_SRC)
+TEST_DSP_BACKEND_SELECT_SRCS := tests/test_dsp_backend_select.c $(DSP_HANDSET_TEST_SRCS)
 # Snapshot section contracts (refactor Phase 4): same full closure as
 # test_mad2 (the helpers live in the snapshot service TU).
-TEST_SNAPSHOT_SECTIONS_SRCS := tests/test_snapshot_sections.c $(NAT_CORE) $(CORE_SRCS) $(NAT_MAD2) $(NAT_MAD2_DSP) $(GSM_L1) $(GSM_L2) $(GSM_L3) $(GSM_BTS) $(NAT_MODELS) $(NAT_SERVICES) $(NAT_MACHINE) $(NAT_HARNESS) tools/sim_bridge.c $(SWSIM_SRCS) $(C54X_SRCS)
+TEST_SNAPSHOT_SECTIONS_SRCS := tests/test_snapshot_sections.c tests/test_sim_handset.c tools/sim_host.c tools/sim_store.c $(NAT_CORE) $(CORE_SRCS) $(NAT_MAD2) $(NAT_MAD2_DSP) $(GSM_L1) $(GSM_L2) $(GSM_L3) $(GSM_BTS) $(NAT_MODELS) $(NAT_SERVICES) $(NAT_MACHINE) $(NAT_HARNESS) tools/sim_bridge.c $(C54X_SRCS)
 $(TEST_SNAPSHOT_SECTIONS_BIN): $(TEST_SNAPSHOT_SECTIONS_SRCS) $(APP_HDRS)
 	@mkdir -p build
-	$(CC) $(TRACE_SWSIM_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_SNAPSHOT_SECTIONS_SRCS) $(NAT_MAD2_LIBS) -o $@
+	$(CC) $(NATIVE_TRACE_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_SNAPSHOT_SECTIONS_SRCS) $(NAT_MAD2_LIBS) -o $@ $(NATIVE_TIMELINE_LDFLAGS)
 $(TEST_DSP_BACKEND_SELECT_BIN): $(TEST_DSP_BACKEND_SELECT_SRCS) $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_BACKEND_SELECT_SRCS) $(NAT_MAD2_LIBS) -o $@
-# Model-aware DSP DROM selection (8210/ROM6 reads its own ROM tables): same
-# full closure as backend_select (profiles + live C54x core, no firmware).
-TEST_DSP_DROM_SELECT_SRCS := tests/test_dsp_drom_select.c $(NAT_MAD2) $(NAT_MAD2_DSP) $(GSM_L1) $(GSM_L2) $(GSM_L3) $(GSM_BTS) $(NAT_MODELS) $(NAT_SERVICES) $(NAT_MACHINE) tools/sim_bridge.c src/harness/rf_trace.c src/harness/diagnostics/diag.c src/harness/diagnostics/dsp_mdi_trace.c src/harness/diagnostics/dsp_rom6_csd_trace.c src/harness/diagnostics/tx_event_monitor.c $(C54X_SRCS) $(C54X_SYNC_PROBE_HOST_SRC)
+TEST_DSP_IMAGE_PAGE1_SRCS := tests/test_dsp_image_page1.c $(C54_BASEBAND_SRCS) \
+    $(C54_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_image.c src/models/sha1.c
+$(TEST_DSP_IMAGE_PAGE1_BIN): $(TEST_DSP_IMAGE_PAGE1_SRCS) $(APP_HDRS) $(C54_HDRS)
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) $(C54X_INC) $(TEST_DSP_IMAGE_PAGE1_SRCS) -o $@
+
+# Load the model-selected DROM and check replacement of a live device.
+TEST_DSP_DROM_SELECT_SRCS := tests/test_dsp_drom_select.c src/harness/dsp_image_request.c $(DSP_HANDSET_TEST_SRCS)
 $(TEST_DSP_DROM_SELECT_BIN): $(TEST_DSP_DROM_SELECT_SRCS) $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_DROM_SELECT_SRCS) $(NAT_MAD2_LIBS) -o $@
@@ -1645,7 +1604,7 @@ ROM6_RUNTIME_DEPS := $(ROM4_RUNTIME) $(ROM6_RUNTIME) $(ROM6_LEGACY)
 $(ROM6_LEGACY): $(ROM6_RUNTIME)
 	@mkdir -p $(dir $@)
 	@ln -sfn ../firmware/dsp/rom6/program.be16 $@
-TEST_DSP_IMAGE_SELECT_SRCS := tests/test_dsp_image_select.c $(NAT_MAD2) $(NAT_MAD2_DSP) $(GSM_L1) $(GSM_L2) $(GSM_L3) $(GSM_BTS) $(NAT_MODELS) $(NAT_SERVICES) $(NAT_MACHINE) tools/sim_bridge.c src/harness/rf_trace.c src/harness/diagnostics/diag.c src/harness/diagnostics/dsp_mdi_trace.c src/harness/diagnostics/dsp_rom6_csd_trace.c src/harness/diagnostics/tx_event_monitor.c $(C54X_SRCS) $(C54X_SYNC_PROBE_HOST_SRC)
+TEST_DSP_IMAGE_SELECT_SRCS := tests/test_dsp_image_select.c $(DSP_HANDSET_TEST_SRCS)
 TEST_DSP_IMAGE_SELECT_SRCS += src/harness/dsp_image_request.c
 $(TEST_DSP_IMAGE_SELECT_BIN): $(TEST_DSP_IMAGE_SELECT_SRCS) $(APP_HDRS) $(ROM6_RUNTIME_DEPS)
 	@mkdir -p build
@@ -1675,18 +1634,6 @@ $(TEST_DSP_MDI_TRACE_BIN): tests/test_dsp_mdi_trace.c \
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) tests/test_dsp_mdi_trace.c \
     src/harness/diagnostics/dsp_mdi_trace.c src/dsp/mdi/mdi_trace.c -o $@
-
-$(TEST_DSP54_IDLE_TRACE_BIN): tests/test_dsp54_idle_trace.c \
-    $(C54X_DIR)/calypso_c54x_corepcwhen_diag.c \
-    $(C54X_DIR)/calypso_c54x_corepcwhen_diag.h \
-    $(C54X_DIR)/calypso_c54x.h
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) tests/test_dsp54_idle_trace.c \
-	    $(C54X_DIR)/calypso_c54x_corepcwhen_diag.c -o $@
-
-.PHONY: dsp54-idle-trace-test
-dsp54-idle-trace-test: $(TEST_DSP54_IDLE_TRACE_BIN)
-	@./$(TEST_DSP54_IDLE_TRACE_BIN)
 
 $(TEST_DSP54_HPI_TRACE_BIN): tests/test_dsp54_hpi_trace.c \
     src/harness/diagnostics/dsp54_hpi_trace.c src/dsp/host/dsp_hpi_trace.h
@@ -1740,6 +1687,27 @@ cap-test: tests/test_cap.py tools/cap.sh
 run-fw-test: tests/test_run_fw_passthrough.sh run
 	@./tests/test_run_fw_passthrough.sh
 .PHONY: run-fw-test
+.PHONY: mu4-demo-test
+mu4-demo-test: tests/test_mu4_demo.py tools/dsp/mu4_demo.py tools/dsp/extract_5510_mu4.py
+	@python3 tests/test_mu4_demo.py
+test: mu4-demo-test
+
+# These tests require local service assets. Playback also uses libmp3lame.
+MU4_TEST_DIR ?= firmware/5510/NPM-5/dsp/mu4/R061
+MU4_PLAYBACK_SRCS := tests/test_mu4_playback.c $(C54X_MU4_SRCS)
+build/dct3_test_mu4_playback: $(MU4_PLAYBACK_SRCS) $(APP_HDRS) Makefile
+	@mkdir -p build
+	$(GUI_CC) -std=gnu11 -O2 -Wall -Isrc -UNDEBUG $(MU4_PLAYBACK_SRCS) -lm -o $@
+.PHONY: mu4-resident-test mu4-stereo-test mu4-playback-test
+mu4-resident-test: build/dct3_test_mu4_playback
+	$< "$(MU4_TEST_DIR)/ResidentBoot.bin" "$(MU4_TEST_DIR)/FactoryNAND.pages.bin" --resident
+
+mu4-stereo-test: MU4_PLAYBACK_FLAGS := --stereo
+mu4-stereo-test mu4-playback-test: build/dct3_test_mu4_playback
+	@set -eu; dir=$$(mktemp -d); trap 'rm -f -- "$$dir/demo.pages"; rmdir -- "$$dir"' EXIT; \
+	    python3 tools/dsp/mu4_demo.py "$(MU4_TEST_DIR)" "$$dir/demo.pages"; \
+	    $< "$(MU4_TEST_DIR)/ResidentBoot.bin" "$$dir/demo.pages" $(MU4_PLAYBACK_FLAGS)
+
 gui-pgo-selection-test: tests/test_gui_pgo_selection.py tools/perf/gui_binary.py tools/perf/call_phase.py tools/perf/pgo_qualification.py tests/test_perf_call_phase.py tests/fixtures/perf_bts_mt_active.json tests/test_perf_pgo_qualification.py tools/perf/accounted_process.py tests/test_perf_accounted_process.py tools/perf/networked_gui.py tests/test_perf_networked_gui.py tools/perf/profile_bundle.py tests/test_perf_profile_bundle.py tools/perf/shared_gui_profiles.py tests/test_perf_shared_gui_profiles.py
 	@python3 tests/test_gui_pgo_selection.py
 	@python3 tests/test_perf_call_phase.py
@@ -1812,25 +1780,10 @@ $(TEST_MO_TCH_DIAG_BIN): tests/test_mo_tch_diag.c \
 	$(CC) $(TEST_CFLAGS) -ffunction-sections -fdata-sections \
 	    tests/test_mo_tch_diag.c src/harness/diagnostics/tx_trace.c \
 	    -Wl,--gc-sections -o $@
-# 3310 MT TCH wall: lock the native MDISND op-02 de-wrap contract on the
-# exact observed payloads (SDCCH-0x80 confirm, TCH-0xC1 tune, 0x50 defer).
-$(TEST_NATIVE_OP02_PARSE_BIN): tests/test_native_op02_parse.c \
-    src/gsm/radio/gsm_radio_native.c src/gsm/radio/radio_api.h
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -ffunction-sections -fdata-sections \
-	    tests/test_native_op02_parse.c src/gsm/radio/gsm_radio_native.c \
-	    -Wl,--gc-sections -o $@
-
-$(TEST_COSIM_IDLE_HB_BIN): tests/test_dsp54_cosim_idle_hb.c \
-    src/dsp/c54x/dsp54_cosim_idle_hb.h
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -ffunction-sections -fdata-sections \
-	    tests/test_dsp54_cosim_idle_hb.c \
-	    -Wl,--gc-sections -o $@
 
 # CTSI slottimer P0E-periodic contract: same full closure as backend_select
 # (machine_init + live bridge + C54x core, no firmware image).
-TEST_CTSI_SLOTTIMER_SRCS := tests/test_ctsi_slottimer.c $(NAT_MAD2) $(NAT_MAD2_DSP) $(GSM_L1) $(GSM_L2) $(GSM_L3) $(GSM_BTS) $(NAT_MODELS) $(NAT_SERVICES) $(NAT_MACHINE) tools/sim_bridge.c src/harness/rf_trace.c src/harness/diagnostics/diag.c $(DSP_TRACE_FORMATTER_SRCS) src/harness/diagnostics/tx_event_monitor.c $(C54X_SRCS) $(C54X_SYNC_PROBE_HOST_SRC)
+TEST_CTSI_SLOTTIMER_SRCS := tests/test_ctsi_slottimer.c $(DSP_HANDSET_TEST_SRCS)
 $(TEST_CTSI_SLOTTIMER_BIN): $(TEST_CTSI_SLOTTIMER_SRCS) $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_CTSI_SLOTTIMER_SRCS) $(NAT_MAD2_LIBS) -o $@
@@ -1860,227 +1813,29 @@ $(TEST_DSP54_TIMED_OUTPUT_BIN): tests/test_dsp54_timed_output.c $(DSP_C54X_DIR)/
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(C54X_INC) tests/test_dsp54_timed_output.c $(DSP_C54X_DIR)/dsp54_bridge_timed_output.c $(DSP_C54X_DIR)/dsp54_rf_counter.c -o $@
 
-# OVLY program-window bound (8210/ROM6 vs ROM4 family): minimal closure
-# (test + bare C54x core + spike stubs; no machine/bridge).
-TEST_DSP_OVLY_WINDOW_SRCS := tests/test_dsp_ovly_window.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_OVLY_WINDOW_BIN): $(TEST_DSP_OVLY_WINDOW_SRCS) $(APP_HDRS)
+# The outer make invocation owns the build resource guard.
+.PHONY: c54-test c54x-wait-clock-test
+c54-test:
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_OVLY_WINDOW_SRCS) -o $@
+	@TMPDIR="$${TMPDIR:-$(abspath build)}" CC="$(CC)" sh tests/c54/run.sh
 
-# Dispatch lockstep oracle (JIT gate): two seeded states compared per
-# retired instruction (state + ordered hook record).
-TEST_C54X_LOCKSTEP_SRCS := tests/test_c54x_lockstep.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_C54X_LOCKSTEP_BIN): $(TEST_C54X_LOCKSTEP_SRCS) $(APP_HDRS)
+build/dct3_test_c54_wait: tests/c54/test_poll.c $(C54_SRCS) $(C54_HDRS)
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_C54X_LOCKSTEP_SRCS) -o $@
+	$(CC) $(TEST_CFLAGS) -Isrc/lib/c54 -UNDEBUG tests/c54/test_poll.c $(C54_SRCS) -o $@
 
-# JIT block-cache unit tests (slice 1a machinery): cache TU only, no core.
-TEST_C54X_JIT_CACHE_SRCS := tests/test_c54x_jit_cache.c $(C54X_DIR)/calypso_c54x_jit.c
-$(TEST_C54X_JIT_CACHE_BIN): $(TEST_C54X_JIT_CACHE_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) $(TEST_C54X_JIT_CACHE_SRCS) -o $@
+c54x-wait-clock-test: build/dct3_test_c54_wait
+	@./$<
 
-# JIT quiet-gate contract tests (slice 1d): core linked LEAN (no
-# DSP54_TEST_HOOKS) so the allow path is exercisable.
-TEST_C54X_JIT_GATE_SRCS := tests/test_c54x_jit_gate.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_C54X_JIT_GATE_BIN): $(TEST_C54X_JIT_GATE_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) $(TEST_C54X_JIT_GATE_SRCS) -o $@
+MU4_INSTALL_SRCS := tools/dsp/mu4_factory_nand.c $(DSP_C54X_DIR)/mu4/nand.c \
+    $(C54_SRCS) $(VC5416_SRCS)
 
-# JIT record-loop lockstep (slice 2c): interpreter arm vs direct
-# helper arm over klass programs. LEAN link like the gate test.
-TEST_C54X_JIT_RUN_SRCS := tests/test_c54x_jit_run.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_C54X_JIT_RUN_BIN): $(TEST_C54X_JIT_RUN_SRCS) tests/test_c54x_jit_rptb.h tests/test_c54x_jit_prom.h $(APP_HDRS)
+build/mu4_factory_nand: $(MU4_INSTALL_SRCS) $(APP_HDRS) Makefile
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) $(TEST_C54X_JIT_RUN_SRCS) -o $@
+	$(GUI_CC) -std=c11 -O2 -Wall -Isrc $(MU4_INSTALL_SRCS) -o $@
 
-test: build/dct3_test_c54x_native
-test: build/dct3_test_c54x_jit_admission
-build/dct3_test_c54x_jit_admission: tests/test_c54x_jit_admission.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c $(APP_HDRS) | archcheck
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) tests/test_c54x_jit_admission.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c -Wl,--wrap=getenv -o $@
-
-build/dct3_test_c54x_native: tests/test_c54x_native.c tests/test_c54x_native_guard.h tests/test_c54x_native_cache.h $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c $(APP_HDRS) | archcheck
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) tests/test_c54x_native.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c -o $@
-
-# T2: per-instance Nokia port hooks (two-core interleave + fallback).
-TEST_C54X_PORT_HOOKS_SRCS := tests/test_c54x_port_hooks.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_C54X_PORT_HOOKS_BIN): $(TEST_C54X_PORT_HOOKS_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) $(TEST_C54X_PORT_HOOKS_SRCS) -o $@
-
-# FRETE far-return-from-interrupt decode pin (8210/ROM6 TINT path): same
-# minimal closure as the OVLY window test (bare C54x core + spike stubs).
-TEST_DSP_FRETE_SRCS := tests/test_dsp_frete.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_FRETE_BIN): $(TEST_DSP_FRETE_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_FRETE_SRCS) -o $@
-
-# Far-op family audit (FRET/FCALL/FCALLD/FCALA/FCALAD order + F7E6/E7 B-twins):
-# same minimal closure as the FRETE pin (bare C54x core + spike stubs).
-TEST_DSP_FAROPS_SRCS := tests/test_dsp_farops.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_FAROPS_BIN): $(TEST_DSP_FAROPS_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_FAROPS_SRCS) -o $@
-
-# IRQ-entry XPC preservation (ROM6 vec20#2 derail: entries must keep XPC live
-# under no_xpc so the stub's PSHM XPC saves it): same minimal closure.
-TEST_DSP_IRQ_XPC_SRCS := tests/test_dsp_irq_xpc.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_IRQ_XPC_BIN): $(TEST_DSP_IRQ_XPC_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_IRQ_XPC_SRCS) -o $@
-
-# ED20-EDFF reserved (8210/ROM6 phantom branch: legacy lift decoded EDxx as
-# 2-word BCD-cond-DEFAULT-TAKEN; only ED00/FFE0 = LD #k5,ASM is real):
-# same minimal closure as the IRQ-XPC pin (bare C54x core + spike stubs).
-TEST_DSP_EDXX_RESERVED_SRCS := tests/test_dsp_edxx_reserved.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_EDXX_RESERVED_BIN): $(TEST_DSP_EDXX_RESERVED_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_EDXX_RESERVED_SRCS) -o $@
-
-# RCD/RC BIO-condition (8210/ROM6: FE17 ntc,nc,bio must NOT take with the pin
-# tied high; taken slides FB3E->INTR31->PC=0): same minimal closure.
-TEST_DSP_RCD_BIO_SRCS := tests/test_dsp_rcd_bio.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_RCD_BIO_BIN): $(TEST_DSP_RCD_BIO_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_RCD_BIO_SRCS) -o $@
-TEST_DSP_COND_AND_SRCS := tests/test_dsp_cond_and.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_COND_AND_BIN): $(TEST_DSP_COND_AND_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_COND_AND_SRCS) -o $@
-
-# Legacy one-page image compatibility (flat fetch, two-word far-call frames;
-# extended-image map tested separately, IRQ contract independent): minimal
-# closure as the cond-and pin (bare C54x core + spike stubs).
-TEST_DSP_C542_MIRROR_SRCS := tests/test_dsp_c542_mirror.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_C542_MIRROR_BIN): $(TEST_DSP_C542_MIRROR_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_C542_MIRROR_SRCS) -o $@
-
-$(TEST_DSP_PROGRAM_PAGE1_BIN): tests/test_dsp_program_page1.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) tests/test_dsp_program_page1.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c -o $@
-
-TEST_DSP_SUB_HIGH_CARRY_SRCS := tests/test_dsp_sub_high_carry.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_SUB_HIGH_CARRY_BIN): $(TEST_DSP_SUB_HIGH_CARRY_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_SUB_HIGH_CARRY_SRCS) -o $@
-
-TEST_DSP_ADDS_SATURATION_BIN := build/dct3_test_dsp_adds_saturation
-TEST_DSP_ADDS_SATURATION_SRCS := tests/test_dsp_adds_saturation.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-TEST_TARGETS += $(TEST_DSP_ADDS_SATURATION_BIN)
-$(TEST_DSP_ADDS_SATURATION_BIN): $(TEST_DSP_ADDS_SATURATION_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_ADDS_SATURATION_SRCS) -o $@
-.PHONY: dsp-adds-saturation-test
-dsp-adds-saturation-test: $(TEST_DSP_ADDS_SATURATION_BIN)
-	@./$(TEST_DSP_ADDS_SATURATION_BIN)
-test: dsp-adds-saturation-test
-
-TEST_C54X_OVM_BIN := build/dct3_test_c54x_ovm
-TEST_C54X_OVM_SRCS := tests/test_c54x_ovm.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-TEST_TARGETS += $(TEST_C54X_OVM_BIN)
-$(TEST_C54X_OVM_BIN): $(TEST_C54X_OVM_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_C54X_OVM_SRCS) -o $@
-.PHONY: c54x-ovm-test
-c54x-ovm-test: $(TEST_C54X_OVM_BIN)
-	@./$(TEST_C54X_OVM_BIN)
-test: c54x-ovm-test
-
-TEST_C54X_CONDITIONAL_STORE_BIN := build/dct3_test_c54x_conditional_store
-TEST_C54X_CONDITIONAL_STORE_SRCS := tests/test_c54x_conditional_store.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-TEST_TARGETS += $(TEST_C54X_CONDITIONAL_STORE_BIN)
-$(TEST_C54X_CONDITIONAL_STORE_BIN): $(TEST_C54X_CONDITIONAL_STORE_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_C54X_CONDITIONAL_STORE_SRCS) -o $@
-.PHONY: c54x-conditional-store-test
-c54x-conditional-store-test: $(TEST_C54X_CONDITIONAL_STORE_BIN)
-	@./$(TEST_C54X_CONDITIONAL_STORE_BIN)
-test: c54x-conditional-store-test
-
-# ROM6-scoped low-DARAM boot-copy (the IDLE-coma fix: c542 runs the
-# PROM0[0x7080..]->DARAM[0x80..] copy, ROM4 keeps skipping): minimal closure
-# (bare C54x core + spike stubs + the Dsp54 wrapper under test).
-TEST_DSP_BOOTCOPY_SRCS := tests/test_dsp_bootcopy.c src/models/sha1.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c $(DSP_C54X_DIR)/dct3_dsp54.c $(DSP_C54X_DIR)/dsp54_hpi_observer.c $(DSP_C54X_DIR)/dsp54_drom_loader.c $(C54X_HPI_REPORT_TRACE_SRC) src/harness/rf_trace.c
-$(TEST_DSP_IMAGE_PAGE1_BIN): tests/test_dsp_image_page1.c $(filter-out tests/test_dsp_bootcopy.c,$(TEST_DSP_BOOTCOPY_SRCS)) $(DSP_C54X_DIR)/dsp54_bridge_image.c $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) tests/test_dsp_image_page1.c $(filter-out tests/test_dsp_bootcopy.c,$(TEST_DSP_BOOTCOPY_SRCS)) $(DSP_C54X_DIR)/dsp54_bridge_image.c -o $@
-
-$(TEST_DSP_BOOTCOPY_BIN): $(TEST_DSP_BOOTCOPY_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_BOOTCOPY_SRCS) -o $@
-
-# FRAMEHALT/SPHALT live tripwires: minimal closure (test + bare C54x core +
-# spike stubs). Each knob configuration runs in a fork+exec'd child (env knobs
-# are process-memoized).
-TEST_DSP_FRAMEHALT_SRCS := tests/test_dsp_framehalt.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_FRAMEHALT_BIN): $(TEST_DSP_FRAMEHALT_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_FRAMEHALT_SRCS) -o $@
-# Same test in the lean production config (no DSP54_TEST_HOOKS): the trip
-# gates live in always-compiled code (unlike the diagnostic-only DSPHALTSP
-# block) — this binary pins that the production build trips too.
-$(TEST_DSP_FRAMEHALT_LEAN_BIN): $(TEST_DSP_FRAMEHALT_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) $(TEST_DSP_FRAMEHALT_SRCS) -o $@
-# L3 plant removal (ROM6: c54x_reset leaves TRUE prog[0..0x80] under c542,
-# ROM4 keeps the RET/FRET stub): same minimal closure as framehalt, both
-# configs (the gate lives in always-compiled code).
-TEST_DSP_L3PLANT_SRCS := tests/test_dsp_l3plant.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_L3PLANT_BIN): $(TEST_DSP_L3PLANT_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_L3PLANT_SRCS) -o $@
-$(TEST_DSP_L3PLANT_LEAN_BIN): $(TEST_DSP_L3PLANT_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) $(TEST_DSP_L3PLANT_SRCS) -o $@
-# OVLY=0 open-bus model (ROM6 ARTIFACT fix: no prog[] shadow for in-window
-# MVDP/WRITA, OVLY=0 in-window fetch = C54X_OVLY0_OPEN_BUS): same minimal
-# closure as l3plant, both configs (the model lives in always-compiled code).
-TEST_DSP_OVLY0BUS_SRCS := tests/test_dsp_ovly0bus.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_OVLY0BUS_BIN): $(TEST_DSP_OVLY0BUS_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_OVLY0BUS_SRCS) -o $@
-$(TEST_DSP_OVLY0BUS_LEAN_BIN): $(TEST_DSP_OVLY0BUS_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) $(TEST_DSP_OVLY0BUS_SRCS) -o $@
-# prog_write() drop fix (ROM6 corrwin: vector-bank + OVLY=0 off-chip drops):
-# same minimal closure as ovly0bus, both configs (always-compiled code).
-TEST_DSP_PROGWRITE_SRCS := tests/test_dsp_progwrite.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_PROGWRITE_BIN): $(TEST_DSP_PROGWRITE_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_PROGWRITE_SRCS) -o $@
-$(TEST_DSP_PROGWRITE_LEAN_BIN): $(TEST_DSP_PROGWRITE_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) $(TEST_DSP_PROGWRITE_SRCS) -o $@
-# HPI conflict-stall contract (SPRS039C HPI SAM): light closure = test +
-# the dct3_dsp54 wrapper under test + bare core + spike stubs, both configs.
-TEST_DSP_HPI_CONFLICT_SRCS := tests/test_dsp_hpi_conflict.c src/models/sha1.c $(DSP_C54X_DIR)/dct3_dsp54.c $(DSP_C54X_DIR)/dsp54_hpi_observer.c $(DSP_C54X_DIR)/dsp54_drom_loader.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c $(C54X_HPI_REPORT_TRACE_SRC) src/harness/rf_trace.c
-$(TEST_DSP_HPI_CONFLICT_BIN): $(TEST_DSP_HPI_CONFLICT_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_HPI_CONFLICT_SRCS) -o $@
-$(TEST_DSP_HPI_CONFLICT_LEAN_BIN): $(TEST_DSP_HPI_CONFLICT_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) $(TEST_DSP_HPI_CONFLICT_SRCS) -o $@
-# HPI conflict-OBSERVER contract (TRUE same-cycle cross-reference): same
-# light closure as the stall contract, both configs.
-TEST_DSP_HPI_OBSERVE_SRCS := tests/test_dsp_hpi_observe.c src/models/sha1.c $(DSP_C54X_DIR)/dct3_dsp54.c $(DSP_C54X_DIR)/dsp54_hpi_observer.c $(DSP_C54X_DIR)/dsp54_drom_loader.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c $(C54X_HPI_REPORT_TRACE_SRC) src/harness/rf_trace.c
-$(TEST_DSP_HPI_OBSERVE_BIN): $(TEST_DSP_HPI_OBSERVE_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_HPI_OBSERVE_SRCS) -o $@
-$(TEST_DSP_HPI_OBSERVE_LEAN_BIN): $(TEST_DSP_HPI_OBSERVE_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) $(TEST_DSP_HPI_OBSERVE_SRCS) -o $@
-# ROM6 smear-value pins (CMPS oracle triples + 0x97xx reserved 1-word NOP +
-# real ST #lk 0x76 controls): same minimal closure, both configs.
-TEST_DSP_SMEAR_SRCS := tests/test_dsp_smear.c $(C54X_DIR)/calypso_c54x.c $(C54X_CORE_SUPPORT_SRCS) $(DSP_C54X_DIR)/stubs.c
-$(TEST_DSP_SMEAR_BIN): $(TEST_DSP_SMEAR_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_DSP_SMEAR_SRCS) -o $@
-$(TEST_DSP_SMEAR_LEAN_BIN): $(TEST_DSP_SMEAR_SRCS) $(APP_HDRS)
-	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) $(C54X_INC) $(TEST_DSP_SMEAR_SRCS) -o $@
+# Existing arithmetic entry points share the portable ISA suite.
+.PHONY: dsp-adds-saturation-test c54x-ovm-test c54x-conditional-store-test
+dsp-adds-saturation-test c54x-ovm-test c54x-conditional-store-test: c54-test
 
 # Post-mortem rendering characterization (refactor Phase 2): minimal closure
 # (test + harness/diagnostics/diag.c; the symbol table is a static header).
@@ -2103,7 +1858,7 @@ $(TEST_SELFTEST_PROVISION_BIN): $(TEST_SELFTEST_PROVISION_SRCS) $(APP_HDRS)
 # ROM6 pre-boot identity KAT (services-only closure: no machine/DSP linkage).
 TEST_ROM6_IDENTITY_SRCS := tests/test_rom6_identity.c src/services/rom6_identity.c src/services/rom6_identity_refresh.c src/services/dct3_calcul.c src/services/cobba_serial.c
 
-$(TEST_ROM6_AUDIO_BIN): tests/test_rom6_audio_provision.c src/services/rom6_audio_provision.c src/services/rom6_audio_provision.h src/models/model_eeprom.h
+$(TEST_ROM6_AUDIO_BIN): tests/test_rom6_audio_provision.c src/services/rom6_audio_provision.c src/services/rom6_audio_provision.h src/services/rom6_store_a.h src/models/model_eeprom.h
 	@mkdir -p $(dir $@)
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Isrc $(filter %.c,$^) -o $@
 
@@ -2164,75 +1919,38 @@ LINK_QUIC_SRCS := third_party/quicly/lib/bplus_ranges.c third_party/quicly/lib/c
 SERVICES_SRCS := $(NAT_SERVICES)
 
 TRACE_BIN  := build/dct3_boot_trace
-TRACE_SRCS := tools/boot_trace.c tools/gsm_link_bootstrap.c tools/boot_trace_config.c tools/rom6_identity_manifest.c tools/gsm_live_peer_pcm.c tools/dsp_sync_stats.c tools/boot_trace_sync_stats.c $(NAT_COSIM_CONSOLE) $(NAT_LIVE_PEER_SCRIPT) src/core/dct3_core.c src/core/dct3_debug_stub.c $(MAD2_SRCS) $(SERVICES_SRCS) tools/sim_bridge.c tools/mbus_bridge.c $(MODEL_SRCS) $(HARNESS_SRCS) $(MACHINE_SRCS) $(CORE_SRCS) $(C54X_SRCS) $(LINK_NET_SRCS) $(LINK_QUIC_SRCS)
+TRACE_SRCS := tools/boot_trace.c tools/sim_store.c tools/sim_host.c tools/gsm_link_bootstrap.c tools/boot_trace_config.c tools/rom6_identity_manifest.c tools/gsm_live_peer_pcm.c tools/dsp_sync_stats.c tools/boot_trace_sync_stats.c $(NAT_COSIM_CONSOLE) $(NAT_LIVE_PEER_SCRIPT) $(NAT_MU4_FRONTEND) src/core/dct3_core.c src/core/dct3_debug_stub.c $(MAD2_SRCS) $(SERVICES_SRCS) tools/sim_bridge.c tools/mbus_bridge.c tools/fbus_bridge.c $(MODEL_SRCS) $(HARNESS_SRCS) $(MACHINE_SRCS) $(CORE_SRCS) $(C54X_SRCS) $(LINK_NET_SRCS) $(LINK_QUIC_SRCS)
 FW         ?=
 
-# swSIM software-SIM backend (third_party/swicc + third_party/swsim, both BSD-3-Clause,
-# vendored — see third_party/swsim/README.md). Linked into boot_trace ONLY. The hw/sim/sim.c
-# intercept is #ifdef SWSIM_BUILD-gated so the wasm/test/guard builds never reference the
-# swSIM symbol and stay byte-identical; at runtime it is chosen automatically for the
-# native boot trace (use SWSIM=0 to select the synthetic SIM). swICC needs C11
-# (static_assert) so this target builds at -std=gnu11. net.c (socket transport) is excluded
-# — the card is driven in-process (deterministic, no external process/socket).
-# (SWSIM_INC / SWSIM_SRCS are defined up top, above the $(OUT_JS) rule, so the wasm
-# build can reference SWSIM_WASM_OBJS in that rule's prerequisites.)
-TRACE_SWSIM_CFLAGS := -std=gnu11 -O2 $(NATIVE_LTO) $(NATIVE_PLATFORM_CFLAGS) -g -Wall $(APP_INC) -Itools $(DEFS) -DSWSIM_BUILD $(SWSIM_INC) $(LINK_NET_INC)
+NATIVE_TRACE_CFLAGS := -std=gnu11 -O2 $(NATIVE_LTO) $(NATIVE_PLATFORM_CFLAGS) -g -Wall $(APP_INC) -Itools $(DEFS) $(LINK_NET_INC)
+
+# Use Clang for the native GUI's lean C54x clock-budget interpreter.
+# An explicit CC applies to the GUI too, unless GUI_CC is set separately.
+ifeq ($(origin CC),default)
+GUI_CC ?= $(or $(shell command -v clang || command -v clang-22 || command -v clang-21 || command -v clang-20),clang)
+else
+GUI_CC ?= $(CC)
+endif
 
 # Keep the native boot-trace translation units incremental without allowing lean
 # and diagnostic C54X configurations to share objects.  The source path is part
 # of each object name, so identical basenames in different trees cannot collide.
 TRACE_OBJDIR := build/trace/$(C54X_BUILD)/obj
-TRACE_NATIVE_SRCS := $(TRACE_SRCS) $(SWSIM_SRCS)
+TRACE_NATIVE_SRCS := $(TRACE_SRCS)
 TRACE_NATIVE_OBJS := $(patsubst %.c,$(TRACE_OBJDIR)/%.o,$(TRACE_NATIVE_SRCS))
 TRACE_NATIVE_DEPS := $(TRACE_NATIVE_OBJS:.o=.d)
 -include $(TRACE_NATIVE_DEPS)
-
-# --- swSIM in the WASM/web build ------------------------------------------------
-# The browser emulator uses swSIM too: it is the spec-complete, DISK-BACKED-PERSISTENT
-# SIM (UPDATE RECORD writes the swICC disk buffer and sticks, unlike the synthetic EF
-# table's no-op). The swICC/swSIM TUs are compiled to wasm objects at -std=gnu11 (swICC
-# needs C11 static_assert) with -DSWSIM_BUILD + SWSIM_INC and linked into web/dct3.js.
-# The app TUs get -DSWSIM_BUILD via CFLAGS (see top) so the hw/sim/sim.c intercept is live;
-# it defaults ON on the web (#ifdef __EMSCRIPTEN__), SWSIM=0 in Module.ENV opts out.
-# BROWSER FS: there is no host FS, so gsm.json is EMBEDDED into MEMFS at
-# /third_party/swsim/gsm.json (the shim's default fopen path) via --embed-file in
-# LDFLAGS; the swiccfs save target /tmp/dct3_swsim.swiccfs is emscripten-MEMFS-writable
-# (/tmp is created by default). net.c (socket transport) stays excluded from SWSIM_SRCS.
-# SWSIM_WASM_OBJS is defined up top (above $(OUT_JS)); the objects build via the pattern
-# rules below (swICC/swSIM TUs at -std=gnu11 with -DSWSIM_BUILD).
-# -include endian.h: swICC (fs/disk.c) calls htobe16() but never includes <endian.h> —
-# on glibc it is pulled in transitively, but emscripten's musl libc does not, so force it.
-SWSIM_WASM_CFLAGS := $(WEB_THREAD_FLAGS) -std=gnu11 -O2 -flto -Wall $(APP_INC) $(DEFS) -DSWSIM_BUILD $(SWSIM_INC) -include endian.h
-
-$(OBJDIR)/third_party/swicc/%.o: third_party/swicc/%.c
-	@mkdir -p $(dir $@)
-	$(EMCC) $(SWSIM_WASM_CFLAGS) -MMD -MP -MF "$(@:.o=.d)" -c $< -o $@
-
-$(OBJDIR)/third_party/swsim/%.o: third_party/swsim/%.c
-	@mkdir -p $(dir $@)
-	$(EMCC) $(SWSIM_WASM_CFLAGS) -MMD -MP -MF "$(@:.o=.d)" -c $< -o $@
 
 trace: $(TRACE_BIN)
 	@./$(TRACE_BIN) $(if $(FW),"$(FW)")
 
 $(TRACE_OBJDIR)/%.o: %.c | $(LINK_NET_DEPS)
 	@mkdir -p $(dir $@)
-	$(CC) $(TRACE_SWSIM_CFLAGS) $(C54X_INC) -MMD -MP -MF "$(@:.o=.d)" -c $< -o $@
+	$(CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) -MMD -MP -MF "$(@:.o=.d)" -c $< -o $@
 
-$(TRACE_BIN): $(TRACE_NATIVE_OBJS) $(TRACE_SRCS) $(NAT_FRONTEND_HEADERS) $(SWSIM_SRCS) $(LINK_NET_DEPS)
+$(TRACE_BIN): $(TRACE_NATIVE_OBJS) $(TRACE_SRCS) $(NAT_FRONTEND_HEADERS) $(LINK_NET_DEPS)
 	@mkdir -p build
-	tools/atomic_link.sh "$@" -- $(CC) $(TRACE_SWSIM_CFLAGS) $(C54X_INC) $(TRACE_NATIVE_OBJS) $(LINK_NET_LIBS) $(NATIVE_TAPE_LDFLAGS)
-
-# DSP-edge tape capture scaffold (additive only — touches no existing target):
-# same composition as boot_trace plus the recorder, its host edge, and the
-# ti-c54x hosted line-format unit. The hosted module is an optional external
-# source tree; override DSP54_TAPEDIR for a checkout elsewhere.
-DSP54_TAPEDIR ?= third_party/ti-c54x/tools/hosted
-DSP54_TAPEINC := $(DSP54_TAPEDIR)/../../include
-DSP54_TAPE_SRCS := src/dsp/c54x/dsp54_tape.c tools/dsp54_tape_host.c $(DSP54_TAPEDIR)/tape_event.c
-build/dct3_boot_tape: $(TRACE_SRCS) $(DSP54_TAPE_SRCS) $(SWSIM_SRCS) $(LINK_NET_DEPS)
-	@mkdir -p build
-	$(CC) $(TRACE_SWSIM_CFLAGS) $(C54X_INC) -I$(DSP54_TAPEDIR) -I$(DSP54_TAPEINC) $(TRACE_SRCS) $(DSP54_TAPE_SRCS) $(SWSIM_SRCS) -o $@ $(LINK_NET_LIBS)
+	tools/atomic_link.sh "$@" -- $(CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) $(TRACE_NATIVE_OBJS) $(LINK_NET_LIBS) $(NATIVE_TIMELINE_LDFLAGS)
 
 # --- Opt-in native PGO builds --------------------------------------------------
 #
@@ -2276,11 +1994,13 @@ PGO_TRACE_GEN_BIN := $(PGO_TRACE_ROOT)/dct3_boot_trace_pgo_gen
 PGO_TRACE_USE_BIN := $(PGO_TRACE_ROOT)/dct3_boot_trace_pgo_use
 PGO_GUI_GEN_BIN   := $(PGO_GUI_ROOT)/dct3_boot_trace_gui_pgo_gen
 PGO_GUI_USE_BIN   := $(PGO_GUI_ROOT)/dct3_boot_trace_gui_pgo_use
-PGO_TRACE_OBJS    := $(patsubst %.c,$(PGO_TRACE_OBJDIR)/%.o,$(TRACE_SRCS) $(SWSIM_SRCS))
+PGO_TRACE_OBJS    := $(patsubst %.c,$(PGO_TRACE_OBJDIR)/%.o,$(TRACE_SRCS))
 # GUI_SRCS is declared a few lines below the PGO block in the historical Makefile;
 # spell out its stable expansion here so the immediate prerequisite lists are not
 # accidentally captured before that later assignment.
-PGO_GUI_SRCS     := $(TRACE_SRCS) tools/gui_sdl.c tools/gui_mic.c tools/gui_audio_playback.c tools/gui_buzzer_playback.c tools/gui_audio_timeline.c tools/gui_key_record.c tools/gui_rf_monitor.c tools/gui_rf_monitor_tx.c tools/gui_rf_render.c tools/gui_dsp_render.c tools/gui_rf_fft.c tools/gui_rf_worker.c tools/gui_rf_analysis.c tools/gui_rf_rx_windows.c $(SWSIM_SRCS)
+PGO_GUI_SRCS     := $(TRACE_SRCS) tools/gui_sdl.c tools/gui_host_inputs.c tools/gui_mic.c tools/gui_audio_playback.c tools/gui_buzzer_playback.c tools/gui_audio_timeline.c tools/gui_key_record.c tools/gui_rf_monitor.c tools/gui_rf_monitor_tx.c tools/gui_rf_render.c tools/gui_dsp_render.c tools/gui_rf_fft.c tools/gui_rf_worker.c tools/gui_rf_analysis.c tools/gui_rf_rx_windows.c
+include mk/mu4.mk
+PGO_GUI_SRCS     += $(MU4_WORKER_SRC)
 PGO_GUI_OBJS      := $(patsubst %.c,$(PGO_GUI_OBJDIR)/%.o,$(PGO_GUI_SRCS))
 # Make normally deletes object prerequisites it considers intermediate after linking;
 # retain these graphs so profiles can be audited and the subsequent use build can
@@ -2293,10 +2013,16 @@ PGO_GUI_OBJS      := $(patsubst %.c,$(PGO_GUI_OBJDIR)/%.o,$(PGO_GUI_SRCS))
 # Frontend and DSP worker may execute the same instrumented helpers. Profile
 # counters must be atomic even when the native link does not pass -pthread.
 PGO_TRACE_FLAGS = $(if $(filter generate,$(PGO_MODE)),-fprofile-generate=$(PGO_TRACE_PROFDIR) -fprofile-update=atomic,-fprofile-use=$(PGO_TRACE_PROFDIR) -fprofile-correction)
+PGO_GUI_CLANG := $(findstring clang,$(shell $(CC) --version 2>/dev/null | head -n 1))
+PGO_GUI_LAYOUT := $(if $(PGO_GUI_CLANG),,$(strip $(THREADED_PGO)))
+ifneq ($(PGO_GUI_CLANG),)
 ifeq ($(HOST_OS),Darwin)
 LLVM_PROFDATA ?= xcrun llvm-profdata
+else
+LLVM_PROFDATA ?= $(or $(patsubst clang-%,llvm-profdata-%,$(filter clang-%,$(notdir $(CC)))),llvm-profdata)
+endif
 PGO_GUI_PROFILE := $(PGO_GUI_PROFDIR)/gui.profdata
-PGO_GUI_FLAGS = $(if $(filter generate,$(PGO_MODE)),-fprofile-generate="$(PGO_GUI_PROFDIR)" -fprofile-update=atomic,-fprofile-use="$(PGO_GUI_PROFILE)" -Werror=profile-instr-out-of-date)
+PGO_GUI_FLAGS = $(PGO_GUI_TARGET_FLAGS) $(if $(filter generate,$(PGO_MODE)),-fprofile-generate="$(PGO_GUI_PROFDIR)" -fprofile-update=atomic,-fprofile-use="$(PGO_GUI_PROFILE)" -Werror=profile-instr-out-of-date)
 else
 PGO_GUI_OBJECT_FLAGS = -dumpdir '' -dumpbase '$*' -fprofile-prefix-path='$(CURDIR)'
 PGO_GUI_FLAGS   = $(if $(filter generate,$(PGO_MODE)),-fprofile-generate=$(PGO_GUI_PROFDIR) -fprofile-update=atomic,-fprofile-use=$(PGO_GUI_PROFDIR) -fprofile-correction)
@@ -2314,17 +2040,19 @@ endif
 .PHONY: pgo-gui-config pgo-gui-shared
 pgo-gui-config: export PGO_CONFIG_CC := $(CC)
 pgo-gui-config: export PGO_CONFIG_VARIANT := $(C54X_BUILD)
-pgo-gui-config: export PGO_CONFIG_CFLAGS = $(TRACE_SWSIM_CFLAGS) $(C54X_INC) -DDCT3_SDL $(SDL_CFLAGS)
-pgo-gui-config: export PGO_CONFIG_LIBS = $(SDL_LIBS) $(LINK_NET_LIBS) $(NATIVE_TAPE_LDFLAGS)
+pgo-gui-config: export PGO_CONFIG_CFLAGS = $(NATIVE_TRACE_CFLAGS) $(C54X_INC) -DDCT3_SDL $(SDL_CFLAGS) $(MU4_GUI_FLAGS)
+pgo-gui-config: export PGO_CONFIG_LIBS = $(MU4_GUI_FLAGS) $(SDL_LIBS) $(LINK_NET_LIBS) $(NATIVE_TIMELINE_LDFLAGS)
 pgo-gui-config: export PGO_CONFIG_SOURCES = $(PGO_GUI_SRCS)
-pgo-gui-config: export PGO_CONFIG_DSP_FLAGS = $(if $(strip $(THREADED_PGO)),-O3 $(NATIVE_LAYOUT_FLAGS))
-pgo-gui-config: export PGO_CONFIG_TICK_FLAGS = $(if $(strip $(THREADED_PGO)),$(NATIVE_LAYOUT_FLAGS))
+pgo-gui-config: export PGO_CONFIG_DSP_FLAGS = $(if $(PGO_GUI_LAYOUT),-O3 $(NATIVE_LAYOUT_FLAGS))
+pgo-gui-config: export PGO_CONFIG_TICK_FLAGS = $(if $(PGO_GUI_LAYOUT),$(NATIVE_LAYOUT_FLAGS))
 pgo-gui-config: export PGO_CONFIG_IDENTITY := canonical-relative-aux-v1
+pgo-gui-config: export PGO_CONFIG_LLVM_PROFDATA = $(if $(PGO_GUI_CLANG),$(LLVM_PROFDATA))
+pgo-gui-config: export PGO_CONFIG_TARGET_FLAGS = $(PGO_GUI_TARGET_FLAGS)
 pgo-gui-config:
 	@python3 tools/perf/shared_gui_profiles.py config
 
 pgo-gui-shared:
-	tools/safe_run.sh --kind build --runtime 90m -- env -i HOME="$$HOME" PATH="$$PATH" LC_ALL=C CC="$(CC)" python3 tools/perf/shared_gui_profiles.py build
+	tools/safe_run.sh --kind build --runtime 90m -- env -i HOME="$$HOME" PATH="$$PATH" LC_ALL=C TMPDIR="$$TMPDIR" CC="$(CC)" python3 tools/perf/shared_gui_profiles.py build
 
 FORCE:
 
@@ -2342,11 +2070,17 @@ pgo-trace-use: $(PGO_TRACE_USE_BIN)
 
 # Build the candidate in a private graph; publication happens only after call validation.
 .PHONY: pgo-gui-promote
+# Keep the selected GUI compiler ahead of command-line overrides inherited by child make.
+pgo-gui-promote: private MAKEOVERRIDES :=
 pgo-gui-promote:
-	tools/safe_run.sh --kind build --runtime 90m -- python3 tools/perf/train_threaded_gui.py
+	tools/safe_run.sh --kind build --runtime 6h -- env PATH="$(PATH)" TMPDIR="$(TMPDIR)" \
+	  $(if $(DCT3_PGO_RELAY_BIN),DCT3_PGO_RELAY_BIN="$(DCT3_PGO_RELAY_BIN)") \
+	  $(if $(DCT3_PGO_RELAY_WORKER),DCT3_PGO_RELAY_WORKER="$(DCT3_PGO_RELAY_WORKER)") \
+	  CC="$(GUI_CC)" PGO_GUI_TARGET_FLAGS="$(if $(GUI_PGO_CLANG),$(GUI_PGO_TUNE))" \
+	  python3 tools/perf/train_threaded_gui.py $(PGO_PROMOTE_ARGS)
 
-ifneq ($(strip $(THREADED_PGO)),)
-$(PGO_GUI_OBJDIR)/third_party/c54x/calypso_c54x.o: private PGO_GUI_FLAGS += -O3 $(NATIVE_LAYOUT_FLAGS)
+ifneq ($(PGO_GUI_LAYOUT),)
+$(PGO_GUI_OBJDIR)/src/lib/c54/run.o: private PGO_GUI_FLAGS += -O3 $(NATIVE_LAYOUT_FLAGS)
 # Keep the frequently visited bridge paths together while retaining all counts.
 # Paired ordinary calls improve; file-fed calls preserve exact PCM/media.
 $(PGO_GUI_OBJDIR)/src/dsp/c54x/dsp54_bridge_tick.o: private PGO_GUI_FLAGS += $(NATIVE_LAYOUT_FLAGS)
@@ -2361,6 +2095,21 @@ pgo-gui-use: PGO_MODE := use
 pgo-gui-use: $(PGO_GUI_USE_BIN)
 	@echo "[pgo] GUI use binary: $(PGO_GUI_USE_BIN)"
 
+# The local Clang build can use the CPU it is training and running on.
+GUI_PGO_TUNE ?= $(if $(filter Linux-x86_64,$(HOST_OS)-$(shell uname -m)),-march=native)
+GUI_PGO_CLANG := $(findstring clang,$(shell $(GUI_CC) --version 2>/dev/null | head -n 1))
+.PHONY: gui-pgo gui-pgo-gen
+gui-pgo-gen:
+	$(MAKE) CC="$(GUI_CC)" PGO_GUI_TARGET_FLAGS="$(GUI_PGO_TUNE)" pgo-gui-gen
+
+ifneq ($(GUI_PGO_CLANG),)
+gui-pgo:
+	$(MAKE) CC="$(GUI_CC)" PGO_GUI_TARGET_FLAGS="$(GUI_PGO_TUNE)" pgo-gui-use
+else
+gui-pgo:
+	env CC="$(GUI_CC)" python3 tools/perf/train_threaded_gui.py --no-export
+endif
+
 # A deliberately narrow layout check.  It validates the mirrored object graph and
 # reports the number of distinct gcda paths after training; missing profiles remain
 # visible as GCC -fprofile-use warnings and are allowed for deliberately untrained
@@ -2368,12 +2117,13 @@ pgo-gui-use: $(PGO_GUI_USE_BIN)
 pgo-trace-check: tools/perf/check_pgo_layout.py
 	@python3 tools/perf/check_pgo_layout.py --obj-root "$(PGO_TRACE_OBJDIR)" --profile-root "$(PGO_TRACE_PROFDIR)"
 
-ifeq ($(HOST_OS),Darwin)
+ifneq ($(PGO_GUI_CLANG),)
 pgo-gui-check: $(PGO_GUI_PROFILE)
 	$(LLVM_PROFDATA) show "$(PGO_GUI_PROFILE)"
 
 $(PGO_GUI_PROFILE): $(wildcard $(PGO_GUI_PROFDIR)/*.profraw)
-	$(LLVM_PROFDATA) merge -output="$@" "$(PGO_GUI_PROFDIR)"/*.profraw
+	@test -n "$^" || { echo 'Build with make gui-pgo-gen and run the generator to collect LLVM profiles first.' >&2; exit 1; }
+	$(LLVM_PROFDATA) merge -output="$@" $^
 
 else
 pgo-gui-check: tools/perf/check_pgo_layout.py
@@ -2386,31 +2136,31 @@ pgo-clean:
 	@rm -rf build/pgo
 	@echo "[pgo] removed build/pgo (profile/object graphs only)"
 
-$(PGO_TRACE_GEN_BIN): FORCE $(PGO_TRACE_OBJS) $(TRACE_SRCS) $(SWSIM_SRCS) $(LINK_NET_DEPS)
+$(PGO_TRACE_GEN_BIN): FORCE $(PGO_TRACE_OBJS) $(TRACE_SRCS) $(LINK_NET_DEPS)
 	@mkdir -p $(dir $@) "$(PGO_TRACE_PROFDIR)"
-	tools/atomic_link.sh "$@" -- $(CC) $(TRACE_SWSIM_CFLAGS) $(C54X_INC) $(PGO_TRACE_FLAGS) $(PGO_TRACE_OBJS) $(LINK_NET_LIBS) $(NATIVE_TAPE_LDFLAGS)
+	tools/atomic_link.sh "$@" -- $(CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) $(PGO_TRACE_FLAGS) $(PGO_TRACE_OBJS) $(LINK_NET_LIBS) $(NATIVE_TIMELINE_LDFLAGS)
 
-$(PGO_TRACE_USE_BIN): FORCE $(PGO_TRACE_OBJS) $(TRACE_SRCS) $(SWSIM_SRCS) $(LINK_NET_DEPS)
+$(PGO_TRACE_USE_BIN): FORCE $(PGO_TRACE_OBJS) $(TRACE_SRCS) $(LINK_NET_DEPS)
 	@mkdir -p $(dir $@) "$(PGO_TRACE_PROFDIR)"
-	tools/atomic_link.sh "$@" -- $(CC) $(TRACE_SWSIM_CFLAGS) $(C54X_INC) $(PGO_TRACE_FLAGS) $(PGO_TRACE_OBJS) $(LINK_NET_LIBS) $(NATIVE_TAPE_LDFLAGS)
+	tools/atomic_link.sh "$@" -- $(CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) $(PGO_TRACE_FLAGS) $(PGO_TRACE_OBJS) $(LINK_NET_LIBS) $(NATIVE_TIMELINE_LDFLAGS)
 
 $(PGO_GUI_GEN_BIN): FORCE $(PGO_GUI_OBJS) $(PGO_GUI_SRCS) $(LINK_NET_DEPS)
 	@mkdir -p $(dir $@) "$(PGO_GUI_PROFDIR)"
-	tools/atomic_link.sh "$@" -- $(CC) $(TRACE_SWSIM_CFLAGS) $(C54X_INC) -DDCT3_SDL $(SDL_CFLAGS) $(PGO_GUI_FLAGS) $(PGO_GUI_OBJS) $(SDL_LIBS) $(LINK_NET_LIBS) $(NATIVE_TAPE_LDFLAGS)
+	tools/atomic_link.sh "$@" -- $(CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) -DDCT3_SDL $(SDL_CFLAGS) $(PGO_GUI_FLAGS) $(PGO_GUI_OBJS) $(MU4_GUI_FLAGS) $(SDL_LIBS) $(LINK_NET_LIBS) $(NATIVE_TIMELINE_LDFLAGS)
 
 $(PGO_GUI_USE_BIN): FORCE $(PGO_GUI_OBJS) $(PGO_GUI_SRCS) $(LINK_NET_DEPS)
 	@mkdir -p $(dir $@) "$(PGO_GUI_PROFDIR)"
-	tools/atomic_link.sh "$@" -- $(CC) $(TRACE_SWSIM_CFLAGS) $(C54X_INC) -DDCT3_SDL $(SDL_CFLAGS) $(PGO_GUI_FLAGS) $(PGO_GUI_OBJS) $(SDL_LIBS) $(LINK_NET_LIBS) $(NATIVE_TAPE_LDFLAGS)
+	tools/atomic_link.sh "$@" -- $(CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) -DDCT3_SDL $(SDL_CFLAGS) $(PGO_GUI_FLAGS) $(PGO_GUI_OBJS) $(MU4_GUI_FLAGS) $(SDL_LIBS) $(LINK_NET_LIBS) $(NATIVE_TIMELINE_LDFLAGS)
 
 $(PGO_TRACE_OBJDIR)/%.o: %.c | $(LINK_NET_DEPS)
 	@mkdir -p $(dir $@) "$(PGO_TRACE_PROFDIR)"
-	$(CC) $(TRACE_SWSIM_CFLAGS) $(C54X_INC) $(PGO_TRACE_FLAGS) -c $< -o $@
+	$(CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) $(PGO_TRACE_FLAGS) -c $< -o $@
 
 # All use-mode compiles need the merged profile before they can start.
 .SECONDEXPANSION:
 $(PGO_GUI_OBJDIR)/%.o: %.c $(NATIVE_PLATFORM_HEADERS) $$(if $$(filter use,$$(PGO_MODE)),$$(PGO_GUI_PROFILE)) | $(LINK_NET_DEPS)
 	@mkdir -p $(dir $@) "$(PGO_GUI_PROFDIR)"
-	$(CC) $(TRACE_SWSIM_CFLAGS) $(C54X_INC) -DDCT3_SDL $(SDL_CFLAGS) $(PGO_GUI_FLAGS) $(PGO_GUI_OBJECT_FLAGS) -c $< -o $@
+	$(CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) -DDCT3_SDL $(SDL_CFLAGS) $(PGO_GUI_FLAGS) $(PGO_GUI_OBJECT_FLAGS) $(MU4_GUI_FLAGS) -c $< -o $@
 
 # Force each PGO object to follow the mode selected by pgo-*-gen/use.  The normal
 # pattern rules above remain untouched, so ordinary builds never gain profiling.
@@ -2423,20 +2173,35 @@ $(PGO_GUI_OBJS): FORCE
 # -DDCT3_SDL and links no SDL — it must still build on an SDL-less box). All SDL code
 # lives in tools/gui_sdl.c; the shared core/mad2/harness/models are reused verbatim.
 GUI_BIN     := build/dct3_boot_trace_gui
+GUI_COMPILER_STAMP := $(GUI_BIN).compiler
 $(GUI_BIN): | $(PCM_RESAMPLE_BIN)
-GUI_SRCS    := $(TRACE_SRCS) tools/gui_sdl.c tools/gui_mic.c tools/gui_audio_playback.c tools/gui_buzzer_playback.c tools/gui_audio_timeline.c tools/gui_key_record.c tools/gui_rf_monitor.c tools/gui_rf_monitor_tx.c tools/gui_rf_render.c tools/gui_dsp_render.c tools/gui_rf_fft.c tools/gui_rf_worker.c tools/gui_rf_analysis.c tools/gui_rf_rx_windows.c
+GUI_SRCS    := $(TRACE_SRCS) tools/gui_sdl.c tools/gui_host_inputs.c tools/gui_mic.c tools/gui_audio_playback.c tools/gui_buzzer_playback.c tools/gui_audio_timeline.c tools/gui_key_record.c tools/gui_rf_monitor.c tools/gui_rf_monitor_tx.c tools/gui_rf_render.c tools/gui_dsp_render.c tools/gui_rf_fft.c tools/gui_rf_worker.c tools/gui_rf_analysis.c tools/gui_rf_rx_windows.c $(MU4_WORKER_SRC)
 SDL_CFLAGS  := $(shell sdl2-config --cflags)
 # gui_sdl.c owns the optional FFT/spectrum view and uses libm (cos, sin,
 # log10). Keep the math dependency with the common SDL link bundle so the
 # developer GUI, PGO GUI, and 3310 release GUI all resolve it consistently.
 SDL_LIBS    := $(shell sdl2-config --libs) -lm
 gui: $(GUI_BIN)
+
+# A compiler change invalidates the binary even when the sources are unchanged.
+$(GUI_COMPILER_STAMP): export GUI_COMPILER_COMMAND := $(GUI_CC)
+$(GUI_COMPILER_STAMP): FORCE
+	@mkdir -p "$(@D)"
+	@set -e; stamp=$$(mktemp "$@.XXXXXX"); trap 'rm -f -- "$$stamp"' EXIT; \
+	  { printf '%s\n' "$$GUI_COMPILER_COMMAND"; $(GUI_CC) --version; } > "$$stamp"; \
+	  if ! cmp -s "$$stamp" "$@"; then mv -f -- "$$stamp" "$@"; fi
+
+# Paired A5/0 MT call, MO call, MO SMS and MT SMS on both keypad families.
+.PHONY: native-four-leg-test
+native-four-leg-test: gui
+	@out=$$(mktemp -d "$(CURDIR)/build/native-four-leg.XXXXXXXX") && \
+	python3 tools/guards/check_native_four_leg.py --binary "$(GUI_BIN)" --out "$$out"
 # The GUI links the same in-process software SIM as the headless boot trace.
 # This target compiles all sources in one link, without per-object .d files.
 # Include source headers so device-layout edits cannot leave a stale GUI.
-$(GUI_BIN): $(GUI_SRCS) $(APP_HDRS) $(NAT_FRONTEND_HEADERS) $(NATIVE_PLATFORM_HEADERS) tools/gui_audio_timeline.h tools/gui_audio_playback.h tools/gui_audio_meter.h tools/gui_mic.h tools/gui_key_record.h $(SWSIM_SRCS) $(LINK_NET_DEPS)
+$(GUI_BIN): $(GUI_COMPILER_STAMP) Makefile mk/native_platform.mk $(GUI_SRCS) $(APP_HDRS) $(NAT_FRONTEND_HEADERS) $(NATIVE_PLATFORM_HEADERS) tools/gui_audio_timeline.h tools/gui_audio_playback.h tools/gui_audio_meter.h tools/gui_mic.h tools/gui_key_record.h $(LINK_NET_DEPS)
 	@mkdir -p build
-	tools/atomic_link.sh "$@" -- $(CC) $(TRACE_SWSIM_CFLAGS) $(C54X_INC) -DDCT3_SDL $(SDL_CFLAGS) $(GUI_SRCS) $(SWSIM_SRCS) $(SDL_LIBS) $(LINK_NET_LIBS) $(NATIVE_TAPE_LDFLAGS)
+	tools/atomic_link.sh "$@" -- $(GUI_CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) -DDCT3_SDL $(SDL_CFLAGS) $(MU4_GUI_FLAGS) $(GUI_SRCS) $(SDL_LIBS) $(LINK_NET_LIBS) $(NATIVE_TIMELINE_LDFLAGS)
 
 # --- Beta/release GUI: lean 3310-only, no co-sim, debug knobs compiled out --------
 # For sharing with a beta tester (+ `make deb`). Differences vs
@@ -2450,9 +2215,9 @@ $(GUI_BIN): $(GUI_SRCS) $(APP_HDRS) $(NAT_FRONTEND_HEADERS) $(NATIVE_PLATFORM_HE
 # The bridge TUs (sim_bridge/mbus_bridge) stay linked but dormant — their activation
 # knobs are gated out, and they carry no c54x dependency. Same shared core/mad2/harness.
 GUIREL_BIN   := build/dct3-emu
-GUIREL_MODELS := src/models/model.c src/models/3310/profile.c src/models/mad2_sigs.c
-GUIREL_SRCS  := tools/boot_trace.c tools/boot_trace_config.c tools/gsm_live_peer_pcm.c tools/dsp_sync_stats.c tools/boot_trace_sync_stats.c $(NAT_LIVE_PEER_SCRIPT) tools/gui_sdl.c tools/gui_mic.c tools/gui_audio_playback.c tools/gui_buzzer_playback.c tools/gui_key_record.c tools/gui_rf_monitor.c tools/gui_rf_monitor_tx.c tools/gui_rf_render.c tools/gui_dsp_render.c tools/gui_rf_fft.c tools/gui_rf_worker.c tools/gui_rf_analysis.c tools/gui_rf_rx_windows.c src/core/dct3_core.c src/core/dct3_debug_stub.c \
-                $(MAD2_SRCS) tools/sim_bridge.c tools/mbus_bridge.c $(GUIREL_MODELS) \
+GUIREL_MODELS := src/models/model.c src/models/battery_pack.c src/models/3310/profile.c src/models/mad2_sigs.c
+GUIREL_SRCS  := tools/boot_trace.c tools/sim_store.c tools/sim_host.c tools/boot_trace_config.c tools/gsm_live_peer_pcm.c tools/dsp_sync_stats.c tools/boot_trace_sync_stats.c $(NAT_LIVE_PEER_SCRIPT) tools/gui_sdl.c tools/gui_host_inputs.c tools/gui_mic.c tools/gui_audio_playback.c tools/gui_buzzer_playback.c tools/gui_key_record.c tools/gui_rf_monitor.c tools/gui_rf_monitor_tx.c tools/gui_rf_render.c tools/gui_dsp_render.c tools/gui_rf_fft.c tools/gui_rf_worker.c tools/gui_rf_analysis.c tools/gui_rf_rx_windows.c src/core/dct3_core.c src/core/dct3_debug_stub.c \
+                $(MAD2_SRCS) tools/sim_bridge.c tools/mbus_bridge.c tools/fbus_bridge.c $(GUIREL_MODELS) \
                 $(HARNESS_SRCS) $(MACHINE_SRCS) $(CORE_SRCS)
 # DCT3_ATTRIB → appended to the SDL window title (attribution on the shared build).
 # GUIREL_SCRUB → -g0 drops debug info and -ffile-prefix-map rewrites the source paths
@@ -2463,7 +2228,7 @@ GUIREL_SCRUB  := -g0 -ffile-prefix-map=$(CURDIR)=dct3-emu -ffile-prefix-map=$(HO
 gui-release: $(GUIREL_BIN)
 $(GUIREL_BIN): $(GUIREL_SRCS) $(NAT_FRONTEND_HEADERS) tools/gui_key_record.h tools/gui_audio_playback.h tools/gui_audio_meter.h tools/gui_mic.h
 	@mkdir -p build
-	tools/atomic_link.sh "$@" -- $(CC) $(TRACE_CFLAGS) $(GUIREL_SCRUB) $(C54X_INC) -DDCT3_SDL -DDCT3_MODEL_3310_ONLY -DDCT3_RELEASE \
+	tools/atomic_link.sh "$@" -- $(CC) $(TRACE_CFLAGS) $(GUIREL_SCRUB) $(C54X_INC) $(LINK_NET_INC) -DDCT3_SDL -DDCT3_MODEL_3310_ONLY -DDCT3_RELEASE \
 	      '-DDCT3_ATTRIB="$(DCT3_ATTRIB)"'  \
 	      $(SDL_CFLAGS) $(GUIREL_SRCS) $(SDL_LIBS)
 	@echo "  [gui-release] $(GUIREL_BIN) — 3310-only, no co-sim, knobs stripped, path-scrubbed"
@@ -2481,6 +2246,8 @@ deb: $(GUIREL_BIN)
 	@echo "  [deb] staging $(DEB_ROOT)"
 	@rm -rf $(DEB_ROOT)
 	@install -Dm0755 $(GUIREL_BIN)                 $(DEB_ROOT)/usr/lib/dct3-emu/dct3-emu
+	@install -d $(DEB_ROOT)/usr/lib/dct3-emu/web/shells/3310
+	@install -m0644 web/shells/3310/body.png web/shells/3310/legends.png web/shells/3310/glass.png $(DEB_ROOT)/usr/lib/dct3-emu/web/shells/3310/
 	@strip --strip-unneeded $(DEB_ROOT)/usr/lib/dct3-emu/dct3-emu 2>/dev/null || true
 	@install -Dm0755 packaging/deb/wrapper.sh       $(DEB_ROOT)/usr/bin/dct3-emu
 	@install -Dm0644 packaging/deb/dct3-emu.desktop $(DEB_ROOT)/usr/share/applications/dct3-emu.desktop
@@ -2534,7 +2301,7 @@ serve: all fw-manifest
 
 clean:
 	rm -f $(APP_OBJS) $(CORE_OBJS) $(OUT_JS) $(OUT_DIR)/dct3.wasm $(OUT_DIR)/dct3.wasm.map $(OUT_DIR)/dct3.data
-	rm -f $(OUT_DIR)/asset-manifest.json $(OUT_DIR)/dct3.*.wasm $(OUT_DIR)/dct3.*.js $(OUT_DIR)/dct3.*.data $(OUT_DIR)/main.*.js
+	rm -f $(OUT_DIR)/asset-manifest.json $(OUT_DIR)/dct3.*.wasm $(OUT_DIR)/dct3.*.js $(OUT_DIR)/dct3.*.data $(OUT_DIR)/main.*.js $(OUT_DIR)/sim-cards.*.js
 	rm -f $(OUT_DIR)/firmware-manifest.json
 	rm -rf $(OUT_DIR)/fw build
 
@@ -2544,9 +2311,9 @@ clean:
 all check-core test trace gui gui-release webtest guard guard-full: | archcheck
 $(WASM_OBJS) $(OUT_JS) $(TEST_TARGETS) $(TEST_EXTRA_TARGETS) \
     $(COSIM_LIVE_PEER_MO_PRELUDE_UA_STUB_OBJ) $(TRACE_BIN) $(GUI_BIN) $(GUIREL_BIN) \
-    build/dct3_boot_tape $(PGO_TRACE_OBJS) $(PGO_GUI_OBJS) \
+    $(PGO_TRACE_OBJS) $(PGO_GUI_OBJS) \
     $(PGO_TRACE_GEN_BIN) $(PGO_TRACE_USE_BIN) $(PGO_GUI_GEN_BIN) $(PGO_GUI_USE_BIN) \
-    $(DISFW_BIN) $(EEPROM_TOOL_BIN) $(SIMPROBE_BIN) $(DSPREPLAY_BIN) \
+    $(DISFW_BIN) $(EEPROM_TOOL_BIN) $(SIMPROBE_BIN) \
     dsp-frame-test: | archcheck
 
 # Finite UNFAITHFULL descriptor-input controller: pure, no core/native IO.
@@ -2573,8 +2340,12 @@ test: atomic-link-test
 
 # Run after the test prerequisites (including GUI determinism captures) finish.
 .PHONY: gui-key-event-test
-gui-key-event-test: $(GUI_BIN) tests/test_gui_key_event_delivery.py tests/fixtures/gui_key_event_batch.c
+gui-key-event-test: $(GUI_BIN) tests/test_gui_key_event_delivery.py tests/fixtures/gui_key_event_batch.c gui-sim-test
 	@python3 tests/test_gui_key_event_delivery.py --gui "$(GUI_BIN)" --cc "$(CC)"
+
+.PHONY: gui-sim-test
+gui-sim-test: $(GUI_BIN) build/sim_card tests/test_gui_sim_picker.py tests/fixtures/gui_sim_picker.c
+	@python3 tests/test_gui_sim_picker.py --gui "$(GUI_BIN)" --cc "$(CC)"
 
 # Real storage subprocess + authenticated relay integration (no RF/private state).
 
@@ -2609,7 +2380,7 @@ test: gsm-link-sms-client-test
 
 # Fast harness safety/oracle checks; real firmware acceptance is an explicit run.
 .PHONY: link-sms-acceptance-test
-link-sms-acceptance-test: tools/link_sms_acceptance.py tools/link_sms_acceptance_support.py tools/link_sms_fixtures.py tests/test_link_sms_acceptance.py tools/link_sms_voice_recovery.py tools/link_sms_voice_coexistence.py tests/test_link_sms_voice_recovery.py
+link-sms-acceptance-test: build/sim_card tools/link_sms_acceptance.py tools/link_sms_acceptance_support.py tools/link_sms_fixtures.py tests/test_link_sms_acceptance.py tools/link_sms_voice_recovery.py tools/link_sms_voice_coexistence.py tests/test_link_sms_voice_recovery.py
 	@python3 tests/test_link_sms_acceptance.py
 	@python3 tests/test_link_sms_voice_recovery.py
 test: link-sms-acceptance-test

@@ -1,12 +1,16 @@
-/* Nokia 5510 EXT-UI daughterboard — MBUS peer model.
+/* Nokia 5510 EXT-UI daughterboard — UIF and legacy MBUS compatibility.
  *
- * The 5510's UI board (own MCU + DSP + NAND, "Maverick") talks to the CMT over
- * the internal MBUS UART (0x20018/0x19/0x1A, FIQ2) using 0x1F-headed frames:
+ * This diagnostic peer uses the CMT's internal MBUS UART
+ * (0x20018/0x19/0x1A, FIQ2) and its 0x1F-headed frames:
  *   [1F][dst][src][type][LENH][LENL][payload LEN bytes][seq][ck]
  * (RE'd from the CMT RX state machine 0x384176, the XOR validator 0x38B1DC and
  * the dedup gate 0x38B442; v3.53 addrs, v3.50 identical modulo layout.)
  *
- * Wire behavior modeled (proven end-to-end with boot_trace MBUSFRAME runs):
+ * Legacy MBUS startup behavior (proven with boot_trace MBUSFRAME runs).
+ * Native ROM6 co-sim and event HLE deliver the MU4 power-up exchange
+ * and keyboard events through FBUS. The compatibility path below is
+ * used by the legacy HLE backend.
+ *
  *  - POWER_UP_IND (unsolicited, opcode 06) once the CMT's MBUS RX is up, in
  *    the EXT_UI waiter's listening window. Valid XOR checksum + seq 0, so the
  *    CMT dispatcher (task 7, 0x362D88) validates, ACKs, dedups, REGISTERs
@@ -22,29 +26,22 @@
  *    gets none (POWER_UP_IND is the announcement; no REQ-reply frame
  *    exists in the captures).
  *
- * KNOWN FIRMWARE GAP (v3.50 + v3.53, both builds): the waiter match (M1) wants
- * [0]==30 (FBUS media) but every wire frame necessarily has [0]==31 (MBUS
- * media: RX state 0 only accepts 0x1F/0x00, proven by 0x1E-reject run), and no
- * firmware path rewrites 31->30 (local delivery preserves [0] on the RX path;
- * verified byte-for-byte in RAM dumps). So a wire-faithful POWER_UP_IND
- * registers endpoint 40 and unblocks TX but does NOT satisfy M1/timer-295.
- * Patching [0] 31->30 on the delivered copy DOES match M1 and stops 295
- * (POKE2 experiment) — but those bytes are unproducible on the wire.
+ * MBUS LIMITATION (v3.50 + v3.53): the waiter match (M1) wants [0]==30
+ * (FBUS media). The MBUS receiver accepts 0x1F/0x00 at state 0 and preserves
+ * the media byte on local delivery. An MBUS POWER_UP_IND registers endpoint
+ * 40 and unblocks TX. M1/timer-295 stays pending. Patching [0] 31->30 on the
+ * delivered copy matches M1 and stops 295 (POKE2 experiment).
  *
  * RESOLUTION — USER-AUTHORIZED, UNFAITHFUL DIAGNOSTIC SHIM (see extui.c):
  * The user explicitly authorized synthesizing the M1-satisfying bytes as a
- * labeled diagnostic shim while the wire truth is unknown. Firmware-side
- * closure is exhaustive (all RX engines, post sites, [0] rewrites, timers,
- * 0x20019 pollers and validators enumerated — no legitimate [0]=30 source,
- * no bit-banged second RX): tmp/build-tmp/extui/VERDICT.md,
- * tmp/build-tmp/extui/hunt30-, tmp/build-tmp/extui/hunt30b-.
- * DEBT: the shimmed [0]=30 media byte is UNPRODUCIBLE ON THE WIRE (RX state
- * 0 rejects a 0x1E first byte), so the shim manufactures it by patching the
- * assembled frame copy — it does NOT model peer wire bytes. Retire this
- * shim when a real-HW BtoB J301 wire capture during boot shows what the
- * UI board actually sends: a 1E-headed capture reopens the RX analysis
- * (contradicting proven rejection); a 1F-headed capture means M1 fails on
- * real HW too and registration routes elsewhere (re-examine case0-silent).
+ * labeled diagnostic shim. It manufactures the 0x1E media byte by patching
+ * the assembled MBUS frame copy. Nokia's MU4 schematic shows separate FBUS
+ * lines from the MSP430 USART0 to J301. Stock v3.50 sends 0x1E frames to the
+ * MU4 endpoint 0x28 through DSP MDI opcode 0x05. The firmware dispatches
+ * incoming opcode 0x8E through task 8 to PhoNet, preserving the FBUS media
+ * byte. for the firmware path and remaining
+ * wire evidence. The legacy startup shim serves backends without the
+ * FBUS peer. Physical J301 key captures are still needed for keypad FBUS.
  *
  * Hooking: the 5510 profile points .bus at extui_bus_ops.
  *  - reads: OWNS I/O 0x2B only (UIF interrupt-source: bit1 = keypad source
@@ -82,7 +79,7 @@
  * DEBT ledger (matches the [0]=30 shim labeling standard; every shimmed byte
  * is marked at its point of use in extui.c):
  *   D1 [0]=30 patch .... ASSUMED: real board's key-frame head byte unknown
- *      (RX state 0 rejects 0x1E; proven for the RESP path, same engine here).
+ *      (the MBUS RX state 0 rejects 0x1E; FBUS has a separate receiver).
  *      PROVEN: [0]=30 delivered copy -> [9]==1 -> DOWN/UP (MBUSFRAME sweep).
  *      RETIRE: real-HW BtoB J301 wire capture during a keypress.
  *   D2 [8]=0 (TRAN) .... ASSUMED (RESP1 shape; nonzero would stop timer 294).

@@ -2,13 +2,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "dsp54_bridge_txlanes.h"
 #include "fixtures/xcch_si3.h"
-
-extern int mad2_dsp_c54x_p39_unit_transaction(const uint16_t *words,
-                                              unsigned count,
-                                              uint16_t readback[3],
-                                              uint8_t parity[5],
-                                              int reset_before_read);
 
 extern uint16_t mad2_dsp_c54x_test_fcch_close_stage(
     uint16_t current_stage, int detector_terminal);
@@ -110,6 +105,68 @@ static void p39_words_reference(const uint8_t l2[23], uint16_t words[14])
                               ((uint16_t)bytes[i * 2u + 1u] << 8));
 }
 
+static void p39_check_block(CobbaP39State *state, const uint16_t words[14])
+{
+    cobba_p39_control_core(state, 3u, 0);
+    cobba_p39_control_core(state, 5u, 0);
+    for (unsigned i = 0; i < 14u; ++i)
+        cobba_p39_write_core(state, words[i]);
+    cobba_p39_control_core(state, 0xfffcu, 0);
+    cobba_p39_control_core(state, 2u, 0);
+}
+
+static int p39_receive_fire_test(const uint16_t tx_words[14])
+{
+    static const uint16_t corrupt_page[14] = {
+        0x7431, 0x5465, 0x0f4c, 0x4505, 0x4755, 0x8c44, 0x7e45,
+        0xfe7e, 0x2b2b, 0x7e7d, 0x5e7e, 0xf939, 0x4e3d, 0x5a66,
+    };
+    CobbaP39State state = {0};
+    p39_check_block(&state, corrupt_page);
+    if (state.fire_result != COBBA_P39_FIRE_BAD || state.result_words) {
+        fprintf(stderr, "p39 accepted corrupted 8890 page\n");
+        return 1;
+    }
+
+    uint16_t clean[14];
+    memcpy(clean, tx_words, sizeof clean);
+    clean[11] ^= 0xff00u;
+    clean[12] ^= 0xffffu;
+    clean[13] ^= 0xffffu;
+    p39_check_block(&state, clean);
+    if (state.fire_result != COBBA_P39_FIRE_CLEAN || state.fire_error_mask) {
+        fprintf(stderr, "p39 rejected clean receive codeword\n");
+        return 1;
+    }
+
+    /* Sweep one asymmetric 11-bit error across data, parity, and every word
+     * boundary, including the wrapped PA3A position at the end of parity. */
+    const uint16_t mask = 0x0495u;
+    for (unsigned start = 0; start + 11u <= 224u; ++start) {
+        uint16_t damaged[14];
+        memcpy(damaged, clean, sizeof damaged);
+        unsigned word = start / 16u;
+        uint32_t flags = (uint32_t)mask << (start % 16u);
+        damaged[word] ^= (uint16_t)flags;
+        if ((flags >> 16) != 0)
+            damaged[word + 1u] ^= (uint16_t)(flags >> 16);
+        p39_check_block(&state, damaged);
+        if (state.fire_result != COBBA_P39_FIRE_CORRECTABLE ||
+            state.fire_error_position != (uint8_t)(212u - start) ||
+            state.fire_error_mask != mask || state.result_words) {
+            fprintf(stderr, "p39 FIRE correction mismatch at bit %u\n", start);
+            return 1;
+        }
+    }
+
+    cobba_p39_control_core(&state, 3u, 0);
+    if (state.fire_result != COBBA_P39_FIRE_NONE) {
+        fprintf(stderr, "p39 new transaction leaked prior receive status\n");
+        return 1;
+    }
+    return 0;
+}
+
 int test_c54x_p39_contract(void)
 {
     static const uint8_t sabm[23] = {
@@ -200,8 +257,8 @@ int test_c54x_p39_contract(void)
     if (mad2_dsp_c54x_p39_unit_transaction(sabm_words, 14u,
                                            production_raw,
                                            production_parity, 0)) {
-        fprintf(stderr, "production p3C/p39 accepted 14-word RX shape\n");
+        fprintf(stderr, "production p3C/p39 returned transmit parity for RX\n");
         return 1;
     }
-    return 0;
+    return p39_receive_fire_test(sabm_words);
 }

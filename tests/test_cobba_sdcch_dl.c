@@ -1,5 +1,6 @@
 #include "mad2/cobba.h"
 #include "dsp/c54x/dsp54_rf_synth.h"
+#include "gsm/bts/gsm_bts_ports.h"
 #include "gsm/l1/gsm_agch.h"
 #include "gsm/l1/gsm_dl.h"
 #include "gsm/l1/gsm_gmsk.h"
@@ -919,6 +920,37 @@ int main(void)
     assert(traffic.serving_assignment_generation == a.generation &&
            traffic.serving_native_config_epoch == 0u);
 
+    /* Target traffic fill is present before the assignment goes out.
+     * No serving generation, traffic handshake or media is consumed. */
+    {
+        CobbaRfState *rf = &g_test_rf_state;
+        CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
+        GsmBtsTrafficAssignmentState *pending = &rf->bts.traffic_assignment;
+        int16_t sample = 0;
+        uint32_t pos = 625u + 80u;
+        uint64_t air = 120u * 5000u + pos;
+        assert(rf->radio.tchfill.on && rf->radio.tchfill.wave_ready);
+        assert(rf_bts_tchfill_sample(&rf->bts, &rf->radio, &rf->handset,
+                   rf->bts_on, 1, air, 120u, pos, 1u, &sample));
+        assert(!rf_bts_tchfill_sample(&rf->bts, &rf->radio, &rf->handset,
+                   rf->bts_on, 1, air, 120u, pos, 2u, &sample));
+        assert(!rf_bts_tchfill_sample(&rf->bts, &rf->radio, &rf->handset,
+                   rf->bts_on, 1, air - 625u, 120u, pos - 625u, 1u, &sample));
+        /* On frame 116 the SACCH owns the target slot. */
+        assert(!rf_bts_tchfill_sample(&rf->bts, &rf->radio, &rf->handset,
+                   rf->bts_on, 1, 116u * 5000u + pos, 116u, pos, 1u, &sample));
+        assert(rf_bts_tch_sacch_sample(&owner, 116u, pos, 1u, &sample));
+        assert(rf->radio.sacch_wave_valid && rf->radio.sacch_wave_fn == 116u);
+        ++pending->pub.serving_assignment_generation;
+        assert(!rf_bts_tchfill_sample(&rf->bts, &rf->radio, &rf->handset,
+                   rf->bts_on, 1, air, 120u, pos, 1u, &sample));
+        assert(!rf_bts_tch_sacch_sample(&owner, 116u, pos, 1u, &sample));
+        --pending->pub.serving_assignment_generation;
+        assert(!pending->target_generation && !pending->pub.bound);
+        assert(rf->radio.rx_assignment.generation == a.generation);
+        assert(rf->radio.rx_assignment.channel_type == 8u);
+    }
+
     /* The native DSP tick may advance from before block start to beyond the
      * fourth burst in one step.  Since admission already fixed a future air
      * interval, sparse service must catch up as delivered rather than call
@@ -974,17 +1006,22 @@ int main(void)
         rq.l2[3] = 0x06; rq.l2[4] = 0x2E;
         rq.l2[5] = 0x09; rq.l2[6] = 0xA0; rq.l2[7] = 0x01;
         rq.l2[8] = 0x00; rq.l2[9] = 0x63; rq.l2[10] = 0x01;
-        rf_traffic_assignment_queue(&ts, &serving, &rq, 0u, 1u);
+        assert(!rf_traffic_assignment_queue(&ts, &serving, &rq, 0u, 1u));
         assert(ts.pub.pending == 0u && ts.pub.rejected == 1u &&
                ts.pub.queued == 0u);
         rq.meta.source_seq = 21u;
         rq.native_config_epoch = 3978u;
-        rf_traffic_assignment_queue(&ts, &serving, &rq, 0u, 1u);
+        assert(rf_traffic_assignment_queue(&ts, &serving, &rq, 0u, 1u));
         assert(ts.pub.pending == 1u && ts.pub.queued == 1u &&
                ts.pub.serving_assignment_generation == 3977u &&
                ts.pub.serving_native_config_epoch == 3978u &&
                ts.target.native_config_epoch == 3978u &&
                ts.target.channel_type == 1u && ts.target.tn == 1u);
+        /* Reusing a sequence number for a non-assignment must not
+         * restart the carrier belonging to an existing reservation. */
+        rq.l2[4] = 0x0Du;
+        assert(!rf_traffic_assignment_queue(&ts, &serving, &rq, 0u, 1u));
+        assert(ts.pub.pending && ts.pub.queued == 1u && ts.pub.source_seq == 21u);
     }
 
     /* Teardown clean-span geometry (real BTS helper): among bid-0 starts

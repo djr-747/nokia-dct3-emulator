@@ -25,7 +25,7 @@ void keypad_init(KeypadState *st, const KeypadConfig *cfg) {
     st->im_status = 0;
     st->src34 = 0;
     st->slide_open = 0;        // slide phones boot with the cover closed (rest state)
-    st->cover_int_pending = 0; // reed-switch interrupt latch (I/O 0x29 bit0)
+    st->cover_int_pending = 0;
 }
 
 // --- Keypad matrix -----------------------------------------------------------
@@ -117,15 +117,30 @@ void mad2_keypad_irq(KeypadState *st, const uint8_t *mem, uint32_t mem_mask,
     }
 }
 
-// Slide-cover (reed switch) toggle on a slide phone. The cover line is I/O 0x28 bit0
-// (read by 0x30175E: bit0==1 -> "open"); a state change raises the reed-switch interrupt
-// source (I/O 0x29 bit0) which the 8850 IRQ0 dispatcher (0x301738) routes to the cover
-// handler 0x305452 (it acks via IM_R 0x69). Posts the open/closed cover message.
-void mad2_slide_set(KeypadState *st, uint8_t *irq_pending, int open) {
+uint32_t keypad_serial_slide_read(const KeypadState *st, uint32_t port, uint32_t value) {
+    uint8_t bit = port == KEYPAD_SERIAL_SLIDE_LEVEL ? st->slide_open : st->cover_int_pending;
+    return (value & ~KEYPAD_SERIAL_SLIDE_BIT) | bit;
+}
+
+void mad2_slide_set(KeypadState *st, const uint8_t *mem, uint32_t mem_mask,
+                    uint32_t mmio_base, uint8_t *irq_pending, int open) {
     if (!st->has_slide) return;
     uint8_t v = open ? 1 : 0;
     if (st->slide_open == v) return;            // no edge
     st->slide_open = v;
-    st->cover_int_pending = 1;                  // I/O 0x29 bit0 -> dispatcher routes to cover handler
-    hw_raise_irq(irq_pending, 0);       // shared keypad/UIF IRQ0
+    if (st->has_slide == KEYPAD_SLIDE_SERIAL_IRQ0 && mem) {
+        uint32_t mask = mem_mask ? mem_mask : 0x00FFFFFFu;
+        uint8_t masked = mem[(mmio_base + KEYPAD_SERIAL_SLIDE_MASK) & mask];
+        uint8_t edge = mem[(mmio_base + KEYPAD_SERIAL_SLIDE_EDGE) & mask];
+        // Set selects a falling edge. Closed is low, so closing is falling.
+        if ((masked & KEYPAD_SERIAL_SLIDE_BIT) ||
+            ((edge & KEYPAD_SERIAL_SLIDE_BIT) != !v))
+            return;
+    }
+    if (st->has_slide == KEYPAD_SLIDE_IRQ7) {
+        hw_raise_irq(irq_pending, 7);
+    } else {
+        st->cover_int_pending = 1;
+        hw_raise_irq(irq_pending, 0);
+    }
 }

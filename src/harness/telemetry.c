@@ -329,9 +329,10 @@ int telemetry_step(Mad2* m, struct ARMCore* cpu, uint32_t pc, int64_t step) {
             // MODEL-AWARE upper bound (see harness/fault.c): 4 MB images run code past the
             // 2 MB TLM_FLASH_HI default, so derive the ceiling from the model's flash span.
             uint32_t flash_hi = m->model->mem.flash_base + m->model->mem.flash_size;
-            if (pc >= flash_hi) {
+            const uint32_t fetch = harness_fetch_address(pc);
+            if (fetch >= flash_hi) {
                 snprintf(tlm_inv_msg, sizeof(tlm_inv_msg),
-                         "PC out of flash: 0x%08X (>= 0x%08X)", pc, flash_hi);
+                         "PC out of flash: 0x%08X (fetch 0x%08X >= 0x%08X)", pc, fetch, flash_hi);
                 tlm_inv_tripped = 1;
             }
             // (b) SP-in-bounds — a wild SP precedes most heap/stack smashes.

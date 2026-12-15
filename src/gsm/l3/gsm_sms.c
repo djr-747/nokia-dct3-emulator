@@ -345,17 +345,9 @@ int gsm_sms_deliver_decode(const uint8_t *in, size_t in_len,
         size_t udh_len = 0u;
         size_t ud_len = 0u;
 
-        if (sms->dcs == 0x00u) {
-            if (wire_udl > GSM_SMS_MAX_SEPTETS)
-                return GSM_SMS_TOO_LARGE;
-            field_len = packed_len_for_septets(wire_udl);
-        } else if (sms->dcs == 0x04u || sms->dcs == 0x08u) {
-            if (wire_udl > GSM_SMS_MAX_UD_BYTES)
-                return GSM_SMS_TOO_LARGE;
-            field_len = wire_udl;
-        } else {
-            return GSM_SMS_UNSUPPORTED;
-        }
+        rc = gsm_sms_i_ud_wire_size(sms->dcs, wire_udl, &field_len);
+        if (rc != GSM_SMS_OK)
+            return rc;
         if (p + field_len > in_len)
             return GSM_SMS_TRUNCATED;
         if (p + field_len != in_len)
@@ -416,12 +408,34 @@ static int submit_validate_first_octet(uint8_t first_octet)
     return GSM_SMS_OK;
 }
 
-/* Data-coding schemes with a supported user-data layout: GSM-7
- * septets, 8-bit data and UCS2.  Class bits, message-waiting and
- * other DCS groups stay unsupported. */
-static int sms_dcs_supported(uint8_t dcs)
+/* TS 23.038 section 4: in the message-class group, bit 2 selects
+ * GSM-7 or 8-bit data and bit 3 is reserved. Keep the original DCS
+ * on the TPDU so the message class survives encoding and decoding. */
+int gsm_sms_i_dcs_supported(uint8_t dcs)
 {
-    return dcs == 0x00u || dcs == 0x04u || dcs == 0x08u;
+    return dcs == 0x00u || dcs == 0x04u || dcs == 0x08u ||
+           (dcs & 0xf8u) == 0xf0u;
+}
+
+static int sms_dcs_gsm7(uint8_t dcs)
+{
+    return dcs == 0x00u || (dcs & 0xfcu) == 0xf0u;
+}
+
+int gsm_sms_i_ud_wire_size(uint8_t dcs, size_t wire_udl, size_t *field_len)
+{
+    if (!gsm_sms_i_dcs_supported(dcs))
+        return GSM_SMS_UNSUPPORTED;
+    if (sms_dcs_gsm7(dcs)) {
+        if (wire_udl > GSM_SMS_MAX_SEPTETS)
+            return GSM_SMS_TOO_LARGE;
+        *field_len = packed_len_for_septets(wire_udl);
+    } else {
+        if (wire_udl > GSM_SMS_MAX_UD_BYTES)
+            return GSM_SMS_TOO_LARGE;
+        *field_len = wire_udl;
+    }
+    return GSM_SMS_OK;
 }
 
 /* User-data-header structure walk: returns the header octet count
@@ -466,9 +480,9 @@ int gsm_sms_i_ud_encode(uint8_t dcs, const uint8_t *udh, size_t udh_len,
     if ((!udh && udh_len) || (!ud && ud_len) || !field || !field_len ||
         !wire_udl)
         return GSM_SMS_BAD_ARGUMENT;
-    if (!sms_dcs_supported(dcs))
+    if (!gsm_sms_i_dcs_supported(dcs))
         return GSM_SMS_UNSUPPORTED;
-    if (dcs == 0x00u) {
+    if (sms_dcs_gsm7(dcs)) {
         size_t head = udh_len;
         size_t hs = head ? header_septets(head) : 0u;
         size_t wire;
@@ -532,11 +546,11 @@ int gsm_sms_i_ud_decode(uint8_t dcs, int udhi, const uint8_t *field,
 {
     if (!field || !udh || !udh_len || !ud || !ud_len)
         return GSM_SMS_BAD_ARGUMENT;
-    if (!sms_dcs_supported(dcs))
+    if (!gsm_sms_i_dcs_supported(dcs))
         return GSM_SMS_UNSUPPORTED;
     *udh_len = 0u;
     *ud_len = 0u;
-    if (dcs == 0x00u) {
+    if (sms_dcs_gsm7(dcs)) {
         long head = 0L;
         size_t hs = 0u;
         size_t d;
@@ -711,17 +725,9 @@ int gsm_sms_submit_decode(const uint8_t *in, size_t in_len,
         size_t udh_len = 0u;
         size_t ud_len = 0u;
 
-        if (sms->dcs == 0x00u) {
-            if (wire_udl > GSM_SMS_MAX_SEPTETS)
-                return GSM_SMS_TOO_LARGE;
-            field_len = packed_len_for_septets(wire_udl);
-        } else if (sms->dcs == 0x04u || sms->dcs == 0x08u) {
-            if (wire_udl > GSM_SMS_MAX_UD_BYTES)
-                return GSM_SMS_TOO_LARGE;
-            field_len = wire_udl;
-        } else {
-            return GSM_SMS_UNSUPPORTED;
-        }
+        rc = gsm_sms_i_ud_wire_size(sms->dcs, wire_udl, &field_len);
+        if (rc != GSM_SMS_OK)
+            return rc;
         if (p + field_len > in_len)
             return GSM_SMS_TRUNCATED;
         if (p + field_len != in_len)

@@ -3,6 +3,7 @@
  * g_hot_env (shared immutable env config) and comm/diag seams via the
  * internal header. */
 #include "dsp54_bridge_internal.h"
+#include "lib/c54/c54.h"
 #include "dsp54_bridge_rf_edge.h"
 #include "dsp54_ctsi_p0f.h"
 #include "hw/mad2/mad2.h"
@@ -563,33 +564,9 @@ uint64_t dsp54_ctsi_install_boundary_adjust_p0f(
 
 
 /* ---- active bridge instance + state aliases (mirrors monolith prelude) ---- */
-#include "calypso_c54x.h"
 Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
 #include "dsp54_bridge_prelude.h"
-/* Bounded immutable-air p0F/INT2 join.  The event context is populated only
- * at a p0F expiry selected by DSP54_CTSI_INT2_WINDOW; the C54x core consumes it
- * through the weak callback below when the request is raised, held pending,
- * or finally serviced.  No timer, IFR, or RF state is changed by this tape. */
-static struct {
-    int active;
-    uint64_t generation;
-    uint16_t value;
-    uint64_t deadline;
-    uint32_t qs;
-    uint64_t host;
-    uint64_t rtc;
-    uint32_t frame;
-    uint32_t pos;
-    char burst;
-    uint16_t assert_pc;
-    uint16_t assert_ifr;
-    uint16_t assert_ifr_known;
-    uint16_t assert_st1;
-    uint8_t assert_idle;
-} g_ctsi_int2_window_event;
-/* Keep the immutable-air ledger bounded while leaving enough headroom for the
- * full requested window; a p0F expiry normally contributes four lines
- * (expiry, raise, service, and the following arm). */
+/* Bound the optional p0F arm and expiry trace. */
 #define CTSI_INT2_WINDOW_LOG_CAP 65536u
 /* Private A/B state for the mode-4 terminal-target ownership probe. */
 /* Opt-in pending-event ownership probe.  A held compare is private bridge
@@ -629,6 +606,7 @@ const char *ctsi_compare_bank_label(void)
 /* Read-only ownership-join provenance.  These counters describe observed
  * ROM/peripheral boundaries; they do not define an alternate CTSI model. */
 
+#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
 /* Read-only commit-edge discriminator.  PC 0x58E0 is the earliest resident
  * instruction after CHCFG that can commit the channel timing tuple.  Keep the
  * observer at the instruction boundary (rather than a port-write callback),
@@ -668,6 +646,8 @@ void ctsi_58e0_trace(Dsp54MachineStamp now, const Dsp54Status *st, const char *e
             rf.frame, rf.frame % 51u, rf.pos, rf.burst ? rf.burst : '-',
             (unsigned long long)rf.master_qs, rf.bts_phase_qs, rf.bts_locked);
 }
+#endif
+
 /* Bounded CTSI arm ledger. Port 0x0F writes are the ROM-visible
  * compare/event-programming boundary; keep them distinct from INT0 block
  * edges and INT2 expiries when auditing the channel-install event bank. */
@@ -682,30 +662,6 @@ static int ctsi_int2_window_frame(uint32_t frame)
     return g_hot_env.ctsi_int2_window_on &&
            frame >= g_hot_env.ctsi_int2_window_lo &&
            frame <= g_hot_env.ctsi_int2_window_hi;
-}
-
-/* Weakly consumed by calypso_c54x.c.  Keeping the resolver here means the
- * core never parses the environment and the observer stays inert unless the
- * explicit immutable-air window is valid. */
-int mad2_ctsi_int2_window_configured(void)
-{
-    hot_env_lazy();
-    return g_hot_env.ctsi_int2_window_on;
-}
-
-int mad2_ctsi_int2_window_match(void)
-{
-    return g_ctsi_int2_window_event.active &&
-           ctsi_int2_window_frame(g_ctsi_int2_window_event.frame);
-}
-
-/* Read-only join for the narrow native-core cycle ledger.  The core uses this
- * only to label an already active INT2 observation; returning zero leaves the
- * ledger's checkpoint path inert outside the explicit CTSIINT2 window. */
-uint64_t mad2_ctsi_int2_window_generation(void)
-{
-    return mad2_ctsi_int2_window_match()
-        ? g_ctsi_int2_window_event.generation : 0u;
 }
 
 void ctsi_int2_window_arm_log(Dsp54MachineStamp now, uint64_t old_deadline,
@@ -737,8 +693,8 @@ void ctsi_int2_window_arm_log(Dsp54MachineStamp now, uint64_t old_deadline,
             (unsigned long long)g_host_cycle,
             (unsigned long long)now.mono_cycles,
             st.pc, st.pc, st.ifr, st.ifr, st.imr, st.st1, st.st1,
-            (unsigned)!!(st.st1 & ST1_INTM),
-            (unsigned)!!(st.st1 & ST1_INTM), (unsigned)st.idle,
+            (unsigned)!!(st.st1 & C54_INTM),
+            (unsigned)!!(st.st1 & C54_INTM), (unsigned)st.idle,
             (unsigned)st.idle, dsp54_diag_data_peek(g_dsp, 0x00ACu),
             dsp54_diag_data_peek(g_dsp, 0x194Cu), dsp54_diag_data_peek(g_dsp, 0x19FEu),
             dsp54_diag_data_peek(g_dsp, 0x19FFu), dsp54_diag_data_peek(g_dsp, 0x195Bu),
@@ -752,27 +708,13 @@ void ctsi_int2_window_expiry_begin(Dsp54MachineStamp now, uint64_t deadline,
     CobbaRfContractState rf;
     Dsp54Status st;
 
-    if (!g_hot_env.ctsi_int2_window_on || !g_dsp)
+    if (!g_hot_env.ctsi_int2_window_on || !g_dsp ||
+        g_ctsi_int2_window_log_n >= CTSI_INT2_WINDOW_LOG_CAP)
         return;
     dsp54_diag_rf_contract_state(&rf);
     if (!ctsi_int2_window_frame(rf.frame))
         return;
-
-    memset(&g_ctsi_int2_window_event, 0,
-           sizeof g_ctsi_int2_window_event);
-    g_ctsi_int2_window_event.active = 1;
-    g_ctsi_int2_window_event.generation = g_ctsi_port0f_generation;
-    g_ctsi_int2_window_event.value = g_ctsi_port0f_last_write;
-    g_ctsi_int2_window_event.deadline = deadline;
-    g_ctsi_int2_window_event.qs = qs;
-    g_ctsi_int2_window_event.host = g_host_cycle;
-    g_ctsi_int2_window_event.rtc = now.mono_cycles;
-    g_ctsi_int2_window_event.frame = rf.frame;
-    g_ctsi_int2_window_event.pos = rf.pos;
-    g_ctsi_int2_window_event.burst = rf.burst ? rf.burst : '-';
     dsp54_diag_status(g_dsp, &st);
-    if (g_ctsi_int2_window_log_n >= CTSI_INT2_WINDOW_LOG_CAP)
-        return;
     fprintf(stderr,
             "[dsp54] CTSIINT2-WINDOW #%u stage=expiry event_gen=%llu "
             "value=%04x deadline=%llu qs=%u host=%llu rtc=%llu "
@@ -781,111 +723,19 @@ void ctsi_int2_window_expiry_begin(Dsp54MachineStamp now, uint64_t deadline,
             "post_intm=%u pre_idle=%u post_idle=%u mode=%04x desc=%04x "
             "idx=%04x limit=%04x state=%04x p03=%u air=%u/%u/%c st_ifr_known=%04x\n",
             ++g_ctsi_int2_window_log_n,
-            (unsigned long long)g_ctsi_int2_window_event.generation,
-            g_ctsi_int2_window_event.value,
+            (unsigned long long)g_ctsi_port0f_generation,
+            g_ctsi_port0f_last_write,
             (unsigned long long)deadline, (unsigned)qs,
             (unsigned long long)g_host_cycle,
-            (unsigned long long)g_ctsi_int2_window_event.rtc,
+            (unsigned long long)now.mono_cycles,
             st.pc, st.pc, st.ifr, st.ifr, st.imr, st.st1, st.st1,
-            (unsigned)!!(st.st1 & ST1_INTM),
-            (unsigned)!!(st.st1 & ST1_INTM), (unsigned)st.idle,
+            (unsigned)!!(st.st1 & C54_INTM),
+            (unsigned)!!(st.st1 & C54_INTM), (unsigned)st.idle,
             (unsigned)st.idle, dsp54_diag_data_peek(g_dsp, 0x00ACu),
             dsp54_diag_data_peek(g_dsp, 0x194Cu), dsp54_diag_data_peek(g_dsp, 0x19FEu),
             dsp54_diag_data_peek(g_dsp, 0x19FFu), dsp54_diag_data_peek(g_dsp, 0x195Bu),
             (unsigned)g_rxstream_on, rf.frame, rf.pos,
             rf.burst ? rf.burst : '-', st.ifr_known);
-}
-
-/* Called by the C54x interrupt core at the exact raise/service boundary.  The
- * callback receives the real pre/post IFR transition; it only emits a line
- * and retires the private event context after a service. */
-void mad2_ctsi_int2_window_core_event(const char *stage, const C54xState *s,
-                                      uint16_t ifr_before, uint16_t ifr_after)
-{
-    Dsp54CoreEventObservation obs;
-    const char *event_stage = stage ? stage : "unknown";
-    int service = !strcmp(event_stage, "service-run") ||
-                  !strcmp(event_stage, "service-idle") ||
-                  !strcmp(event_stage, "pending-replay");
-    uint16_t pre_pc, pre_ifr, pre_st1;
-    uint16_t post_pc, post_ifr, post_st1;
-    uint16_t pre_ifr_known, post_ifr_known;
-    unsigned pre_idle, post_idle;
-
-    if (!s || !mad2_ctsi_int2_window_match() ||
-        g_ctsi_int2_window_log_n >= CTSI_INT2_WINDOW_LOG_CAP)
-        return;
-    if (!dsp54_diag_core_event_observe(s, ifr_before, ifr_after, &obs))
-        return;
-    if (!strcmp(event_stage, "raise")) {
-        g_ctsi_int2_window_event.assert_pc = obs.pc;
-        g_ctsi_int2_window_event.assert_ifr = obs.ifr_before;
-        g_ctsi_int2_window_event.assert_ifr_known = obs.ifr_known;
-        g_ctsi_int2_window_event.assert_st1 = obs.st1;
-        g_ctsi_int2_window_event.assert_idle = obs.idle;
-    }
-    pre_pc = g_ctsi_int2_window_event.assert_pc
-           ? g_ctsi_int2_window_event.assert_pc : obs.pc;
-    pre_ifr = g_ctsi_int2_window_event.assert_ifr
-            ? g_ctsi_int2_window_event.assert_ifr : obs.ifr_before;
-    pre_ifr_known = g_ctsi_int2_window_event.assert_pc
-                 ? g_ctsi_int2_window_event.assert_ifr_known : obs.ifr_known;
-    post_ifr_known = obs.ifr_known;
-    if (!strcmp(event_stage, "raise"))
-        post_ifr_known |= 0x0004u; /* definite INT2 input resolves its latch */
-    pre_st1 = g_ctsi_int2_window_event.assert_st1;
-    if (!pre_st1)
-        pre_st1 = obs.st1;
-    pre_idle = g_ctsi_int2_window_event.assert_pc
-              ? (unsigned)g_ctsi_int2_window_event.assert_idle
-              : (unsigned)obs.idle;
-    post_pc = obs.pc;
-    post_ifr = obs.ifr_after;
-    post_st1 = obs.st1;
-    post_idle = (unsigned)obs.idle;
-    if (service) {
-        /* c54x_interrupt_ex calls the observer immediately before committing
-         * the vector and INTM bit.  Render the architectural post-state that
-         * follows this callback, rather than mistaking the foreground PC for
-         * the vector entry. */
-        post_pc = (uint16_t)((((obs.pmst >> 7) & 0x01ffu) * 0x80u) +
-                             18u * 4u);
-        post_st1 = (uint16_t)(obs.st1 | ST1_INTM);
-    }
-    fprintf(stderr,
-            "[dsp54] CTSIINT2-WINDOW #%u stage=%s event_gen=%llu "
-            "value=%04x deadline=%llu qs=%u event_host=%llu event_rtc=%llu "
-            "host=%llu rtc=%llu pre_pc=%04x post_pc=%04x "
-            "pre_ifr=%04x post_ifr=%04x imr=%04x pre_st1=%04x "
-            "post_st1=%04x pre_intm=%u post_intm=%u pre_idle=%u "
-            "post_idle=%u mode=%04x desc=%04x idx=%04x limit=%04x "
-            "state=%04x p03=%u event_air=%u/%u/%c air=%u/%u/%c "
-            "pre_ifr_known=%04x post_ifr_known=%04x\n",
-            ++g_ctsi_int2_window_log_n, event_stage,
-            (unsigned long long)g_ctsi_int2_window_event.generation,
-            g_ctsi_int2_window_event.value,
-            (unsigned long long)g_ctsi_int2_window_event.deadline,
-            (unsigned)g_ctsi_int2_window_event.qs,
-            (unsigned long long)g_ctsi_int2_window_event.host,
-            (unsigned long long)g_ctsi_int2_window_event.rtc,
-            (unsigned long long)g_host_cycle,
-            (unsigned long long)g_ctsi_tick_rtc,
-            pre_pc, post_pc, pre_ifr, post_ifr, obs.imr, pre_st1, post_st1,
-            (unsigned)!!(pre_st1 & ST1_INTM),
-            (unsigned)!!(post_st1 & ST1_INTM), pre_idle, post_idle,
-            dsp54_diag_data_peek(g_dsp, 0x00ACu), dsp54_diag_data_peek(g_dsp, 0x194Cu),
-            dsp54_diag_data_peek(g_dsp, 0x19FEu), dsp54_diag_data_peek(g_dsp, 0x19FFu),
-            dsp54_diag_data_peek(g_dsp, 0x195Bu), (unsigned)g_rxstream_on,
-            g_ctsi_int2_window_event.frame, g_ctsi_int2_window_event.pos,
-            g_ctsi_int2_window_event.burst,
-            /* Trace-content only (opt-in INT2 window log): the C54x core observer
-             * path carries no machine context (Phase 8-10 owns DSP observers),
-             * so this reads the shared diagnostic instance. */
-            dsp54_diag_rf_last_frame(), dsp54_diag_rf_last_pos(),
-            dsp54_diag_rf_last_burst() ? dsp54_diag_rf_last_burst() : '-',
-            pre_ifr_known, post_ifr_known);
-    if (service)
-        g_ctsi_int2_window_event.active = 0;
 }
 
 /* Defined with the epoch observer below; the frame ledger is declared before
@@ -985,12 +835,6 @@ uint64_t mad2_dsp_c54x_test_frame_roll_strict(uint64_t deadline, uint64_t now,
                                               uint64_t period)
 {
     return ctsi_frame_roll_strict(deadline, now, period);
-}
-
-int mad2_dsp_c54x_test_tick_ratio_budget(uint64_t elapsed, uint64_t num,
-                                         uint64_t den, uint64_t *remainder)
-{
-    return dsp54_tick_ratio_budget(elapsed, num, den, remainder);
 }
 
 #endif
@@ -1538,12 +1382,10 @@ static int ctsi_rx_deferred_block_profile(uint16_t port4_latch,
            !active_phasebank && !p29_transaction_pending;
 }
 
-/* A short terminal and an immediate independent producer are separate CTSI
- * contracts. P04=0834 is shared by both: active phase-bank P0F=01F4 starts
- * serving-measurement blocks immediately, while absolute P0F=3A98 retains the
- * already-running shared deadline before the first SCH block. P04=0299 and
- * the pre-P04 hunt own the immediate producer; other control scripts fail
- * closed. Every input is an external port/bank latch. */
+/* P04=0834 opens the independent producer on a serving 01F4 compare or a
+ * phase-bank 0ED8 compare. The 0ED8 arm lets the receiver fill the DSP's
+ * sample ring before the measurement starts. The absolute 3A98 acquisition
+ * compare retains the shared deadline for its first SCH block. */
 static int ctsi_rx_immediate_block_profile(uint16_t port4_latch,
                                            int p29_transaction_pending,
                                            uint16_t active_port0f_value,
@@ -1554,7 +1396,8 @@ static int ctsi_rx_immediate_block_profile(uint16_t port4_latch,
     if (port4_latch == 0u || port4_latch == 0x0299u)
         return 1;
     return port4_latch == 0x0834u &&
-           active_port0f_value == 0x01F4u && active_phasebank;
+           active_phasebank &&
+           (active_port0f_value == 0x01F4u || active_port0f_value == 0x0ED8u);
 }
 
 int ctsi_rx_short_block_profile_active(void)
@@ -1894,15 +1737,15 @@ static int ctsi_p29_transaction_advance(uint16_t *stage, uint16_t value,
     return 0;
 }
 
-/* P04=0834 publishes the acquisition/SCH receive profile. Admit only its
- * complete external transaction; no resident state or network cursor enters
- * the decision, and calibration values do not select the capture edge. */
+/* A pending FCCH refinement can hand off through either finite receive
+ * profile. ROM4 uses P04=0299 for an SCH window during reacquisition.
+ * The caller requires completed refinement before accepting this sequence. */
 int ctsi_fcch_p29_sequence_advance(uint16_t *sequence_stage,
                                    uint16_t value, int p03_enabled,
                                    uint16_t port4_latch)
 {
-    return ctsi_p29_transaction_advance(sequence_stage, value, p03_enabled,
-                                         port4_latch == 0x0834u);
+    return ctsi_capture_p29_sequence_advance(sequence_stage, value,
+                                             p03_enabled, port4_latch);
 }
 
 /* P04/P29 expose finite receive-image transactions before a dedicated
@@ -2148,14 +1991,10 @@ int ctsi_fcch_epoch_commit(Dsp54MachineStamp now, uint64_t origin_qs)
             DSP54_RF_SCHEDULE_REASON_FCCH_SEED, rf_before, g_host_cycle,
             now.mono_cycles, now.dsp_steps, 0u, 0u, 0);
     }
-    /* A complete FCCH/P03/P04/P29 transaction selects a replacement phase
-     * bank; it is not a trim applied on top of an earlier, abandoned cell
-     * search.  Accumulating the old bias made a second acquisition retain the
-     * first attempt's local-counter phase even though the frame deadline was
-     * replaced by this transaction's SCH target.  Replace both halves of the
-     * timer epoch together.  All inputs are the external receive transaction
-     * and handset-local CTSI deadlines derived above. */
-    g_ctsi_epoch.phase_bias_qs = -(int64_t)delta_qs;
+    /* Seed the replacement counter from the same local frame origin as the
+     * SCH deadline. The displaced deadline can belong to the old producer
+     * cadence, so its displacement has no meaning for the new counter. */
+    g_ctsi_epoch.phase_bias_qs = -(int64_t)origin_qs;
     g_ctsi_counter_block.shadow_valid = 0;
     g_ctsi_counter_block.shadow_period = 0u;
     g_ctsi_counter_block.shadow_edges = 0u;
@@ -2237,7 +2076,17 @@ int ctsi_sch_epoch_commit(Dsp54MachineStamp now, struct CobbaRfState *rf,
         g_ctsi_free_frame_next = g_frame_tick_next;
         ++g_ctsi_free_frame_generation;
     }
-    g_ctsi_epoch.phase_bias_qs -= (int64_t)delta_qs;
+    /* The SCH handoff moves the frame deadline. The old shared deadline
+     * can belong to the receive FIFO cadence, so its displacement does
+     * not measure a change to the running P10 counter. Preserve the
+     * counter phase when retiring the old compare bank. */
+    if (g_ctsi_counter_block.valid) {
+        dsp54_ctsi_counter_advance(g_bc, now);
+        g_ctsi_epoch.phase_bias_qs =
+            (int64_t)g_ctsi_counter_block.count - (int64_t)now_qs;
+    } else {
+        g_ctsi_epoch.phase_bias_qs -= (int64_t)delta_qs;
+    }
     ++g_ctsi_trace_epoch_generation;
     dsp54_ctsi_counter_sync(g_bc, now);
     g_ctsi_counter_block.frame_anchored = 0;

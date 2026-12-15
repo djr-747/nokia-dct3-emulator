@@ -22,7 +22,6 @@ extern const ModelProfile model_5110;
 extern const ModelProfile model_3310;
 extern void mad2_dsp_c54x_test_unknown_profile_halt(int return_instead_of_exit,
                                                      int reset_fired);
-extern void (*nokia_port_write_hook)(uint16_t pa, uint16_t val, uint16_t pc);
 
 static int failures;
 
@@ -248,9 +247,21 @@ static void run_unknown_p04_observation_case(Dsp54BridgeCtx *c,
     }
 }
 
+/* PORTW reads its operand from the word immediately after the
+ * instruction. The callback must report the issuing PC, not the operand. */
+static void emit_port_write(Dsp54 *adapter, uint16_t port, uint16_t value)
+{
+    const uint16_t operand = DSP_FIXTURE_PC + 3;
+    const uint8_t code[] = {
+        0x75, 0xf8, operand >> 8, (uint8_t)operand,
+        port >> 8, (uint8_t)port, value >> 8, (uint8_t)value,
+    };
+    dsp54_fixture_program(adapter, code, sizeof code);
+    CHECK(dsp54_step_cycles(adapter, 1) == 1);
+}
+
 static void run_p04_exact_pc_case(int private_obs_enabled)
 {
-    static const uint16_t exact_pc = 0x5A9Cu;
     Dct3Machine mach;
     Mad2 *m;
     Dsp54BridgeCtx *c;
@@ -308,7 +319,7 @@ static void run_p04_exact_pc_case(int private_obs_enabled)
     before = p04_fault_snapshot(c);
     dsp54_bridge_activate_ctx(c);
 
-    adapter = dsp54_create(NULL, 0u);
+    adapter = dsp54_fixture_blank(DSP54_IMAGE_ROM6_PROGRAM);
     CHECK(adapter != NULL);
     if (adapter) {
         dsp54_set_port_io_with_pc(adapter, c54x_port_read,
@@ -317,16 +328,15 @@ static void run_p04_exact_pc_case(int private_obs_enabled)
     log = p04_fault_log_begin(&saved_stderr);
     mad2_dsp_c54x_test_unknown_profile_halt(1, 1);
     dsp54_rf_edge_fault_test_termination(1, 1);
-    CHECK(adapter != NULL && nokia_port_write_hook != NULL);
-    if (adapter && nokia_port_write_hook)
-        nokia_port_write_hook(0x04u, 0x0032u, exact_pc);
+    if (adapter)
+        emit_port_write(adapter, 0x04u, 0x0032u);
     text = p04_fault_log_end(log, saved_stderr);
 
     CHECK(text != NULL);
     if (text) {
         CHECK(strstr(text, "RF-EDGE-POLICY-HALT status=unsupported") != NULL);
         CHECK(strstr(text, "port=P04 old=0834 new=0032") != NULL);
-        CHECK(strstr(text, "dsp_pc=5a9c") != NULL);
+        CHECK(strstr(text, "dsp_pc=0e00") != NULL);
         CHECK(strstr(text, "UNKNOWN-PROFILE-HALT "
                            "trigger=rf-edge-p04-0032-unsupported ") != NULL);
         free(text);
@@ -342,9 +352,8 @@ static void run_p04_exact_pc_case(int private_obs_enabled)
 
     CHECK(g_hot_env.init == 0);
     log = p04_fault_log_begin(&saved_stderr);
-    CHECK(adapter != NULL && nokia_port_write_hook != NULL);
-    if (adapter && nokia_port_write_hook)
-        nokia_port_write_hook(0x0Fu, 0x0ED8u, exact_pc);
+    if (adapter)
+        emit_port_write(adapter, 0x0Fu, 0x0ED8u);
     if (adapter)
         c54x_port_write(c, 0x0Fu, 0x0ED8u);
     p0f_text = p04_fault_log_end(log, saved_stderr);
@@ -354,7 +363,7 @@ static void run_p04_exact_pc_case(int private_obs_enabled)
             "PORTLEDGER dir=W pa=0f val=0ed8");
         const char *first_end = first_row ? strchr(first_row, '\n') : NULL;
         const char *exact_pc = first_row
-            ? strstr(first_row, "pc=5a9c pc_source=portw") : NULL;
+            ? strstr(first_row, "pc=0e00 pc_source=portw") : NULL;
         const char *legacy_pc = private_obs_enabled
             ? "pc=unavailable(core-not-initialized) pc_source=private"
             : "pc=unavailable(private-observation-disabled) pc_source=private";
@@ -363,7 +372,7 @@ static void run_p04_exact_pc_case(int private_obs_enabled)
         CHECK(first_end != NULL && exact_pc != NULL && exact_pc < first_end);
         CHECK(strstr(p0f_text, legacy_pc) != NULL);
         CHECK(strstr(p0f_text,
-                     "\"writer_pc_available\":true,\"writer_pc\":\"0x5a9c\"") != NULL);
+                     "\"writer_pc_available\":true,\"writer_pc\":\"0x0e00\"") != NULL);
         CHECK(strstr(p0f_text,
                      "\"writer_pc_available\":false,\"writer_pc\":\"unavailable\"") != NULL);
         free(p0f_text);

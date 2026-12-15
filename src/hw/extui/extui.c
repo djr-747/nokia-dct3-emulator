@@ -1,19 +1,10 @@
-/* Nokia 5510 EXT-UI daughterboard — MBUS peer implementation.
- * See extui.h for the wire protocol, the proven firmware path, and the
- * documented [0]-media firmware gap (M1 wants 30, the wire carries 31).
+/* Nokia 5510 EXT-UI compatibility peer for legacy HLE.
  *
- * *** USER-AUTHORIZED, UNFAITHFUL DIAGNOSTIC SHIM — extui_shim_patch() below ***
- * The user explicitly authorized synthesizing the M1-satisfying RESP1/RESP2
- * bytes ([0]=30) as a labeled diagnostic shim, extended 2026-10-02 to cover
- * daughterboard key frames (DEBT D1 in extui.h). Firmware-side closure is
- * exhaustive — no legitimate [0]=30 source exists (no second RX engine, no
- * [0]-rewriting copy, no bit-banged path): tmp/build-tmp/extui/VERDICT.md,
- * tmp/build-tmp/extui/hunt30-, tmp/build-tmp/extui/hunt30b-.
- * DEBT: [0]=30 is UNPRODUCIBLE ON THE WIRE (RX state 0 rejects a 0x1E first
- * byte), so the shim manufactures it by patching the assembled frame copy —
- * it does NOT model peer wire bytes. RETIRE when a real-HW BtoB J301 wire
- * capture during boot (RESP) or a keypress (key frames) shows the UI board's
- * actual bytes (see extui.h).
+ * The user-authorized diagnostic patch in extui_shim_patch() changes the
+ * delivered MBUS media byte from 0x1F to 0x1E in guest RAM. This is an
+ * unfaithful workaround for the MBUS-only path. Native event HLE and
+ * ROM6 co-sim use the controller's FBUS endpoint for startup and keys,
+ * and bypass this peer before the pump can run. See extui.h.
  */
 
 #include "hw/extui/extui.h"
@@ -361,6 +352,10 @@ static int extui_read(struct Mad2 *m, uint32_t addr, int size,
 
 static int extui_write(struct Mad2 *m, uint32_t addr, int size, uint32_t value) {
     (void)size;
+    const DspOps *dsp = mad2_active_dsp(m);
+    /* A backend with MU4 FBUS owns the entire controller exchange. */
+    if (dsp && dsp->mu4_key)
+        return 0;
     if (addr == MMIO_BASE + EXTUI_MBUS_DATA)
         extui_tx_byte(state(&m->mbus), (uint8_t)value);
     extui_pump(m);

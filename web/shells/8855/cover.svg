@@ -1,0 +1,274 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="246" height="666" viewBox="0 0 246 666" data-design-width="352" data-light="#d8ddfb"><defs>
+    <linearGradient id="chin-roundover" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#183a40" stop-opacity="0" />
+      <stop offset="0.91" stop-color="#183a40" stop-opacity="0" />
+      <stop offset="0.96" stop-color="#22535c" stop-opacity="0.06" />
+      <stop offset="0.979" stop-color="#1c4951" stop-opacity="0.39" />
+      <stop offset="0.993" stop-color="#142d33" stop-opacity="0.69" />
+      <stop offset="1" stop-color="#10272e" stop-opacity="0.79" />
+    </linearGradient>
+    <linearGradient id="glass-shadow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#193f33" stop-opacity="0.45" />
+      <stop offset="0.055" stop-color="#567e6a" stop-opacity="0.31" />
+      <stop offset="0.15" stop-color="#7a9a84" stop-opacity="0.06" />
+      <stop offset="0.6" stop-color="#ebf9de" stop-opacity="0.04" />
+      <stop offset="1" stop-color="#e5efdf" stop-opacity="0.15" />
+    </linearGradient>
+    <linearGradient id="blue-metal" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1e2833" />
+      <stop offset="0.022" stop-color="#486078" />
+      <stop offset="0.055" stop-color="#52667b" />
+      <stop offset="0.096" stop-color="#3a485b" />
+      <stop offset="0.19" stop-color="#364153" />
+      <stop offset="0.52" stop-color="#3c4658" />
+      <stop offset="0.82" stop-color="#384254" />
+      <stop offset="0.908" stop-color="#435467" />
+      <stop offset="0.952" stop-color="#4d6375" />
+      <stop offset="0.98" stop-color="#283846" />
+      <stop offset="1" stop-color="#141b24" />
+    </linearGradient>
+    <linearGradient id="cover-paint" x1="0" y1="0" x2="1" y2="0.015">
+      <stop offset="0" stop-color="#202b35" />
+      <stop offset="0.022" stop-color="#52647b" />
+      <stop offset="0.054" stop-color="#62758a" />
+      <stop offset="0.091" stop-color="#46566a" />
+      <stop offset="0.146" stop-color="#3d495d" />
+      <stop offset="0.52" stop-color="#404b5e" />
+      <stop offset="0.8" stop-color="#3b4659" />
+      <stop offset="0.935" stop-color="#4e6072" />
+      <stop offset="0.967" stop-color="#354454" />
+      <stop offset="1" stop-color="#1b232c" />
+    </linearGradient>
+    <linearGradient id="chrome" x1="0" y1="0" x2="0.08" y2="1">
+      <stop offset="0" stop-color="#676b70" />
+      <stop offset="0.09" stop-color="#e5e4df" />
+      <stop offset="0.25" stop-color="#f0ede7" />
+      <stop offset="0.43" stop-color="#d4d4d3" />
+      <stop offset="0.55" stop-color="#a8adb3" />
+      <stop offset="0.62" stop-color="#adaeb0" />
+      <stop offset="0.78" stop-color="#e4e2e1" />
+      <stop offset="0.95" stop-color="#c0bbb7" />
+      <stop offset="1" stop-color="#655f61" />
+    </linearGradient>
+    <linearGradient id="rail" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#46474b" />
+      <stop offset="0.18" stop-color="#c8cccb" />
+      <stop offset="0.39" stop-color="#edf0ec" />
+      <stop offset="0.62" stop-color="#aaaeb0" />
+      <stop offset="1" stop-color="#42464c" />
+    </linearGradient>
+    <linearGradient id="well" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#222429" />
+      <stop offset="0.12" stop-color="#0b0c0f" />
+      <stop offset="0.49" stop-color="#18191c" />
+      <stop offset="0.92" stop-color="#101114" />
+      <stop offset="1" stop-color="#282a2c" />
+    </linearGradient>
+    <linearGradient id="depression" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1d2531" />
+      <stop offset="0.68" stop-color="#202a39" />
+      <stop offset="0.83" stop-color="#324051" />
+      <stop offset="0.92" stop-color="#556478" />
+      <stop offset="1" stop-color="#728197" />
+    </linearGradient>
+    <linearGradient id="speaker-cut" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#19202d" />
+      <stop offset="0.36" stop-color="#111925" />
+      <stop offset="0.76" stop-color="#303c4b" />
+      <stop offset="1" stop-color="#475667" />
+    </linearGradient>
+    <pattern id="paint-grain" patternUnits="userSpaceOnUse" width="21" height="22">
+      <circle cx="2.98" cy="16.45" r="0.19" fill="#111b28" opacity="0.19" />
+      <circle cx="16.64" cy="13.16" r="0.33" fill="#8998a7" opacity="0.25" />
+      <circle cx="13.12" cy="11.35" r="0.12" fill="#8998a7" opacity="0.23" />
+      <circle cx="14.66" cy="8.41" r="0.24" fill="#111b28" opacity="0.25" />
+      <circle cx="2.31" cy="17.28" r="0.11" fill="#8998a7" opacity="0.15" />
+      <circle cx="2.17" cy="20.92" r="0.19" fill="#8998a7" opacity="0.2" />
+      <circle cx="3.3" cy="12.32" r="0.31" fill="#111b28" opacity="0.25" />
+      <circle cx="17.52" cy="2.12" r="0.26" fill="#8998a7" opacity="0.17" />
+      <circle cx="12.49" cy="6.74" r="0.16" fill="#8998a7" opacity="0.18" />
+      <circle cx="9.82" cy="14.85" r="0.22" fill="#111b28" opacity="0.24" />
+      <circle cx="5.51" cy="0.07" r="0.13" fill="#8998a7" opacity="0.19" />
+      <circle cx="8.0" cy="12.48" r="0.19" fill="#8998a7" opacity="0.18" />
+      <circle cx="7.34" cy="18.42" r="0.27" fill="#111b28" opacity="0.24" />
+      <circle cx="14.91" cy="20.48" r="0.25" fill="#8998a7" opacity="0.17" />
+      <circle cx="18.35" cy="5.26" r="0.33" fill="#8998a7" opacity="0.21" />
+      <circle cx="19.41" cy="2.54" r="0.12" fill="#111b28" opacity="0.24" />
+      <circle cx="2.25" cy="9.03" r="0.28" fill="#8998a7" opacity="0.18" />
+      <circle cx="2.03" cy="6.26" r="0.23" fill="#8998a7" opacity="0.17" />
+      <circle cx="20.05" cy="13.39" r="0.32" fill="#111b28" opacity="0.16" />
+      <circle cx="11.99" cy="11.58" r="0.16" fill="#8998a7" opacity="0.21" />
+      <circle cx="19.96" cy="18.91" r="0.23" fill="#8998a7" opacity="0.15" />
+      <circle cx="12.4" cy="13.97" r="0.13" fill="#111b28" opacity="0.13" />
+      <circle cx="18.49" cy="3.41" r="0.2" fill="#8998a7" opacity="0.25" />
+      <circle cx="4.15" cy="19.01" r="0.17" fill="#8998a7" opacity="0.22" />
+      <circle cx="18.12" cy="0.08" r="0.2" fill="#111b28" opacity="0.13" />
+      <circle cx="17.25" cy="1.25" r="0.21" fill="#8998a7" opacity="0.15" />
+      <circle cx="14.01" cy="12.41" r="0.22" fill="#8998a7" opacity="0.15" />
+      <circle cx="6.94" cy="8.3" r="0.12" fill="#111b28" opacity="0.18" />
+      <circle cx="13.97" cy="7.58" r="0.13" fill="#8998a7" opacity="0.21" />
+      <circle cx="17.56" cy="7.76" r="0.27" fill="#8998a7" opacity="0.12" />
+      <circle cx="3.1" cy="4.19" r="0.13" fill="#111b28" opacity="0.25" />
+      <circle cx="2.39" cy="9.46" r="0.16" fill="#8998a7" opacity="0.15" />
+      <circle cx="7.39" cy="6.9" r="0.23" fill="#8998a7" opacity="0.18" />
+      <circle cx="10.91" cy="5.34" r="0.25" fill="#111b28" opacity="0.19" />
+      <circle cx="5.95" cy="6.48" r="0.13" fill="#8998a7" opacity="0.19" />
+      <circle cx="5.84" cy="14.28" r="0.32" fill="#8998a7" opacity="0.22" />
+      <circle cx="15.47" cy="20.95" r="0.18" fill="#111b28" opacity="0.2" />
+      <circle cx="19.69" cy="13.78" r="0.31" fill="#8998a7" opacity="0.18" />
+      <circle cx="6.25" cy="14.56" r="0.32" fill="#8998a7" opacity="0.18" />
+      <circle cx="12.07" cy="19.0" r="0.18" fill="#111b28" opacity="0.13" />
+      <circle cx="13.98" cy="8.32" r="0.28" fill="#8998a7" opacity="0.18" />
+      <circle cx="19.77" cy="1.83" r="0.13" fill="#8998a7" opacity="0.18" />
+      <circle cx="20.43" cy="14.86" r="0.17" fill="#111b28" opacity="0.26" />
+      <circle cx="13.01" cy="9.09" r="0.28" fill="#8998a7" opacity="0.2" />
+      <circle cx="20.31" cy="9.71" r="0.15" fill="#8998a7" opacity="0.19" />
+      <circle cx="5.45" cy="13.23" r="0.2" fill="#111b28" opacity="0.21" />
+      <circle cx="5.06" cy="12.89" r="0.12" fill="#8998a7" opacity="0.18" />
+      <circle cx="15.58" cy="3.15" r="0.26" fill="#8998a7" opacity="0.18" />
+      <circle cx="1.6" cy="13.95" r="0.27" fill="#111b28" opacity="0.21" />
+      <circle cx="8.64" cy="6.12" r="0.21" fill="#8998a7" opacity="0.25" />
+      <circle cx="3.56" cy="15.32" r="0.18" fill="#8998a7" opacity="0.14" />
+      <circle cx="6.8" cy="2.36" r="0.27" fill="#111b28" opacity="0.26" />
+      <circle cx="16.22" cy="10.65" r="0.11" fill="#8998a7" opacity="0.17" />
+      <circle cx="19.69" cy="6.98" r="0.21" fill="#8998a7" opacity="0.24" />
+      <circle cx="9.99" cy="11.3" r="0.1" fill="#111b28" opacity="0.13" />
+      <circle cx="1.28" cy="15.44" r="0.25" fill="#8998a7" opacity="0.24" />
+      <circle cx="14.15" cy="3.41" r="0.21" fill="#8998a7" opacity="0.23" />
+      <circle cx="2.68" cy="13.24" r="0.1" fill="#111b28" opacity="0.2" />
+      <circle cx="10.66" cy="6.18" r="0.26" fill="#8998a7" opacity="0.16" />
+      <circle cx="16.11" cy="13.07" r="0.23" fill="#8998a7" opacity="0.24" />
+      <circle cx="15.06" cy="20.37" r="0.29" fill="#111b28" opacity="0.24" />
+      <circle cx="20.84" cy="20.39" r="0.22" fill="#8998a7" opacity="0.19" />
+      <circle cx="20.68" cy="11.35" r="0.24" fill="#8998a7" opacity="0.23" />
+      <circle cx="13.69" cy="12.83" r="0.26" fill="#111b28" opacity="0.26" />
+      <circle cx="14.94" cy="12.98" r="0.19" fill="#8998a7" opacity="0.19" />
+      <circle cx="11.12" cy="9.76" r="0.23" fill="#8998a7" opacity="0.13" />
+      <circle cx="1.36" cy="9.01" r="0.25" fill="#111b28" opacity="0.18" />
+      <circle cx="14.45" cy="17.34" r="0.29" fill="#8998a7" opacity="0.15" />
+      <circle cx="11.78" cy="11.49" r="0.21" fill="#8998a7" opacity="0.18" />
+      <circle cx="8.82" cy="15.23" r="0.28" fill="#111b28" opacity="0.23" />
+      <circle cx="14.82" cy="20.92" r="0.31" fill="#8998a7" opacity="0.18" />
+      <circle cx="20.89" cy="4.27" r="0.34" fill="#8998a7" opacity="0.24" />
+      <circle cx="14.45" cy="9.87" r="0.33" fill="#111b28" opacity="0.17" />
+      <circle cx="15.75" cy="11.43" r="0.23" fill="#8998a7" opacity="0.2" />
+      <circle cx="7.59" cy="10.03" r="0.27" fill="#8998a7" opacity="0.2" />
+      <circle cx="17.43" cy="19.5" r="0.31" fill="#111b28" opacity="0.19" />
+      <circle cx="0.78" cy="4.5" r="0.27" fill="#8998a7" opacity="0.12" />
+      <circle cx="4.38" cy="21.16" r="0.13" fill="#8998a7" opacity="0.21" />
+      <circle cx="7.09" cy="0.32" r="0.22" fill="#111b28" opacity="0.24" />
+      <circle cx="14.25" cy="0.74" r="0.11" fill="#8998a7" opacity="0.25" />
+      <circle cx="17.67" cy="3.44" r="0.17" fill="#8998a7" opacity="0.14" />
+      <circle cx="13.2" cy="1.11" r="0.19" fill="#111b28" opacity="0.23" />
+      <circle cx="16.25" cy="10.31" r="0.23" fill="#8998a7" opacity="0.14" />
+      <circle cx="16.81" cy="8.14" r="0.23" fill="#8998a7" opacity="0.24" />
+      <circle cx="3.45" cy="0.34" r="0.3" fill="#111b28" opacity="0.13" />
+      <circle cx="3.74" cy="20.27" r="0.31" fill="#8998a7" opacity="0.22" />
+      <circle cx="19.35" cy="16.04" r="0.33" fill="#8998a7" opacity="0.2" />
+      <circle cx="4.22" cy="19.36" r="0.27" fill="#111b28" opacity="0.22" />
+      <circle cx="11.38" cy="5.27" r="0.24" fill="#8998a7" opacity="0.21" />
+      <circle cx="17.16" cy="16.91" r="0.26" fill="#8998a7" opacity="0.15" />
+      <circle cx="7.38" cy="10.51" r="0.19" fill="#111b28" opacity="0.14" />
+      <circle cx="3.16" cy="19.42" r="0.26" fill="#8998a7" opacity="0.12" />
+      <circle cx="2.2" cy="6.99" r="0.24" fill="#8998a7" opacity="0.12" />
+      <circle cx="4.89" cy="18.77" r="0.14" fill="#111b28" opacity="0.18" />
+      <circle cx="13.25" cy="21.09" r="0.1" fill="#8998a7" opacity="0.22" />
+      <circle cx="11.11" cy="7.93" r="0.18" fill="#8998a7" opacity="0.13" />
+      <circle cx="7.8" cy="19.15" r="0.11" fill="#111b28" opacity="0.25" />
+      <circle cx="16.42" cy="12.05" r="0.28" fill="#8998a7" opacity="0.21" />
+      <circle cx="12.49" cy="17.35" r="0.22" fill="#8998a7" opacity="0.24" />
+      <circle cx="17.9" cy="11.72" r="0.18" fill="#111b28" opacity="0.24" />
+      <circle cx="2.1" cy="7.01" r="0.2" fill="#8998a7" opacity="0.23" />
+      <circle cx="0.98" cy="15.01" r="0.19" fill="#8998a7" opacity="0.18" />
+      <circle cx="13.82" cy="20.75" r="0.14" fill="#111b28" opacity="0.22" />
+      <circle cx="3.25" cy="16.2" r="0.26" fill="#8998a7" opacity="0.17" />
+      <circle cx="16.36" cy="20.71" r="0.33" fill="#8998a7" opacity="0.24" />
+      <circle cx="9.08" cy="11.57" r="0.15" fill="#111b28" opacity="0.23" />
+      <circle cx="5.41" cy="14.05" r="0.23" fill="#8998a7" opacity="0.13" />
+      <circle cx="5.25" cy="3.72" r="0.19" fill="#8998a7" opacity="0.18" />
+      <circle cx="12.44" cy="8.35" r="0.34" fill="#111b28" opacity="0.14" />
+      <circle cx="18.7" cy="1.94" r="0.21" fill="#8998a7" opacity="0.16" />
+    </pattern>
+    <radialGradient id="upper-sheen" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(111 43) rotate(0) scale(149 230)">
+      <stop offset="0" stop-color="#879ab9" stop-opacity="0.39" />
+      <stop offset="0.45" stop-color="#7385a1" stop-opacity="0.25" />
+      <stop offset="1" stop-color="#7586a1" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="shoulder-blue" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(61 35) rotate(0) scale(64 85)">
+      <stop offset="0" stop-color="#7994b7" stop-opacity="0.36" />
+      <stop offset="0.58" stop-color="#6b85a3" stop-opacity="0.2" />
+      <stop offset="1" stop-color="#50657e" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="shoulder-shadow" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(25 39) rotate(5) scale(10.8 74)">
+      <stop offset="0" stop-color="#14202e" stop-opacity="0.84" />
+      <stop offset="0.47" stop-color="#1c2838" stop-opacity="0.72" />
+      <stop offset="1" stop-color="#233447" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="shoulder-flange" x1="0" y1="0" x2="0.16" y2="-0.85">
+      <stop offset="0" stop-color="#525e69" />
+      <stop offset="0.19" stop-color="#80888a" />
+      <stop offset="0.43" stop-color="#aab0b0" />
+      <stop offset="0.63" stop-color="#edf0e5" />
+      <stop offset="0.8" stop-color="#82909c" />
+      <stop offset="1" stop-color="#546170" />
+    </linearGradient>
+    <linearGradient id="key-mirror" x1="0" y1="0" x2="0.1" y2="1">
+      <stop offset="0" stop-color="#eeeae2" />
+      <stop offset="0.09" stop-color="#c0bcb4" />
+      <stop offset="0.18" stop-color="#847e77" />
+      <stop offset="0.36" stop-color="#514f4c" />
+      <stop offset="0.48" stop-color="#434449" />
+      <stop offset="0.57" stop-color="#676568" />
+      <stop offset="0.68" stop-color="#a29e97" />
+      <stop offset="0.87" stop-color="#777778" />
+      <stop offset="0.98" stop-color="#393b3f" />
+      <stop offset="1" stop-color="#25272b" />
+    </linearGradient>
+    <linearGradient id="downward-paint" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f1720" stop-opacity="0" />
+      <stop offset="0.28" stop-color="#18212e" stop-opacity="0.05" />
+      <stop offset="0.56" stop-color="#151e2b" stop-opacity="0.52" />
+      <stop offset="0.91" stop-color="#101823" stop-opacity="0.63" />
+      <stop offset="1" stop-color="#121923" stop-opacity="0.52" />
+    </linearGradient>
+    <radialGradient id="bottom-edge" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(123 524) rotate(0) scale(127 13)">
+      <stop offset="0" stop-color="#111c27" stop-opacity="0.66" />
+      <stop offset="0.57" stop-color="#1d2731" stop-opacity="0.55" />
+      <stop offset="0.86" stop-color="#26313c" stop-opacity="0.19" />
+      <stop offset="1" stop-color="#283744" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="dial-rolled-rim" x1="0" x2=".04" y1="0" y2="1">
+      <stop offset="0" stop-color="#c8c6c3" />
+      <stop offset="0.09" stop-color="#f0eddf" />
+      <stop offset="0.2" stop-color="#b4afa6" />
+      <stop offset="0.46" stop-color="#595859" />
+      <stop offset="0.72" stop-color="#3b3938" />
+      <stop offset="0.89" stop-color="#484443" />
+      <stop offset="1" stop-color="#232527" />
+    </linearGradient>
+    <linearGradient id="dial-chrome-face" x1="0" x2=".04" y1="0" y2="1">
+      <stop offset="0" stop-color="#aaa6a2" />
+      <stop offset="0.12" stop-color="#8e8b87" />
+      <stop offset="0.3" stop-color="#67686b" />
+      <stop offset="0.48" stop-color="#515255" />
+      <stop offset="0.7" stop-color="#525153" />
+      <stop offset="0.87" stop-color="#64615e" />
+      <stop offset="1" stop-color="#4e4b49" />
+    </linearGradient>
+  </defs>
+  <g id="slide-cover" data-slide-travel="134" data-closed-height="532">
+    <path d="M9.5 274.2 C10.18 268.46 13.93 274.89 15.5 275.3 C17.07 275.71 22.59 277.21 24.5 278.1 C26.41 278.99 32.38 281.85 33.7 283.8 C35.02 285.75 36.12 293.55 37.1 296.7 C38.08 299.85 41.44 310.64 43 313.8 C44.56 316.96 49.53 324.52 52 326.8 C54.47 329.08 62.78 334.05 66.5 335.5 C70.22 336.95 81.48 339.79 87.4 340.6 C93.32 341.41 115.48 343.2 122.9 343.2 C130.32 343.2 152.06 341.4 158.1 340.6 C164.14 339.8 176.56 337.08 180.4 335.6 C184.24 334.12 192.24 328.79 194.7 326.5 C197.16 324.21 202.25 316.96 203.8 313.8 C205.35 310.64 208.51 299.56 209.5 296.4 C210.49 293.24 211.83 285.64 213.2 283.7 C214.56 281.76 220.7 278.79 222.5 277.9 C224.3 277.01 228.92 275.59 230.3 275.2 C231.68 274.81 234.96 268.65 235.6 274.2 C236.24 279.75 236.38 314.26 236.4 328.1 C236.42 341.94 236.14 390.26 235.8 406 C235.46 421.74 233.69 467.65 233.2 478 C232.71 488.35 231.81 501.1 231.1 504.6 C230.39 508.1 228.26 510.09 226.4 511.3 C224.54 512.51 218.12 515.05 213.4 516.1 C208.68 517.15 188.06 520.44 181.4 521.3 C174.74 522.16 156.13 523.89 150 524.3 C143.87 524.71 128.75 525.22 123 525.2 C117.25 525.18 101.37 524.52 95.2 524.1 C89.03 523.68 70.55 522.03 64.2 521.2 C57.85 520.37 39.29 517.21 34.7 516.2 C30.11 515.19 22.57 512.62 20.5 511.6 C18.43 510.58 15.79 509.5 15 506.5 C14.21 503.5 13.49 492.5 13 483 C12.51 473.5 10.72 432.06 10.3 416 C9.88 399.94 9.08 344.89 9 330 C8.92 315.11 8.82 279.94 9.5 274.2 Z" fill="url(#cover-paint)" id="slide-handle" stroke="#24303c" stroke-width="0.85" />
+    <path d="M9.5 274.2 C10.18 268.46 13.93 274.89 15.5 275.3 C17.07 275.71 22.59 277.21 24.5 278.1 C26.41 278.99 32.38 281.85 33.7 283.8 C35.02 285.75 36.12 293.55 37.1 296.7 C38.08 299.85 41.44 310.64 43 313.8 C44.56 316.96 49.53 324.52 52 326.8 C54.47 329.08 62.78 334.05 66.5 335.5 C70.22 336.95 81.48 339.79 87.4 340.6 C93.32 341.41 115.48 343.2 122.9 343.2 C130.32 343.2 152.06 341.4 158.1 340.6 C164.14 339.8 176.56 337.08 180.4 335.6 C184.24 334.12 192.24 328.79 194.7 326.5 C197.16 324.21 202.25 316.96 203.8 313.8 C205.35 310.64 208.51 299.56 209.5 296.4 C210.49 293.24 211.83 285.64 213.2 283.7 C214.56 281.76 220.7 278.79 222.5 277.9 C224.3 277.01 228.92 275.59 230.3 275.2 C231.68 274.81 234.96 268.65 235.6 274.2 C236.24 279.75 236.38 314.26 236.4 328.1 C236.42 341.94 236.14 390.26 235.8 406 C235.46 421.74 233.69 467.65 233.2 478 C232.71 488.35 231.81 501.1 231.1 504.6 C230.39 508.1 228.26 510.09 226.4 511.3 C224.54 512.51 218.12 515.05 213.4 516.1 C208.68 517.15 188.06 520.44 181.4 521.3 C174.74 522.16 156.13 523.89 150 524.3 C143.87 524.71 128.75 525.22 123 525.2 C117.25 525.18 101.37 524.52 95.2 524.1 C89.03 523.68 70.55 522.03 64.2 521.2 C57.85 520.37 39.29 517.21 34.7 516.2 C30.11 515.19 22.57 512.62 20.5 511.6 C18.43 510.58 15.79 509.5 15 506.5 C14.21 503.5 13.49 492.5 13 483 C12.51 473.5 10.72 432.06 10.3 416 C9.88 399.94 9.08 344.89 9 330 C8.92 315.11 8.82 279.94 9.5 274.2 Z" fill="url(#paint-grain)" />
+    <path d="M9.5 274.2 C10.18 268.46 13.93 274.89 15.5 275.3 C17.07 275.71 22.59 277.21 24.5 278.1 C26.41 278.99 32.38 281.85 33.7 283.8 C35.02 285.75 36.12 293.55 37.1 296.7 C38.08 299.85 41.44 310.64 43 313.8 C44.56 316.96 49.53 324.52 52 326.8 C54.47 329.08 62.78 334.05 66.5 335.5 C70.22 336.95 81.48 339.79 87.4 340.6 C93.32 341.41 115.48 343.2 122.9 343.2 C130.32 343.2 152.06 341.4 158.1 340.6 C164.14 339.8 176.56 337.08 180.4 335.6 C184.24 334.12 192.24 328.79 194.7 326.5 C197.16 324.21 202.25 316.96 203.8 313.8 C205.35 310.64 208.51 299.56 209.5 296.4 C210.49 293.24 211.83 285.64 213.2 283.7 C214.56 281.76 220.7 278.79 222.5 277.9 C224.3 277.01 228.92 275.59 230.3 275.2 C231.68 274.81 234.96 268.65 235.6 274.2 C236.24 279.75 236.38 314.26 236.4 328.1 C236.42 341.94 236.14 390.26 235.8 406 C235.46 421.74 233.69 467.65 233.2 478 C232.71 488.35 231.81 501.1 231.1 504.6 C230.39 508.1 228.26 510.09 226.4 511.3 C224.54 512.51 218.12 515.05 213.4 516.1 C208.68 517.15 188.06 520.44 181.4 521.3 C174.74 522.16 156.13 523.89 150 524.3 C143.87 524.71 128.75 525.22 123 525.2 C117.25 525.18 101.37 524.52 95.2 524.1 C89.03 523.68 70.55 522.03 64.2 521.2 C57.85 520.37 39.29 517.21 34.7 516.2 C30.11 515.19 22.57 512.62 20.5 511.6 C18.43 510.58 15.79 509.5 15 506.5 C14.21 503.5 13.49 492.5 13 483 C12.51 473.5 10.72 432.06 10.3 416 C9.88 399.94 9.08 344.89 9 330 C8.92 315.11 8.82 279.94 9.5 274.2 Z" fill="url(#downward-paint)" />
+    <path d="M34.5 285 C42 324 57 341.7 122.8 342.4 C182 342.4 204 327 212.7 285 C209.3 338.7 187 355.6 123 356.9 C62.8 355.9 38.4 339.7 34.5 285 Z" fill="#55657d" />
+    <path d="M35.7 290 C40.3 340 65 355.4 122.8 356.5 C180.4 355.3 207.6 341.5 212 290" fill="none" stroke="#75849a" stroke-width="1.05" stroke-linejoin="round" stroke-linecap="round" opacity=".7" />
+    <path d="M37.7 340 Q37.7 415 44 487 Q41 424 40.5 348 Z" fill="#202e3d" opacity=".85" />
+    <path d="M40 344 Q40.5 431 45.6 486" fill="none" stroke="#546275" stroke-width="0.62" stroke-linejoin="round" stroke-linecap="round" opacity=".75" />
+    <path d="M207.6 341 Q207.7 429 202 484 Q205.5 421 205.2 349 Z" fill="#253343" opacity=".85" />
+    <path d="M105 363 C105.77 362.06 114.27 363.89 117 364 C119.73 364.11 128.48 364.13 131 364 C133.52 363.87 140.4 362.06 141 362.8 C141.6 363.54 137.85 369.3 136.7 371 C135.54 372.7 131.44 377.5 130 379 C128.56 380.5 124.52 385.19 123 385.3 C121.48 385.41 116.9 381.29 115.5 380 C114.1 378.71 110.8 374.79 109.7 373 C108.6 371.21 104.23 363.94 105 363 Z" fill="url(#depression)" />
+    <path d="M106 366 Q122 399 140 365" fill="none" stroke="#8190a1" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" />
+    <path d="M9.5 274.2 C10.18 268.46 13.93 274.89 15.5 275.3 C17.07 275.71 22.59 277.21 24.5 278.1 C26.41 278.99 32.38 281.85 33.7 283.8 C35.02 285.75 36.12 293.55 37.1 296.7 C38.08 299.85 41.44 310.64 43 313.8 C44.56 316.96 49.53 324.52 52 326.8 C54.47 329.08 62.78 334.05 66.5 335.5 C70.22 336.95 81.48 339.79 87.4 340.6 C93.32 341.41 115.48 343.2 122.9 343.2 C130.32 343.2 152.06 341.4 158.1 340.6 C164.14 339.8 176.56 337.08 180.4 335.6 C184.24 334.12 192.24 328.79 194.7 326.5 C197.16 324.21 202.25 316.96 203.8 313.8 C205.35 310.64 208.51 299.56 209.5 296.4 C210.49 293.24 211.83 285.64 213.2 283.7 C214.56 281.76 220.7 278.79 222.5 277.9 C224.3 277.01 228.92 275.59 230.3 275.2 C231.68 274.81 234.96 268.65 235.6 274.2 C236.24 279.75 236.38 314.26 236.4 328.1 C236.42 341.94 236.14 390.26 235.8 406 C235.46 421.74 233.69 467.65 233.2 478 C232.71 488.35 231.81 501.1 231.1 504.6 C230.39 508.1 228.26 510.09 226.4 511.3 C224.54 512.51 218.12 515.05 213.4 516.1 C208.68 517.15 188.06 520.44 181.4 521.3 C174.74 522.16 156.13 523.89 150 524.3 C143.87 524.71 128.75 525.22 123 525.2 C117.25 525.18 101.37 524.52 95.2 524.1 C89.03 523.68 70.55 522.03 64.2 521.2 C57.85 520.37 39.29 517.21 34.7 516.2 C30.11 515.19 22.57 512.62 20.5 511.6 C18.43 510.58 15.79 509.5 15 506.5 C14.21 503.5 13.49 492.5 13 483 C12.51 473.5 10.72 432.06 10.3 416 C9.88 399.94 9.08 344.89 9 330 C8.92 315.11 8.82 279.94 9.5 274.2 Z" fill="url(#bottom-edge)" />
+    <ellipse cx="123" cy="505.5" rx="5.75" ry="1.75" fill="#10151b" stroke="#58616a" stroke-width="0.59" />
+  </g>
+</svg>

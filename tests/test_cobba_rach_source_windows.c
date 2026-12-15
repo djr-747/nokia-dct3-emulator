@@ -141,6 +141,25 @@ static void native_daram_write(CobbaRfState *state, uint16_t current[8],
     current[index] = value;
 }
 
+uint32_t test_cobba_rach_assert_sabm_link(CobbaRfState *state,
+                                          const GsmBtsRxAssignment *grant)
+{
+    CobbaRfOwner owner = cobba_rf_owner_from_state(state);
+    CobbaRfNativeChannelState channel;
+    GsmBtsRxAssignment active;
+    cobba_rf_native_channel_state(&state->radio, &channel);
+    assert(channel.valid && channel.generation != 0u &&
+           channel.channel_type == grant->channel_type &&
+           channel.tn == grant->tn && channel.subslot == grant->subslot &&
+           channel.arfcn == grant->arfcn);
+    assert(cobba_rf_bts_rx_assignment_state(&owner, &active) == 1);
+    assert(active.native_config_epoch == channel.generation &&
+           active.generation == grant->generation &&
+           active.source_seq == grant->source_seq &&
+           active.transaction_seq == grant->transaction_seq);
+    return channel.generation;
+}
+
 void test_cobba_rach_native_publish_lanes(CobbaRfState *state)
 {
     uint16_t current[8] = { 0 };

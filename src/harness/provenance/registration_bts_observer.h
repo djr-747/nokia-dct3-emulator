@@ -87,6 +87,10 @@ int gsm_bts_registration_served_cell_evident(
  * cobba_rf_registration_ledger; never with handset MMI bytes. */
 int gsm_bts_registration_lu_current(const GsmBtsRegistrationLedger *ledger);
 
+/* Validate retained, completed idle registration after a snapshot load. */
+int gsm_bts_registration_observer_restore_idle(GsmBtsRegistrationObserver *observer,
+                                               const GsmBtsRegistrationLedger *ledger);
+
 /* Consume one raw BTS snapshot.  A reset/load marker is an explicit stream
  * barrier: it discards all prior edge history and returns BARRIER. */
 GsmBtsRegistrationStage gsm_bts_registration_observer_step(

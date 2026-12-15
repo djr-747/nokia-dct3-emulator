@@ -19,14 +19,29 @@ enum {
     KEYPAD_SCAN_SERIAL,      // early-MAD2 serial keypad (5110): 0xE0 is an upper-row phase
 };
 
-// Model-fixed keypad facts, cached at init (all 0/1 flags except scan/cols).
+enum {
+    KEYPAD_SLIDE_NONE,
+    KEYPAD_SLIDE_IRQ0,  // 0x28 bit 0, active high, edge latched at 0x29.
+    KEYPAD_SLIDE_IRQ7,  // 0xF1 bit 7, active low, shared GenIO interrupt.
+    KEYPAD_SLIDE_SERIAL_IRQ0, // 0x31 bit 0, active high, source at 0x1F.
+};
+
+enum {
+    KEYPAD_SERIAL_SLIDE_SOURCE = 0x1F,
+    KEYPAD_SERIAL_SLIDE_MASK = 0x26,
+    KEYPAD_SERIAL_SLIDE_EDGE = 0x27,
+    KEYPAD_SERIAL_SLIDE_LEVEL = 0x31,
+    KEYPAD_SERIAL_SLIDE_BIT = 0x01,
+};
+
+// Model-fixed keypad facts, cached at init.
 typedef struct KeypadConfig {
     int     scan;
     uint8_t power_special_cols;  // power column mask for the special scan (3310 = 0x02, col 1)
     uint8_t reg33_im_c;          // I/O 0x33 is the keypad interrupt-MASK register
     uint8_t uif_irq;             // IRQ0 dispatcher source-decodes the matrix bit
     uint8_t irq_src34;           // matrix interrupt-source latches at I/O 0x34
-    uint8_t has_slide;           // slide phone with a reed-switch cover sensor
+    uint8_t has_slide;          // KEYPAD_SLIDE_* reed-switch wiring
 } KeypadConfig;
 
 typedef struct KeypadState {
@@ -49,7 +64,7 @@ typedef struct KeypadState {
     uint8_t  im_status;       // 8850-class UIF interrupt-source status (I/O 0x2B bit4)
     uint8_t  src34;           // later-serial matrix interrupt-source (I/O 0x34 bits[4:0])
     uint8_t  slide_open;      // slide cover state: 1 = open, 0 = closed (boot rest)
-    uint8_t  cover_int_pending;  // reed-switch interrupt-source latch (I/O 0x29 bit0)
+    uint8_t  cover_int_pending;  // reed-switch IRQ0 source latch
     uint8_t  src2b;             // 5510 UIF interrupt-source latch (I/O 0x2B), col-bit per
                                 // matrix edge (press OR release). The 5510 ISR (0x3A73D8)
                                 // dispatches its keypad path on bit1 (col 1 = PWR) and
@@ -64,6 +79,7 @@ typedef struct KeypadState {
 
 void    keypad_init(KeypadState *st, const KeypadConfig *cfg);
 uint8_t kbd_cols(const KeypadState *st);
+uint32_t keypad_serial_slide_read(const KeypadState *st, uint32_t port, uint32_t value);
 
 // Signal a NORMAL matrix keypad edge (a shell set/cleared norm_cols): raise
 // IRQ0, and — for 8850-class source-decoding dispatchers (uif_irq) — assert
@@ -75,6 +91,7 @@ void mad2_keypad_irq(KeypadState *st, const uint8_t *mem, uint32_t mem_mask,
 // Set the slide-cover state on a slide phone: updates the cover line and
 // raises the reed-switch interrupt so the firmware latches open/closed.
 // No-op if the model has no slide.
-void mad2_slide_set(KeypadState *st, uint8_t *irq_pending, int open);
+void mad2_slide_set(KeypadState *st, const uint8_t *mem, uint32_t mem_mask,
+                    uint32_t mmio_base, uint8_t *irq_pending, int open);
 
 #endif // HW_KEYPAD_KEYPAD_H

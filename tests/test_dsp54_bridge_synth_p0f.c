@@ -38,6 +38,12 @@ static void test_rx_hunt_block_profiles(void)
     CHECK(!mad2_dsp_c54x_test_rx_immediate_block_profile(0x0834u, 0, 0u, 0));
     CHECK(mad2_dsp_c54x_test_rx_immediate_block_profile(
         0x0834u, 0, 0x01F4u, 1));
+    CHECK(mad2_dsp_c54x_test_rx_immediate_block_profile(
+        0x0834u, 0, 0x0ED8u, 1));
+    CHECK(!mad2_dsp_c54x_test_rx_immediate_block_profile(
+        0x0834u, 0, 0x0ED8u, 0));
+    CHECK(!mad2_dsp_c54x_test_rx_immediate_block_profile(
+        0x0834u, 1, 0x0ED8u, 1));
     CHECK(!mad2_dsp_c54x_test_rx_immediate_block_profile(
         0x0000u, 1, 0u, 0));
     CHECK(!mad2_dsp_c54x_test_rx_short_block_profile(0x0032u, 0));
@@ -177,6 +183,33 @@ static void test_pcm_frame_boundary_excludes_port_controls(void)
     CHECK(pcm_contract_samples == 3u);
 
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
+}
+
+static void test_p0f_start_compare_during_extended_period(void)
+{
+    Dsp54BridgeCtx c = {0};
+    Dsp54MachineStamp now = {0};
+    int retained;
+
+    c.counter.count = 3934u;
+    c.counter.period = 5625u;
+    c.ctsi_p0f_phasebank.valid = 1;
+    c.ctsi_p0f_phasebank.phase_qs = 4263u;
+
+    CHECK(dsp54_ctsi_p0f_compare_phase(&c, now, 0x1072u, &retained) == 3934u);
+    CHECK(!retained);
+    CHECK(c.ctsi_p0f_phasebank.phase_qs == 4263u);
+    CHECK(dsp54_ctsi_p0f_compare_phase(&c, now, 0x01f4u, &retained) == 4263u);
+    CHECK(retained);
+
+    c.ctsi_p0f_phasebank.phase_qs = 3182u;
+    CHECK(dsp54_ctsi_p0f_compare_phase(&c, now, 0x1072u, &retained) == 3182u);
+    CHECK(retained);
+
+    c.counter.period = 5000u;
+    c.ctsi_p0f_phasebank.phase_qs = 4263u;
+    CHECK(dsp54_ctsi_p0f_compare_phase(&c, now, 0x1072u, &retained) == 4263u);
+    CHECK(retained);
 }
 
 static void test_p0f_phasebank_survives_p0e_transient(void)
@@ -572,6 +605,13 @@ static void test_p0f_retire_for_assignment(void)
     dsp54_ctsi_p0f_retire_for_assignment(&c, 1u, 0xA11CE1u, 0u, 0u);
     CHECK(c.ctsi_p0f_phasebank.valid == 1);
 
+    /* Another bridge can encounter the same generation for the first time. */
+    Dsp54BridgeCtx other = {0};
+    other.ctsi_p0f_phasebank.valid = 1;
+    dsp54_ctsi_p0f_retire_for_assignment(&other, 1u, 0xA11CE1u, 0u, 0u);
+    CHECK(!other.ctsi_p0f_phasebank.valid);
+    CHECK(c.ctsi_p0f_phasebank.valid == 1);
+
     /* New generation: retires again. */
     dsp54_ctsi_p0f_retire_for_assignment(&c, 1u, 0xA11CE2u, 0u, 0u);
     CHECK(!c.ctsi_p0f_phasebank.valid);
@@ -897,6 +937,7 @@ int dsp54_bridge_synth_p0f_contract_tests(void)
     test_rx_hunt_block_profiles();
     test_fcch_origin_staleness();
     test_pcm_frame_boundary_excludes_port_controls();
+    test_p0f_start_compare_during_extended_period();
     test_p0f_phasebank_survives_p0e_transient();
     test_p0f_two_stage_handoff();
     test_p0f_new_assignment();

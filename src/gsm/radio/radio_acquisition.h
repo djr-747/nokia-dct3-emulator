@@ -27,6 +27,15 @@ typedef enum CobbaRfSchResult {
 CobbaRfSchResult cobba_rf_sch_classify_qs(
     const int16_t *serialized_iq_qs, size_t qs_count,
     CobbaRfSchMatch *match);
+/* Slice the 148 hard symbols at a previously classified SCH burst start. */
+void cobba_rf_sch_slice(const int16_t burst[592], const CobbaRfSchMatch *match,
+                        uint8_t bits[148]);
+/* Recover the 114 data bits of a normal burst using its training sequence. */
+int cobba_rf_normal_read_qs(const int16_t *samples, size_t count, unsigned tsc,
+                            int8_t soft[114]);
+/* Also recover the stealing flags in RF order (H_l bit 0, H_u bit 1). */
+int cobba_rf_normal_read_stealing_qs(const int16_t *samples, size_t count,
+                                     unsigned tsc, int8_t soft[114], uint8_t *steal);
 
 /* Begin a fresh tuner/acquisition run while retaining any confirmed physical
  * FCCH lattice as holdover.  The generic radio layer supplies only its live

@@ -143,7 +143,10 @@ uint16_t rlp_peer_next_downlink(RlpPeer* p, uint8_t* pl) {
     return h;
 }
 
-enum { RLP_AIR_FCS_BITS = 24, RLP_AIR_PROTECTED_BITS = 216 };
+enum {
+    RLP_AIR_PROTECTED_BITS = 8u * RLP_AIR_BODY_BYTES,
+    RLP_AIR_FCS_BITS = RLP_AIR_FRAME_BITS - RLP_AIR_PROTECTED_BITS,
+};
 
 /* TS 24.022 §4.4. The FCS follows the information field, high term first. */
 static uint32_t rlp_air_remainder(const uint8_t *bits, unsigned count)
@@ -158,25 +161,39 @@ static uint32_t rlp_air_remainder(const uint8_t *bits, unsigned count)
     return remainder;
 }
 
+void rlp_air_encode(const uint8_t body[RLP_AIR_BODY_BYTES],
+                    uint8_t bits[RLP_AIR_FRAME_BITS])
+{
+    for (unsigned i = 0; i < RLP_AIR_PROTECTED_BITS; ++i)
+        bits[i] = (uint8_t)((body[i / 8u] >> (i % 8u)) & 1u);
+    uint32_t fcs = rlp_air_remainder(bits, RLP_AIR_PROTECTED_BITS) ^ 0xffffffu;
+    for (unsigned i = 0; i < RLP_AIR_FCS_BITS; ++i)
+        bits[RLP_AIR_PROTECTED_BITS + i] =
+            (uint8_t)((fcs >> (RLP_AIR_FCS_BITS - 1u - i)) & 1u);
+}
+
+int rlp_air_decode(const uint8_t bits[RLP_AIR_FRAME_BITS],
+                   uint8_t frame[RLP_AIR_FRAME_BYTES])
+{
+    memset(frame, 0, RLP_AIR_FRAME_BYTES);
+    for (unsigned i = 0; i < RLP_AIR_FRAME_BITS; ++i)
+        frame[i / 8u] |= (uint8_t)((bits[i] & 1u) << (i % 8u));
+    return rlp_air_remainder(bits, RLP_AIR_FRAME_BITS) == 0x6d8930u;
+}
+
 int rlp_peer_on_air_uplink(RlpPeer *p, const uint8_t bits[RLP_AIR_FRAME_BITS])
 {
-    uint8_t record[4u + RLP_IFIELD_LEN] = {0};
-    if (rlp_air_remainder(bits, RLP_AIR_FRAME_BITS) != 0x6d8930u)
+    uint8_t record[2u + RLP_AIR_FRAME_BYTES] = {0};
+    if (!rlp_air_decode(bits, record + 2u))
         return 0;
-    for (unsigned i = 0; i < RLP_AIR_PROTECTED_BITS; ++i)
-        record[2u + i / 8u] |= (uint8_t)((bits[i] & 1u) << (i % 8u));
-    rlp_peer_on_uplink(p, record, sizeof record);
+    rlp_peer_on_uplink(p, record, 2u + RLP_AIR_BODY_BYTES);
     return 1;
 }
 
 uint16_t rlp_peer_next_air_downlink(RlpPeer *p, uint8_t bits[RLP_AIR_FRAME_BITS])
 {
-    uint8_t record[4u + RLP_IFIELD_LEN] = {0};
+    uint8_t record[2u + RLP_AIR_BODY_BYTES] = {0};
     uint16_t header = rlp_peer_next_downlink(p, record);
-    for (unsigned i = 0; i < RLP_AIR_PROTECTED_BITS; ++i)
-        bits[i] = (uint8_t)((record[2u + i / 8u] >> (i % 8u)) & 1u);
-    uint32_t fcs = rlp_air_remainder(bits, RLP_AIR_PROTECTED_BITS) ^ 0xffffffu;
-    for (unsigned i = 0; i < RLP_AIR_FCS_BITS; ++i)
-        bits[RLP_AIR_PROTECTED_BITS + i] = (uint8_t)((fcs >> (23u - i)) & 1u);
+    rlp_air_encode(record + 2u, bits);
     return header;
 }

@@ -58,6 +58,24 @@ int cobba_rf_tx_lanes_publish_coded_xcch_stamped(
     uint32_t assignment_generation, uint32_t assignment_config_epoch,
     uint32_t native_config_epoch,
     const CobbaRfTxCandidateStamp *stamp);
+/* Publish one coded control burst on a live TCH/F assignment. The lane
+ * index determines which half is stolen on an eight-burst FACCH block. */
+int cobba_rf_tx_publish_traffic_control_lane(
+    CobbaRfOwner *owner, unsigned lane, uint8_t steal_mask, const uint8_t (*bits)[114],
+    uint64_t generation,
+    uint32_t assignment_generation, uint32_t assignment_config_epoch,
+    uint32_t native_config_epoch, const CobbaRfTxCandidateStamp *stamp);
+/* Full-rate speech and any FACCH stealing bits in one physical TCH/F burst. */
+int cobba_rf_tx_publish_traffic_speech_lane(
+    CobbaRfOwner *owner, unsigned lane, uint8_t steal_mask, const uint8_t (*bits)[114],
+    uint64_t generation,
+    uint32_t assignment_generation, uint32_t assignment_config_epoch,
+    uint32_t native_config_epoch, const CobbaRfTxCandidateStamp *stamp);
+/* Publish one unstolen, air-ready data burst on a bound F9.6 assignment. */
+int cobba_rf_tx_publish_traffic_f96_lane(
+    CobbaRfOwner *owner, const uint8_t (*bits)[114], uint64_t generation,
+    uint32_t assignment_generation, uint32_t assignment_config_epoch,
+    uint32_t native_config_epoch, const CobbaRfTxCandidateStamp *stamp);
 /* Bounded observer for silent coded-xCCH candidate/publication drops. */
 void rf_tx_trace_coded_drop(CobbaRadio *radio, CobbaObserverState *obs,
                             const CobbaRfTxCodedDrop *drop);
@@ -65,10 +83,7 @@ int cobba_rf_tx_lanes_overflow(CobbaRadio *radio);
 
 /* Native channel snapshot. */
 void cobba_rf_native_channel_state(CobbaRadio *radio, CobbaRfNativeChannelState *out);
-/* Accepted MDI CHANNEL_CONFIGURE seam.  Parsing is kept separate from the
- * state transition so every MDI backend feeds the same typed model boundary. */
-int cobba_rf_native_channel_parse(const uint8_t *payload, unsigned length,
-                                   CobbaRfNativeChannelConfig *out);
+/* Typed channel selection for the high-level receiver and radio handoff. */
 int cobba_rf_native_channel_configure(CobbaRfOwner *o,
                                       const CobbaRfNativeChannelConfig *config);
 

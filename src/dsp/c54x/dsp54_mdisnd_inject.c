@@ -1,7 +1,7 @@
 /* Host-side parser and replay seam for captured MDISND records. */
-#include "dsp54_mdisnd_inject.h"
+#include "dsp54_mdi_diag.h"
 
-#include "dct3_dsp54.h"
+#if C54X_DIAGNOSTIC_BUILD
 #include "dsp/host/dsp54_reset_trace.h"
 
 #include <ctype.h>
@@ -328,3 +328,4 @@ void dsp54_mdisnd_inject_hpi_write(
         }
     }
 }
+#endif

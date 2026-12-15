@@ -327,7 +327,7 @@ static int nse2_provision_sub14_sub15(struct Mad2* m, int template_src) {
     }
 
     uint8_t key[4];
-    cobba_serial_bytes(key);
+    cobba_serial_resolve_msid(model_board_cobba_msid(m->model), key);
 
     uint8_t plain[12], flid[12], irec[12], bcd[7];
     memcpy(plain, seed, 4);

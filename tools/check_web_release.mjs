@@ -8,13 +8,18 @@ const factory = require(resolve(web, 'dct3.js'));
 const module = await factory();
 assert.equal(typeof module.cwrap, 'function');
 assert.equal(typeof module.FS.readFile, 'function');
-const sim = JSON.parse(module.FS.readFile('/third_party/swsim/gsm.json', { encoding: 'utf8' }));
-assert.ok(sim && typeof sim === 'object');
-for (const path of ['/fw.fls', '/firmware/dsp/rom4/program.be16',
+for (const key of ['new', 'save', 'load', 'writes', 'profile', 'pending'])
+    assert.equal(typeof module['_dct3_web_sim_' + key], 'function');
+for (const path of ['/fw.fls', '/firmware/sim', '/firmware/dsp/rom4/program.be16',
     '/firmware/dsp/rom6/program.be16', '/firmware/dsp/rom4/drom.txt',
     '/firmware/dsp/rom6/drom.txt']) {
     assert.throws(() => module.FS.stat(path), undefined, `unexpected bundled image: ${path}`);
 }
+for (const key of ['radio_status', 'incoming_call', 'incoming_sms', 'call_connected',
+                   'mu4_install', 'mu4_attached'])
+    assert.equal(typeof module['_dct3_web_' + key], 'function');
+assert.equal(module._dct3_web_mu4_attached(), 0);
+assert.deepEqual(JSON.parse(module.cwrap('dct3_web_radio_status', 'string', [])()), {});
 const boot = module.cwrap('dct3_web_boot', 'number', []);
 assert.equal(boot(), -1, 'missing firmware must be reported, not replaced with a fake boot');
-console.log('firmware-free web module: instantiate, embedded SIM JSON, no bundled images, missing-image error PASS');
+console.log('firmware-free web module: instantiate, HLE v2 radio and native SIM APIs, no bundled images, missing-image error PASS');

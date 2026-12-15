@@ -38,6 +38,17 @@ int gui_buzzer_playback_overflow(const GuiBuzzerPlayback *p)
     return atomic_load_explicit(&p->overflow, memory_order_acquire) != 0;
 }
 
+void gui_buzzer_playback_align(GuiBuzzerPlayback *p, uint64_t cycle)
+{
+    if (!cycle || atomic_load_explicit(&p->muted, memory_order_acquire))
+        return;
+    const uint64_t done = atomic_load_explicit(&p->completed, memory_order_acquire);
+    /* Only place the next block. Never replay a consumed control or
+     * restart the exciter when the stereo resampler changes its rate. */
+    p->cursor = cycle < done ? cycle : done;
+    p->remainder = 0;
+}
+
 static void advance_silent(GuiBuzzerPlayback *p, uint64_t done, unsigned count)
 {
     if (p->cursor >= done || !count) return;
@@ -58,19 +69,20 @@ static void advance_silent(GuiBuzzerPlayback *p, uint64_t done, unsigned count)
     p->remainder = (unsigned)(phase % rate);
 }
 
-void gui_buzzer_playback_mix(GuiBuzzerPlayback *p, int16_t *out, unsigned count)
+unsigned gui_buzzer_playback_mix(GuiBuzzerPlayback *p, int16_t *out, unsigned count)
 {
     if (!out || gui_buzzer_playback_overflow(p) ||
         atomic_load_explicit(&p->muted, memory_order_acquire))
-        return;
+        return 0;
     uint64_t done = atomic_load_explicit(&p->completed, memory_order_acquire);
     uint64_t read = atomic_load_explicit(&p->read, memory_order_relaxed);
     uint64_t write = atomic_load_explicit(&p->write, memory_order_acquire);
     if (read == write && (!p->enabled || p->divider < 542u) &&
         !p->voice.envelope && !p->voice.tail) {
         advance_silent(p, done, count);
-        return;
+        return 0;
     }
+    unsigned peak = 0;
     for (unsigned i = 0; i < count; ++i) {
         while (read != write) {
             BuzzerControl control = p->controls[read % GUI_BUZZER_CONTROL_CAP];
@@ -80,7 +92,10 @@ void gui_buzzer_playback_mix(GuiBuzzerPlayback *p, int16_t *out, unsigned count)
             p->enabled = control.enabled;
             ++read;
         }
-        int32_t sum = out[i] + buzzer_voice_sample(&p->voice, p->divider, p->enabled);
+        int32_t tone = buzzer_voice_sample(&p->voice, p->divider, p->enabled);
+        unsigned level = (unsigned)(tone < 0 ? -tone : tone);
+        if (level > peak) peak = level;
+        int32_t sum = out[i] + tone;
         if (sum > INT16_MAX) sum = INT16_MAX;
         if (sum < INT16_MIN) sum = INT16_MIN;
         out[i] = (int16_t)sum;
@@ -98,4 +113,5 @@ void gui_buzzer_playback_mix(GuiBuzzerPlayback *p, int16_t *out, unsigned count)
         }
     }
     atomic_store_explicit(&p->read, read, memory_order_release);
+    return peak;
 }

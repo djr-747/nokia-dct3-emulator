@@ -32,7 +32,9 @@
 
 #define RLP_MODULUS      62u
 #define RLP_IFIELD_LEN   25u
-#define RLP_AIR_FRAME_BITS 240u
+#define RLP_AIR_BODY_BYTES (2u + RLP_IFIELD_LEN)
+#define RLP_AIR_FRAME_BYTES (RLP_AIR_BODY_BYTES + 3u)
+#define RLP_AIR_FRAME_BITS (8u * RLP_AIR_FRAME_BYTES)
 
 // U-frame M values (TS 24.022 §5.3.3)
 #define RLP_U_UI    0u
@@ -86,6 +88,12 @@ void rlp_peer_on_uplink(RlpPeer* p, const uint8_t* rec, unsigned len);
 uint16_t rlp_peer_next_downlink(RlpPeer* p, uint8_t* pl);
 
 /* One bit per byte in over-the-air order. A bad FCS leaves the peer intact. */
+/* The MCU leaves the uplink FCS slot empty. Encoding fills it on air.
+ * Decoding always returns the 30 received octets and reports FCS validity. */
+void rlp_air_encode(const uint8_t body[RLP_AIR_BODY_BYTES],
+                    uint8_t bits[RLP_AIR_FRAME_BITS]);
+int rlp_air_decode(const uint8_t bits[RLP_AIR_FRAME_BITS],
+                   uint8_t frame[RLP_AIR_FRAME_BYTES]);
 int rlp_peer_on_air_uplink(RlpPeer *p, const uint8_t bits[RLP_AIR_FRAME_BITS]);
 uint16_t rlp_peer_next_air_downlink(RlpPeer *p, uint8_t bits[RLP_AIR_FRAME_BITS]);
 

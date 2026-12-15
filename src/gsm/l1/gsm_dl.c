@@ -75,6 +75,28 @@ void gsm_tch_f96_tx_group(GsmTchF96Tx *tx,
     memset(tx->pending + remaining, 0, group * sizeof tx->pending[0]);
 }
 
+void gsm_tch_f96_tx_air_group(GsmTchF96Tx *tx, uint64_t elapsed_groups,
+    const uint8_t frame[GSM_TCH_F96_INFO_BITS],
+    uint8_t bursts[GSM_TCH_F96_GROUP_BURSTS][GSM_TCH_F96_BURST_BITS])
+{
+    const unsigned history_groups =
+        (GSM_TCH_F96_BURSTS - 1u) / GSM_TCH_F96_GROUP_BURSTS;
+    uint8_t idle[GSM_TCH_F96_INFO_BITS];
+    gsm_tch_f96_idle_frame(idle);
+
+    unsigned missing;
+    if (!elapsed_groups || elapsed_groups > history_groups) {
+        memset(tx, 0, sizeof *tx);
+        missing = history_groups;
+    } else {
+        missing = (unsigned)(elapsed_groups - 1u);
+    }
+
+    for (unsigned i = 0; i < missing; ++i)
+        gsm_tch_f96_tx_group(tx, idle, bursts);
+    gsm_tch_f96_tx_group(tx, frame ? frame : idle, bursts);
+}
+
 // --- SCH ------------------------------------------------------------------------------
 // 25 info bits use the TS 45.003 packed SB_INFO layout, expanded LSB-first:
 // byte0 = BSIC[5:0]<<2 | T1[10:9], byte1 = T1[8:1],
@@ -110,7 +132,7 @@ static void sch_parity(const uint8_t a[25], uint8_t p[10]) {
 }
 
 // GSM 05.02 §5.2.5 extended training sequence (64 bits)
-static const uint8_t sch_ets[64] = {
+const uint8_t gsm_sch_training[GSM_SCH_TRAINING_BITS] = {
     1,0,1,1,1,0,0,1,0,1,1,0,0,0,1,0,0,0,0,0,0,1,0,0,0,0,0,0,1,1,1,1,
     0,0,1,0,1,1,0,1,0,1,0,0,0,1,0,1,0,1,1,1,0,1,1,0,0,0,0,1,1,0,1,1
 };
@@ -120,6 +142,28 @@ void gsm_sch_uncoded(uint32_t fn, unsigned bsic, uint8_t out[35]) {
     sch_parity(out, out + 25);
 }
 
+int gsm_sch_decode_info(const uint8_t uncoded[35], uint32_t *fn, uint8_t *bsic)
+{
+    if (!uncoded || !fn || !bsic)
+        return 0;
+    uint8_t parity[10], packed[4] = {0};
+    sch_parity(uncoded, parity);
+    if (memcmp(parity, uncoded + 25, sizeof parity) != 0)
+        return 0;
+    for (unsigned i = 0; i < 25u; ++i)
+        packed[i >> 3] |= (uint8_t)((uncoded[i] & 1u) << (i & 7u));
+
+    const unsigned t1 = ((packed[0] & 3u) << 9) | (packed[1] << 1) | (packed[2] >> 7);
+    const unsigned t2 = (packed[2] >> 2) & 31u;
+    const unsigned t3p = ((packed[2] & 3u) << 1) | (packed[3] & 1u);
+    if (t2 >= 26u || t3p > 4u)
+        return 0;
+    const unsigned t3 = 10u * t3p + 1u;
+    *fn = 1326u * t1 + 51u * ((26u + t3 - t2) % 26u) + t3;
+    *bsic = packed[0] >> 2;
+    return 1;
+}
+
 void gsm_sch_burst(uint32_t fn, unsigned bsic, uint8_t out[148]) {
     uint8_t u[39], c[78];
     gsm_sch_uncoded(fn, bsic, u);
@@ -127,7 +171,7 @@ void gsm_sch_burst(uint32_t fn, unsigned bsic, uint8_t out[148]) {
     conv_half(u, 39, c);
     memset(out, 0, 3);                        // tail
     memcpy(out + 3, c, 39);                   // e(0..38)
-    memcpy(out + 42, sch_ets, 64);
+    memcpy(out + 42, gsm_sch_training, sizeof gsm_sch_training);
     memcpy(out + 106, c + 39, 39);            // e(39..77)
     memset(out + 145, 0, 3);                  // tail
 }
@@ -509,15 +553,20 @@ void gsm_a5_1_keystream_pair(uint8_t downlink[114], uint8_t uplink[114],
     a5_1_read(reg, uplink);
 }
 
-void gsm_a5_1_normal_burst(uint8_t burst[148], const uint8_t kc[8],
-                           uint32_t fn, GsmA5Direction direction)
+void gsm_a5_1_frame_keystream(uint8_t stream[114], const uint8_t kc[8],
+                             uint32_t fn, GsmA5Direction direction)
 {
     /* COUNT packs T1, T3 and T2. T1 wraps every GSM hyperframe. */
     uint32_t count = ((fn / (26u * 51u) % 2048u) << 11) |
                      ((fn % 51u) << 5) | (fn % 26u);
-    uint8_t stream[114];
-
     gsm_a5_1_keystream(stream, kc, count, direction);
+}
+
+void gsm_a5_1_normal_burst(uint8_t burst[148], const uint8_t kc[8],
+                           uint32_t fn, GsmA5Direction direction)
+{
+    uint8_t stream[114];
+    gsm_a5_1_frame_keystream(stream, kc, fn, direction);
     for (unsigned bit = 0; bit < 114; ++bit)
         burst[bit < 57u ? 3u + bit : 31u + bit] ^= stream[bit];
 }

@@ -1,5 +1,6 @@
 #include "gsm/l1/gsm_dl.h"
 #include "gsm/l1/gsm_ul.h"
+#include "gsm/radio/clocks.h"
 #include "fixtures/xcch_si3.h"
 
 #include <assert.h>
@@ -465,6 +466,17 @@ static void test_facch_live_c1_fixture(void)
 
 static void test_tch_f96(void)
 {
+    assert(gsm_tch_f96_traffic_ordinal(0) == 1u);
+    assert(gsm_tch_f96_traffic_ordinal(11) == 12u);
+    assert(gsm_tch_f96_traffic_ordinal(12) == 0u);
+    assert(gsm_tch_f96_traffic_ordinal(13) == 13u);
+    assert(gsm_tch_f96_traffic_ordinal(24) == 24u);
+    assert(gsm_tch_f96_traffic_ordinal(25) == 0u);
+    assert(gsm_tch_f96_traffic_ordinal(26) == 25u);
+    assert(gsm_tch_f96_traffic_ordinal(GSM_FN_MODULUS - 1u) == 0u);
+    assert(gsm_tch_f96_traffic_ordinal(GSM_FN_MODULUS) ==
+           GSM_FN_MODULUS / 26u * 24u + 1u);
+
     uint8_t input[GSM_TCH_F96_INFO_BITS], output[GSM_TCH_F96_INFO_BITS];
     uint8_t hard[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS];
     int8_t soft[GSM_TCH_F96_BURSTS][GSM_TCH_F96_BURST_BITS];
@@ -497,7 +509,8 @@ static void test_tch_f96(void)
 
     /* Feed the diagonal by air frame across the hyperframe boundary,
      * including SACCH/idle holes and one FACCH interruption. */
-    GsmTchF96Rx rx = {0};
+    GsmTchF96Rx rx = {0}, soft_rx = {0};
+    uint8_t soft_output[GSM_TCH_F96_INFO_BITS];
     uint64_t air_frame = 2715648u - 5u;
     for (unsigned row = 0; row < GSM_TCH_F96_BURSTS; ++air_frame) {
         unsigned phase = (unsigned)(air_frame % 26u);
@@ -512,8 +525,20 @@ static void test_tch_f96(void)
         }
         int delivered = gsm_tch_f96_rx_burst(&rx, air_frame, hard[row], steal, output);
         assert(!gsm_tch_f96_rx_burst(&rx, air_frame, hard[row], steal, output));
-        if (++row == GSM_TCH_F96_BURSTS)
+        int8_t confidence[GSM_TCH_F96_BURST_BITS];
+        for (unsigned bit = 0; bit < GSM_TCH_F96_BURST_BITS; ++bit)
+            confidence[bit] = hard[row][bit] ? -73 : 84;
+        const int8_t *samples = row + 1u < GSM_TCH_F96_BURSTS ? confidence : NULL;
+        int soft_delivered = gsm_tch_f96_rx_soft_burst(
+            &soft_rx, air_frame, samples, steal, soft_output);
+        assert(delivered == soft_delivered);
+        unsigned slot = soft_rx.newest % GSM_TCH_F96_BURSTS;
+        assert(soft_rx.soft[slot][0] ==
+               (samples && !(steal & 2u) ? confidence[0] : 0));
+        if (++row == GSM_TCH_F96_BURSTS) {
             assert(delivered && !memcmp(input, output, sizeof input));
+            assert(!memcmp(input, soft_output, sizeof input));
+        }
     }
 
     uint8_t idle[4][GSM_TCH_F96_BURST_BITS];
@@ -549,6 +574,75 @@ static void test_tch_f96(void)
     assert(!memcmp(input, output, sizeof input));
 }
 
+static void test_tch_f96_air_group(void)
+{
+    GsmTchF96Tx actual = {0}, expected = {0};
+    uint8_t input[GSM_TCH_F96_INFO_BITS];
+    uint8_t idle[GSM_TCH_F96_INFO_BITS];
+    uint8_t wire[GSM_TCH_F96_GROUP_BURSTS][GSM_TCH_F96_BURST_BITS];
+    uint8_t reference[GSM_TCH_F96_GROUP_BURSTS][GSM_TCH_F96_BURST_BITS];
+
+    gsm_tch_f96_idle_frame(idle);
+    memcpy(input, idle, sizeof input);
+    input[35] ^= 1u;
+
+    for (unsigned i = 0; i < 5u; ++i)
+        gsm_tch_f96_tx_group(&expected, idle, reference);
+    gsm_tch_f96_tx_group(&expected, input, reference);
+    gsm_tch_f96_tx_air_group(&actual, 0u, input, wire);
+    assert(!memcmp(wire, reference, sizeof wire));
+
+    for (unsigned i = 0; i < 2u; ++i)
+        gsm_tch_f96_tx_group(&expected, idle, reference);
+    gsm_tch_f96_tx_group(&expected, input, reference);
+    gsm_tch_f96_tx_air_group(&actual, 3u, input, wire);
+    assert(!memcmp(wire, reference, sizeof wire));
+    assert(!memcmp(&actual, &expected, sizeof actual));
+
+    gsm_tch_f96_idle_bursts(reference);
+    gsm_tch_f96_tx_air_group(&actual, 12000u, NULL, wire);
+    assert(!memcmp(wire, reference, sizeof wire));
+}
+
+static void test_rom4_sch_soft_decode(void)
+{
+    /* Stock 5110 v5.30, local frame 6583. The last report byte depends
+     * on which predecessor wins an equal-metric trellis branch. */
+    const int8_t rejected[GSM_SCH_CODED_BITS] = {
+          0,  -9,  -2,   0, -10,   4,   1,   3,   3,  12, -17,   8,   0,
+         -5,   1,  -4,   1,  -3,  -3, -15,   3,  11,  -8,  -4,  -3,  10,
+         10,   1,  -9,   5,   3,   5,  -7,  -6, -12,   8,  -8,  -2,   1,
+          5,  -8,  -9,  -6,  -5,  -6,  -1,   2,   9,   5,   0,  -9,  -1,
+         -8,  13, -12,   9, -14,   1,  -9,  -3,   1,  -2,  -4,   1,   4,
+        -11,   2, -11,   0,   3,   4,  -2,  -1,  -4,  -5,  -2,   0,   1,
+    };
+    uint8_t decoded[35];
+    uint32_t frame = UINT32_MAX;
+    uint8_t bsic = UINT8_MAX;
+    assert(!gsm_sch_decode_soft(rejected, &frame, &bsic, decoded));
+    assert(frame == UINT32_MAX && bsic == UINT8_MAX);
+    const uint8_t payload[] = { 0xbf, 0x3b, 0x05, 0xae };
+    for (unsigned bit = 0; bit < 8u * sizeof payload; ++bit)
+        assert(decoded[bit] == (payload[bit / 8u] >> (bit % 8u) & 1u));
+
+    uint8_t burst[148], expected[35];
+    int8_t accepted[GSM_SCH_CODED_BITS];
+    gsm_sch_burst(6824, 5, burst);
+    gsm_sch_uncoded(6824, 5, expected);
+    for (unsigned i = 0; i < 39u; ++i) {
+        accepted[i] = burst[3 + i] ? -7 : 10;
+        accepted[39 + i] = burst[106 + i] ? -8 : 9;
+    }
+    assert(gsm_sch_decode_soft(accepted, &frame, &bsic, decoded));
+    assert(frame == 6824 && bsic == 5 && !memcmp(decoded, expected, sizeof decoded));
+
+    memset(burst, 0, sizeof burst);
+    memset(decoded, 0x5a, sizeof decoded);
+    assert(!gsm_sch_decode_burst(burst, &frame, &bsic, decoded));
+    for (unsigned i = 0; i < sizeof decoded; ++i)
+        assert(decoded[i] == 0x5a);
+}
+
 int main(void)
 {
     test_ciphered_xcch();
@@ -563,6 +657,8 @@ int main(void)
     test_hard_bit_adapter();
     test_facch_live_c1_fixture();
     test_tch_f96();
+    test_tch_f96_air_group();
+    test_rom4_sch_soft_decode();
     puts("gsm_ul: xCCH lane collector/Viterbi/FIRE/LAPDm PASS");
     return 0;
 }

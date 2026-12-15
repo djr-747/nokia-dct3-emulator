@@ -44,7 +44,16 @@ static int tx_lane_cipher_writeback_test(int shared)
             tx_lane_cipher_word(rf, current, tx_lane_repack_order[i], 0, shared);
         tx_lane_cipher_word(rf, current, 0x0287, 0, shared);
         tx_lane_cipher_word(rf, current, 0x0287, 0x0600, shared);
-        tx_lane_set_origin(frame);
+        /* As on the 6250, consecutive ROM6 writebacks can finish on
+         * opposite sides of their nominal boundary. */
+        const bool early_writeback = shared && (lane % 2u);
+        const uint32_t writeback_frame = frame - early_writeback;
+        tx_lane_set_origin(writeback_frame);
+        if (shared) {
+            rf->radio.last_sched_pos = early_writeback ? GSM_QS_PER_FRAME - 2u : 67u;
+            rf->bts.clock.qs += rf->radio.last_sched_pos;
+            rf->bts.clock.cycle = rf->bts.clock.qs * GSM_QS_PER_MCU_CYCLE;
+        }
         for (unsigned i = 0; i < 8; ++i) {
             if (cobba_rf_tx_lanes_ready(&rf->radio, NULL)) {
                 fprintf(stderr, "cipher lane published before complete writeback\n");
@@ -54,7 +63,8 @@ static int tx_lane_cipher_writeback_test(int shared)
                                 wire_words[i], shared);
         }
         if (cobba_rf_tx_lanes_pop(&rf->radio, &rf->observer, &record) != 1 ||
-            record.steal_mask != 3 || record.local_frame != frame ||
+            record.steal_mask != 3 || record.local_frame != writeback_frame ||
+            (shared && record.local_pos != rf->radio.last_sched_pos) ||
             record.lane != lane || memcmp(record.words, data_words, sizeof data_words)) {
             fprintf(stderr, "cipher lane lost final bits, stealing flags or origin\n");
             return 1;

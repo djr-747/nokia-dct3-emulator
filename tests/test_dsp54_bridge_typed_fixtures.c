@@ -18,6 +18,7 @@
 #include "dsp54_bridge_internal.h"
 #include "dsp54_rf_synth.h"
 
+extern bool dsp_boot_rom4_sdcch_report_contract_test(void);
 extern const ModelProfile model_5110;
 extern const DspOps mad2_dsp_rom6;
 extern const DspOps mad2_dsp_rom4;
@@ -336,6 +337,7 @@ static void test_hagar_rt_decode_tunes(void)
 
 int dsp54_bridge_typed_fixture_test(void)
 {
+    CHECK(dsp_boot_rom4_sdcch_report_contract_test());
     test_hagar_synth_profile_separation();
     test_hagar_rt_decode_tunes();
     return failures;

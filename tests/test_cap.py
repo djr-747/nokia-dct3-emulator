@@ -14,6 +14,20 @@ MIB = 1024 * 1024
 
 
 class CaptureLimitTest(unittest.TestCase):
+    def test_nested_capture_keeps_the_tighter_limit(self):
+        for outer_mb, inner_mb in ((1, 2), (2, 1)):
+            with self.subTest(outer_mb=outer_mb, inner_mb=inner_mb), tempfile.TemporaryDirectory() as tmp:
+                outer_log = Path(tmp) / "outer.log"
+                inner_log = Path(tmp) / "inner.log"
+                cap = str(ROOT / "tools/cap.sh")
+                subprocess.run([
+                    cap, "-m", str(outer_mb), str(outer_log), "--",
+                    cap, "-m", str(inner_mb), str(inner_log), "--",
+                    "python3", "-c",
+                    "import resource; print(resource.getrlimit(resource.RLIMIT_FSIZE))",
+                ], check=True)
+                self.assertEqual(inner_log.read_text().strip(), f"({MIB}, {MIB})")
+
     def test_limit_and_oversized_writer_in_both_shell_modes(self):
         for posix in (False, True):
             with self.subTest(posix=posix), tempfile.TemporaryDirectory() as tmp:

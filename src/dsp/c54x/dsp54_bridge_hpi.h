@@ -5,17 +5,10 @@
 #define DSP54_BRIDGE_HPI_H
 
 #include <stdint.h>
+#include "dsp/host/dsp_hpi.h"
+#include "dsp/mdi/mdi.h"
 
 struct Mad2;
-
-/* Canonical MCU-side HPI window: DSP data words 0x0800..0x0FFF aliased here
- * (dct3_dsp54.h). */
-#define DSP54_HPI_LO 0x00010000u
-#define DSP54_HPI_HI 0x00010FFFu
-
-/* Legacy spellings used throughout the bridge body. */
-#define HPI_LO DSP54_HPI_LO
-#define HPI_HI DSP54_HPI_HI
 
 /* Normalise the 3210's aliased bulk-upload window (MCU 0x11xxx) down to the
  * canonical HPI window (0x10000) so the shared window/DSP-word mapping sees
@@ -23,11 +16,6 @@ struct Mad2;
  * coincides with the control window).  See models/model.h
  * ModelProfile.dsp_hpi_alias_base. */
 uint32_t dsp54_hpi_norm(struct Mad2* m, uint32_t addr);
-
-int dsp54_hpi_in_window(uint32_t addr);
-
-/* DSP data-word index of an in-window MCU address. */
-uint32_t dsp54_hpi_word_index(uint32_t addr);
 
 struct Dsp54BridgeCtx;
 /* DSPIF control-space decode ([0x30000] APIMODE/DSPINT doorbell).  Always a
@@ -37,5 +25,38 @@ struct Dsp54BridgeCtx;
 void dsp54_hpi_dspif_doorbell(struct Dsp54BridgeCtx* c,
                               uint32_t addr, int size, uint32_t value,
                               int hpivec, int gate_run);
+
+enum {
+    COLD_UPLOAD_HEADER_FIRST = 0x100f6u,
+    COLD_UPLOAD_BANK0_MAILBOX = 0x100feu,
+    COLD_UPLOAD_BANK1_MAILBOX = 0x10100u,
+    COLD_UPLOAD_HEADER_LAST = 0x10102u,
+};
+
+static inline unsigned cold_upload_mailbox_bit(uint32_t address)
+{
+    if (address == COLD_UPLOAD_BANK0_MAILBOX)
+        return 1u;
+    if (address == COLD_UPLOAD_BANK1_MAILBOX)
+        return 2u;
+    return 0u;
+}
+
+typedef struct Dsp54HpiResident {
+    uint16_t receive[MDI_RING_SLOTS];
+    uint16_t receive_head, receive_tail;
+    uint16_t send_head, send_tail;
+    uint8_t active;
+} Dsp54HpiResident;
+
+struct DspHostServices;
+void dsp54_hpi_resident_read(struct Dsp54BridgeCtx *bridge,
+                             const struct DspHostServices *svc,
+                             uint32_t address, int size);
+void dsp54_hpi_resident_write(struct Dsp54BridgeCtx *bridge,
+                              uint32_t address, int size);
+void dsp54_hpi_resident_reset(struct Dsp54BridgeCtx *bridge);
+int dsp54_cold_upload_batch_supported(struct Dsp54BridgeCtx *bridge,
+                                      const struct DspHostServices *svc);
 
 #endif /* DSP54_BRIDGE_HPI_H */

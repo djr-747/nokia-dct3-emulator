@@ -1,9 +1,9 @@
 """Bounded native voice qualification with the final SMS-enabled runtime.
 
-Coordination uses public BTS registration and network peer milestones. Normal
-SDL keypad events dial/answer; no private handset state drives those actions.
-The enclosing safe_run owns the whole run; every child also has bounded capture
-and an owned process group. Co-located relay/peer CPU includes joined storage.
+Coordination uses BTS registration, radio assignment and network peer
+milestones. Normal SDL keypad events dial and answer.
+Run under tools/safe_run.sh. Each child has bounded capture and an owned
+process group. Co-located relay and peer CPU time includes joined storage.
 """
 from __future__ import annotations
 
@@ -56,14 +56,30 @@ class Tail:
 
 
 class Coordinator:
-    def __init__(self, kind, start_peer, send_key):
+    def __init__(self, kind, start_peer, send_key, *, wait_for_idle=False):
         require(kind in ("mo", "mt"), "unknown network call direction")
         self.kind, self.start_peer, self.send_key = kind, start_peer, send_key
+        self.registered = False
+        self.air_idle = not wait_for_idle
         self.peer_started = self.key_sent = False
 
     def native(self, lines):
-        if not self.peer_started and any(
-                "[gsm-link] registration ready (BTS-observed)" in line for line in lines):
+        for line in lines:
+            if "[gsm-link] registration ready (BTS-observed)" in line:
+                self.registered = True
+            elif "[gsm-link] registration lost (BTS-observed)" in line:
+                self.registered = False
+        self.maybe_start_peer()
+
+    def bts(self, lines):
+        for line in lines:
+            row = json.loads(line)
+            self.air_idle = (row.get("phase_source") == "bts_protocol" and
+                             row["phase"] == "idle" and not row["facts"]["assignment"]["valid"])
+        self.maybe_start_peer()
+
+    def maybe_start_peer(self):
+        if not self.peer_started and self.registered and self.air_idle:
             self.start_peer()
             self.peer_started = True
 
@@ -102,12 +118,13 @@ def native_facts(text):
     require("[dspb] DSP backend = C54x;" in text and "[gsm-link] leg connected" in text and
             any("[gsm-link] enabled" in line and " sms=1" in line for line in text.splitlines()),
             "real C54x, native voice or final SMS runtime was not enabled")
+    require(all(marker in text for marker in (
+        "[gsm-cipher] A5/1 registration enabled", "reason=CIPHER-COMPLETE-DECODED",
+        "reason=SERVICE-DOWNLINK-CIPHER-ENABLED")), "native A5/1 was not established")
     reset = one_row(text, "REG-RESULT final")
     require(reset["reset_count"] == "0" and reset["reset_reason"] == "0",
             "native reset during qualification")
-    chunks = one_row(text, "[dual] chunks=")
-    require(int(chunks["chunks"]) > 0 and chunks["experiment"] == "1", "C16 inactive during native call")
-    return dict(backend="C54x", sms=True, c16=True, reset_count=0, reset_reason=0)
+    return dict(backend="C54x", sms=True, cipher="A5/1", reset_count=0, reset_reason=0)
 
 
 def check(work, candidate, pcm, steady_rows, rate, *, root, accept_current_speed=False):
@@ -235,19 +252,24 @@ def _run(work, candidate, pcm, steady_rows, rate, *, root,
             def send_key(command):
                 require(os.write(fd, command) == 1, "normal keypad input was not queued")
 
-            coordinator = Coordinator(kind, start_peer, send_key)
             prefix = directory / "capture"
+            # Instrumentation stretches the interval between LU accept and
+            # SDCCH teardown. Start MT training from a registered idle radio
+            # so the call does not depend on which clocks got there first.
+            wait_for_idle = profile_training and kind == "mt"
+            coordinator = Coordinator(kind, start_peer, send_key, wait_for_idle=wait_for_idle)
+            phase_tail = Tail(directory / "capture.phase.jsonl")
             budget = 200_000_000 if profile_training else 250_000_000 if early_only else 500_000_000
-            env = dict(CLEAN_ENV, GUI="1", GUICOSIM="1", DSP54_COSIM="1", DSP54_EXEC="threaded",
-                DSP54_THREAD_SCHED="parallel", DSP54_THREAD_WINDOW="64", DSP54_JIT="0",
-                DSP54_C16_INTRINSIC="1", SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
-                GUI_RENDERER="software", GUIVSYNC="0", GUIREALTIME="0", GUI_PERF="1",
+            env = dict(CLEAN_ENV, GUI="1", GUICOSIM="1", DCT3_GUI_MCU_WORKER="1",
+                DSP54_COSIM="1", DSP54_EXEC="inline",
+                SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
+                GUI_RENDERER="software", GUIVSYNC="0", GUIREALTIME="0",
                 GUI_RENDER_HZ="15", GUIQUITAT=str(budget), LCDOUT=str(prefix.with_suffix(".pgm")),
                 CAPTURE_PREFIX=str(prefix), DEBUGINFOD_URLS="", GSM_LINK="1", GSM_LINK_HOST="127.0.0.1",
-                GSM_LINK_PORT=str(port), GSM_LINK_CA=str(cert), GSM_LINK_DEVICE_ID="dev-a",
+                GSM_BTS_CIPHER="A5/1", GSM_LINK_PORT=str(port), GSM_LINK_CA=str(cert), GSM_LINK_DEVICE_ID="dev-a",
                 GSM_LINK_CRED_ID="cred-a", GSM_LINK_SECRET_FILE=str(directory / "secret-a.hex"),
                 GSM_LINK_SMS_DB=str(directory / "client.sqlite"),
-                SWSIM_FS_OUT=str(directory / "sim.swiccfs"), LD_PRELOAD=str(input_so),
+                LD_PRELOAD=str(input_so),
                 DCT3_NETWORK_INPUT_FIFO=str(fifo), DSP54_PCMIN_FILE=str(pcm), DSP54_PCMIN_RATE="48000")
             native = Child(["gdb", "-nx", "-q", "-batch",
                             "-return-child-result", "-x", OBSERVER, "--args", candidate, FW, str(budget)],
@@ -257,6 +279,8 @@ def _run(work, candidate, pcm, steady_rows, rate, *, root,
             deadline = time.monotonic()+1200
             while native.process.poll() is None:
                 coordinator.native(native_tail.lines())
+                if wait_for_idle and not coordinator.peer_started:
+                    coordinator.bts(phase_tail.lines())
                 coordinator.remote(peer_tail.lines())
                 require(relay.process.poll() is None and (peer is None or peer.process.poll() is None),
                         "network actor exited during native call")

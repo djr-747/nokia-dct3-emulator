@@ -20,84 +20,8 @@
 #include "harness/rf_trace.h"
 
 /* Cross-file helpers arrive via gsm/radio/radio_ports.h above. */
-int rf_ua_mo_disc_hold_valid(const GsmBtsState *bts, const CobbaRadio *radio)
-{
-    const GsmBtsRelease *release;
-    const GsmBtsDisc *disc;
-
-    if (!bts || !radio)
-        return 0;
-    release = &bts->release;
-    disc = &bts->disc;
-    /* `ack_valid` belongs to the generic RR Release producer.  A queued MO
-     * DISC retains only its observed Channel Release token, so this pair is
-     * the persisted producer discriminator after rf_disc_enqueue consumes
-     * await_disc. */
-    if (!release->disc_ack_valid || release->ack_valid ||
-        !release->disc_ack_source_seq ||
-        (!disc->pending && !disc->air_pending &&
-         !(disc->delivered && disc->history_valid)) ||
-        disc->release_ack_source_seq != release->disc_ack_source_seq ||
-        disc->cfg_epoch != release->cfg_epoch ||
-        disc->assignment_generation != release->assignment_generation ||
-        disc->arfcn != release->arfcn || disc->bsic != release->bsic ||
-        disc->tn != release->tn || disc->subslot != release->subslot ||
-        disc->tsc != release->tsc ||
-        disc->block_slot_end_qs <= bts->clock.qs)
-        return 0;
-    if (disc->pending)
-        return disc->wave_valid && radio->disc_wave_valid;
-    return disc->history_valid && radio->disc_history_valid;
-}
-
-int rf_ua_mo_disc_deferred(const GsmBtsState *bts)
-{
-    return bts && bts->release.await_disc ==
-               GSM_BTS_RELEASE_DISC_DEFERRED_MO &&
-           bts->release.disc_ack_valid;
-}
-
-void rf_ua_mo_disc_deferred_cleanup(GsmBtsState *bts, CobbaRadio *radio,
-                                    int preserve_history)
-{
-    if (!rf_ua_mo_disc_deferred(bts) || !radio)
-        return;
-
-    /* These fields are the one-shot producer token.  Keep the delivered DISC
-     * ledger below intact so callers can prove the physical completion after
-     * the receiver assignment has been torn down. */
-    bts->release.await_disc = 0u;
-    bts->release.disc_ack_valid = 0u;
-    bts->release.disc_ack_source_seq = 0u;
-    bts->release.disc_ack_block_fn = 0u;
-    if (preserve_history) {
-        bts->disc.pending = 0u;
-        bts->disc.air_pending = 0u;
-        bts->disc.wave_valid = 0u;
-        radio->disc_wave_valid = 0;
-    } else {
-        /* The caller has already invalidated the DISC ledger.  Clear the
-         * producer wave as a defensive invariant for expiry/reset paths. */
-        bts->disc.wave_valid = 0u;
-        bts->disc.history_valid = 0u;
-        radio->disc_wave_valid = 0;
-        radio->disc_history_valid = 0;
-    }
-}
-
-void rf_ua_mo_disc_deferred_abort(GsmBtsState *bts, CobbaRadio *radio,
-                                  CobbaObserverState *obs)
-{
-    if (!rf_ua_mo_disc_deferred(bts))
-        return;
-    rf_bts_assignment_invalidate_state(bts, radio, NULL, obs, 0, 0,
-                                       bts->clock.qs, 0, 0);
-    rf_ua_mo_disc_deferred_cleanup(bts, radio, 0);
-}
-
-static void rf_ua_invalidate_mode(GsmBtsState *bts, CobbaRadio *radio,
-                                  CobbaObserverState *obs, unsigned count,
-                                  int preserve_mo_disc)
+void rf_ua_invalidate(GsmBtsState *bts, CobbaRadio *radio,
+                      CobbaObserverState *obs, unsigned count)
 {
     int had = bts->ua.pending || bts->ua.air_pending ||
               radio->ua_wave_valid || radio->ua_history_valid;
@@ -105,7 +29,7 @@ static void rf_ua_invalidate_mode(GsmBtsState *bts, CobbaRadio *radio,
 
     memset(&bts->ua, 0, sizeof bts->ua);
     /* `seq` is the consumer-facing identity of a UA transaction.  It must
-     * remain monotonic across assignment/op02 invalidation: otherwise the
+     * remain monotonic across assignment changes: otherwise the
      * next physical SABM reuses the previous sequence and P1's exactly-once
      * cursor silently suppresses the new response.  All other live payload,
      * timing, and validity fields are intentionally discarded below. */
@@ -121,30 +45,12 @@ static void rf_ua_invalidate_mode(GsmBtsState *bts, CobbaRadio *radio,
     rf_facch_dl_invalidate(bts, radio, obs, count);
     rf_sacch_dl_invalidate(bts, count);
     rf_lu_accept_invalidate(bts, radio, obs, count);
-    if (!preserve_mo_disc) {
-        rf_release_invalidate(bts, radio, obs, count);
-        rf_disc_invalidate(bts, radio, obs, count);
-    }
+    rf_release_invalidate(bts, radio, obs, count);
+    rf_disc_invalidate(bts, radio, obs, count);
     if (had && count)
         bts->ua.invalidated_count = count;
     if (had && rf_ua_trace_take(obs))
         rf_trace_drop("UA", "INVALIDATED");
-}
-
-void rf_ua_invalidate(GsmBtsState *bts, CobbaRadio *radio,
-                      CobbaObserverState *obs, unsigned count)
-{
-    rf_ua_invalidate_mode(bts, radio, obs, count, 0);
-}
-
-void rf_ua_invalidate_op02(GsmBtsState *bts, CobbaRadio *radio,
-                           CobbaObserverState *obs, unsigned count)
-{
-    int preserve = rf_ua_mo_disc_hold_valid(bts, radio);
-
-    if (preserve)
-        bts->release.await_disc = GSM_BTS_RELEASE_DISC_DEFERRED_MO;
-    rf_ua_invalidate_mode(bts, radio, obs, count, preserve);
 }
 
 /* A successfully queued UA is the BTS-side proof that a decoded SAPI-0
@@ -372,10 +278,6 @@ void rf_disc_drop_pending(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverStat
                               (unsigned long long)bts->disc.seq,
                               bts->disc.block_fn, (unsigned long long)prev_s,
                               (unsigned long long)now_s);
-    /* A deferred op02 owner is valid only through the scheduled DISC air
-     * window.  Sampling can discover a late slot without returning through
-     * rf_disc_service, so retire the native tuple here as well. */
-    rf_ua_mo_disc_deferred_abort(bts, radio, obs);
 }
 
 void rf_agch_trace_l2(GsmBtsState *bts, CobbaObserverState *obs, const char *kind)

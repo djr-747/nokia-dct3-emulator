@@ -21,6 +21,7 @@
 #include "gsm/radio/radio_api.h"
 #include "harness/diagnostics/contract.h"
 #include "hw/display/display.h"
+#include "hw/extui/extui.h"
 #include "hw/keypad/keypad.h"
 
 // Provenance is env-free: the frontend injects every REPLAY-family knob via
@@ -87,8 +88,8 @@ int provenance_timeline_parse(ProvenanceTimeline *tl,
     // Accepts the minimal canonical form nav.mjs uses (tools/nav.mjs:127-188): a
     // ARRAY [{"key":"c","cycle":9692410261},...]. Legacy "step" fields are accepted
     // as aliases but interpreted on the monotonic hardware-cycle clock.
-    // Each record drives the SAME keypad-inject idiom KEYPRESS uses (set kbd_norm_cols[row]
-    // bit + raise IRQ0 on DOWN, clear + raise on UP after REPLAYDUR cycles) — no reimpl.
+    // Each record drives paired edges on the resolved handset key line.
+    // Daughterboard seats on the 5510 travel through ExtUI.
     //
     // KEYS[] vocabulary mirrors nav.mjs's 3310 keypad matrix EXACTLY (the [row,col] pairs
     // from web/index.html data-row/data-col), so a macro recorded against nav reproduces
@@ -250,11 +251,26 @@ int provenance_timeline_parse(ProvenanceTimeline *tl,
                         }
                 // Explicit row/col in the record override the name table (lets a GUIKEYLOG
                 // capture replay any model's matrix verbatim — e.g. 3410 SL/DN/UP nav keys).
-                { const char* rp = strstr(rec_start, "\"row\"");
-                  const char* cp = strstr(rec_start, "\"col\"");
-                  if (rp && rp < rec_end && cp && cp < rec_end) {
-                    const char* rq = strchr(rp, ':'); const char* cq = strchr(cp, ':');
-                    if (rq && cq) { row = atoi(rq + 1); col = atoi(cq + 1); matrix = 1; known = 1; } } }
+                const char *rp = strstr(rec_start, "\"row\"");
+                const char *cp = strstr(rec_start, "\"col\"");
+                if (rp && rp < rec_end && cp && cp < rec_end) {
+                    const char *rq = strchr(rp, ':');
+                    const char *cq = strchr(cp, ':');
+                    uint64_t explicit_row, explicit_col;
+                    if (!rq || rq >= rec_end || !cq || cq >= rec_end ||
+                        !gsm_mixed_parse_u64(rq + 1, rec_end, &explicit_row) ||
+                        !gsm_mixed_parse_u64(cq + 1, rec_end, &explicit_col) ||
+                        explicit_row >= 8u || explicit_col >= 8u) {
+                        fprintf(stderr, "[replay] invalid key coordinates for '%s'\n", kname);
+                        free(buf);
+                        free(tl->evts);
+                        return 2;
+                    }
+                    row = (int)explicit_row;
+                    col = (int)explicit_col;
+                    matrix = 1;
+                    known = 1;
+                }
                 if (!known) fprintf(stderr, "[replay] WARN unknown key '%s' @cycle %llu — cursor-advance only\n",
                                     kname, (unsigned long long)cyclev);
                 if (chain_enabled && (!known || !matrix)) {
@@ -328,8 +344,30 @@ int provenance_timeline_parse(ProvenanceTimeline *tl,
     return 0;
 }
 
+/* The 5510 daughterboard produces framed key events. Its PWR button
+ * still uses the MCU matrix, as do ordinary matrix keys on other handsets. */
+static const char *replay_key_edge(Dct3Machine *mach, int row, int col, int down)
+{
+    Mad2 *mad2 = &mach->mad2;
+    const int raw = mad2->model && mad2->model->bus == &extui_bus_ops
+        ? extui_5510_rawkey_by_line(row, col) : -1;
+    if (raw >= 0) {
+        machine_extui_key_event(mach, (uint8_t)raw, down);
+        return "ExtUI";
+    }
+
+    const uint8_t mask = (uint8_t)(1u << col);
+    if (down)
+        mad2->keypad.norm_cols[row] |= mask;
+    else
+        mad2->keypad.norm_cols[row] &= (uint8_t)~mask;
+    mad2_keypad_irq(&mad2->keypad, mad2->mem, mad2->mem_mask,
+                    mad2->model ? mad2->model->mem.mmio_base : 0, &mad2->irq_pending);
+    return "keypad IRQ0";
+}
+
 const char *provenance_timeline_step(ProvenanceTimeline *tl,
-                                     Mad2 *mad2,
+                                     Dct3Machine *mach,
                                      long steps,
                                      GsmMixedChain *chain,
                                      int chain_enabled,
@@ -340,12 +378,13 @@ const char *provenance_timeline_step(ProvenanceTimeline *tl,
                                      int (*lcd_envelope)(const Mad2 *mad2),
                                      int (*lcd_home_menu)(const Mad2 *mad2))
 {
+    Mad2 *mad2 = &mach->mad2;
     // Replay input is a pair of asynchronous host edges on rtc_mono.
     if (tl->down && mad2->rtc_mono >= tl->up_cycle) {
-        mad2->keypad.norm_cols[tl->down_row] &= (uint8_t)~(1u << tl->down_col);
-        mad2_keypad_irq(&mad2->keypad, mad2->mem, mad2->mem_mask, mad2->model ? mad2->model->mem.mmio_base : 0, &mad2->irq_pending); tl->down = 0;
-        printf("REPLAY: key UP (row %d,col %d) + keypad IRQ0 at cycle %llu\n",
-               tl->down_row, tl->down_col, (unsigned long long)mad2->rtc_mono);
+        const char *route = replay_key_edge(mach, tl->down_row, tl->down_col, 0);
+        tl->down = 0;
+        printf("REPLAY: key UP (row %d,col %d) + %s at cycle %llu\n",
+               tl->down_row, tl->down_col, route, (unsigned long long)mad2->rtc_mono);
     }
     if (!tl->down && tl->i < tl->n &&
         chain_enabled && tl->evts[tl->i].relative) {
@@ -459,10 +498,7 @@ const char *provenance_timeline_step(ProvenanceTimeline *tl,
             mad2_save_pgm(&mad2->display, pth);
         }
         if (ev->matrix) {
-            mad2->keypad.norm_cols[ev->row] |= (uint8_t)(1u << ev->col);
-            mad2_keypad_irq(&mad2->keypad, mad2->mem, mad2->mem_mask, mad2->model ? mad2->model->mem.mmio_base : 0, &mad2->irq_pending);
             const uint64_t hold = ev->hold ? ev->hold : tl->dur;
-            tl->down = 1;
             if (hold > UINT64_MAX - mad2->rtc_mono) {
                 fprintf(stderr,
                         "[replay] key '%s' hold deadline overflows uint64 at runtime\n",
@@ -473,10 +509,12 @@ const char *provenance_timeline_step(ProvenanceTimeline *tl,
                                          GSM_MIXED_REASON_BAD_ARGUMENT);
                 return "replay hold deadline overflow";
             }
+            const char *route = replay_key_edge(mach, ev->row, ev->col, 1);
+            tl->down = 1;
             tl->up_cycle = mad2->rtc_mono + hold;
             tl->down_row = ev->row; tl->down_col = ev->col;
-            printf("REPLAY: key DOWN %s (row %d,col %d) + keypad IRQ0 at cycle %llu\n",
-                   ev->name, ev->row, ev->col, (unsigned long long)mad2->rtc_mono);
+            printf("REPLAY: key DOWN %s (row %d,col %d) + %s at cycle %llu\n",
+                   ev->name, ev->row, ev->col, route, (unsigned long long)mad2->rtc_mono);
         } else {
             printf("REPLAY: non-matrix event %s at cycle %llu (cursor-advance only)\n",
                    ev->name, (unsigned long long)mad2->rtc_mono);
@@ -605,35 +643,19 @@ void provenance_checkpoint_run(const ProvenanceCheckpoint *ck,
             (!mismatch && seen == 1) ? "DETERMINISTIC" : "DIVERGED", runs);
 }
 
-void provenance_servewatch_step(int serving_present,
-                                uint8_t serving_now,
-                                long steps,
-                                unsigned long long rtc_mono,
-                                const char *mo_state,
-                                unsigned mo_cycle,
-                                int mt_stage,
-                                unsigned p1_cycle)
+void provenance_servewatch_transition(uint8_t previous,
+                                      uint8_t current,
+                                      long steps,
+                                      unsigned long long rtc_mono,
+                                      const char *mo_state,
+                                      unsigned mo_cycle,
+                                      int mt_stage,
+                                      unsigned p1_cycle)
 {
-    /* Servewatch: always-on MMI serving-cell transition log.  One byte
-     * compare per step; prints only on change, with live MO/MT state
-     * for instant correlation.  No knob: serving loss is the first
-     * thing every call debug needs (and DEBT-FRONTEND-001 bars new
-     * env parsing in frontends anyway). */
-    static int servewatch_init = 0;
-    static uint8_t servewatch_prev = 0;
-    if (serving_present) {
-        if (!servewatch_init) {
-            servewatch_prev = serving_now;
-            servewatch_init = 1;
-        } else if (serving_now != servewatch_prev) {
-            printf("[servewatch] %02X -> %02X @step %ld rtc=%llu mo=%s/%u "
-                   "mt_stage=%d/%u\n",
-                   servewatch_prev, serving_now, steps, rtc_mono,
-                   mo_state, mo_cycle,
-                   mt_stage, p1_cycle);
-            servewatch_prev = serving_now;
-        }
-    }
+    printf("[servewatch] %02X -> %02X @step %ld rtc=%llu mo=%s/%u "
+           "mt_stage=%d/%u\n",
+           previous, current, steps, rtc_mono, mo_state, mo_cycle,
+           mt_stage, p1_cycle);
 }
 
 int provenance_emit_final_verdicts(const ProvenanceVerdictArgs *a)

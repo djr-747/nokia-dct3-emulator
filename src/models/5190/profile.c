@@ -55,6 +55,7 @@ const ModelProfile model_5190 = {
         // 84x48 PCD8544 on the early-MAD2 serial-bus LCD ports (== 5110): data 0x2B, cmd 0x2C.
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = LCD_GD40_PIXEL_ASPECT,
         .io_data = 0x2B, .io_cmd = 0x2C,
     },
     .keypad = {
@@ -79,11 +80,16 @@ const ModelProfile model_5190 = {
         .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        .vbatt = 0x260, .bsi = 0x208, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENOUT,
+        .pack = DCT3_BATTERY_PACK_BLS2_900,
     },
+    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
     .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
     .bus = &mad2_bus_serial,
     .asic = {
+        .hookdet_mask = 0x02,
         .irq_sources = 8,
     },
     .fw = {
@@ -93,6 +99,8 @@ const ModelProfile model_5190 = {
         // matched site writes through r8, loaded two insns up at 0x28FBF8 `ldr r0,=0x10AD2C;
         // mov r8,r0` (register-allocated variant of the 5110's direct `ldr;strb`).
         .verdict = 0x0010FDE5u, .sim_gate = 0, .dsp_uploaded = 0x0010AD2Cu,
+        // NSB-1 v6.71 publishes 0x80 at the MMI_SERVING_PUBLISH store.
+        .mmi_serving_state = 0x0010AF46u, .mmi_serving_value = 0x80u,
         // HW-fixed HPI-window cells — identical across DCT3.
         .cobba        = 0x000100E0u,
         .dsp_cb_req   = 0x000100E2u,

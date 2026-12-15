@@ -52,7 +52,7 @@ class Case:
         self.counterpart = None
         self.server_index = 0
         self.database = out / "server.sqlite"
-        self.sim = ROOT / "third_party/swsim/gsm.json"
+        self.sim = None
         self.manifest = {"scenario": name, "provenance": inputs, "commands": [], "legs": [],
                          "fixture_order": getattr(args, "fixture_order", "natural")}
         self.report = {"scenario": name, "passed": False, "facts": {},
@@ -93,9 +93,7 @@ class Case:
         self.manifest["replay_fixture"] = {
             "path": str(self.out / "keys.json"), "sha256": sha256(self.out / "keys.json")}
         if self.name in ("full_inbox", "inbox_recovery"):
-            card = sms_sim_with_capacity(json.loads(self.sim.read_text()), 2)
-            self.sim = self.out / "two-record-sim.json"
-            write_json(self.sim, card)
+            self.sim = sms_sim_with_capacity(self.out / "two-record-sim.d3sim", 2)
             self.manifest["sim_fixture"] = {
                 "path": str(self.sim), "sha256": sha256(self.sim), "sms_records": 2}
 
@@ -143,15 +141,16 @@ class Case:
                "DSP54_IMAGE": str(getattr(self.args, "image", IMAGE)),
                "DSP54_RATIO_NUM": "7", "DSP54_RATIO_DEN": "2", "DSP54_EXEC": self.args.dsp_exec,
                "DSP54_THREAD_SCHED": "parallel", "DSP54_THREAD_WINDOW": "64",
-               "DSP54_JIT": "0", "DSP54_C16_INTRINSIC": "1", "GSM_LIVE_PEER": "1",
+               "GSM_LIVE_PEER": "1",
                "GSM_LINK": "1", "GSM_LINK_HOST": "127.0.0.1", "GSM_LINK_PORT": str(self.port),
                "GSM_LINK_CA": str(self.out / "cert.pem"), "GSM_LINK_SNI": "localhost",
                "GSM_LINK_DEVICE_ID": device, "GSM_LINK_CRED_ID": "test-" + device,
                "GSM_LINK_SECRET_FILE": str(self.out / (device + ".hex")),
                "GSM_LINK_SMS_DB": str(self.out / (device + ".sqlite")),
-               "SWSIM_FS": str(self.sim),
-               "SWSIM_FS_OUT": str(self.out / (device + ".swiccfs")),
+               "SIM_OUT": str(self.out / (label + ".d3sim")),
                "LCDOUT": str(self.out / (label + ".pgm"))}
+        if self.sim is not None:
+            env["SIM_IN"] = str(self.sim)
         if getattr(self.args, 'drom', None) is not None:
             env['DSP54_DROM'] = str(self.args.drom)
         if gui:
@@ -432,7 +431,7 @@ def main(argv=None):
     storage_inputs = relay_worker_inputs(args.relay, args.relay_worker)
     args.relay_worker = storage_inputs[0]
     artifacts = [args.binary, args.relay, args.firmware, args.image, args.drom, args.replay,
-                 ROOT / "third_party/swsim/gsm.json", Path(__file__), *storage_inputs]
+                 ROOT / "build/sim_card", Path(__file__), *storage_inputs]
     executables = [args.binary, args.relay]
     if set(selected) & {"unicode_mt", "full_inbox", "inbox_recovery", "unicode_readback"}:
         artifacts.append(args.peer)

@@ -14,6 +14,8 @@ enum {
  * non-mutating L3 prepare. A rejected or stale block cannot delay release. */
 void gsm_mo_call_lifecycle_uplink(GsmMoCallP1Adapter *adapter);
 int gsm_mo_call_lifecycle_tick(GsmMoCallP1Adapter *adapter);
+bool gsm_mo_call_lifecycle_quiet_through(const GsmMoCallP1Adapter *adapter,
+                                         uint64_t through);
 
 int gsm_mo_call_p1_queue_timeout(GsmMoCallP1Adapter *adapter,
                                 GsmCallTimeout timeout);

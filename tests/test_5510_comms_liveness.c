@@ -69,6 +69,14 @@ static uint8_t xor_all(const uint8_t *b, int n) {
     return c;
 }
 
+static bool fbus_key(void *ctx, const DspHostServices *svc, uint8_t raw, bool down) {
+    (void)ctx;
+    (void)svc;
+    (void)raw;
+    (void)down;
+    return true;
+}
+
 int main(void) {
     ExtUiState *s;
 
@@ -135,6 +143,27 @@ int main(void) {
         extui_key_frame(want, 1, 44, 2);
         CHECK("key frame flows", g_pushed_n == 15 &&
               memcmp(g_pushed, want, 15) == 0);
+    }
+
+    /* A live FBUS controller owns both startup and the keyboard. Even a
+     * matching legacy MBUS frame in guest RAM must remain untouched. */
+    {
+        static const DspOps fbus = { .mu4_key = fbus_key };
+        fresh_mach();
+        t_mach.dsp_override = &fbus;
+        s = (ExtUiState *)t_mach.mbus.peer_priv;
+        s->tx_quiet = EXTUI_TX_QUIET_WRITES;
+        s->writes = EXTUI_MIN_WRITES;
+        t_mem[T_FLAG] = 0x04;
+        extui_bus_ops.write(&t_mach, MMIO_BASE + 0x2Cu, 1, 0);
+        CHECK("FBUS boot bypasses MBUS startup", !g_pushed_n && !s->phase);
+        s->phase = 4;
+        extui_key_event(&t_mach, 44, 1);
+        extui_key_frame(t_mem + T_FB, 1, 44, 2);
+        t_mem[T_STATE] = 6;
+        extui_bus_ops.write(&t_mach, MMIO_BASE + 0x2Cu, 1, 0);
+        CHECK("FBUS has no second keyboard sender", !g_pushed_n);
+        CHECK("FBUS bypasses MBUS media rewrite", t_mem[T_FB] == 0x1F);
     }
 
     /* 5. Traffic tap: every byte in both directions, in order, with the

@@ -62,10 +62,22 @@ extern "C" {
  * only); a disabled owner is inert and the drain finds nothing. */
 int gsm_live_peer_link_poll(GsmLivePeer *peer, struct GsmLinkOwner *owner,
                             uint64_t now_ms);
+/* Read-only counterpart to the control drain. The network worker
+ * publishes with a release store. A retained CLEAR also needs a poll,
+ * even if there is no new inbound record. */
+static inline int gsm_live_peer_link_drain_pending(const GsmLivePeer *peer)
+{
+    const GsmLinkCtrlQueue *queue = &peer->link_endpoint.from_net;
+    const uint64_t read = __atomic_load_n(&queue->read, __ATOMIC_RELAXED);
+    return peer->link_mt_busy_out_wanted ||
+           read != __atomic_load_n(&queue->write, __ATOMIC_ACQUIRE);
+}
+
 /* from_net intake drain only, for the worker topology: the network
  * worker thread pumps the owner bundle, and the peer's execution owner
  * calls this at its control boundary to route arrived records through
  * the service ops.  Returns the number of records consumed. */
+/* Counts records removed from the receive queue, including a refused record. */
 unsigned gsm_live_peer_link_drain(GsmLivePeer *peer);
 /* Flush one retained busy-out/reject CLEAR at the endpoint, clearing
  * the flag only on delivery (same-poll makeup for a handoff the poll

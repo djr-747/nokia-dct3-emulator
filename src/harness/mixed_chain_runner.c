@@ -16,7 +16,7 @@
 #include "hw/display/display.h"
 #include "mad2/cobba.h"
 #include "models/model.h"
-#include "sim_swsim.h"
+#include "lib/gsm_sim/gsm_sim.h"
 
 int gsm_mixed_arm_after_adapter(GsmMixedChain *chain)
 {
@@ -250,23 +250,18 @@ int gsm_mixed_lcd_editor_present(const Mad2 *m)
 void gsm_mixed_runner_sim_observe(GsmMixedRunnerCtx *ctx)
 {
 /* Read-only persistence evidence for mixed SMS legs.  This observes
- * the exact firmware UPDATE RECORD/BINARY APDU captured by swSIM;
+ * the exact firmware UPDATE RECORD/BINARY APDU captured by the card;
  * no card or RAM state is modified. */
 if (ctx->chain_enabled &&
-    swsim_backend_update_serial() != (*ctx->gsm_mixed_update_floor)) {
-    const unsigned update_serial = swsim_backend_update_serial();
+    ctx->mach->mad2.sim.card.update.serial != (*ctx->gsm_mixed_update_floor)) {
+    const unsigned update_serial = ctx->mach->mad2.sim.card.update.serial;
     const int update_ok = (*ctx->gsm_mixed_update_floor) != UINT_MAX &&
         update_serial == (*ctx->gsm_mixed_update_floor) + 1u;
     if (!update_ok) {
         if ((*ctx->gsm_mixed_update_floor) != UINT_MAX &&
             update_serial < (*ctx->gsm_mixed_update_floor)) {
-            /* The swSIM backend re-initialises its counter on a warm
-             * reset between legs, so the serial restarts while the
-             * floor persists. A backward jump cannot come from the
-             * firmware (writes only advance it), so resync the floor
-             * and keep observing instead of blaming the leg. The
-             * latch below stays skipped (update_ok is false), so no
-             * stale pre-reset record is double-counted. */
+            /* A new card starts a new observer epoch. A backward jump
+             * can never count as a terminal write on the current leg. */
             (*ctx->gsm_mixed_update_floor) = update_serial;
         } else {
             provenance_err("[gsm-mixed] SIM update observer missed serial(s): %u -> %u\n",
@@ -275,19 +270,19 @@ if (ctx->chain_enabled &&
                                  GSM_MIXED_REASON_BAD_ARGUMENT);
         }
     }
-    uint16_t fid = 0, len = 0;
-    uint8_t record = 0;
-    const uint8_t *data = NULL;
-    uint8_t cla = 0, ins = 0, p1 = 0, p2 = 0;
+    const SimUpdate *update = &ctx->mach->mad2.sim.card.update;
+    const uint16_t fid = update->fid, len = update->len;
+    const uint8_t record = update->record, *data = update->data;
+    const uint8_t cla = update->header[0], ins = update->header[1];
+    const uint8_t p1 = update->header[2], p2 = update->header[3];
     (*ctx->gsm_mixed_update_floor) = update_serial;
-    if (update_ok && swsim_backend_last_update(&fid, &record, &data, &len)) {
+    if (update_ok && len && update->df == 0x7F10) {
         /* The single MT-SMS lands in EF_SMS record 1 and the single
          * MO-SMS advances Last-Used TP-MR from the resting value. */
         const GsmMixedLeg persist_leg =
             gsm_mixed_chain_leg(ctx->gsm_mixed_chain);
         const uint8_t expect_record = 0x01u;
         const uint8_t expect_smss = 0x05u;
-        (void)swsim_backend_last_update_apdu(&cla, &ins, &p1, &p2);
         if (fid == 0x6F3Cu && record == expect_record && len == 176u &&
             cla == 0xA0u && ins == 0xDCu && p1 == expect_record &&
             p2 == 0x04u &&
@@ -473,7 +468,7 @@ if (ctx->chain_enabled &&
         ms.physical_complete = ms.protocol_complete;
         /* BTS-visibility-only verification: the phone-side SMS-read UI
          * envelope and EF-SMS SIM-store flags are set only on a real
-         * swsim UPDATE-RECORD APDU, which this configuration never
+         * SIM UPDATE-RECORD APDU, which this configuration never
          * issues, and leg sign-off does not require them.  The CP/RP
          * exchange, channel release, and registered-idle verdict are
          * the completion evidence, matching the call legs above. */
@@ -568,7 +563,7 @@ if (ctx->chain_enabled &&
                 (*ctx->gsm_mixed_mt_ef_sms_unread) = 0;
                 (*ctx->gsm_mixed_mt_ef_sms_payload) = 0;
                 (*ctx->gsm_mixed_mt_ui_envelope_seen) = 0;
-                (*ctx->gsm_mixed_update_floor) = swsim_backend_update_serial();
+                (*ctx->gsm_mixed_update_floor) = ctx->mach->mad2.sim.card.update.serial;
                 break;
             case GSM_MIXED_LEG_MO_SMS_1:
                 if (!gsm_mo_sms_adapter_init_config(ctx->gsm_mo_sms,
@@ -602,7 +597,7 @@ if (ctx->chain_enabled &&
                  * notification-exit C. */
                 (*ctx->gsm_mixed_mo_sms_clean_start) =
                     !ctx->gsm_mt_sms->transaction_complete;
-                (*ctx->gsm_mixed_update_floor) = swsim_backend_update_serial();
+                (*ctx->gsm_mixed_update_floor) = ctx->mach->mad2.sim.card.update.serial;
                 break;
             default:
                 break;

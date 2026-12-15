@@ -4,6 +4,8 @@
 
 #include "core/dct3_core.h"
 #include "machine/machine.h"
+#include "machine/dsp_cold_boot.h"
+#include "dsp/host/dsp_hpi.h"
 #include "models/model.h"
 
 #define FAIL() do { fprintf(stderr, "warm reset assertion failed at line %d\n", __LINE__); return 1; } while (0)
@@ -56,6 +58,60 @@ static int test_rebuilt_flash_supply(void) {
         free(machine);
         dct3_core_destroy(core);
     }
+    return 0;
+}
+
+static int test_event_dsp_warm_reset(void)
+{
+    const ModelProfile *profile = model_by_name("5110");
+    const uint16_t trailer[2] = {0, 0};
+    DCT3Core *core = dct3_core_create();
+    Dct3Machine *machine = calloc(1, sizeof *machine);
+    if (!profile || !core || !machine ||
+        machine_init(machine, profile) != DSP54_IMAGE_RESOLVE_OK ||
+        machine_attach_dsp_cold_boot(machine, 4, trailer)) FAIL();
+    machine->mad2.mem = core->ram;
+    machine->mad2.mem_mask = DCT3_RAM_MASK;
+    const DspOps *ops = machine_active_dsp(machine);
+    void *backend = machine->mad2.dsp_backend;
+    uint32_t word;
+    DspHostServices services = machine_dsp_services(machine);
+    if (!ops->write(backend, &services, DSP_HPI_HOST_BASE, 2, 0x1234u) ||
+        !ops->read(backend, &services, DSP_HPI_HOST_BASE, 2, 0, &word) ||
+        word != 0x1234u) FAIL();
+    machine->mad2.reset_request = 1;
+    if (machine_warm_reset(core, machine, NULL) != MACHINE_WARM_RESET_DONE ||
+        machine_active_dsp(machine) != ops || machine->mad2.dsp_backend != backend ||
+        !machine->cobba_rf.radio.independent_ccch) FAIL();
+    services = machine_dsp_services(machine);
+    if (!ops->read(backend, &services, DSP_HPI_HOST_BASE, 2, 0, &word) ||
+        word != 0u) FAIL();
+    mad2_dsp_backend_destroy(&machine->mad2, ops);
+    free(machine);
+    dct3_core_destroy(core);
+    return 0;
+}
+
+static int test_audio_connector_warm_reset(void)
+{
+    const ModelProfile *profile = model_by_name("5110");
+    DCT3Core *core = dct3_core_create();
+    Dct3Machine *machine = calloc(1, sizeof *machine);
+    if (!core || !machine || !profile ||
+        machine_init(machine, profile) != DSP54_IMAGE_RESOLVE_OK) FAIL();
+    machine->mad2.mem = core->ram;
+    machine->mad2.mem_mask = DCT3_RAM_MASK;
+    if (!machine_attach_audio_accessory(machine, DCT3_ACCESSORY_HEADSET) ||
+        !machine_set_headset_hook(machine, true)) FAIL();
+    machine->mad2.reset_request = 1;
+    if (machine_warm_reset(core, machine, NULL) != MACHINE_WARM_RESET_DONE ||
+        machine_audio_accessory(machine) != DCT3_ACCESSORY_HEADSET ||
+        mad2_accessory_hookdet_high(machine->mad2.audio_accessory) ||
+        machine->mad2.ccont.adc[0] != 0 ||
+        (machine->mad2.irq_pending & 0x60u)) FAIL();
+    mad2_dsp_backend_destroy(&machine->mad2, machine_active_dsp(machine));
+    free(machine);
+    dct3_core_destroy(core);
     return 0;
 }
 
@@ -164,11 +220,11 @@ int main(void) {
     machine.mad2.sim.tx[0] = 0xA0;
     machine.mad2.sim.tx_len = 1;
     memcpy(machine.mad2.sim.imsi, "505010123456789", 16);
-    machine.mad2.sim.pin[0] = '9';
-    machine.mad2.sim.pin_enabled = 1;
-    machine.mad2.sim.pin_tries = 2;
-    machine.mad2.sim.puk_tries = 8;
-    machine.mad2.sim.pin_verified = 1;
+    machine.mad2.sim.card.media.codes[0].pin[0] = '9';
+    machine.mad2.sim.card.media.codes[0].enabled = 1;
+    machine.mad2.sim.card.media.codes[0].tries = 2;
+    machine.mad2.sim.card.media.codes[0].puk_tries = 8;
+    machine.mad2.sim.card.session.verified = 1;
     machine.mad2.sim.wwt_threshold_cyc = 12345;
     machine.mad2.sim.wwt_last_active_cyc = 9000;
     machine.mad2.sim.wwt_next_cyc = 12000;
@@ -176,10 +232,10 @@ int main(void) {
     machine.mad2.sim.apdu_len = 3;
     machine.mad2.sim.t0_state = 1;
     machine.mad2.sim.apdu[0] = 0xA0;
-    machine.mad2.sim.sel_file = 0x6F07;
-    machine.mad2.sim.sel_df = 0x7F20;
-    machine.mad2.sim.gr_buf[0] = 0x62;
-    machine.mad2.sim.gr_len = 1;
+    machine.mad2.sim.card.session.ef = 0x6F07;
+    machine.mad2.sim.card.session.df = 0x7F20;
+    machine.mad2.sim.card.session.pending[0] = 0x62;
+    machine.mad2.sim.card.session.pending_len = 1;
     machine.mad2.sim.atr_pending = 1;
     machine.mad2.sim.rx_head = 2;
     machine.mad2.sim.rx_tail = 9;
@@ -220,20 +276,20 @@ int main(void) {
         machine.mad2.sim.rx_stage_head || machine.mad2.sim.rx_stage_tail ||
         machine.mad2.sim.rx_release_next_cyc || machine.mad2.sim.tx_len ||
         machine.mad2.sim.tx[0] || machine.mad2.sim.apdu[0] ||
-        machine.mad2.sim.gr_buf[0] || machine.mad2.sim.gr_len ||
+        machine.mad2.sim.card.session.pending[0] || machine.mad2.sim.card.session.pending_len ||
         machine.mad2.sim.atr_pending || core->ram[0x100] ||
         core->ram[flash_base] != 0x42 || machine.mad2.i2c_eeprom[17] != 0xA5 ||
         !machine.mad2.i2c_loaded || !machine.mad2.i2c_src_file ||
         !machine.mad2.sim.present || machine.mad2.sim.present_seen ||
         machine.mad2.sim.rx_pace_cyc != 17 ||
         strcmp(machine.mad2.sim.imsi, "505010123456789") ||
-        machine.mad2.sim.pin[0] != '9' || !machine.mad2.sim.pin_enabled ||
-        machine.mad2.sim.pin_tries != 2 || machine.mad2.sim.puk_tries != 8 ||
-        machine.mad2.sim.pin_verified ||
+        machine.mad2.sim.card.media.codes[0].pin[0] != '9' || !machine.mad2.sim.card.media.codes[0].enabled ||
+        machine.mad2.sim.card.media.codes[0].tries != 2 || machine.mad2.sim.card.media.codes[0].puk_tries != 8 ||
+        machine.mad2.sim.card.session.verified ||
         machine.mad2.sim.wwt_threshold_cyc != 12345 ||
         machine.mad2.sim.wwt_last_active_cyc || machine.mad2.sim.wwt_next_cyc ||
-        machine.mad2.sim.t0_state || machine.mad2.sim.sel_file ||
-        machine.mad2.sim.sel_df ||
+        machine.mad2.sim.t0_state || machine.mad2.sim.card.session.ef ||
+        machine.mad2.sim.card.session.df != 0x3F00 ||
         machine.mad2.sim.rx_head || machine.mad2.sim.rx_tail ||
         machine.mad2.sim.reset_count != 4 || machine.mad2.sim.apdus != 99 ||
         machine.diag.reset_total != 9 || counts.new_boot != 1 || counts.rebind != 1)
@@ -245,7 +301,7 @@ int main(void) {
         FAIL();
     machine.mad2.reset_request = 1;
     if (machine_warm_reset(core, &machine, &hooks) != MACHINE_WARM_RESET_DONE ||
-        machine.mad2.sim.pin_tries != 2 || machine.mad2.sim.puk_tries != 8 ||
+        machine.mad2.sim.card.media.codes[0].tries != 2 || machine.mad2.sim.card.media.codes[0].puk_tries != 8 ||
         machine.mad2.sim.wwt_threshold_cyc != 12345 ||
         machine.mad2.i2c_eeprom[17] != 0xA5 || machine.diag.reset_total != 9 ||
         counts.new_boot != 2 || counts.rebind != 2)
@@ -259,11 +315,17 @@ int main(void) {
     mad2_write(&machine, 0, ee, 2, 0x40);
     mad2_write(&machine, 0, ee, 2, 0x1234);
     machine.mad2.rtc_mono = 100;
+    SimCard replacement;
+    if (!sim_init(&replacement, SIM_PROFILE_OPTUS) ||
+        !machine_mount_sim(&machine, &replacement, 1) ||
+        machine.mad2.sim.insert_cyc != 3900100) FAIL();
     flash_advance_to(&machine.mad2.flash, core->ram, DCT3_RAM_MASK, 100);
     machine.mad2.reset_request = 1;
     if (machine_warm_reset(core, &machine, &hooks) != MACHINE_WARM_RESET_DONE ||
         machine.mad2.flash.busy || machine.mad2.flash.deadline || machine.mad2.flash.mode ||
         machine.mad2.flash.cycle || machine.mad2.rtc_mono || machine.mad2.flash.vpp ||
+        machine.mad2.sim.present || machine.mad2.sim.insert_cyc != 3900000 ||
+        machine.mad2.sim.card.media.application != SIM_PROFILE_OPTUS ||
         core->ram[ee] || core->ram[ee + 1u] || machine.mad2.flash.programs != 1 ||
         machine.mad2.flash.interrupted_operations != 1)
         FAIL();
@@ -272,6 +334,8 @@ int main(void) {
     if (dct3_reg(core, 0) != 0x42) FAIL();
     free(before);
     dct3_core_destroy(core);
+    if (test_event_dsp_warm_reset()) return 1;
+    if (test_audio_connector_warm_reset()) return 1;
     if (test_c3_warm_reset()) return 1;
     if (test_sharp_warm_reset()) return 1;
     puts("machine warm reset: PASS");

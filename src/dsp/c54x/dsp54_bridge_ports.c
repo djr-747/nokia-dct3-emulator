@@ -3,6 +3,7 @@
  * state, command-level comparator, slot-timer knob, COBBA channel select,
  * the periphmap ledger and the port read/write dispatch tables. */
 #include "dsp54_bridge_internal.h"
+#include "dsp54_bridge_ports_internal.h"
 #include "dsp54_bridge_tick.h"
 #include "dsp54_bridge_rf_edge.h"
 #include "hw/cobba/cobba_rf_fcch.h"
@@ -14,9 +15,6 @@
 #include "mad2/cobba.h"
 #include "gsm/l1/gsm_dl.h"
 #include "dct3_dsp54.h"
-#include "calypso_c54x.h"
-#include "calypso_c54x_irq_trace.h"
-#include "hw/arm/calypso/calypso_debug.h"
 #include "dsp54_bridge_hpi.h"
 #include "dsp54_bridge_diag.h"
 #include "dsp54_bridge_port_trace.h"
@@ -34,7 +32,6 @@
 
 Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
 #include "dsp54_bridge_prelude.h"
-extern int g_c54x_pmap_handled;
 extern int g_rf_captrace_on;
 
 
@@ -168,8 +165,10 @@ static int g_cmdlevel_typed_dirty = 1;
 void dsp54_bridge_requests_write_pa2(Dsp54BridgeCtx *ctx, uint16_t mask)
 {
     if (dsp54_bridge_request_ports_independent(ctx)) {
+        ctx->cmdlevel_sample_current = false;
         g_cmdlevel_typed_dirty = 1;
         dsp54_bridge_requests_state_write_pa2(&ctx->requests, mask);
+        dsp54_accessory_set_mask(&ctx->accessory, mask);
     }
 }
 
@@ -182,6 +181,7 @@ uint16_t dsp54_bridge_requests_assert(Dsp54BridgeCtx *ctx,
 
     if (!dsp54_bridge_request_ports_independent(ctx))
         return 0u;
+    ctx->cmdlevel_sample_current = false;
     g_cmdlevel_typed_dirty = 1;
     status = dsp54_bridge_requests_state_assert(
         &ctx->requests, source_bits, &previous);
@@ -197,6 +197,7 @@ uint16_t dsp54_bridge_requests_ack(Dsp54BridgeCtx *ctx,
 {
     if (!dsp54_bridge_request_ports_independent(ctx))
         return 0u;
+    ctx->cmdlevel_sample_current = false;
     g_cmdlevel_typed_dirty = 1;
     return dsp54_bridge_requests_state_ack(&ctx->requests, acknowledge_bits);
 }
@@ -266,6 +267,7 @@ static void ctsi_rom6_counter_schedule(Dsp54BridgeCtx *bc,
         return;
     slottimer_lazy();
     hot_env_lazy();
+    if (bc->sem.rf_runtime) bc->sem.rf_runtime->tail_until = 0;
     status = dsp54_bridge_rf_counter_schedule(
         &bc->rf_frame_counter, ctsi_counter_stamp(bc, rtc_mono), policy,
         g_hot_env.ctsi_port0f_trace, op, write_value, write_status,
@@ -429,14 +431,24 @@ int dsp54_p27_tx_release(Dsp54BridgeCtx *c, uint16_t active_p0f,
 // bits8-10, bit7, bit1, bit0, bits5-6. Bits 11/13-15 are NOT dispatched (status flags) —
 // excluded from the level computation or an unacked bit15 would re-interrupt forever.
 #define HOSTCMD_DISPATCH_MASK 0x17FFu
-uint16_t dsp54_cmdlevel_request_word(uint16_t raw_port1,
-                                     uint16_t mdisnd_tail,
-                                     uint16_t mdisnd_head) {
-    /* UNFAITHFULL legacy-family projection. Selected ROM6 bypasses this raw
-     * API-cell view and uses the independent request-state adapter. */
-    (void)mdisnd_tail; (void)mdisnd_head;
-    return raw_port1;
+
+/* ROM4 checks both ring directions and uses a separate level comparator.
+ * The caller rules out stores since the last full post-slice sample. */
+bool dsp54_legacy_requests_quiet(const Dsp54BridgeCtx *bridge,
+                                 const MdiCursorSnapshot *sample)
+{
+    if (!sample || !sample->valid || !bridge->mdi_post_seen ||
+        sample->snd_tail != bridge->mdi_post_tail ||
+        sample->snd_head != bridge->sem.ring_fiq_snd ||
+        sample->rcv_tail != bridge->sem.ring_fiq_rcv ||
+        bridge->cmdlevel_knob <= 0 || bridge->serving3800_held || bridge->terminal_held)
+        return false;
+    uint16_t requests = dsp54_cmdlevel_request_word(dsp54_bridge_requests_read_pa1(bridge),
+                                                     sample->snd_tail, sample->snd_head);
+    bool high = (requests & (uint16_t)~bridge->requests.mask & HOSTCMD_DISPATCH_MASK) != 0;
+    return high == bridge->cmdlevel_state;
 }
+
 uint16_t mcu_word(DspMem mem, uint32_t a) {
     if (!a || !mem.base) return 0;
     uint32_t i = a & mem.mask;
@@ -505,16 +517,11 @@ void port_lazy(void) {
 // Called event-driven for DSP mask/ack writes and sampled per-tick as a backstop.
 // Deassertions update state; only a modeled 0->1 level transition pulses INT2.
 static void bit1_post_event_set(uint16_t tail);
-/* ATD3i: exact no-change return. cmdlevel_eval's only side effects are
- * transition-gated (bit1 tail-change latch, 0->1 level/line edges), so
- * when every sampled input and the comparator state itself match the
- * previous completed evaluation, running it again is a no-op. The
- * signature covers both provider branches' full input sets, the hold
- * flags folded into the dispatch mask, the comparator state (external
- * writers reset it before calling), and the bridge/DSP identity (a
- * snapshot restore that reuses the context still flips
- * line_sample_valid or the state). Any change costs exactly one
- * confirmation evaluation, which then re-arms the cache. */
+/* The signature covers ROM6 requests and legacy inputs, including
+ * holds, sampled line history, and bridge/DSP identity. A changed
+ * input forces an evaluation and stores its settled signature.
+ * Reset and restore invalidate the cache. Selected ROM4 instead uses
+ * its own posted tail and INT2 comparator level. */
 typedef struct CmdlevelSig {
     const void *bc;
     const void *dsp;
@@ -615,6 +622,15 @@ void cmdlevel_eval(uint64_t dsp_steps) {
     if (g_cmdlevel < 0) g_cmdlevel = dsp54_faithful("DSP54_CMDLEVEL");
     if (!g_cmdlevel || !g_dsp || !g_dsp_run) return;
     port_lazy();
+    /* ROM4 already remembers the posted tail and the comparator level.
+     * Resampling either can only act on a change, so evaluating the
+     * comparator directly is cheaper than building a second snapshot. */
+    if (g_bc->selected_image_protocol_valid &&
+        g_bc->selected_image_protocol == DSP54_RF_PROTOCOL_ROM4) {
+        g_bc->cmdlevel_sample_current = false;
+        cmdlevel_eval_run(dsp_steps);
+        return;
+    }
     if (cmdlevel_typed_inputs_settled()) {
         return;
     }
@@ -623,6 +639,7 @@ void cmdlevel_eval(uint64_t dsp_steps) {
         cmdlevel_sig_compute(&sig);
         if (g_cmdlevel_sig_valid &&
             !memcmp(&sig, &g_cmdlevel_sig, sizeof sig)) {
+            g_bc->cmdlevel_sample_current = sig.selected && sig.line_sample_valid;
             g_cmdlevel_typed_dirty = 0;
             return;
         }
@@ -651,15 +668,13 @@ static void cmdlevel_eval_run(uint64_t dsp_steps) {
             return;
         if (edge != DSP54_REQUEST_EDGE_NONE) {
             g_cmdlevel_edges++;
-            c54x_irq_trace_set_dsp_steps(dsp_steps);
             /* ROM6 PA1/PA2 peripheral requests assert INT1. The counter
              * comparator positive/nonmatch bench controls pin vector17. */
-            dsp54_host_interrupt_evidence(g_dsp, 17,
-                edge == DSP54_REQUEST_EDGE_DEFINITE ? C54X_IRQ_EDGE_DEFINITE :
-                                                     C54X_IRQ_EDGE_POSSIBLE);
+            dsp54_host_interrupt_evidence(g_dsp, 17, edge);
         }
         /* This compatibility scalar is not the ROM6 line-history owner. */
         g_cmdlevel_state = g_bc->requests.line == DSP54_REQUEST_LINE_HIGH;
+        g_bc->cmdlevel_sample_current = true;
         return;
     }
     uint16_t tail, head;
@@ -704,8 +719,7 @@ static void cmdlevel_eval_run(uint64_t dsp_steps) {
         if (other_level && !g_cmdlevel_state) {
             g_cmdlevel_edges++;
             dsp54_host_interrupt(g_dsp, 18);
-            if ((g_log || dsp54_diag_commlog_level() > 0 || dsp54_bit1latch_mode() ||
-                 dsp54_p2clrbit1() || dsp54_p1clrbit1()) && g_cmdlevel_edges <= 32)
+            if ((g_log || dsp54_diag_commlog_level() > 0) && g_cmdlevel_edges <= 32)
                 fprintf(stderr,
                         "[dsp54] CMDLEVEL held-compare unrelated edge#%llu "
                         "p1=0x%04X p2=0x%04X @dsp_steps=%lluk\n",
@@ -718,8 +732,7 @@ static void cmdlevel_eval_run(uint64_t dsp_steps) {
     if (level && !g_cmdlevel_state) {
         g_cmdlevel_edges++;
         dsp54_host_interrupt(g_dsp, 18);                  // INT2 -> vec18 -> 0x3598
-        if ((g_log || dsp54_diag_commlog_level() > 0 || dsp54_bit1latch_mode() ||
-             dsp54_p2clrbit1() || dsp54_p1clrbit1()) && g_cmdlevel_edges <= 32)
+        if ((g_log || dsp54_diag_commlog_level() > 0) && g_cmdlevel_edges <= 32)
             fprintf(stderr, "[dsp54] CMDLEVEL edge#%llu INT2 p1=0x%04X p2=0x%04X tail=0x%02X "
                     "head=0x%02X @dsp_steps=%lluk\n", g_cmdlevel_edges, p1, p2, tail, head,
                     (unsigned long long)(dsp_steps/1000));
@@ -965,6 +978,8 @@ void portledger_emit(Dsp54MachineStamp now, uint16_t pa, char dir,
 
 
 uint16_t c54x_port_read(void *opaque, uint16_t pa) {
+    if (pa >= 0x0100u)
+        return 0;
     /* The port token may be the bridge or a caller-owned monitor binding. */
     CobbaRfSampleObserverContext *rf_observer = NULL;
     CobbaRfSampleObserverContext *join_observer = NULL;
@@ -994,7 +1009,7 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
             bc->rf_frame_counter.counter.epoch_generation);
     /* pa4 measurement-engine: a due completion (strobe + ROM dwell) lands
      * ahead of this read, so the firmware's next gate check observes it. */
-    cobba_meas_engine_drain(bc, dsp54_insn_count(bc ? bc->dsp : NULL));
+    cobba_meas_engine_drain(bc, (uint32_t)dsp54_elapsed_cycles(bc ? bc->dsp : NULL));
     port_lazy();
     if (!g_p27_init) { g_p27_init = 1;
         const char *v = getenv("DSP54_P27"); if (v && *v) { g_p27_on = 1; g_p27_val = (uint16_t)strtol(v, 0, 0); } }
@@ -1117,19 +1132,23 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
             // bit12 always reads 0 (instant ready) so the 0x465C/0x466F/0x45F8 busy-polls exit;
             // the low 12 bits are the addressed register's value (the 12-bit ADC reading).
             rv = cobba_serial_read_value(&g_cobba);
-            g_c54x_pmap_handled = 1;
             if (g_cobbalog)
                 fprintf(stderr, "[cobba] R reg[0x%02X] -> 0x%03X  dsp_pc=0x%04X\n",
                         g_cobba.addr & (COBBA_NREG - 1u), rv, dsp54_diag_pc());
         }
     }
     else if (pa == 0x27) {                                                  // codec RX FIFO
+        /* The borrowed pointers track live RF state through the FIFO read. */
         CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(svc_rf);
         /* UNFAITHFULL input oracle: validate before consuming a word;
          * mismatch terminates without a pop or physical fallback. */
         dsp54_descriptor_oracle_guard_p27(bc, bc ? bc->dsp : NULL,
                                           &cobba_owner, svc_clk.rtc_mono);
-        if (cobba_rf_diagnostic_window_pending(&cobba_owner)) {
+        const bool diagnostic_window =
+            cobba_rf_diagnostic_window_pending(&cobba_owner);
+        const bool rf_enabled = !diagnostic_window && svc_rf &&
+            cobba_rf_enabled(&cobba_owner);
+        if (diagnostic_window) {
             /* UNFAITHFULL: explicit admitted input bypasses receiver gates and capture
              * setup. Consume the existing FIFO through the real P27 path;
              * no guest-private channel/mode cell selects these words. */
@@ -1139,18 +1158,16 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                 &fcch_trace_coordinate);
             rv = sample.value;
             p27_source_trace_with_observer(now, &sample, join_observer);
-            g_c54x_pmap_handled = 1;
         }
-        else if (svc_rf && cobba_rf_enabled(&cobba_owner) &&
+        else if (rf_enabled &&
                  dsp54_bridge_pa09_probe_phase_capture_pending(bc) &&
                  cobba_owner.handset && cobba_owner.handset->rx_enabled) {
             /* A future signal-derived PA09 opportunity owns the receive
              * boundary until its autonomous physical block is emitted.  Do
              * not expose an early direct sample or synthesize P27 input. */
             rv = 0u;
-            g_c54x_pmap_handled = 1;
         }
-        else if (svc_rf && cobba_rf_enabled(&cobba_owner) &&
+        else if (rf_enabled &&
                  dsp54_bridge_pa09_probe_phase_deferred(bc) &&
                  cobba_owner.handset && cobba_owner.handset->rx_enabled &&
                  cobba_owner.handset->fifo_count == 0u &&
@@ -1160,9 +1177,8 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
              * sample before the validated physical target; ordinary FIFO and
              * post-clock underrun behavior remains unchanged. */
             rv = 0u;
-            g_c54x_pmap_handled = 1;
         }
-        else if (svc_rf && cobba_rf_enabled(&cobba_owner)) {                                           // RF/COBBA RX stream
+        else if (rf_enabled) {                                           // RF/COBBA RX stream
             CobbaRfCaptureSetupState readout_setup;
             const CobbaRfCaptureSetupState *readout_setup_p = NULL;
             unsigned setup_activated = 0u;
@@ -1171,20 +1187,17 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
              * Keep the full snapshot off this billion-instruction path; the
              * one-shot marker is the only production condition that can make
              * the setup state relevant. */
-            CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(svc_rf);
-            if (cobba_rf_latched_capture_setup_pending(&cobba_owner2)) {
-                CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(svc_rf);
-                cobba_rf_capture_setup_state(&cobba_owner3, &readout_setup);
+            if (cobba_rf_latched_capture_setup_pending(&cobba_owner)) {
+                cobba_rf_capture_setup_state(&cobba_owner, &readout_setup);
                 readout_setup_p = &readout_setup;
             }
             // A FIFO read only consumes the already-clocked COBBA capture.  It
             // must never mutate the serving-cell identity; that snapshot is
             // installed once after mad2_sim_select_plmn(), just as ROM6
             // constructs its SI/LAI from the active SIM configuration.
-            CobbaRfOwner cobba_owner17 = cobba_rf_owner_from_state(svc_rf);
             if (!g_rf_capture_readout_armed && g_rxstream_on &&
                 readout_setup_p && readout_setup.setup_pending &&
-                cobba_rf_latched_capture_available(&cobba_owner17)) {
+                cobba_rf_latched_capture_available(&cobba_owner)) {
                 rf_capture_lifecycle_emit(now, svc_rf, "p27-capture-read",
                                            "first-finite-read");
                 /* Completion of the external P04/P29 envelope arms its
@@ -1193,20 +1206,16 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                 unsigned capture_offset =
                     !readout_setup.token_assignment_generation &&
                     g_hot_env.rf_capture_p03_setup_image ? 0u : 32u;
-                CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(svc_rf);
-                cobba_rf_fifo_flush_capture(&cobba_owner4);
-                CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(svc_rf);
+                cobba_rf_fifo_flush_capture(&cobba_owner);
 
                 g_rf_capture_readout_armed =
-                    cobba_rf_activate_latched_capture_offset(&cobba_owner5, capture_offset);
+                    cobba_rf_activate_latched_capture_offset(&cobba_owner, capture_offset);
                 setup_activated = g_rf_capture_readout_armed ? 1u : 0u;
                 if (g_rf_captrace_on && g_rf_capture_readout_armed) {
                     static uint32_t last_readout_epoch = UINT32_MAX;
                     static unsigned last_readout_idx;
                     unsigned ri = ++last_readout_idx;
-                    CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(svc_rf);
-                    uint32_t re = cobba_rf_capture_epoch(&cobba_owner6);
-                    CobbaRfOwner cobba_owner18 = cobba_rf_owner_from_state(svc_rf);
+                    uint32_t re = cobba_rf_capture_epoch(&cobba_owner);
                     fprintf(stderr,
                         "[dsp54] CAPTRACE-DIAG host=%llu dsp=%llu "
                         "mode=%04x desc=%04x "
@@ -1217,12 +1226,12 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                         (unsigned long long)svc_clk.dsp_steps,
                         dsp54_diag_data_peek(g_dsp, 0x00ACu),
                         dsp54_diag_data_peek(g_dsp, 0x194Cu),
-                        (unsigned)cobba_rf_capture_peek_fn(&cobba_owner18, 32u),
-                        cobba_rf_capture_peek_burst(&cobba_owner18, 32u),
-                        cobba_rf_capture_peek_burst(&cobba_owner18, 56u),
-                        cobba_rf_capture_peek_word(&cobba_owner18, 32u),
-                        cobba_rf_capture_peek_word(&cobba_owner18, 56u),
-                        cobba_rf_capture_peek_word(&cobba_owner18, 88u),
+                        (unsigned)cobba_rf_capture_peek_fn(&cobba_owner, 32u),
+                        cobba_rf_capture_peek_burst(&cobba_owner, 32u),
+                        cobba_rf_capture_peek_burst(&cobba_owner, 56u),
+                        cobba_rf_capture_peek_word(&cobba_owner, 32u),
+                        cobba_rf_capture_peek_word(&cobba_owner, 56u),
+                        cobba_rf_capture_peek_word(&cobba_owner, 88u),
                         ri, re,
                         (unsigned)dsp54_diag_data_peek(g_dsp, 0x1344u),
                         (unsigned)dsp54_diag_data_peek(g_dsp, 0x1949u),
@@ -1232,16 +1241,14 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                             : "");
                     last_readout_epoch = re;
                 }
-                CobbaRfOwner cobba_owner19 = cobba_rf_owner_from_state(svc_rf);
                 if (g_rf_capture_readout_armed &&
                     g_hot_env.rf_capture_setup32 &&
                     readout_setup_p &&
                     readout_setup_p->token_assignment_generation &&
-                    cobba_rf_latched_capture_setup_discard(&cobba_owner19, 32u)) {
+                    cobba_rf_latched_capture_setup_discard(&cobba_owner, 32u)) {
                     setup_discarded = 1u;
                     /* Setup is consumed; arm at the first assigned image word. */
-                    CobbaRfOwner cobba_owner7 = cobba_rf_owner_from_state(svc_rf);
-                    cobba_rf_ua_vectortrace_arm(&cobba_owner7);
+                    cobba_rf_ua_vectortrace_arm(&cobba_owner);
                     if (g_hot_env.rf_capture_setup32_trace &&
                         (!bc || svc_clk.dsp_steps >=
                                    g_hot_env.rf_capture_setup32_trace_after))
@@ -1255,7 +1262,6 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
             }
             rf_capture_setup_trace_p27(now, svc_rf, readout_setup_p,
                                        setup_activated, setup_discarded);
-            CobbaRfOwner cobba_owner20 = cobba_rf_owner_from_state(svc_rf);
 #if C54X_DIAGNOSTIC_BUILD
             Dsp54RfScheduleSnapshot p27_schedule_before =
                 dsp54_bridge_rf_schedule_snapshot(bc);
@@ -1269,9 +1275,9 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
              * activation above also selects an already latched image. Only
              * the pre-clock empty-FIFO fallback generates fresh RF here;
              * a clocked empty FIFO reports an underrun without sampling. */
-            if (cobba_owner20.handset->rx_enabled &&
-                !cobba_owner20.handset->fifo_count &&
-                !cobba_owner20.handset->fifo_clocked)
+            if (cobba_owner.handset->rx_enabled &&
+                !cobba_owner.handset->fifo_count &&
+                !cobba_owner.handset->fifo_clocked)
                 dsp54_rf_synth_require_receiver(bc, "p27-direct");
             /* ROM6 FCCH hunt: the DSP hunt ISR waits on hunt-dwell P27
              * input while the bridge lattice is still pre-lock.  Scan
@@ -1295,7 +1301,7 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                  p27_synth_ch == 0u || p27_synth_ch > 1023u))
                 p27_use_ch = 1u;
             CobbaRfSampleResult p27_result = cobba_rf_sample_result_at(
-                &cobba_owner20, p27_use_ch,
+                &cobba_owner, p27_use_ch,
                 (rf_observer && rf_observer->observer) ? rf_observer : NULL,
                 &fcch_trace_coordinate);
             {
@@ -1354,9 +1360,8 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                 now, svc_rf, rv, readout_setup_p, setup_activated, setup_discarded);
             p27_source_trace_with_observer(now, &p27_result, join_observer);
             if (bc && svc_rf && p27_result.reason == COBBA_RF_SAMPLE_REASON_FIFO) {
-                CobbaRfOwner drain_owner = cobba_rf_owner_from_state(svc_rf);
                 dsp54_bridge_pa09_probe_acquisition_drain(
-                    bc, &drain_owner);
+                    bc, &cobba_owner);
             }
             /* The channel argument is fail-closed until an external MAD
              * synthesizer-control transaction owns it. */
@@ -1412,13 +1417,10 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                     uint64_t src_qs = 0u;
                     uint32_t src_fn = 0u, src_pos = 0u, src_block = 0u;
                     char src_burst = '-', src_lane = '-';
-                    CobbaRfOwner cobba_owner13 = cobba_rf_owner_from_state(svc_rf);
-                    int have_source = cobba_rf_last_sample_source(&cobba_owner13,
+                    int have_source = cobba_rf_last_sample_source(&cobba_owner,
                         &src_qs, &src_fn, &src_pos, &src_burst, &src_lane,
                         &src_block);
-                    CobbaRfOwner cobba_owner14 = cobba_rf_owner_from_state(svc_rf);
-                    cobba_rf_capture_setup_state(&cobba_owner14, &cap);
-                    CobbaRfOwner cobba_owner22 = cobba_rf_owner_from_state(svc_rf);
+                    cobba_rf_capture_setup_state(&cobba_owner, &cap);
                     fprintf(stderr,
                             "[dsp54] P27STATE #%u host=%llu dsp=%llu fn=%04x "
                             "pc=%04x rv=%04x empty=%u from_fifo=%u rx=%u rdarm=%u "
@@ -1428,8 +1430,8 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                             (unsigned long long)g_host_cycle,
                             (unsigned long long)svc_clk.dsp_steps,
                             p27_state_fn, p27_state_pc, rv,
-                            cobba_rf_last_sample_empty(&cobba_owner22) ? 1u : 0u,
-                            cobba_rf_last_sample_from_fifo(&cobba_owner22) ? 1u : 0u,
+                            cobba_rf_last_sample_empty(&cobba_owner) ? 1u : 0u,
+                            cobba_rf_last_sample_from_fifo(&cobba_owner) ? 1u : 0u,
                             g_rxstream_on ? 1u : 0u,
                             g_rf_capture_readout_armed ? 1u : 0u,
                             g_bc->capture_p29_stage, cap.capture_epoch,
@@ -1446,13 +1448,11 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
             /* Observer-only physical handoff ledger.  It sees the exact
              * value returned to the native DSP and cannot alter the FIFO,
              * timing, assignment, or equalizer state. */
-            CobbaRfOwner cobba_owner15 = cobba_rf_owner_from_state(svc_rf);
-            CobbaRfOwner cobba_owner23 = cobba_rf_owner_from_state(svc_rf);
-            if (cobba_rf_ua_vectortrace_enabled(&cobba_owner15))
-                cobba_rf_ua_vectortrace_ingest(&cobba_owner23,
+            if (cobba_rf_ua_vectortrace_enabled(&cobba_owner))
+                cobba_rf_ua_vectortrace_ingest(&cobba_owner,
                     rv, g_dsp ? dsp54_diag_data_peek(g_dsp, 0x00ACu) : 0u,
                     g_dsp ? dsp54_diag_data_peek(g_dsp, 0x194Cu) : 0u,
-                    cobba_rf_last_sample_empty(&cobba_owner23));
+                    cobba_rf_last_sample_empty(&cobba_owner));
             rf_window_note_read(rv);
             if (g_rfprodtrace && g_dsp && g_rfprodtrace_n < 4096u) {
                 CobbaRfContractState rf;
@@ -1462,8 +1462,7 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                 dsp54_diag_rf_contract_state(&rf);
                 uint16_t prod_mode = dsp54_diag_data_peek(g_dsp, 0x00ACu);
                 uint16_t prod_desc = dsp54_diag_data_peek(g_dsp, 0x194Cu);
-                CobbaRfOwner cobba_owner16 = cobba_rf_owner_from_state(svc_rf);
-                int src_valid = cobba_rf_last_sample_source(&cobba_owner16,
+                int src_valid = cobba_rf_last_sample_source(&cobba_owner,
                     &src_qs, &src_fn, &src_pos, &src_burst, &src_lane,
                     &src_block);
                 /* Skip boot/RSSI traffic: the join is specifically the
@@ -1506,7 +1505,6 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                             dsp54_diag_data_peek(g_dsp, 0xAC), dsp54_diag_pc(), rt);
                 }
             }
-            g_c54x_pmap_handled = 1;
         }
         else {
 #if C54X_DIAGNOSTIC_BUILD
@@ -1521,9 +1519,8 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                 cobba_rf_sample_observe_returned(svc_rf,
                     svc_rf->handset.synth_arfcn, rv,
                     COBBA_RF_SAMPLE_STATUS_DISABLED, rf_observer);
-            if (cob || g_p27_on) g_c54x_pmap_handled = 1;
         } }
-    else if (pa == 0x21 && cob) { rv = cob_in; g_c54x_pmap_handled = 1; }   // codec ADC sample (mic in)
+    else if (pa == 0x21 && cob) { rv = cob_in; }   // codec ADC sample (mic in)
     // COBBA parallel datapath reads (MFI; see the g_cobba_par block). All return 0 with the
     // model OFF — identical to the historical unmodelled behaviour.
     else if (pa == 0x0Du && ctsi_rom6_counter_selected(bc)) {
@@ -1533,7 +1530,6 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
         /* The ROM6 input is held reset at zero until both top and load have
          * been programmed. It never falls through to COBBA AGC. */
         rv = status == DSP54_RF_COUNTER_OK ? count : 0u;
-        g_c54x_pmap_handled = 1;
     }
     else if (pa == 0x0Du && ctsi_rom4_profile_selected(bc)) {
         cobba_par_lazy();
@@ -1550,7 +1546,6 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                 if (period > 1u && clock_qs >= bc->fcch_epoch_origin_qs)
                     rv = (uint16_t)((clock_qs - bc->fcch_epoch_origin_qs) % period);
             }
-            g_c54x_pmap_handled = 1;
             if (g_cobbalog) fprintf(stderr, "[cobba] PAR port(0Dh) -> 0x%04X  dsp_pc=0x%04X\n",
                                     rv, dsp54_diag_pc());
         }
@@ -1597,7 +1592,6 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
         /* ROM3/ROM5 and an unresolved image have no selected PA13 contract.
          * Do not silently borrow ROM4's nominal AGC value. */
         rv = 0u;
-        g_c54x_pmap_handled = 1;
         if (bc)
             dsp54_bridge_rf_counter_unbound_read(
                 &bc->rf_frame_counter,
@@ -1605,20 +1599,29 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
     }
     else if (pa == 0x38) { cobba_par_lazy();                    // bus status + latched path selector
         rv = (uint16_t)(g_cobba_par.status | (g_cobba_par.latch[8] & 0x0010));
-        if (g_cobba_par.on) g_c54x_pmap_handled = 1; }
+        if (bc && bc->p39.fire_result && !g_cobba_par.pin_status)
+            rv = (uint16_t)((rv & ~COBBA_P39_FIRE_STATUS_MASK) |
+                            (bc->p39.fire_result & COBBA_P39_FIRE_STATUS_MASK));
+    }
     else if (pa == 0x39) { cobba_par_lazy();                    // RX I/Q burst sample / block result
         if (g_cobba_par.on) {
             if (!cobba_p39_read(&rv))
                 rv = g_cobba_par.iq;
-            g_c54x_pmap_handled = 1;
         } }
-    else if (pa == 0x3A) { cobba_par_lazy();                    // AGC/meas readback A
-        if (g_cobba_par.on) { rv = (uint16_t)(g_cobba_par.meas_a & 0x0FFF); g_c54x_pmap_handled = 1; } }
-    else if (pa == 0x3B) { cobba_par_lazy();                    // AGC/meas readback B
-        if (g_cobba_par.on) { rv = (uint16_t)(g_cobba_par.meas_b & 0x0FFF); g_c54x_pmap_handled = 1; } }
+    else if (pa == 0x3A || pa == 0x3B) { cobba_par_lazy();      // FIRE correction readback
+        if (g_cobba_par.on) {
+            const bool position = pa == 0x3A;
+            const bool pinned = position ? g_cobba_par.pin_meas_a : g_cobba_par.pin_meas_b;
+            if (bc && bc->p39.fire_result == COBBA_P39_FIRE_CORRECTABLE && !pinned)
+                rv = position ? bc->p39.fire_error_position : bc->p39.fire_error_mask;
+            else
+                rv = (position ? g_cobba_par.meas_a : g_cobba_par.meas_b) & 0x0FFFu;
+        } }
+    else if (pa == DSP54_ACCIF_RX_PORT) {
+        (void)dsp54_accessory_read(&bc->accessory, dsp54_bridge_accif_baud(bc), &rv);
+    }
     else if (pa == 0x36) {
-        rv = 0x4000u;
-        g_c54x_pmap_handled = 1;
+        rv = cobba_parallel_control_read();
     }
     /* Port 0x36 transaction-DONE (bit14): the resident polled handshake at
      * 0x9129 (write cmd + P0-bit4 strobe, poll bit14, read back) runs with
@@ -1629,7 +1632,7 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
      * command) never observe bit14 — verified no-op for 5110/6110/6150. */
     /* PA1/PA2 are peripheral request/mask registers. API854/855 are shared
      * payload, including ROM4 COBBA commands; acknowledgements cannot edit them. */
-    else if (pa == 0x00) { rv = g_port0_latch; g_c54x_pmap_handled = 1; }
+    else if (pa == 0x00) { rv = g_port0_latch; }
     else if (pa == 0x01 && bc) {
         rv = dsp54_bridge_request_ports_independent(bc)
             ? dsp54_bridge_requests_read_pa1(bc)
@@ -1645,7 +1648,6 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
             ctsi_sch_epoch_commit(now, svc_rf,
                                   g_bc->fcch_epoch_origin_qs))
             g_bc->fcch_epoch_stage = FCCH_EPOCH_LOCKED;
-        g_c54x_pmap_handled = 1;
     }
     else if (pa == 0x02 && bc) {
         if (dsp54_bridge_request_ports_independent(bc)) {
@@ -1655,7 +1657,6 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
             rv = g_dsp ? dsp54_hpi_read(g_dsp, g_port2_addr)
                        : mcu_word(svc_mem, g_port2_addr);
         }
-        g_c54x_pmap_handled = 1;
     }
     else if (pa == 0x03) {
         /* P03 exposes the peripheral output latch to the ROM's deliberate
@@ -1677,17 +1678,14 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                         (unsigned long long)svc_clk.dsp_steps);
             }
         }
-        g_c54x_pmap_handled = 1;
     }
     else if (pa == 0x0C) {
         /* Bench-proven writable readback mask (see port0c_latch). */
         rv = (uint16_t)(g_port0c_latch & 0x003Cu);
-        g_c54x_pmap_handled = 1;
     }
     else if (pa == 0x13) {
         /* Bench-proven writable readback mask 0x000F (see port13_latch). */
         rv = (uint16_t)(g_port13_latch & 0x000Fu);
-        g_c54x_pmap_handled = 1;
     }
     /* The p0E adjustment vector captures ports 13/14/15, then compares its
      * p15 sample with the p10 snapshot in [0x06E9] before it reads p0E back.
@@ -1886,13 +1884,12 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
     p27_write_trace_observe(now, pa, val);
     /* pa4 measurement-engine: drain a due completion first (a re-strobe
      * supersedes it below), then track this write for the strobe
-     * signature. Instruction-granular time base: the ROM dwell is 5 DSP
-     * insns, below scheduler dsp_steps granularity. */
+     * signature. The write gap and device dwell use elapsed DSP clocks. */
     {
-        uint32_t eng_insn = dsp54_insn_count(bc ? bc->dsp : NULL);
-        cobba_meas_engine_drain(bc, eng_insn);
+        uint32_t eng_clock = (uint32_t)dsp54_elapsed_cycles(bc ? bc->dsp : NULL);
+        cobba_meas_engine_drain(bc, eng_clock);
         if (!(rom6_timed_output && pa == 0x04u))
-            cobba_meas_engine_on_write(bc, pa, eng_insn);
+            cobba_meas_engine_on_write(bc, pa, eng_clock);
     }
     /* PA09 arms the topology-owned compare scheduler after the ordinary
      * measurement-hook side effect; port writes never emit samples directly. */
@@ -1911,17 +1908,21 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
                     bc, &cobba_owner9, g_rxstream_on != 0u);
             }
             (void)dsp54_bridge_pa09_probe_arm(bc, val, now, g_host_cycle);
-            g_c54x_pmap_handled = 1;
         }
     }
     portledger_emit(now, pa, 'W', val, writer_pc_available, writer_pc);
     p29trace_emit(now, svc_rf, 'W', pa, val);
     if (g_log) fprintf(stderr, "[dsp54] PORTW pa=0x%02X val=0x%04X\n", pa, val);
-    if (dsp54_bridge_timed_output_port_write(
-            bc, pa, val, now, g_host_cycle))
-        g_c54x_pmap_handled = 1;
+    (void)dsp54_bridge_timed_output_port_write(bc, pa, val, now, g_host_cycle);
+    Dsp54RfCounterEqualityPolicy counter_policy =
+        pa >= 0x0du && pa <= 0x0fu && rom6_rf_counter
+        ? dsp54_bridge_counter_write_policy(bc, now)
+        : DSP54_RF_COUNTER_INCLUDE_CURRENT;
     if (pa == 0x0Du && (rom6_rf_counter || pa09_topology)) {
         Dsp54RfCounterStatus status;
+        /* ROM6 board probe B13 observed the PA0D/PA0E register mask. */
+        if (rom6_rf_counter)
+            val &= 0x3fffu;
         slottimer_lazy();
         status = dsp54_bridge_rf_counter_write_load(
             &bc->rf_frame_counter, val, svc_clk.rtc_mono);
@@ -1932,7 +1933,7 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
                 DSP54_RF_COUNTER_OP_LOAD, val, status);
         if (rom6_rf_counter)
             ctsi_rom6_counter_schedule(
-                bc, svc_clk.rtc_mono, DSP54_RF_COUNTER_INCLUDE_CURRENT,
+                bc, svc_clk.rtc_mono, counter_policy,
                 DSP54_RF_COUNTER_OP_LOAD, val, status);
         if (status == DSP54_RF_COUNTER_OK) {
             if (rom6_rf_counter)
@@ -1942,7 +1943,6 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
                 dsp54_bridge_pa09_probe_counter_reprogrammed(
                     bc, now, g_host_cycle);
         }
-        g_c54x_pmap_handled = 1;
     }
     /* ROM6 acquisition probe (single-shot, RACH-gated). Counts
      * once-per-frame P0E=0x1387 punches at stable phase under the ROM6
@@ -1999,19 +1999,24 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
             }
         }
     }
-    if (pa == 0x00) { g_port0_latch = val; g_c54x_pmap_handled = 1; }
-    if (pa == 0x03) { g_port3_latch = val; g_c54x_pmap_handled = 1; }
-    if (pa == 0x0C) { g_port0c_latch = (uint16_t)(val & 0x003Cu); g_c54x_pmap_handled = 1; }
-    if (pa == 0x13) { g_port13_latch = (uint16_t)(val & 0x000Fu); g_c54x_pmap_handled = 1; }
+    if (pa == 0x00) { g_port0_latch = val; }
+    if (pa == 0x03) { g_port3_latch = val; }
+    if (pa == 0x0C) { g_port0c_latch = (uint16_t)(val & 0x003Cu); }
+    if (pa == 0x13) { g_port13_latch = (uint16_t)(val & 0x000Fu); }
     if (pa == 0x04) {
         g_port4_latch = val;
+        /* Reprogramming an open FIFO to the deferred hunt replaces its
+         * current short-block deadline with the pending long compare. */
+        if (rom4_legacy_timer && g_hot_env.ctsi_rx_block_clock &&
+            g_rxstream_on && g_rf_block_next && p04_old != val &&
+            ctsi_rx_deferred_block_profile_active())
+            dsp54_bridge_rf_block_deadline_set(bc, 0u);
         if (!rom6_timed_output) {
             if (val != 0x0834u)
                 g_bc->rf_block_irq_owner = 0u;
             g_bc->ctsi_p29_sweep_state = 0u;
             g_bc->ctsi_p29_image_state = 0u;
         }
-        g_c54x_pmap_handled = 1;
     }
     /* Recover the FCCH-derived CTSI epoch from the refinement transaction and
      * handset-local CTSI time. Its P03 falling edge establishes the containing
@@ -2231,9 +2236,13 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
      * write boundary so semantics can be recovered without changing either
      * clock. */
     if (pa == 0x0Eu) {
+        if (rom6_rf_counter)
+            val &= 0x3fffu;
         g_ctsi_port0e_last_write = val;
         if (rom6_rf_counter || pa09_topology) {
             Dsp54RfCounterStatus status;
+            uint32_t counter_epoch = bc->rf_frame_counter.counter.epoch_generation;
+
             slottimer_lazy();
             status = dsp54_bridge_rf_counter_write_top(
                 &bc->rf_frame_counter, val, svc_clk.rtc_mono);
@@ -2247,17 +2256,18 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
             }
             if (rom6_rf_counter)
                 ctsi_rom6_counter_schedule(
-                    bc, svc_clk.rtc_mono, DSP54_RF_COUNTER_INCLUDE_CURRENT,
+                    bc, svc_clk.rtc_mono, counter_policy,
                     DSP54_RF_COUNTER_OP_TOP, val, status);
             if (status == DSP54_RF_COUNTER_OK) {
                 if (rom6_rf_counter)
                     dsp54_bridge_timed_output_counter_reprogrammed(
                         bc, now, g_host_cycle);
-                if (pa09_scheduler)
+                /* An unchanged TOP write preserves the PA09 block cadence. */
+                if (pa09_scheduler &&
+                    counter_epoch != bc->rf_frame_counter.counter.epoch_generation)
                     dsp54_bridge_pa09_probe_counter_reprogrammed(
                         bc, now, g_host_cycle);
             }
-            g_c54x_pmap_handled = 1;
         }
         hot_env_lazy();
         if (rom4_legacy_timer &&
@@ -2421,7 +2431,7 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
                                                    val);
             bc->ctsi_port0f_active_value = val;
             ctsi_rom6_counter_schedule(
-                bc, svc_clk.rtc_mono, DSP54_RF_COUNTER_INCLUDE_CURRENT,
+                bc, svc_clk.rtc_mono, counter_policy,
                 DSP54_RF_COUNTER_OP_COMPARE, val, DSP54_RF_COUNTER_OK);
         }
         hot_env_lazy();
@@ -2981,9 +2991,8 @@ port0f_trace_done:;
                               g_bc, now);
                           if (dsp54_ctsi_p0f_phasebank_owns_compare(g_bc) &&
                               !g_hot_env.ctsi_p0f_retained_bank_disable) {
-                              phase = (int64_t)dsp54_ctsi_p0f_phasebank_value(
-                                  g_bc, now);
-                              retained_p0f_bank = 1;
+                              phase = dsp54_ctsi_p0f_compare_phase(
+                                  g_bc, now, (uint16_t)target_qs, &retained_p0f_bank);
                           } else {
                               /* Until the exact serving-bank install
                                * transaction occurs, preserve the historical
@@ -3331,7 +3340,6 @@ port0f_trace_done:;
                              g_ctsi_epoch.ft_next_snapshot,
                              old_deadline, g_slottimer_deadline, 0);
           }
-          g_c54x_pmap_handled = 1;
           if (g_hot_env.ctsi_ledger && g_ctsi_arm_ledger_n < 512u &&
               (dsp54_diag_rf_bts_timeline() || g_hot_env.ctsi_ledger_legacy) &&
               (!g_hot_env.ctsi_ledger_eventonly ||
@@ -3490,7 +3498,6 @@ port0f_trace_done:;
               g_slottimer_p0e_armed = 1;
               g_slottimer_p0e_armed_gen = g_ctsi_port0f_generation;
           }
-          g_c54x_pmap_handled = 1;
       } }
     if (pa == 0x0Eu && rom4_legacy_timer) {
         uint64_t scale = g_slottimer_scale > 0
@@ -3527,8 +3534,7 @@ port0f_trace_done:;
     // the register file (faithful: 0x4604 wrote port 0x2D=data, then port 0x2C=reg&~0x10).
     { static int cob = -1; if (cob < 0) cob = dsp54_faithful("DSP54_COBBA");
       if (cob && pa == 0x2C) { cobba_lazy();
-          cobba_serial_select(&g_cobba, val, g_cobba_p2d_last);
-          g_c54x_pmap_handled = 1;
+          dsp54_bridge_cobba_select(g_bc, val);
           if (g_cobbalog)
               fprintf(stderr, "[cobba] %c sel 0x2C<=0x%02X reg=0x%02X%s  dsp_pc=0x%04X\n",
                       g_cobba.rw ? 'R' : 'W', val & 0xFF, g_cobba.addr,
@@ -3536,12 +3542,11 @@ port0f_trace_done:;
       }
       // capture the last value written to port 0x2D (the COBBA write data, latched before the
       // 0x2C write-select commits it).
-      if (cob && pa == 0x2D) { cobba_lazy(); g_cobba_p2d_last = val; g_c54x_pmap_handled = 1; } }
+      if (cob && pa == 0x2D) { cobba_lazy(); g_cobba_p2d_last = val; } }
     // COBBA/MAD parallel datapath write latch and RF synthesizer state.
     CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(svc_rf);
     if (svc_rf && cobba_rf_enabled(&cobba_owner3)) {
-        if (dsp54_rf_synth_port_write(g_bc, pa, val))
-            g_c54x_pmap_handled = 1;
+        (void)dsp54_rf_synth_port_write(g_bc, pa, val);
         /* Port 0x04 belongs to the recurrent RF-control script and latches
          * the completed slot-0 capture in the front end.  This peripheral
          * edge is deliberately independent of DSP descriptor RAM; captures
@@ -3575,13 +3580,9 @@ port0f_trace_done:;
             latch_result = cobba_rf_latch_frame_capture_with_observer(
                 &cobba_owner5, c54x_rf_channel(svc_rf),
                 capture_profile.capture_geometry, producer_context);
-            /* The HPI-visible op02 transaction arms four xCCH captures. P04
-             * consumes that peripheral transaction one image at a time;
-             * resident descriptor/frame cells do not advance it. */
-            CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(svc_rf);
-            CobbaRfOwner cobba_owner10 = cobba_rf_owner_from_state(svc_rf);
-            if (cobba_rf_xcch_pending(&cobba_owner6))
-                cobba_rf_align_next_xcch(&cobba_owner10);
+            /* P04 consumes one image from an explicitly armed xCCH capture. */
+            if (cobba_rf_xcch_pending(&cobba_owner5))
+                cobba_rf_align_next_xcch(&cobba_owner5);
             rf_capture_lifecycle_emit(now, svc_rf, "p04-latch", "capture-latched");
             /* A new completed slot capture replaces the front-end buffer and
              * is therefore a new readout transaction.  Rearm on this
@@ -3674,7 +3675,10 @@ port0f_trace_done:;
             rf_capture_setup_trace_p29(now, svc_rf, val, old_capture_stage,
                                        (unsigned)(capture_terminal != 0));
             CobbaRfOwner cobba_owner11 = cobba_rf_owner_from_state(svc_rf);
+            /* A committed SCH window has its own live RF deadline. Its
+             * P29 terminal leaves the older finite receive image idle. */
             if (g_hot_env.rf_capture_setup32 && capture_terminal &&
+                g_bc->fcch_epoch_stage != FCCH_EPOCH_COMMITTED &&
                 !g_rf_capture_readout_armed &&
                 cobba_rf_latched_capture_setup_arm(&cobba_owner11)) {
                 if (g_hot_env.rf_capture_setup32_trace &&
@@ -3707,6 +3711,11 @@ port0f_trace_done:;
                                        g_rxstream_on);
             }
             CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(svc_rf);
+            /* A fresh PA09 receive window owns its own FIFO blocks. Any
+             * unread words from the closed window have no producer edge
+             * in this window and would leave its first compare busy. */
+            if (!old && g_rxstream_on && rom6_timed_output && pa09_scheduler)
+                cobba_rf_discard_closed_capture(&cobba_owner9);
             cobba_rf_set_rx_enabled(&cobba_owner9, g_rxstream_on != 0);
             /* Observe the actual receiver-enable edge for both ROM families.
              * ROM6 bypasses the legacy block-deadline scheduler below, so
@@ -3827,15 +3836,15 @@ port0f_trace_done:;
                 rx_edge_rf_before, g_rf_block_next);
         }
     }
-    if (pa >= 0x30 && pa <= 0x3F) { cobba_par_lazy();
+    if (pa == DSP54_ACCIF_TX_PORT) {
+        (void)dsp54_accessory_write(&bc->accessory, dsp54_bridge_accif_baud(bc), val, now.mono_cycles);
+    } else if (pa >= 0x30 && pa <= 0x3F) { cobba_par_lazy();
         if (g_cobba_par.on) {
             if (pa == 0x3Cu)
                 cobba_p39_control(val);
             else if (pa == 0x39u)
                 cobba_p39_write(val);
-            g_cobba_par.latch[pa - 0x30] = val;
-            g_cobba_par.nwr_port++;
-            g_c54x_pmap_handled = 1;
+            cobba_parallel_latch_write(&g_cobba_par, pa, val);
             if (g_cobbalog && g_cobba_par.nwr_port <= 64)
                 fprintf(stderr, "[cobba] PAR port(%02Xh)<=0x%04X  dsp_pc=0x%04X (#%u)\n",
                         pa, val, dsp54_diag_pc(), g_cobba_par.nwr_port);
@@ -3843,7 +3852,6 @@ port0f_trace_done:;
         dsp54_diag_commlog_portw(svc_clk.dsp_steps, pa, val);
     /* Firmware owns the PA2 accept mask, independently of API payload. */
     if (pa == 0x02 && bc) {
-        g_c54x_pmap_handled = 1;
         /* ORIGIN_DSP: this landing runs synchronously inside the DSP's own
          * PORTW instruction (core 0x75 arm -> bridge_port_write -> here),
          * same clock domain as the DSP core — never an async host conflict. */
@@ -3854,14 +3862,14 @@ port0f_trace_done:;
                                    DSP54_HPI_ORIGIN_DSP);
         else
             mcu_set_word(svc_mem, g_port2_addr, val);
-        /* Preserve each family's existing accept policy. Event bit1 needs
-         * PA1 W1C; an enabled timer likewise waits for its own PA1 ACK. */
+        /* Keep ROM6 FIQ1 and timed-output completion pending across PA2
+         * masking. Their guest acknowledgements are PA1 writes. */
         if (g_dsp && dsp54_bridge_requests_selected(g_bc)) {
             if (g_cmdlevel < 0)
                 g_cmdlevel = dsp54_faithful("DSP54_CMDLEVEL");
             if (g_cmdlevel) {
                 uint16_t dmask = HOSTCMD_DISPATCH_MASK &
-                                 (uint16_t)~0x0002u;
+                                 (uint16_t)~(0x1002u | DSP54_ACCIF_P1_SERIAL);
                 uint16_t clr;
                 slottimer_lazy();
                 if (g_slottimer)
@@ -3895,7 +3903,6 @@ port0f_trace_done:;
     // 0x1C-group handler (0x362F port1=0x001C) and the version handler (0x8EDF port1=0x0200)
     // would all CLOBBER the in-flight command if landed on the read cell. Route to the opt-in
     // asymmetric target (DSP54_PORT1WADDR) or drop — never to g_port1_addr.
-    if (pa == 0x01 && bc) g_c54x_pmap_handled = 1;   // pa1 status-latch contract (ack/doorbell below)
     if (pa == 0x01 && bc && !g_dsp) mcu_set_word(svc_mem, g_port1_addr, val);   // legacy stub path only
     // Selected-ROM6 reciprocal-latch hypothesis: a DSP PORT1 bit1 ACK clears
     // the independent request and raises MCU FIQ1. The bus callback above is
@@ -3918,6 +3925,8 @@ port0f_trace_done:;
                 }
                 (void)dsp54_bridge_requests_ack(bc, clr);
                 effective = dsp54_bridge_requests_read_pa1(bc);
+                if (req & clr & DSP54_ACCIF_P1_RX)
+                    dsp54_accessory_ack_rx(&bc->accessory, dsp54_bridge_accif_baud(bc), svc_clk.rtc_mono);
                 if (dsp_pa1_ack) {
                     Dsp54MachineStamp now = {
                         svc_clk.rtc_mono, svc_clk.dsp_steps

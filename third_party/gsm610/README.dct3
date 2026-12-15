@@ -1,0 +1,9 @@
+GSM 06.10 full-rate codec from libgsm 1.0.24 by Jutta Degener and
+Carsten Bormann. The imported codec source has whitespace adjustments,
+and the disabled defines in config.h use ordinary comments. The emulator
+uses the default fixed-point path without
+WAV49, FAST, or LTP_CUT. The dct3_gsm_fr adapter copies the encoder and
+decoder histories needed for emulator snapshots.
+
+Source https://www.quut.com/gsm/gsm-1.0.24.tar.gz
+SHA-256 a3c40c6471928383f4abfcb2e8f24012a1f562be2f17b8d672145d5986681a92

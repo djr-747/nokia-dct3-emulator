@@ -14,7 +14,10 @@ LINK_CRYPTO_INC := -I$(OPENSSL_PREFIX)/include
 LINK_CRYPTO_LIBS := -L$(OPENSSL_PREFIX)/lib -lcrypto
 LINK_NET_LIBS := $(LINK_CRYPTO_LIBS)
 LINK_NET_DEPS :=
-NATIVE_TAPE_LDFLAGS := -Wl,-U,_dsp54_tape_install,-U,_dsp54_tape_mark_int,-U,_dsp54_tape_mark_reset,-U,_dsp54_tape_mark_irq_evidence
+# Headless LTO builds omit the GUI timeline sink.
+NATIVE_TIMELINE_LDFLAGS := -Wl,-U,_dct3_mt_timeline_note
+# A fixture may omit the weak COBBA producer observer.
+NATIVE_COBBA_EDGE_LDFLAGS := -Wl,-U,_dsp54_diag_edge_cobba_producer_word
 NATIVE_LTO := -flto
 NATIVE_PLATFORM_CFLAGS := -D_DARWIN_C_SOURCE -DHAVE_STRLCPY -Ithird_party/compat/darwin
 NATIVE_PLATFORM_HEADERS := third_party/compat/darwin/endian.h

@@ -50,6 +50,16 @@ void cobba_serial_bytes(uint8_t out[4]) {
     cobba_serial_bytes_resolved(out, NULL);
 }
 
+void cobba_serial_regs(const uint8_t serial[4], uint16_t *reg5, uint16_t *reg6)
+{
+    const uint16_t high = (uint16_t)(((uint16_t)serial[0] << 8) | serial[1]);
+    const uint16_t low = (uint16_t)(((uint16_t)serial[2] << 8) | serial[3]);
+    if (reg5)
+        *reg5 = (uint16_t)(((high << 4) | (low >> 12)) & 0x0fffu);
+    if (reg6)
+        *reg6 = (uint16_t)(low & 0x0fffu);
+}
+
 int cobba_serial_resolve_msid(const uint8_t msid[13], uint8_t out[4]) {
     if (!out) return 0;
 

@@ -101,6 +101,18 @@ static uint32_t pcm_input_hash(uint32_t hash, int16_t sample)
     return hash;
 }
 
+static void pcm_input_note_output(PcmInputAdapter *a, int16_t sample)
+{
+    const int32_t value = sample;
+    const uint16_t magnitude = (uint16_t)(value < 0 ? -value : value);
+    ++a->metrics.output_samples;
+    if (sample)
+        ++a->metrics.nonzero_samples;
+    if (magnitude > a->metrics.peak)
+        a->metrics.peak = magnitude;
+    a->metrics.hash = pcm_input_hash(a->metrics.hash, sample);
+}
+
 int pcm_input_configure(PcmInputAdapter *a, int16_t *storage,
                         size_t capacity, uint32_t source_rate_hz,
                         uint32_t target_rate_hz,
@@ -195,14 +207,22 @@ int pcm_input_next(PcmInputAdapter *a, int16_t *sample)
     a->phase_q32 = phase_after & UINT32_MAX;
     pcm_input_history_advance(a, advance);
     a->read_sequence += advance;
-    ++a->metrics.output_samples;
-    if (value) ++a->metrics.nonzero_samples;
-    {
-        uint32_t magnitude = value < 0 ? (uint32_t)(-value) : (uint32_t)value;
-        if (magnitude > a->metrics.peak)
-            a->metrics.peak = (uint16_t)magnitude;
+    pcm_input_note_output(a, *sample);
+    return 1;
+}
+
+int pcm_input_recording_sample(PcmInputAdapter *a, uint64_t index,
+                               int16_t *sample)
+{
+    if (!a || !a->storage || !sample || a->source_rate_hz != a->target_rate_hz ||
+        a->max_latency_samples || a->write_sequence > a->capacity)
+        return 0;
+    if (index >= a->write_sequence) {
+        ++a->metrics.underflows;
+        return 0;
     }
-    a->metrics.hash = pcm_input_hash(a->metrics.hash, (int16_t)value);
+    *sample = a->storage[index];
+    pcm_input_note_output(a, *sample);
     return 1;
 }
 

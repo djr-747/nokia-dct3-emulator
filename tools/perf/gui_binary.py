@@ -19,7 +19,8 @@ SCHEMA = 4
 CALL_SPEECH_FIXTURE = "tests/fixtures/gsm-fr-audio/fish.fr"
 QUALIFICATION_FILES = (
     "tools/perf/train_threaded_gui.py", "tools/perf/qualify_threaded_gui.py",
-    "tools/perf/threaded_call.gdb", "tools/perf/call_phase.py",
+    "tools/perf/threaded_call.py", "tools/perf/threaded_call.gdb", "tools/perf/network_call.gdb",
+    "tools/perf/call_phase.py",
     "tools/perf/pgo_qualification.py", "tools/perf/accounted_process.py",
     "tools/perf/networked_gui.py", "tools/perf/profile_bundle.py",
     "tools/perf/profile_corpus.py",

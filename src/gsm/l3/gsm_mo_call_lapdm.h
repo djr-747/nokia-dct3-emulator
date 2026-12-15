@@ -6,6 +6,9 @@
 #include "gsm/l3/gsm_mo_call.h"
 #include <string.h>
 
+void gsm_mo_lapdm_channel_release(unsigned ns, unsigned nr, unsigned pf,
+                                  uint8_t *frame);
+
 static inline GsmMoCallReason gsm_mo_lapdm_parse_i_segment(
     const uint8_t *frame, unsigned *ns, unsigned *nr, unsigned *length,
     unsigned *pf, unsigned *more)

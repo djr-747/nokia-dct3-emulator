@@ -25,8 +25,6 @@ static SDL_SpinLock g_mic_lock = 0;
 static FILE *g_mic_record = NULL;
 static int g_mic_meter_enabled;
 static GuiAudioMeter g_mic_meter;
-static uint64_t g_mic_delivered; /* source thread only */
-static _Atomic uint64_t g_mic_delivered_published;
 
 static void mic_capture_cb(void *ud, Uint8 *stream, int len)
 {
@@ -34,8 +32,6 @@ static void mic_capture_cb(void *ud, Uint8 *stream, int len)
     (void)ud;
     if (!count)
         return;
-    if (g_mic_meter_enabled)
-        gui_audio_meter_push(&g_mic_meter, (const int16_t *)stream, count);
     SDL_AtomicLock(&g_mic_lock);
     pcm_input_push(&g_mic_input, (const int16_t *)stream, count);
     SDL_AtomicUnlock(&g_mic_lock);
@@ -110,10 +106,12 @@ mic_audio_ready:
 
 int gui_pcm_source_active(void) { return g_mic_dev != 0; }
 
-int gui_pcm_source(struct Mad2 *m, int ch, int16_t *sample)
+int gui_pcm_source(struct Mad2 *m, int ch, uint64_t sample_cycle,
+                   int16_t *sample)
 {
     int available;
     (void)m;
+    (void)sample_cycle;
     if (ch != 1 || !sample || !g_mic_dev)
         return 0;
     SDL_AtomicLock(&g_mic_lock);
@@ -121,21 +119,18 @@ int gui_pcm_source(struct Mad2 *m, int ch, int16_t *sample)
     SDL_AtomicUnlock(&g_mic_lock);
     if (available && g_mic_record)
         fwrite(sample, sizeof *sample, 1u, g_mic_record);
-    if (available && g_mic_meter_enabled && (++g_mic_delivered % 64u) == 0u)
-        atomic_store_explicit(&g_mic_delivered_published, g_mic_delivered,
-                              memory_order_relaxed);
+    if (available && g_mic_meter_enabled)
+        gui_audio_meter_push(&g_mic_meter, sample, 1u);
     return available;
 }
 
-void gui_mic_status(GuiHostStatus *host)
+void gui_mic_status(GuiHostStatus *host, int codec_open, uint32_t now_ms)
 {
-    static uint64_t previous;
-    uint64_t delivered = atomic_load_explicit(&g_mic_delivered_published,
-                                              memory_order_relaxed);
-    host->mic_peak = gui_audio_meter_take(&g_mic_meter);
     host->mic_enabled = g_mic_dev != 0;
-    host->mic_routed = delivered != previous;
-    previous = delivered;
+    const bool routed = host->mic_enabled && codec_open;
+    /* Drain samples accumulated before the guest opened its input route. */
+    host->mic_peak = gui_audio_meter_level(&g_mic_meter, now_ms, routed && host->mic_routed);
+    host->mic_routed = routed;
 }
 
 void gui_mic_close(void)
@@ -144,6 +139,7 @@ void gui_mic_close(void)
         PcmInputMetrics metrics;
         SDL_CloseAudioDevice(g_mic_dev);
         g_mic_dev = 0;
+        gui_audio_meter_level(&g_mic_meter, 0u, false);
         pcm_input_metrics(&g_mic_input, &metrics);
         fprintf(stderr,
                 "GUI: microphone input=%llu codec=%llu nonzero=%llu peak=%u "

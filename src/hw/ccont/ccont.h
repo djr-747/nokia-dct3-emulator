@@ -9,17 +9,21 @@
 #ifndef HW_CCONT_CCONT_H
 #define HW_CCONT_CCONT_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct CcontState {
     int      have_addr;       // a register address has been latched
     uint8_t  addr;            // selected CCONT register (0..15)
     uint8_t  regs[16];        // CCONT register model
+    uint8_t  battery_removed; // open battery connector, independent of SIM presence
     uint16_t adc[8];          // A/D channels (2=Vbatt, 3=type, 4=temp, 5=charger)
+    uint16_t chaps_vchar_adc;  // latched VCHAR conversion for the US8 charger input
     int      adc_channel;     // A/D channel selected via CCONT reg00
     uint8_t  int_lines;       // reg 0x0E pending (firmware clears via write-1)
     uint8_t  int_mask;        // reg 0x0F (0=passed, 1=masked); reset = all masked
     uint8_t  charger_present; // debounced charger presence, for the INT3 edge
+    uint8_t  charger_flags;    // Charger switch inputs and protection latch
     uint64_t reads, writes;   // transaction counters (diagnostic)
     uint32_t ccw_count[16];   // per-reg write count
     uint8_t  ccw_last[16];    // per-reg last value written
@@ -75,6 +79,20 @@ typedef struct CcontPorts {
 
 // Re-evaluate the CCONT interrupt cascade onto IRQ2 (level-driven).
 void cc_int_update(CcontState *st, uint8_t *irq_pending);
+enum { CCONT_CHARGER_PRESENT_ADC = 0x100 };
+
+// CHAPS ICHAR from CCONT PWM and the board's charge cut, voltage limit,
+// and sense divider inputs. The direct US8 and loaded ACP-8 paths also
+// model the adapter voltage sampled by CCONT.
+uint16_t ccont_chaps_current(CcontState *st, int cut, int high_limit, int sense_divider,
+                            int direct_us8, int measure_acp8_load);
+void ccont_charger_select_acp9(CcontState *st, bool selected);
+bool ccont_charger_acp9_selected(const CcontState *st);
+// NSE-8 PSCC. BSI ADC sees Vchout, above VBATT by the drop across R137.
+enum { PSCC_VBATT_CUTOFF = 737 }; // First 4.7 mV ADC step above 3.46 V
+void ccont_pscc_init(CcontState *st);
+int ccont_pscc_control(CcontState *st, int cut_pin, int high);
+uint16_t ccont_pscc_sense_drop(CcontState *st);
 // Kick the watchdog (cc = CCONT-reg path, else CTSI shadow) at cycle mono.
 void wdt_kick(WdtState *wdt, uint64_t mono, uint8_t value, int cc);
 // GENSIO transaction halves: address-then-value read / write.

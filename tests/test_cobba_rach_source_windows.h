@@ -15,6 +15,8 @@ extern const uint16_t test_cobba_rach_live_6190_p27_rach00[15];
 extern const uint16_t test_cobba_rach_live_6190_p27_reject[7][15];
 
 void test_cobba_rach_native_publish_lanes(CobbaRfState *state);
+uint32_t test_cobba_rach_assert_sabm_link(CobbaRfState *state,
+                                          const GsmBtsRxAssignment *grant);
 CobbaRfTxTiming test_cobba_rach_native_timing(uint64_t now_cycle,
                                               uint32_t frame);
 CobbaRfBtsConfig test_cobba_rach_canonical_bts(void);

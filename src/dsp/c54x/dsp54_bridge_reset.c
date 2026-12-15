@@ -1,16 +1,17 @@
 /* Warm-reset lifecycle for an already-owned C54x bridge. */
 #include "dsp54_bridge_prelude.h"
+#include "dsp54_bridge_ports_internal.h"
 #include "dsp54_bridge_rf_edge.h"
 #include "dsp54_descriptor_oracle.h"
 #include "dsp54_rf_monitor_binding.h"
 #include "harness/diagnostics/dsp54_sync_probe.h"
 #include "dct3_dsp54.h"
+#include "mad2_dsp_c54x.h"
 
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
-extern unsigned long long g_c54x_bscr_hint_edges;
 
 /* Opaque-owner P39 bind for the legacy full-reset path: resolves the
  * dispatch-fresh tick services behind the existing warm-reset bind entry.
@@ -72,7 +73,6 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
         c->sem.host_cycle, DSP54_PA09_CANCEL_RESET);
     dsp54_bridge_rf_schedule_boundary(c, DSP54_RF_SCHEDULE_EVENT_RESET,
                                       DSP54_RF_SCHEDULE_REASON_RESET);
-    if (c->snap_cache) free(c->snap_cache);
     mad2_dsp_data_write_observers_init(dsp, NULL);
     dsp54_descriptor_oracle_retire(c);
     dsp54_rf_monitor_invalidate_core_binding(c);
@@ -80,7 +80,11 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
     dsp54_warm_reset(dsp, pc);
 
     /* Retain allocation/owner prefix, clear every mutable bridge envelope. */
+    struct Mu4Board *music_board = c->accessory.controller.board;
+    struct DspFbus *external = c->accessory.external;
     memset(&c->p39, 0, sizeof *c - offsetof(Dsp54BridgeCtx, p39));
+    mad2_dsp_c54x_bind_mu4(c, music_board);
+    c->accessory.external = external;
     c->state = 1;
     c->cosim_active = cosim;
     c->cmdlevel_knob = cmdlevel;
@@ -91,6 +95,7 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
     c->release_count = startup_release_count;
     c->selected_image_protocol = selected_protocol;
     c->selected_image_protocol_valid = selected_protocol_valid;
+    dsp54_accessory_power_on(&c->accessory, dsp54_bridge_accif_baud(c));
     dsp54_bridge_rf_counter_init(&c->rf_frame_counter);
     if (startup_rf_epoch)
         c->rf_frame_counter.counter.epoch_generation =
@@ -109,7 +114,7 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
     KEEP_SEM(p27_on); KEEP_SEM(p27_val); KEEP_SEM(hwtrace);
     KEEP_SEM(hwtrace_max); KEEP_SEM(hwtrace_report_max);
     KEEP_SEM(port1_addr); KEEP_SEM(port1_waddr); KEEP_SEM(port2_addr);
-    KEEP_SEM(port2_waddr); KEEP_SEM(reserved_port3_addr);
+    KEEP_SEM(port2_waddr);
     KEEP_SEM(port_init); KEEP_SEM(rflog); KEEP_SEM(rfprodtrace);
     KEEP_SEM(fcchpairtrace); KEEP_SEM(rf_nobcchalign);
     KEEP_SEM(cobbalog); KEEP_SEM(rf_windowtrace);
@@ -129,5 +134,23 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
     dsp54_ring_snapshot_invalidate();
     ctsi_epoch_reset();
     ctsi_candidate_reset_on_dsp_hold(stamp);
-    g_c54x_bscr_hint_edges = 0;
+}
+
+/* External devices survive a DSP reset. Rebind them before power-on. */
+bool mad2_dsp_c54x_bind_mu4(void *ctx, struct Mu4Board *board)
+{
+    Dsp54BridgeCtx *bridge = ctx;
+    if (!bridge)
+        return false;
+    dsp54_mu4_controller_bind(&bridge->accessory.controller, board);
+    return true;
+}
+
+bool dsp54_bridge_fbus_attach(void *ctx, struct DspFbus *bus)
+{
+    Dsp54BridgeCtx *bridge = ctx;
+    if (!bridge || (bridge->selected_image_protocol_valid && !dsp54_bridge_requests_selected(bridge)))
+        return false;
+    bridge->accessory.external = bus;
+    return true;
 }

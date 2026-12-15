@@ -10,21 +10,47 @@ rules live in `src/models/<model>/profile.c`. Firmware, PPM, DSP images and
 persistent calibration must match the selected device. This repository supplies
 no handset or DSP images.
 
+## Hardware and firmware identification
+
+Key survey entries by the physical Nokia type code and show the
+marketed model as the label. Record the PCB revision when wiring or
+fitted components differ. Record the flash ID, MCU build, PPM and
+EEPROM or flash-backed product profile separately for each replay.
+The flash ID can be shared across physical types. A Nokia sales product
+code can identify the regional configuration.
+
+| Nokia hardware type | Marketed model | Flash ID on the emulator reference | Hardware and configuration evidence |
+| --- | --- | --- | --- |
+| NSE-8 | 3210 | NSE-8 v6.00 | The pinned external EEPROM and hardware profile represent the stock handset without a vibration motor. Nokia offered a motor retrofit that also changed the software configuration. [NSE-8 service bulletin](https://www.eserviceinfo.com/downloadsm/247652/NOKIA_NSE8-047.html) |
+| NSE-9 | 3210 | No separate NSE-9 reference qualified | Factory motor fitted. Nokia documents the baseband alongside NSE-8, and the WinTesla package has separate market Product Profile files for the NSE-8 MCU image. [NSE-8/9 system module](https://manualmachine.com/nokia/3210/8179317-service-manual/) |
+| NHM-5 | 3310 | NHM-5 v5.79 | Pinned launcher input. Emulator input |
+| NHM-5NX | 3310 | See NHM-5 reference | Nokia's hardware drawings identify the UB4 board revision for wiring comparisons. [UB4v08 schematic](https://www.edn.com/wp-content/uploads/2008/06/nokia3310-schematics-layouts-ub4_08.pdf) |
+| NHM-5NY | 3315 | NHM-5 v5.79 | The emulator pairs the shared MCU image with a distinct 3315 EEPROM sidecar. [Nokia declaration](https://manualzz.com/doc/2079046/nokia-3315-mobile-phone-user-s-guide), emulator input |
+
 ## Native co-simulation
 
-Native ROM4 and ROM6 co-simulation supports registration and calls across nearly
-the entire model roster with matching images and provisioned handset data. The
-8250 and 8290 remain known registration exceptions. The 3310 and 5110 have
-the most extensive automated call, SMS and audio checks.
+All 28 reference profiles cold-registered with A5/1 and zero resets in
+native ROM4 or ROM6 co-simulation at firmware-programmed DSP clocks.
+The 3310 and 5110 have the most extensive automated call, SMS and audio
+checks. Registration alone does not establish speech quality.
 
 | Model / input | Backend and persistent storage | Verified scope and remaining limits |
 | --- | --- | --- |
-| 2100 NAM-2 v5.84 | ROM6 C54x; 64 KiB flash-backed NVRAM | Uses the emulator's built-in ROM6 identity provisioning. |
+| 2100 NAM-2 v5.84 | ROM6 C54x with 64 KiB flash-backed NVRAM | Built-in ROM6 identity provisioning. Verified registration and incoming speech through the car kit and handset during unplug. |
 | 3310 NHM-5 v5.79 | ROM6 C54x; flash-backed NVRAM | Native incoming and outgoing calls, deterministic speech and PCM checks, SMS delivery and recovery, and call/SMS coexistence. |
 | 5110 NSE-1 v5.30 | ROM4 C54x; external I²C EEPROM | Native registration, incoming and outgoing calls and SMS, and earpiece reference audio in both directions. |
 | 5210 NSM-5 v5.40 | ROM6 C54x; flash-backed NVRAM | Erased audio records 0301/0302 are initialized from verified same-model defaults. Original-image downlink tone test passes; sustained speech and Internet-call qualification remain separate checks. Populated calibration is preserved. |
 | 8855 NSM-4 v5.13 | ROM6 C54x; flash-backed NVRAM | The tested image has erased audio records and unusable call audio. No matching audio-default baseline has been qualified; automatic repair is not enabled. It is not an I²C EEPROM model. |
-| 5510 NPM-5 | Profile with experimental daughterboard support | The J301/Maverick interaction includes an explicitly unfaithful diagnostic shim. Do not describe it as verified hardware behavior or a complete music-phone model. |
+| 5510 NPM-5 v3.50 | ROM6 C54x plus the MU4 music DSP and persistent NAND | [First-boot music library](5510-music.md), full tracks, stereo FM, incoming and outgoing calls during playback, headset hook and charger-only startup. [External FBUS identification](fbus-uart.md) runs alongside MU4. |
+| 5110i NSE-2 v5.53 | ROM4 C54x with external EEPROM | Charger insertion at standby needs an intact MCU assembly. Earlier assemblies could register with the last 20 bytes missing but failed to start charging on insertion. |
+| 7110 NSE-5 v5.01 | ROM4 C54x with flash-backed NVRAM | A5/1 registration, slide, hot insertion and charger-only startup. Connecting during the initial search can trigger a longer two-band scan. |
+| 8250 NSM-3D v6.02 | ROM6 C54x with flash-backed NVRAM | Firmware-derived profile defaults on first boot. HDC-5 hook answering and PPH-1 audio switching verified with ROM6 and HLE v2. |
+
+The 5130 NSK-1 v5.30 and 6130 NSK-3 v5.61 select the older DCS 1800
+SIM directory (`7F21`) for authentication. The 5190 and 6190 select
+`7F20`. Both directories use the same card key and PIN checks. They keep
+separate location records. See [GSM 09.91 §5.1](https://www.etsi.org/deliver/etsi_etr/100_199/174/01_60/etr_174e01p.pdf#page=8)
+for the two ways to support older DCS handsets.
 
 Registration, call handling and audio depend on the firmware and persistent
 data selected for each model. Other profiles have different levels of
@@ -46,6 +72,9 @@ The full registry contains these 28 profiles:
 Some specialized builds select a smaller registry. The 3315 shares an MCU
 family with 3310 and requires its own persistent configuration; recognition
 alone does not turn one into the other.
+
+See the battery catalog for period pack variants
+and the handset profiles with verified ADC calibration.
 
 ## Checking your input
 

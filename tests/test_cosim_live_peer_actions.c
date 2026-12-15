@@ -36,6 +36,8 @@ static GsmBtsState *action_bts;
 static CobbaRadio *action_radio;
 static uint32_t *action_bts_phase_qs;
 static unsigned retry_page_calls;
+static GsmCallP1Adapter *network_clear_target;
+static unsigned network_clear_calls;
 static unsigned mt_sms_retry_page_calls;
 static unsigned mt_sms_rach_events;
 static unsigned mo_tick_calls;
@@ -215,8 +217,10 @@ int gsm_call_p1_retry_page(GsmCallP1Adapter *adapter)
 
 int gsm_call_p1_start_network_clear(GsmCallP1Adapter *adapter)
 {
-    (void)adapter;
-    return 0;
+    if (!adapter || adapter != network_clear_target)
+        return 0;
+    ++network_clear_calls;
+    return adapter->call.stage == GSM_CALL_AUDIO_LOOP;
 }
 
 int gsm_mt_sms_adapter_poll(GsmMtSmsAdapter *adapter)
@@ -1642,46 +1646,6 @@ static void test_mt_sms_retry_after_rf_teardown(void)
     assert(mt_sms_retry_page_calls == 1u);
 }
 
-static void test_mt_sms_loopback_retry_after_handoff(void)
-{
-    GsmLivePeer peer;
-
-    make_peer(&peer);
-    assert(peer.ports.bts_on);
-    *peer.ports.bts_on = 1;
-    memset(action_bts, 0, sizeof *action_bts);
-    memset(action_radio, 0, sizeof *action_radio);
-    memset(&fake_contract, 0, sizeof fake_contract);
-    memset(&fake_native, 0, sizeof fake_native);
-    mt_sms_retry_page_calls = 0u;
-    action_bts->frozen = 1u;
-    action_bts->cfg.bsic = 5u;
-
-    /* The MO tuple is the only provenance for the handoff: current RF state
-     * is already idle when the loopback MT adapter is created. */
-    action_bts->assignment_generation = 42u;
-    action_radio->native_channel.generation = 52u;
-    peer.mo_sms.assignment_generation = 41u;
-    peer.mo_sms.native_config_epoch = 51u;
-    peer.state = GSM_LIVE_PEER_MO_SMS_LOOPBACK;
-    peer.mt_sms.started = 1u;
-    peer.mt_sms.page_seen = 1u;
-    peer.mt_sms.state = GSM_MT_SMS_ADAPTER_WAIT_RACH;
-
-    fake_native.generation = 52u;
-    gsm_live_peer_prepare_mt_sms_loopback_retry(&peer);
-    assert(peer.mt_sms.page_retry_armed &&
-           peer.mt_sms.page_retry_assignment_generation_floor == 41u &&
-           peer.mt_sms.page_retry_native_generation_floor == 0u);
-
-    assert(gsm_live_peer_poll(&peer, 1u) == 1);
-    assert(mt_sms_retry_page_calls == 1u &&
-           peer.mt_sms.page_retry_count == 1u &&
-           peer.mt_sms.state == GSM_MT_SMS_ADAPTER_WAIT_PAGE);
-    assert(gsm_live_peer_poll(&peer, 1u) == 0);
-    assert(mt_sms_retry_page_calls == 1u);
-}
-
 static void test_mo_poll_advances_delivered_assignment(void)
 {
     GsmLivePeer peer;
@@ -1764,25 +1728,6 @@ static void test_mo_release_waits_for_pending_work_and_fresh_tuple(void)
     assert(peer.state == GSM_LIVE_PEER_READY);
     assert(peer.assignment_floor == 41u && peer.source_floor == 9u &&
            peer.native_config_epoch_floor == 0u);
-}
-
-static void test_snapshot_rejects_pending_mo_prelude(void)
-{
-    static CosimConsole console;
-    GsmLivePeer peer;
-    char reason[128];
-
-    memset(&console, 0, sizeof console);
-    make_peer(&peer);
-    assert(!cosim_console_snapshot_busy(&console, &peer, reason,
-                                        sizeof reason));
-    peer.mo_prelude_count = 1u;
-    assert(cosim_console_snapshot_busy(&console, &peer, reason,
-                                       sizeof reason));
-    assert(strcmp(reason, "pending MO prelude evidence") == 0);
-    peer.mo_prelude_count = 0u;
-    assert(!cosim_console_snapshot_busy(&console, &peer, reason,
-                                        sizeof reason));
 }
 
 static void test_script_number_validation(void)
@@ -1968,7 +1913,7 @@ static void test_native_epoch_not_gating_accept(void)
     GsmLivePeerStatus status;
     NativeD2mReport r;
 
-    /* W1: handset-private op02 epoch must not gate coordinator acceptance.
+    /* W1: receiver epoch must not gate coordinator acceptance.
      * A stale-but-nonzero native epoch and an epoch-zero report are both
      * accepted when the BTS tuple is current; staleness stays enforced by
      * assignment/config floors, the report sequence, and adapter exact-match.
@@ -2015,12 +1960,15 @@ static void test_native_epoch_not_gating_accept(void)
 
 #include "test_cosim_live_peer_audio.h"
 
+#include "test_cosim_live_peer_actions_lifecycle.h"
+
 int main(void)
 {
     test_bts_busy_quiet_poll(0);
     test_bts_busy_quiet_poll(1);
     test_mo_busy_speech_poll(0);
     test_mo_busy_speech_poll(1);
+    test_idle_peer_follows_current_bts_assignment();
     test_native_epoch_not_gating_accept();
     test_active_call_progress();
     test_script_matches_gui_call_admission();
@@ -2049,6 +1997,7 @@ int main(void)
     test_mo_release_waits_for_pending_work_and_fresh_tuple();
     test_snapshot_rejects_pending_mo_prelude();
     test_script_number_validation();
+    test_script_mt_clear();
     test_script_mt_sms_tpdu();
     {
         GsmLivePeer peer = { 0 };

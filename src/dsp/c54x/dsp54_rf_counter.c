@@ -35,6 +35,7 @@ static Dsp54RfCounterStatus counter_derived_count(
 {
     uint64_t elapsed;
     uint64_t phase;
+    uint64_t period;
 
     if (!counter || !count)
         return DSP54_RF_COUNTER_INVALID_ARGUMENT;
@@ -46,9 +47,19 @@ static Dsp54RfCounterStatus counter_derived_count(
         return DSP54_RF_COUNTER_TIME_REWOUND;
 
     elapsed = now - counter->anchor_tick;
-    phase = (uint64_t)counter->loaded_count +
-            (elapsed % counter_period(counter));
-    *count = (uint16_t)(phase % counter_period(counter));
+    phase = counter->loaded_count;
+    if (phase > counter->top) {
+        /* Board probe B08 observed the raw PA0D load before correction. */
+        if (!elapsed) {
+            *count = (uint16_t)phase;
+            return DSP54_RF_COUNTER_OK;
+        }
+        --elapsed;
+        phase = 0u;
+    }
+    period = counter_period(counter);
+    phase += elapsed % period;
+    *count = (uint16_t)(phase >= period ? phase - period : phase);
     return DSP54_RF_COUNTER_OK;
 }
 
@@ -95,7 +106,7 @@ Dsp54RfCounterStatus dsp54_rf_counter_configure(Dsp54RfCounter *counter,
         /* ROM6 silicon accepts a reduced top below the live count. Its
          * post-write state is zero with one coarse rollover, rather than
          * a rejected write or a modulo fold of the old count. */
-        if ((uint32_t)current > top) {
+        if ((uint32_t)current > top && top != old_top) {
             current = 0u;
             rollovers = (uint16_t)((rollovers + 1u) & 0x1ffu);
         }
@@ -156,10 +167,6 @@ Dsp54RfCounterStatus dsp54_rf_counter_load(Dsp54RfCounter *counter,
         return DSP54_RF_COUNTER_OUT_OF_RANGE;
     if (counter->valid && now < counter->anchor_tick)
         return DSP54_RF_COUNTER_TIME_REWOUND;
-    /* A physical P0D word above top restarts at zero without generating a
-     * coarse rollover (unlike reducing P0E below the current fine count). */
-    if (count > (uint32_t)counter->top)
-        count = 0u;
     rollovers = counter->loaded_rollovers;
     if (counter->valid) {
         status = counter_derived_count(counter, now, &current);
@@ -168,7 +175,8 @@ Dsp54RfCounterStatus dsp54_rf_counter_load(Dsp54RfCounter *counter,
         status = dsp54_rf_counter_read_rollovers(counter, now, &rollovers);
         if (status != DSP54_RF_COUNTER_OK)
             return status;
-        if (!counter_same_phase(counter, current, (uint16_t)count))
+        if (current > counter->top || count > counter->top ||
+            !counter_same_phase(counter, current, (uint16_t)count))
             counter->epoch_generation = counter_next_epoch(
                 counter->epoch_generation ? counter->epoch_generation : 1u);
     }
@@ -192,6 +200,7 @@ Dsp54RfCounterStatus dsp54_rf_counter_read_rollovers(
 {
     uint16_t fine;
     uint64_t elapsed, period, carries;
+    uint16_t start;
     Dsp54RfCounterStatus status;
 
     if (!rollovers)
@@ -201,9 +210,15 @@ Dsp54RfCounterStatus dsp54_rf_counter_read_rollovers(
         return status;
     elapsed = now - counter->anchor_tick;
     period = counter_period(counter);
+    start = counter->loaded_count;
+    if (start > counter->top) {
+        /* The correction edge is separate from an ordinary fine wrap. */
+        elapsed -= elapsed != 0u;
+        start = 0u;
+    }
     /* Reduce before adding so even UINT64_MAX elapsed cannot overflow. */
     carries = (elapsed / period) & 0x1ffu;
-    carries += ((uint64_t)counter->loaded_count + elapsed % period) / period;
+    carries += ((uint64_t)start + elapsed % period) / period;
     *rollovers = (uint16_t)((counter->loaded_rollovers + carries) & 0x1ffu);
     return DSP54_RF_COUNTER_OK;
 }
@@ -243,7 +258,9 @@ static Dsp54RfCounterStatus counter_next_equality_tick(
             return DSP54_RF_COUNTER_NO_MATCH;
         phase = period - magnitude;
     }
-    if (phase >= current)
+    if (current > counter->top)
+        delta = 1u + phase;
+    else if (phase >= current)
         delta = phase - (uint64_t)current;
     else
         delta = period - (uint64_t)current + phase;

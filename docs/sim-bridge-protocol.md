@@ -98,25 +98,30 @@ and an open-drain I/O buffer.
 ## Bring-up sequence (bench, no emulator)
 
 ```bash
-make simprobe
+tools/safe_run.sh --kind build -- make simprobe
 ./build/simprobe /dev/ttyUSB0 atr           # cold reset, dump ATR
 ./build/simprobe /dev/ttyUSB0 iccid          # SELECT MF / 2FE2, READ BINARY
 ./build/simprobe /dev/ttyUSB0 imsi           # SELECT 7F20 / 6F07, READ BINARY
 ./build/simprobe /dev/ttyUSB0 apdu A0A40000023F00   # raw APDU (hex)
 ```
 
-Validate the captured exchange against the synthetic model: run the emulator with
-`SIMLOG=1` and diff the APDU traces.
+Use `SIMLOG=1` only with test subscriptions. Traces can include PINs,
+contacts and subscriber data. Keep captures private and size limited.
 
 ## Use the reader with the emulator
 
 Set `SIMBRIDGE` to the serial device when starting the native emulator.
 
 ```sh
-SIMBRIDGE=/dev/ttyUSB0 ./run 3310 gui
+tools/safe_run.sh --kind run -- env SIMBRIDGE=/dev/ttyUSB0 ./run 3310 gui
 ```
 
-The handset receives the card's ATR and the real response to each APDU by
-default. For comparison testing, `SIMBRIDGE_FEED=synth` gives the handset
-the software SIM's replies while the bridge logs both results. The bridge
-and the probe use the native serial interface.
+The handset receives the physical card's ATR and responses. If the
+reader fails, the handset sees no reply. `SIMBRIDGE_COMPARE=1` also
+runs the commands on the [native test card](native-sim.md) and logs
+`MATCH` or `DIFF` per command. This comparison is observational.
+Outgoing APDUs still go to the physical card and can change it.
+
+Virtual card operations and machine snapshots are unavailable with a
+reader attached. The bridge and `simprobe` use the same POSIX serial
+driver. Each reader connection belongs to its own handset or probe.

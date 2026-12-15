@@ -4,6 +4,7 @@
 #include "models/sha1.h"
 
 #include <errno.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +46,22 @@ int dsp54_image_hash_file(const char *path, char hex_digest[41])
     }
     hex_digest[40] = '\0';
     return 1;
+}
+
+static int missing_default(const char *path)
+{
+    struct stat info;
+    return *path && stat(path, &info) < 0 && errno == ENOENT;
+}
+
+int dsp54_image_request_profile_only(const Dsp54ImageRequest *request)
+{
+    return request && !request->has_program_override && !request->has_protocol_override &&
+        !request->has_drom_override && !request->disable_drom && !request->has_drom_geometry &&
+        !request->program_available && !request->drom_available &&
+        !request->has_program_identity && !request->has_drom_identity &&
+        !request->program_path_too_long && !request->drom_path_too_long &&
+        missing_default(request->program_path) && missing_default(request->drom_path);
 }
 
 static Dsp54RfProtocol protocol_value(const char *s, int *valid)

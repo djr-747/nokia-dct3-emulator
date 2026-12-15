@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
-# check_guardrails.sh — the regression gate for core/HAL refactor work.
+# check_guardrails.sh — stock boot and paired native service regression gates.
 #
-# Pins the three canonical boots BYTE-IDENTICAL (exact lcd.pgm md5) plus the
-# unit suites. Run it before AND after any change to the bus dispatch, the
-# peripheral models, the model profiles, or the C54x core. Any drift = stop.
-#
-#   tools/check_guardrails.sh            # default gates (fast set — see SCOPE CUT below)
-#   GATES="3310 5110" tools/check_guardrails.sh   # subset while iterating
-#   GATES="test 3310cosim 3410 5110cosim 5510hold 6110cosim 5130cosim 6130cosim 6150cosim 7110cosim 8810cosim 5110icosim 3210cosim 5190cosim 6190cosim 6150boot hotpath native84rom callaudio hlequiet rfbts replay sizecheck snapshot gsmpurity mad2manifest sigresolve" tools/check_guardrails.sh  # FULL set
+#   tools/check_guardrails.sh            # default gates
+#   GATES="3310cosim 5110cosim" tools/check_guardrails.sh   # subset while iterating
+#   GATES="test 3310cosim 5110cosim 6110cosim 5130cosim 6130cosim 6150cosim 7110cosim 8810cosim 5110icosim 3210cosim 5190cosim 6190cosim 6150boot hotpath native84rom callaudio nativefourleg hlequiet rfbts replay sizecheck snapshot gsmpurity mad2manifest sigresolve" tools/check_guardrails.sh  # FULL set
 #
 # PROFILES (one selector per DSP backend family; unconditional firmware-free
 # gates — archcheck, fwpurity, bridge-hygiene, private-observations,
 # tx-provenance — always run regardless of profile):
-#   make guard-raw    # HLE raw boots: 3410 5510hold
+#   make native-four-leg-test  # paired stock C54x and HLE v2 services
 #   make guard-rom4   # cosim ROM4 holds: 5110cosim 6110cosim 5130cosim 6130cosim 6150cosim 7110cosim 8810cosim 5110icosim 3210cosim 5190cosim 6190cosim + 6150boot handshake
 #   make guard-rom6   # cosim ROM6 holds: 3310cosim
 #
@@ -21,25 +17,14 @@
 # Makefile builds preflight separately; this cheap repeat keeps direct script
 # invocation and recursive builds independent, without a bypass flag.
 #
-# SCOPE CUT (refactor velocity, authorized 2026-09-03): the default set dropped
-# the 3410 (33s) and 5110-HLE (4s) boots during the refactor. REINSTATED at
-# Phase 13 exit (2026-09-06, compat removal complete): the default set is the
-# full boot set again — 3310 + 3410 + 5110 + 5110cosim plus all fast gates.
-#
-# Baselines pinned 2026-06-12 on commit 183d22f (see git log for context):
-#   3410  NHM-2 v5.46 assembled,   plain boot_trace 250M, 0 resets -> standby
-#   3310cosim  Factory Reset NR1 v5.79, DSP54_COSIM=1 100M, ordered MDI setup chain
-#   5110cosim  same image, DSP54_COSIM=1 50M, organic registration -> standby
-#   6110cosim  NSE-3 v5.48 A, DSP54_COSIM=1 50M, registered standby (Telstra) -> standby
-# Consolidation 2026-10-25: single strongest guard per model survives — the
-# 3310/5110 HLE boots, 5110keys, and the 5510 short boot are dropped;
-# 3310cosim, 5110cosim, and 5510hold are the survivors.
+# Stock boot gates preserve exact LCD hashes and reject unexpected resets.
+# The paired native gate covers MO and MT calls and SMS on both DSP backends.
 #
 # ROM4 COSIM GUARD INVENTORY (pinned 2026-10-25, range-bound hold pins —
 # staging/latch step WINDOWS, never exact steps; see check_rom4_cosim.py):
 #   PINNED (register + hold 0x80 to budget, 0 resets):
-#   5130cosim  NSK-1 v5.30, DSP54_COSIM=1 50M,  latch~44.2M win[37M,49M,  lcd 995f4e5390f83e2f9c801bdb7ec221cc
-#   6130cosim  NSK-3 v5.61, DSP54_COSIM=1 50M,  latch~44.8M win[38M,49M,  lcd 859047d9a613406f59ce4ffc1cf2e941
+#   5130cosim  NSK-1 v5.30, DSP54_COSIM=1 65M,  latch~49.3M win[42M,51M],  lcd 05ae6a802f25343448ef40085706abcb
+#   6130cosim  NSK-3 v5.61, DSP54_COSIM=1 65M,  latch~49.9M win[38M,51M],  lcd 859047d9a613406f59ce4ffc1cf2e941
 #   6150cosim  NSM-1 v5.23, DSP54_COSIM=1 120M, latch~51.2M win[43M,59M,  lcd 921c979bc10eb7d62638bf7b7e6631d7
 #   8810cosim  NSE-6 v6.02, DSP54_COSIM=1 120M, latch~53.3M win[45M,62M,  lcd f2678728cea5d45c2c2775b008eceb2e
 #   7110cosim  NSE-5 v5.01, DSP54_COSIM=1 150M + nse-5-rom4-nvram.bin sidecar,
@@ -72,11 +57,12 @@ if [ "$#" -ne 0 ]; then
     exit 2
 fi
 
-GATES="${GATES:-test 3310cosim 3410 5110cosim keyedreg 5510hold 6110cosim 5130cosim 6130cosim 6150cosim 7110cosim 8810cosim 5110icosim 3210cosim 5190cosim 6190cosim hotpath native84rom callaudio hlequiet rfbts replay sizecheck snapshot gsmpurity mad2manifest sigresolve}"
+GATES="${GATES:-test 3310cosim 5110cosim keyedreg 6110cosim 5130cosim 6130cosim 6150cosim 7110cosim 8810cosim 5110icosim 3210cosim 5190cosim 6190cosim hotpath native84rom callaudio nativefourleg hlequiet rfbts replay sizecheck snapshot gsmpurity mad2manifest sigresolve}"
 FAILED=0
 
-# Scratch dir for gate logs (honors TMPDIR; /tmp may be quota-limited).
-GUARD_TMP="${TMPDIR:-/tmp}"
+# Keep each guard run under the chosen build scratch directory.
+GUARD_TMP="${TMPDIR:-$PWD/tmp}"
+mkdir -p -- "$GUARD_TMP" || exit 1
 
 # Exact-match boot gate: plain boot_trace, no resets allowed, pinned lcd md5.
 boot_gate() { # name fw steps want_md5 [extra env...]
@@ -138,6 +124,12 @@ rom4_cosim_gate() { # name fw steps want_md5 serving_addr win02_lo win02_hi latc
         --lcd build/lcd.pgm --lcd-md5 "$want" --steps "$steps" \
         --serving-addr "$addr" --win02 "$w02lo" "$w02hi" \
         --win-latch "$wllo" "$wlhi" > "$check" 2>&1; then
+        if [ "$name" = 5130cosim ] &&
+           { ! grep -Eq '^REG-BTS stage=COMPLETE .* arfcn=600 step=' "$log" ||
+             ! grep -Eq '^REG-RESULT final verdict=REGISTERED .* reset_count=0 .* handset_stable=1( |$)' "$log"; }; then
+            echo "GUARD $name: FAIL — incomplete DCS registration (log: $log)"
+            return 1
+        fi
         echo "GUARD $name: PASS ($steps steps, $(grep -E '^latch_step=' "$check" | tail -1), lcd $want)"
         return 0
     else
@@ -153,13 +145,17 @@ rom6_registration_gate() { # name model steps latch_lo latch_hi comp_lo comp_hi 
     local name="$1" model="$2" steps="$3" llo="$4" lhi="$5" clo="$6" chi="$7" want="$8" keyseq="${9:-}"
     local log="${GUARD_TMP}/guard_${name}.log"
     local keyseq_env=()
+    local lcd
+    lcd=$(mktemp "$GUARD_TMP/guard_${name}.XXXXXXXX.pgm") || return 1
     # Only export KEYSEQ when a sequence is pinned: an empty-but-set knob would
     # needlessly arm the probe bypass on every gate.
     [ -n "$keyseq" ] && keyseq_env=("KEYSEQ=$keyseq")
-    env -i PATH="$PATH" HOME="$HOME" LC_ALL=C TMPDIR="$GUARD_TMP" \
-        DSP54_PRIVATE_OBS=1 DSP54_COSIM=1 DSP54_RATIO_NUM=7 DSP54_RATIO_DEN=2 \
-        MDILOG=2 DSP54_UNKNOWN_PROFILE_HALT=1 "${keyseq_env[@]}" \
-        ./run "$model" boot "$steps" > "$log" 2>&1
+    # Use the firmware-programmed PLL and a fresh LCD capture for every board.
+    tools/cap.sh -m 32 "$log" -- \
+        env -i PATH="$PATH" HOME="$HOME" LC_ALL=C TMPDIR="$GUARD_TMP" \
+        DSP54_PRIVATE_OBS=1 DSP54_COSIM=1 LCDOUT="$lcd" \
+        MDILOG=2 DSP54_UNKNOWN_PROFILE_HALT=1 ${keyseq_env[@]+"${keyseq_env[@]}"} \
+        ./run "$model" boot "$steps"
     local rc=$?
     if [ $rc -ne 0 ]; then
         echo "GUARD $name: FAIL — emulator rc=$rc (log: $log)"; return 1
@@ -169,7 +165,7 @@ rom6_registration_gate() { # name model steps latch_lo latch_hi comp_lo comp_hi 
     fi
     local latch_step="n/a"
     if [ "$llo" != "0" ] || [ "$lhi" != "0" ]; then
-    latch_step=$(grep -a -E "^\\[servewatch\\] 00 -> 01" "$log" | tail -1 | grep -ao "@step [0-9]*" | awk '{print $2}')
+        latch_step=$(grep -a -E "^\\[servewatch\\] 00 -> 01" "$log" | tail -1 | grep -ao "@step [0-9]*" | awk '{print $2}')
         if [ -z "$latch_step" ]; then
             echo "GUARD $name: FAIL — no servewatch latch (log: $log)"; return 1
         fi
@@ -185,11 +181,11 @@ rom6_registration_gate() { # name model steps latch_lo latch_hi comp_lo comp_hi 
     if [ "$complete_step" -lt "$clo" ] || [ "$complete_step" -gt "$chi" ]; then
         echo "GUARD $name: FAIL — COMPLETE at step $complete_step outside window [$clo,$chi] (log: $log)"; return 1
     fi
-    if ! grep -qa -E "^REG-RESULT final verdict=REGISTERED " "$log"; then
+    if ! grep -qa -E "^REG-RESULT final verdict=REGISTERED .*reset_count=0 .*handset_stable=1" "$log"; then
         echo "GUARD $name: FAIL — final verdict not REGISTERED (log: $log)"; return 1
     fi
     local got_md5
-    got_md5=$(md5sum build/lcd.pgm | awk '{print $1}')
+    got_md5=$(md5sum "$lcd" | awk '{print $1}')
     if [ "$got_md5" != "$want" ]; then
         echo "GUARD $name: FAIL — LCD md5 is $got_md5; expected $want (log: $log)"; return 1
     fi
@@ -263,9 +259,8 @@ for g in $GATES; do
     3310cosim)
         # Clean native ROM6 setup boundary (80/14 -> 02 -> 80/33).  This gate
         # does not prove camp, a serving-state latch, or registration.
-        guard_3310_root="$(pwd)/.evidence/guard-3310cosim"
+        guard_3310_root="${GUARD_3310_EVIDENCE_DIR:-$(pwd)/.evidence/guard-3310cosim}"
         guard_3310_tmp="${guard_3310_root}/tmp"
-        guard_3310_swsim="${guard_3310_root}/swsim.swiccfs"
         guard_3310_log="${guard_3310_root}/run.log"
         guard_3310_env="${guard_3310_root}/env.txt"
         guard_3310_rc="${guard_3310_root}/exit-status.txt"
@@ -280,9 +275,8 @@ for g in $GATES; do
         }
         guard_3310_env_args=(
             "PATH=$guard_3310_path" "LC_ALL=C" "TZ=UTC"
-            "TMPDIR=$guard_3310_tmp" "SWSIM_FS_OUT=$guard_3310_swsim"
+            "TMPDIR=$guard_3310_tmp"
             "DSP54_COSIM=1" "DSP54_LOG=1" "DSP54_IMAGE=$guard_3310_image"
-            "DSP54_RATIO_NUM=7" "DSP54_RATIO_DEN=2"
             "DSP54_PRIVATE_OBS=1" "DSP54_PRIVATE_OBS_AUDIT=1"
             "DSP54_PRIVATE_MUTATION_AUDIT=1" "DSP54_HOST_OBS=1"
             "DSP54_HOST_OBS_AUDIT=1" "RAMWATCH=0x11FD09" "RAMWATCHLEN=1"
@@ -315,133 +309,70 @@ for g in $GATES; do
             FAILED=1
         fi ;;
     3310reg)
-        # Pinned 2026-10-28: 3310 ROM6 cosim REGISTERS headless. Latch
-        # 00->01 @44,942,379, BTS COMPLETE @47,930,064, REGISTERED verdict
-        # @48,978,640 holding to budget (step-exact across captures).
-        # Windows carry ~+/-15% margin; LCD is the 52M registered standby.
-        # Depends on the served-cell BTS observer bootstrap +
-        # completion-pinned serving_valid (no SCH host lock on ROM6 DSP).
-        rom6_registration_gate 3310reg 3310 52000000 38000000 51000000 41000000 51500000 \
-                  d4a5ac956a2671689a62841ba435fe92 || FAILED=1 ;;
+        # Production ROM6 PLL, cycle grants and MAD2 port waits.
+        # Serving latches at 44,883,273 and BTS completes at 48,963,087.
+        # The 54M standby LCD includes two battery bars with the BMC-3 defaults.
+        rom6_registration_gate 3310reg 3310 54000000 38000000 51000000 41000000 51500000 \
+                  f1cc6eb4bcbd430ff416a440c9c4fbea || FAILED=1 ;;
     3330reg)
-        # Pinned 2026-10-28: 3330 ROM6 cosim REGISTERS headless. Latch
-        # 00->01 @6,928,811, BTS COMPLETE @52,963,598, REGISTERED verdict
-        # @54,012,174 holding to budget. Range-bound (~+/-15% margins).
-        rom6_registration_gate 3330reg 3330 60000000 5800000 8100000 45000000 57000000 \
-                  a29602151818e644989129665d31aa73 || FAILED=1 ;;
+        # Production ROM6 PLL: serving latch at 9,079,841 and BTS COMPLETE
+        # at 54,394,112. The BMC-3 inputs change only the battery pixels.
+        rom6_registration_gate 3330reg 3330 60000000 7700000 10500000 45000000 57000000 \
+                  d46f013c67aa1d0499c4416ddb8dc348 || FAILED=1 ;;
     3350reg)
-        # Pinned 2026-10-28: 3350 ROM6 cosim REGISTERS headless. Latch
-        # 00->01 @12,150,048, BTS COMPLETE @54,059,162, REGISTERED verdict
-        # @55,107,738 holding to budget. Range-bound (~+/-15% margins).
-        rom6_registration_gate 3350reg 3350 60000000 10300000 14000000 46000000 58000000 \
-                  d3a69cc70d1427ef2a323aaab75eaf69 || FAILED=1 ;;
+        # Production ROM6 PLL: serving latch at 17,217,819 and BTS
+        # COMPLETE at 57,987,056. Sample after the date/time notice clears.
+        rom6_registration_gate 3350reg 3350 75000000 14500000 20000000 46000000 61000000 \
+                  71cabb4cbd670dcdba26161bdb06f077 || FAILED=1 ;;
     3410reg)
-        # Pinned 2026-10-28: 3410 ROM6 cosim REGISTERS headless. Latch
-        # 00->01 @31,130,632, BTS COMPLETE @47,324,227, REGISTERED verdict
-        # @48,372,803 holding to budget. Range-bound (~+/-15% margins).
-        # LCD matches the existing 3410 boot-gate standby hash.
-        rom6_registration_gate 3410reg 3410 60000000 26000000 36000000 40000000 55000000 \
-                  70558787fc72f875975e230eeda1b0c6 || FAILED=1 ;;
+        # Production ROM6 PLL: serving latch at 34,641,281 and BTS COMPLETE
+        # at 55,963,436. The BMC-3 inputs change only the battery pixels.
+        rom6_registration_gate 3410reg 3410 60000000 26000000 36000000 40000000 58500000 \
+                  f3912891795fca09c56aacc356773f2a || FAILED=1 ;;
     5510reg)
-        # Pinned 2026-10-28: 5510 ROM6 cosim REGISTERS headless. BTS
-        # COMPLETE @54,636,961, REGISTERED verdict @55,685,537 holding to
-        # budget. servewatch watches the 3310 serving byte, so the latch
-        # window is 0 0 (skipped); COMPLETE + verdict + LCD carry the pin.
+        # The NPM-5 battery column reflects the BLC-2 profile.
         rom6_registration_gate 5510reg 5510 60000000 0 0 46000000 58000000 \
-                  a29602151818e644989129665d31aa73 || FAILED=1 ;;
+                  d46f013c67aa1d0499c4416ddb8dc348 || FAILED=1 ;;
     5210reg)
-        # Pinned 2026-10-28: 5210 ROM6 cosim REGISTERS headless. BTS
-        # COMPLETE @53,310,931, REGISTERED verdict @54,359,507 holding to
-        # budget. No servewatch latch on this model (latch 0 0 skipped).
+        # Net Monitor displays the measured receive level and the pack gauge.
         rom6_registration_gate 5210reg 5210 60000000 0 0 45000000 57000000 \
-                  dbfccf0f06d3675e72071257fd56e765 || FAILED=1 ;;
+                  1b914d4add54d74c9acaed26789f0de5 || FAILED=1 ;;
     2100reg)
-        # Pinned 2026-10-29: 2100 ROM6 cosim REGISTERS headless. MM
-        # procedure-state byte [0x13FBFB] latches 02 at camp (servewatch
-        # 01 -> 02 @45,638,382; the 00 -> 01 pattern never fires on this
-        # model's two-step cycle, so latch 0 0 skipped). BTS COMPLETE
-        # @46,757,361, REGISTERED verdict @47,805,937 holding to budget.
-        # LCD is the Telstra standby (same hash as the 3410 standby gate).
-        rom6_registration_gate 2100reg 2100 60000000 0 0 41000000 53000000 \
-                  70558787fc72f875975e230eeda1b0c6 || FAILED=1 ;;
+        # At the programmed PLL, BTS COMPLETE occurs around 56.4M steps.
+        rom6_registration_gate 2100reg 2100 60000000 0 0 53000000 58000000 \
+                  c9682f6bc17ecc8a26dbab141f5b341a || FAILED=1 ;;
     8210reg)
-        # Pinned 2026-10-28: 8210 ROM6 cosim REGISTERS headless. BTS
-        # COMPLETE @52,759,729, REGISTERED verdict @53,808,305 holding to
-        # budget. No servewatch latch on this model (latch 0 0 skipped).
+        # The calibrated pack changes only the upper battery bars.
         rom6_registration_gate 8210reg 8210 60000000 0 0 45000000 57000000 \
-                  a63b217693e878d7bfaa9aed19aa9729 || FAILED=1 ;;
+                  ab558fdd8c3316f212654b8935512e0d || FAILED=1 ;;
     8250reg)
-        # Pinned 2026-10-30: 8250 ROM6 cosim REGISTERS headless with the
-        # user-recorded 9x END key sequence (rtc-domain replay of the iaexp
-        # gui_keys_20261029_223618.json timeline, row 3 col 0). Plain boot
-        # stalls after 2 scans (12M FF, 32M live) with the clock dialog parked
-        # and never camps; with the sequence, servewatch cycles 00->02
-        # (@12,203,397) then 02->80 (@50,169,990), BTS COMPLETE @53,246,283,
-        # REGISTERED verdict holding to budget (bts=9, 0 resets). Latch 0 0
-        # skipped (no 00->01 pattern). LCD is the shared standby hash.
-        # OPEN: a plain boot should not need keys — the sequence only prevents
-        # the post-2-scan stall; the underlying stall mechanism is unrooted.
+        # A clean boot registers at the time prompt without keys.
+        # Keep the recorded nine END presses as a separate standby check.
+        rom6_registration_gate 8250plain 8250 70000000 0 0 45000000 61000000 \
+                  6db2c2860ab295126bb10483aca93c06 || FAILED=1
         rom6_registration_gate 8250reg 8250 70000000 0 0 45000000 61000000 \
-                  f2678728cea5d45c2c2775b008eceb2e \
+                  9b7c617612bfc63a3f578e3e230513e5 \
                   "3,0@13866688:216668;3,0@19500031:216668;3,0@30550047:216667;3,0@37700059:216669;3,0@38566726:650002;3,0@56550089:650000;3,0@57416755:1;3,0@63483431:433337;3,0@66300104:1733335" || FAILED=1 ;;
     8850reg)
-        # Pinned 2026-10-29: 8850 ROM6 cosim REGISTERS headless on the
-        # (EEPROM) curated variant. BTS COMPLETE @45,685,676, REGISTERED
-        # verdict @46,734,252 holding to budget (bts=9, 0 resets). Latch
-        # 0 0 skipped: this model cycles 00->02 (@12,506,560) then
-        # 02->80 (@42,470,455), the 00->01 pattern never fires. FAID was
-        # auto-completed 0x0315->0x0318 by the provisioner. (The FuBu
-        # full-backup parks at the clock prompt with op56 all-FF.)
+        # Curated EEPROM variant. Standby matches the 8250 after END.
         rom6_registration_gate 8850reg 8850 60000000 0 0 39000000 53000000 \
-                  f2678728cea5d45c2c2775b008eceb2e || FAILED=1 ;;
+                  9b7c617612bfc63a3f578e3e230513e5 || FAILED=1 ;;
     8855reg)
-        # Pinned 2026-10-28: 8855 ROM6 cosim REGISTERS headless. BTS
-        # COMPLETE @53,369,654, REGISTERED verdict @54,418,230 holding to
-        # budget. No servewatch latch on this model (latch 0 0 skipped).
-        # LCD matches the 5210 pin (shared standby layout).
+        # Net Monitor shares the 5210 layout and receive level.
         rom6_registration_gate 8855reg 8855 60000000 0 0 45000000 57000000 \
-                  dbfccf0f06d3675e72071257fd56e765 || FAILED=1 ;;
+                  1b914d4add54d74c9acaed26789f0de5 || FAILED=1 ;;
     8890reg)
-        # Pinned 2026-10-28: 8890 ROM6 cosim REGISTERS headless. BTS
-        # COMPLETE @52,953,168, REGISTERED verdict @54,001,744 holding to
-        # budget. No servewatch latch on this model (latch 0 0 skipped).
+        # Registration at the time prompt preserves the original LCD.
         rom6_registration_gate 8890reg 8890 60000000 0 0 45000000 57000000 \
                   a1ae0f9f848da1873abfeafb922c9c12 || FAILED=1 ;;
     6210reg)
-        # Pinned 2026-10-28: 6210 ROM6 cosim REGISTERS headless. BTS
-        # COMPLETE @45,601,109, REGISTERED verdict @46,649,685 holding to
-        # budget. No servewatch latch on this model (latch 0 0 skipped).
+        # The 96x60 display omits five previously padded blank rows.
         rom6_registration_gate 6210reg 6210 60000000 0 0 39000000 53000000 \
-                  09faefc4d7d4688b037db755c92b7f33 || FAILED=1 ;;
+                  b114d4476dbafce99c2b689d17bf3bb8 || FAILED=1 ;;
     6250reg)
-        # Pinned 2026-10-28: 6250 ROM6 cosim REGISTERS headless. BTS
-        # COMPLETE @46,688,565, REGISTERED verdict @47,737,141 holding to
-        # budget. No servewatch latch on this model (latch 0 0 skipped).
+        # Same padding change as 6210. Only the battery bars change on screen.
         rom6_registration_gate 6250reg 6250 60000000 0 0 40000000 54000000 \
-                  c9898cb67532841fd17c0adfd9daa5ef || FAILED=1 ;;
-    3410)
-        # Re-blessed 2026-07-25: the 3410 now REGISTERS. Two rom6 fixes landed — the 0x55
-        # blind-band-search responder (it previously stalled forever at the mailbox), and a
-        # structural RACH-matcher locator that resolves on v5.46 where the old byte signature
-        # did not. Screen went from unregistered standby to registered standby with an
-        # operator name; old hash was 5a284ea4d2cfe72792c2c696c598b51f.
-        # Re-blessed 2026-09-11 (Telstra identity, MCC 505 / MNC 01): the registered
-        # standby operator line now reads "Telstra" (verified glyph-by-glyph from the
-        # framebuffer; firmware PLMN table maps 505-01 to Telstra), Menu/Name softkeys,
-        # no reset. Old hash was 63700ff1c69b4ef5b36d8500e8135fb3 ("Orange F" on 208-01).
-        boot_gate 3410 "firmware/3410/NHM-2/v5.46/Nokia 3410 NHM-2 v5.46 (assembled).fls" 250000000 \
-                  70558787fc72f875975e230eeda1b0c6 || FAILED=1 ;;
-    5510hold)
-        # Re-blessed 2026-10-19: with coherent identity and the EXT-UI
-        # daughterboard peer delivering the registration RESP, the v3.53 boot
-        # reaches and holds the normal standby/Menu frame through 250M with
-        # 0 resets. CONTACT SERVICE / REG TIMEOUT does not appear.
-        # NOTE: the [0]=30 media byte is a user-authorized diagnostic shim
-        # (unproducible on the wire; firmware-side closure exhaustive — see
-        # src/hw/extui/extui.h); retire it on a real-HW BtoB J301 capture.
-        # Full keyboard explicitly still out of scope.
-        boot_gate 5510hold "firmware/5510/NPM-5/v3.53/Nokia 5510 NPM-5 v3.53 A.fls" 250000000 \
-                  1d1dee9bd7e1c4e81b2e13f2f9324788 || FAILED=1 ;;
+                  fa4115b4cbdf6d8d14868c4685fd1e0d || FAILED=1 ;;
     5110cosim)
         # Bare native C54x co-sim, factory EEPROM path.  The registration checker
         # pins the raw MCU M2D op=1A observer -> [109B87] 28->2D setup, followed by the
@@ -452,7 +383,7 @@ for g in $GATES; do
         native_log=${GUARD_TMP}/guard_5110_registration_setup.log
         oracle_log=${GUARD_TMP}/guard_5110_registration_setup_oracle.log
         check_log=${GUARD_TMP}/guard_5110_registration_setup_check.log
-        if env -i PATH="$PATH" LC_ALL=C DSP54_COSIM=1 \
+        if env -i PATH="$PATH" LC_ALL=C TMPDIR="$GUARD_TMP" DSP54_COSIM=1 \
            DSP54_PRIVATE_OBS_AUDIT=1 \
            DSP54_PRIVATE_MUTATION_AUDIT=1 \
            DSP54_HOST_OBS_AUDIT=1 \
@@ -468,9 +399,6 @@ for g in $GATES; do
             elif python3 tools/guards/check_registration_setup.py "$native_log" \
                  --lcd build/lcd.pgm --steps 50000000 > "$check_log" 2>&1; then
                 cat "$check_log"
-                # The native receive-window and compare changes move the
-                # firmware store to 42,039,508. Both 50M clear-mode
-                # captures retain the same LCD and zero observation audits.
                 echo "GUARD 5110cosim: PASS (completed organic registration, 50M, lcd a29602151818e644989129665d31aa73)"
             else
                 echo "GUARD 5110cosim: FAIL — $(tail -1 "$check_log")"; FAILED=1
@@ -495,13 +423,12 @@ for g in $GATES; do
         boot_gate 6110cosim "firmware/6110/NSE-3/v5.48/Nokia 6110 NSE-3 v5.48 A.fls" 50000000 \
                   f2678728cea5d45c2c2775b008eceb2e DSP54_COSIM=1 || FAILED=1 ;;
     5130cosim)
-        # NSK-1 v5.30: bare cosim registers + holds (latch 02->80 @0x10A8F9,
-        # observed 44,212,050 over two step-exact captures). Range-bound.
-        # LCD re-baselined 2026-10-29: AUS 01 registered standby (Register +
-        # hold verified); clean-tree A/B reproduces the new hash, so the
-        # drift predates the 2100 work.
-        rom4_cosim_gate 5130cosim "firmware/5130/NSK-1/v5.30/Nokia 5130 NSK-1 v5.30 A.fls" 50000000 \
-                  05ae6a802f25343448ef40085706abcb 0x10A8F9 12000000 18000000 37000000 49000000 || FAILED=1 ;;
+        # NSK-1 v5.30 can request access five 51-frame multiframes
+        # later. The service latch moves from 44.17M to 49.28M, before
+        # the network finishes registration. Check the same standby LCD
+        # and require stable registration through 65M as on the 6130.
+        rom4_cosim_gate 5130cosim "firmware/5130/NSK-1/v5.30/Nokia 5130 NSK-1 v5.30 A.fls" 65000000 \
+                  05ae6a802f25343448ef40085706abcb 0x10A8F9 12000000 18000000 42000000 51000000 || FAILED=1 ;;
     6130cosim)
         # NSK-3 v5.61: bare cosim registers + holds (latch 02->80 @0x10ADF9,
         # observed 44,843,615 over two step-exact captures). Range-bound.
@@ -511,8 +438,10 @@ for g in $GATES; do
         # 2026-11-29: the native receive changes alter the signal bars at
         # 50M. Two clear-mode replays match at step 44,819,045 with zero
         # resets. Only the signal column changes from the previous LCD.
-        rom4_cosim_gate 6130cosim "firmware/6130/NSK-3/v5.61/Nokia 6130 NSK-3 v5.61 A.fls" 50000000 \
-                  859047d9a613406f59ce4ffc1cf2e941 0x10ADF9 13000000 19000000 38000000 49000000 || FAILED=1 ;;
+        # With HookDet high, the latch arrives at 49,899,288. Extend
+        # the run to preserve a registered hold and the standby LCD.
+        rom4_cosim_gate 6130cosim "firmware/6130/NSK-3/v5.61/Nokia 6130 NSK-3 v5.61 A.fls" 65000000 \
+                  859047d9a613406f59ce4ffc1cf2e941 0x10ADF9 13000000 19000000 38000000 51000000 || FAILED=1 ;;
     6150cosim)
         # NSM-1 v5.23: bare cosim registers + holds (latch 02->80 @0x10FF26
         # @51,242,998; still staging at 50M, so the budget is 120M). Range-bound.
@@ -527,20 +456,32 @@ for g in $GATES; do
         # NSE-5 v5.01: matched pre-CSD and CSD builds latch 02->80 at
         # 59.8M and hold registration to 150M with the same standby LCD.
         # The nse-5-rom4-nvram.bin sidecar is required for this fixture.
-        rom4_cosim_gate 7110cosim "firmware/7110/NSE-5/v5.01/Nokia 7110 NSE-5 v5.01 A.fls" 150000000 \
+        fw="firmware/7110/NSE-5/v5.01/Nokia 7110 NSE-5 v5.01 A.fls"
+        eeprom="firmware/7110/NSE-5/nvram/nse-5-rom4-nvram.bin"
+        rom4_cosim_gate 7110cosim "$fw" 150000000 \
                   b907fc6e89ad545fa62645a7c2e33f97 0x161F2E 14000000 21000000 50000000 75000000 \
-                  EEPROM=firmware/7110/NSE-5/nvram/nse-5-rom4-nvram.bin || FAILED=1 ;;
+                  EEPROM="$eeprom" || FAILED=1
+        # The threaded encrypted startup exposed a different SCH/P10 phase.
+        log="${GUARD_TMP}/guard_7110_threaded_cipher.log"
+        if tools/cap.sh -m 8 "$log" -- env -i PATH="$PATH" LC_ALL=C TMPDIR="$GUARD_TMP" \
+                DSP54_COSIM=1 DSP54_EXEC=threaded DSP54_THREAD_SCHED=parallel \
+                DSP54_THREAD_WINDOW=64 DSP54_UNKNOWN_PROFILE_HALT=1 \
+                GSM_BTS_CIPHER=A5/1 MDILOG=1 EEPROM="$eeprom" \
+                LCDOUT="${log%.log}.pgm" \
+                ./build/dct3_boot_trace "$fw" 72000000 &&
+            grep -qF 'SRES-VERIFIED-CMC-QUEUED' "$log" &&
+            grep -qF 'CIPHER-COMPLETE-DECODED' "$log" &&
+            grep -qE 'd2m rcv op=80 .*060D00' "$log" &&
+            grep -qE '^REG-RESULT final verdict=REGISTERED step=72000000 reset_count=0 .*handset_stable=1' "$log"; then
+            echo "GUARD 7110-threaded-cipher: PASS (A5/1 registration, release and idle)"
+        else
+            echo "GUARD 7110-threaded-cipher: FAIL (log: $log)"; FAILED=1
+        fi ;;
     5110icosim)
-        # NSE-2 v5.53: cosim registers + holds (staging 0D->02 @0x10ABD9
-        # @15,172,685, latch 02->80 @43,178,584; COMPLETE @46.2M, held to
-        # 120M, 0 resets). The COBBA serial pins are load-bearing (the DSP
-        # identity gate needs the 5110i serial: without them no 0D->02 ever)
-        # and the NSE-2 sub14/sub15 EEPROM provisioning likewise
-        # (eeprom_provision.c NSE-2 rebind; without it the DSP takes the
-        # 3E22 idle-3 reject). Range-bound, DSP54_COSIM backend.
+        # NSE-2 v5.53: the default COBBA identity and provisioned EEPROM
+        # must agree for stock co-simulation to register without lab pins.
         rom4_cosim_gate 5110icosim "firmware/5110i/NSE-2/v5.53/Nokia 5110i NSE-2 v5.53 A.fls" 120000000 \
-                  e9cb87b4e2b66be8ed391d25cd183df4 0x10ABD9 12000000 18000000 35000000 52000000 \
-                  DSP54_COBBA_REG5=1297 DSP54_COBBA_REG6=67 || FAILED=1 ;;
+                  e9cb87b4e2b66be8ed391d25cd183df4 0x10ABD9 12000000 18000000 35000000 52000000 || FAILED=1 ;;
     3210cosim)
         # NSE-8 v6.00: cosim registers + holds (staging 0D->02 @0x10FCC6
         # @16,244,335, latch 02->80 @50,222,079; COMPLETE @53.3M, held to
@@ -573,17 +514,17 @@ for g in $GATES; do
         # Bare native C54x co-sim boot handshake only (NOT registration).
         # Pins the MCU DSP-firmware download past the download-era synth
         # probe: a dwell-reseed variant stalled MDI after step 11610733.
-        # 20M budget; no LCD pin (boot screen not characterized).
+        # The next stock op=1A arrives at 20.16M with cycle-granted DSP timing.
         boot_log=${GUARD_TMP}/guard_6150boot.log
         if [ ! -f "firmware/6150/NSM-1/v5.23/Nokia 6150 NSM-1 v5.23 A.fls" ]; then
             echo "GUARD 6150boot: HARNESS ERROR — missing firmware"; FAILED=1
-        elif env -i PATH="$PATH" LC_ALL=C DSP54_COSIM=1 \
+        elif env -i PATH="$PATH" LC_ALL=C TMPDIR="$GUARD_TMP" DSP54_COSIM=1 \
              DSP54_UNKNOWN_PROFILE_HALT=1 MDILOG=1 \
              ./build/dct3_boot_trace "firmware/6150/NSM-1/v5.23/Nokia 6150 NSM-1 v5.23 A.fls" \
-             20000000 > "$boot_log" 2>&1; then
+             21000000 > "$boot_log" 2>&1; then
             if python3 tools/guards/check_6150_boot.py "$boot_log" \
                > ${GUARD_TMP}/guard_6150boot_check.log 2>&1; then
-                echo "GUARD 6150boot: PASS (FW download past synth probe, 20M, no reset)"
+                echo "GUARD 6150boot: PASS (FW download past synth probe, 21M, no reset)"
             else
                 echo "GUARD 6150boot: FAIL — $(tail -1 ${GUARD_TMP}/guard_6150boot_check.log)"; FAILED=1
             fi
@@ -611,20 +552,37 @@ for g in $GATES; do
         # Exercise the GUI launcher's DSP defaults with the display disabled.
         # The SMS legs verify that both call releases leave usable service.
         if python3 tools/guards/check_5110_four_leg.py --out "$GUARD_TMP"; then
-            echo "GUARD 5110-four-leg: PASS (both calls and SMS, registered after release, matched speech)"
+            echo "GUARD 5110-four-leg: PASS (both calls and SMS, registered after release, handset and handsfree speech)"
         else
-            echo "GUARD 5110-four-leg: FAIL (see $GUARD_TMP/guard_5110_four_leg.log)"; FAILED=1
+            echo "GUARD 5110-four-leg: FAIL (see $GUARD_TMP/guard_5110_four_leg*.log)"; FAILED=1
         fi
         if python3 tools/guards/check_5110_earpiece.py "$GUARD_TMP"; then
             echo "GUARD 5110-earpiece: PASS (reference speech in both call directions)"
         else
             echo "GUARD 5110-earpiece: FAIL (see $GUARD_TMP/earpiece-{mt,mo})"; FAILED=1
         fi ;;
-    replay)
-        if tools/check_replay_determinism.sh > ${GUARD_TMP}/guard_replay.log 2>&1; then
-            echo "GUARD replay: PASS (native fork-checkpoint determinism)"
+    nativefourleg)
+        if ! out=$(mktemp -d "${GUARD_TMP}/native-four-leg.XXXXXXXX"); then
+            echo "GUARD nativefourleg: HARNESS ERROR — could not create capture directory"
+            FAILED=1
+        elif python3 tools/guards/check_native_four_leg.py \
+                 --jobs "${GUARD_NATIVE_FOUR_LEG_JOBS:-4}" \
+                 --binary build/dct3_boot_trace_gui --out "$out"; then
+            echo "GUARD nativefourleg: PASS (3310 and 6150 on stock C54x and HLE v2)"
         else
-            echo "GUARD replay: FAIL — $(tail -1 ${GUARD_TMP}/guard_replay.log)"; FAILED=1
+            echo "GUARD nativefourleg: FAIL (see $out)"
+            FAILED=1
+        fi ;;
+    replay)
+        if ! out=$(mktemp -d "${GUARD_TMP}/hle-v2-checkpoint.XXXXXXXX"); then
+            echo "GUARD replay: HARNESS ERROR — could not create capture directory"
+            FAILED=1
+        elif python3 tests/test_hle_v2_checkpoint_replay.py \
+                 --binary build/dct3_boot_trace --out "$out"; then
+            echo "GUARD replay: PASS (independent HLE v2 snapshot continuations)"
+        else
+            echo "GUARD replay: FAIL (see $out)"
+            FAILED=1
         fi ;;
     hlequiet)
         if python3 tools/guards/check_hle_quiet_contract.py > ${GUARD_TMP}/guard_hlequiet.log 2>&1; then
@@ -681,7 +639,7 @@ for g in $GATES; do
         sig_gate 8250 "firmware/8250/NSM-3D/v6.02/Nokia 8250 NSM-3D v6.02 J.fls" 0x12F488 || FAILED=1
         sig_gate 8810 "firmware/8810/NSE-6/v6.02/Nokia 8810 NSE-6 v6.02 A.fls" 0x11F315 || FAILED=1
         sig_gate 8850 "firmware/8850/NSM-2/v5.31/Nokia 8850 NSM-2 v5.31 A (EEPROM).fls" 0x136A6D || FAILED=1 ;;
-    *) echo "GUARD: unknown gate '$g' (have: test 3310cosim 3410 5110cosim 5510hold 6110cosim 5130cosim 6130cosim 6150cosim 7110cosim 8810cosim 5110icosim 3210cosim 5190cosim 6190cosim 6150boot hotpath native84rom callaudio hlequiet rfbts replay sizecheck snapshot gsmpurity mad2manifest sigresolve)"; FAILED=1 ;;
+    *) echo "GUARD: unknown gate '$g' (have: test 3310cosim 5110cosim 6110cosim 5130cosim 6130cosim 6150cosim 7110cosim 8810cosim 5110icosim 3210cosim 5190cosim 6190cosim 6150boot hotpath native84rom callaudio nativefourleg hlequiet rfbts replay sizecheck snapshot gsmpurity mad2manifest sigresolve)"; FAILED=1 ;;
     esac
 done
 

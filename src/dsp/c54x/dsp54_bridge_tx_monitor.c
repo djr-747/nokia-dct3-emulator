@@ -59,9 +59,10 @@ int dsp54_bridge_tx_epoch_advance(
     return 1;
 }
 
-int dsp54_bridge_tx_service(
+static inline int dsp54_bridge_tx_service_bound(
     const DspRadioPort *radio, const CobbaRfTxTiming *timing,
-    struct TxEventMonitor *monitor)
+    struct TxEventMonitor *monitor,
+    const struct Dsp54BridgeCtx *bridge, const struct Dsp54 *dsp)
 {
     GsmRadioTxServicePort tx_port;
 
@@ -70,6 +71,10 @@ int dsp54_bridge_tx_service(
     if (cobba_rf_tx_try_clock_only(&radio->rf->radio,
                                    &radio->rf->observer, timing))
         return 1;
+    /* Clock-only service never publishes TX events. Resolve the live
+     * binding only when the full service may use the monitor. */
+    if (bridge)
+        monitor = dsp54_bridge_tx_monitor_for(bridge, dsp);
     if (!monitor) {
         CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(radio->rf);
         return cobba_rf_tx_service(&cobba_owner, timing);
@@ -83,12 +88,18 @@ int dsp54_bridge_tx_service(
     return cobba_rf_tx_service_with_monitor(&tx_port, timing, monitor);
 }
 
+int dsp54_bridge_tx_service(
+    const DspRadioPort *radio, const CobbaRfTxTiming *timing,
+    struct TxEventMonitor *monitor)
+{
+    return dsp54_bridge_tx_service_bound(radio, timing, monitor, NULL, NULL);
+}
+
 int dsp54_bridge_tx_service_current(
     const struct Dsp54BridgeCtx *bridge, const struct Dsp54 *dsp,
     const DspRadioPort *radio, const CobbaRfTxTiming *timing)
 {
-    return dsp54_bridge_tx_service(
-        radio, timing, dsp54_bridge_tx_monitor_for(bridge, dsp));
+    return dsp54_bridge_tx_service_bound(radio, timing, NULL, bridge, dsp);
 }
 
 int dsp54_bridge_rach_tx_with_report(

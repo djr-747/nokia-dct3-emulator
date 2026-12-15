@@ -7,6 +7,7 @@
 
 #include "mad2/cobba.h"
 #include "gsm/radio/clocks.h"
+#include "dsp/host/dsp_services.h"
 
 /* Perf: every owner field is &rf->x — the result is a pure function of the
  * rf POINTER, identical on every call for the same object (consumers
@@ -17,10 +18,8 @@ static void *last_rf = NULL;
 static CobbaRfOwner last_owner;
 static int have_owner = 0;
 
-CobbaRfOwner cobba_rf_owner_from_state(CobbaRfState *rf) {
+static CobbaRfOwner cobba_rf_owner_make(CobbaRfState *rf) {
     CobbaRfOwner o;
-    if (rf && have_owner && rf == last_rf)
-        return last_owner;
     memset(&o, 0, sizeof o);
     if (!rf) return o;
     o.state = rf;
@@ -49,13 +48,24 @@ CobbaRfOwner cobba_rf_owner_from_state(CobbaRfState *rf) {
     o.phase = &rf->phase;
     o.parity = &rf->parity;
     o.nlog = &rf->nlog;
-    last_rf = rf;
-    last_owner = o;
-    have_owner = 1;
     return o;
 }
 
+CobbaRfOwner cobba_rf_owner_from_state(CobbaRfState *rf) {
+    if (!rf) return (CobbaRfOwner){0};
+    if (!have_owner || rf != last_rf) {
+        last_owner = cobba_rf_owner_make(rf);
+        last_rf = rf;
+        have_owner = 1;
+    }
+    return last_owner;
+}
 
+
+CobbaRfOwner cobba_rf_owner_from_radio(const DspRadioPort *radio)
+{
+    return cobba_rf_owner_make(radio->rf);
+}
 
 int cobba_rf_coded_xcch_stamp(CobbaRfOwner *owner,
                               CobbaRfTxCandidateStamp *stamp)
@@ -77,7 +87,7 @@ int cobba_rf_coded_xcch_stamp(CobbaRfOwner *owner,
     cursor_qs = (uint64_t)stamp->local_frame * GSM_QS_PER_FRAME +
                 stamp->local_pos;
     if (cursor_qs < stamp->local_qs ||
-        cursor_qs - stamp->local_qs >= GSM_QS_PER_FRAME)
+        cursor_qs - stamp->local_qs > UINT32_MAX)
         return 0;
     stamp->air_origin_qs = (uint32_t)(cursor_qs - stamp->local_qs);
     stamp->air_origin_valid = 1u;

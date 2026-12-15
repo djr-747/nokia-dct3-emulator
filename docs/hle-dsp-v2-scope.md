@@ -78,6 +78,29 @@ registered idle. Derive each transition from the observed port, shared
 RAM, RF, or timer event that owns it. Keep profiles free of interpreted
 DSP instructions and periodic DSP ticks.
 
+## Co-simulation console and service parity
+
+Exercise the existing SDL console with HLE v2 and co-simulation. Bind
+its RF status, RX and TX sample streams, event history, and audio meters
+to the shared machine, COBBA, codec, and host services. Route console
+actions through the same machine and live-peer interfaces. Publish
+timestamped, ordered values after the worker completes the relevant work.
+Provide backend-specific DSP inspection through a typed capability so the
+console can present state appropriate to the selected backend.
+
+Verify that the console opens, hides, reopens, and shows current activity
+on both backends. Exercise its call, SMS, service settings, and audio
+controls. Verify that reset and snapshot restore retire old subscriptions
+and rebind the live owner. Compare firmware-visible results with the panel
+enabled and disabled. Keep observation out of timer and interrupt decisions.
+
+Qualify automatic registration, manual search and network selection,
+3310 voice-tag recording, playback, matching, and dialling, MO and MT
+SMS including multipart and binary payloads, CSD data and WAP, and MO
+and MT calls individually in A5/0 and A5/1. Use matched stock co-sim
+replays on both ROM families wherever the handset supports the service.
+Acceptance details and handoff
+
 ## First implementation acceptance
 
 1. Compare both profiles to the co-sim references for MCU-visible
@@ -89,9 +112,14 @@ DSP instructions and periodic DSP ticks.
    expected LCD, zero resets, and no fabricated firmware state.
 3. Verify equivalent pending events and visible results across a
    snapshot round trip. Verify warm reset clears stale epochs.
-4. Qualify the increment against the full repository guard and publish
-   it after both profiles pass. Voice calls, SMS, and CSD/WAP are later
-   increments with their own co-sim references and acceptance cases.
+4. Qualify the increment against the full repository guard and push
+   it to private main after both reference profiles pass. A public
+   release requires passing results for every known handset profile.
+   Voice calls, SMS, and CSD/WAP are later increments with their own
+   co-sim references and acceptance cases.
+5. Halt on a complete MDI request with no matching state-machine
+   behavior. Record the ROM version, RTC, opcode, length, and ring
+   cursors. A partial publication waits for the rest of the request.
 
 ## Reference capture
 
@@ -103,7 +131,7 @@ select the reference worker and enable the synchronization summaries.
 ```sh
 DSP54_COSIM=1 DSP54_EXEC=threaded DSP54_THREAD_SCHED=parallel \
 DSP54_THREAD_WINDOW=64 DSP54_JIT=0 GSM_BTS_CIPHER=A5/1 \
-DSP54_SYNC_STATS=1 MDILOG=1 SWSIM_FS=third_party/swsim/gsm.json \
+DSP54_SYNC_STATS=1 MDILOG=1 SIM_PROFILE=default \
 ./build/dct3_boot_trace "$firmware" 155000000
 ```
 
@@ -111,3 +139,47 @@ Check the handset's `06 0D 00` channel release report, then
 `REG-RESULT` through the idle interval. The observer reports the
 current RTC at each bin boundary. Read per-thread CPU counters
 separately from the main-owner wait API.
+
+## Audio follow-up
+
+Keep ROM4 and ROM6 audio command handling in their respective state
+machines. The event backend already handles the ROM4 short-command
+doorbell and the ROM6 COBBA control mailbox. These paths cover
+acknowledgements and codec register changes. Sample transport is the
+next boundary. The timestamped PCM publisher in
+`src/machine/dsp_domain.c` currently binds only to C54x co-simulation.
+Use the same codec-facing sample interface for event DSP output so
+the frontend receives the same frame timestamps, rate, and samples.
+The legacy HLE tone reader synthesizes from MCU memory and is outside
+this comparison.
+
+Compare raw codec words and host PCM separately. The co-simulation
+bridge applies the COBBA DAC conversion and earpiece attenuation, and
+sets the ROM6 polarity at the presentation boundary. Reuse those
+device-side transforms and drain the event worker's output on the
+existing audio owner. On capture, preserve the input callback's
+distinction between an absent source and a valid silent sample.
+
+Start with the ROM4 and ROM6 keypad tone traces. Record the MDI or
+short-mailbox command, the DSP interrupt acknowledgement, codec
+enable, first and last PCM frame, and interruption by the next key.
+Advance the worker from the observed mailbox and codec frame events.
+Use the stock 3310 recording, playback, and long-Soft1 replays for the
+ROM6 voice-tag phase. Compare the `0x53`/`0x9E` exchange, microphone
+window, result and playback against the co-simulation baseline.
+Include a nonmatching input to verify the handset can reject a word.
+
+The first keypad comparison is queued for the stock 5110 v5.30 and
+3310 v5.79, with the same replay and EEPROM in each backend pair.
+The local observer records the sample timestamp and rate at the host
+audio interface. The co-simulation capture also records the held
+McBSP output word at each codec frame. This lets the comparison
+attribute audio to the codec or the host mixer.
+
+The first four-run comparison completed with zero resets. Co-simulation
+emitted 8 kHz codec-owned audio after each key on both handsets, while
+the event worker emitted no host samples in those windows. The current
+event worker clocks keypad tones from the COBBA mailbox. For raw
+co-simulation comparisons, the voice frame trace reads the held transmit
+word from the McBSP frame boundary. The generic diagnostic memory peek
+returned zero for stock ROM4 even during audible output.

@@ -66,16 +66,22 @@ NAT_COSIM_CONSOLE := \
     tools/cosim_console_report.c \
     tools/cosim_console_action.c
 
+NAT_MU4_FRONTEND := tools/mu4_native.c
+
 NAT_LIVE_PEER_SCRIPT := \
-    tools/gsm_live_peer_script.c
+    tools/gsm_live_peer_script.c \
+    tools/gsm_live_peer_snapshot.c
 
 # Header dependencies for native trace/GUI closures.  Keep these separate from
 # NAT_LIVE_PEER_SCRIPT: the latter is passed directly to the compiler.
 NAT_LIVE_PEER_HEADERS := \
+    src/harness/scenarios/gsm_live_peer_wait.h \
+    src/harness/scenarios/gsm_live_peer_sms_wait.h \
     src/harness/scenarios/gsm_live_peer.h \
     src/harness/scenarios/gsm_live_peer_prelude.h \
     src/harness/scenarios/gsm_live_peer_retry.h \
-    tools/gsm_live_peer_script.h
+    tools/gsm_live_peer_script.h \
+    tools/gsm_live_peer_snapshot.h
 
 # New native frontend headers are explicit prerequisites because the trace and
 # SDL targets link all translation units in one command and do not have object
@@ -84,12 +90,28 @@ NAT_FRONTEND_HEADERS := \
     $(NAT_LIVE_PEER_HEADERS) \
     src/dsp/host/dsp54_rx_conjugation_control.h \
     tools/cosim_console.h \
+    tools/mu4_native.h \
+    tools/fbus_bridge.h \
+    tools/fiasco.h \
+    tools/serial_port.h \
     tools/gsm_live_peer_pcm.h \
     tools/gsm_link_bootstrap.h \
     tools/dsp_sync_stats.h \
     tools/boot_trace_sync_stats.h \
     tools/gsm_live_peer_gui_queue.h \
+    $(wildcard tools/handset_shells/*.h) tools/handset_shells.h tools/gui_shell_assets.h tools/gui_shell_slide.h \
     tools/gui.h \
+    tools/boot_trace_frontend.h \
+    tools/boot_trace_power.h \
+    tools/gui_sdl_worker.h \
+    tools/gui_pacing.h \
+    tools/gui_controls.h \
+    tools/gui_controls_render.h \
+    tools/gui_host_monitor.h \
+    tools/gui_host_wifi.h \
+    tools/gui_host_inputs.h \
+    tools/gui_handset_render.h \
+    tools/gui_accessory.h \
     tools/gui_audio_playback.h \
     tools/gui_rf_monitor.h \
     tools/gui_rf_fft.h \
@@ -150,6 +172,7 @@ NAT_MAD2 := \
     src/hw/display/display.c \
     src/hw/mbus/mbus.c \
     src/hw/sim/sim.c \
+    $(GSM_SIM_SRCS) \
     src/hw/mad2/timer.c \
     src/harness/d2m_observe.c \
     src/harness/nse1_capture.c \
@@ -177,6 +200,7 @@ NAT_MAD2_DSP := \
     src/dsp/hle/rom6.c \
     src/dsp/hle/rom6_csd_trace.c \
     src/dsp/hle/tone.c \
+    src/dsp/hle/upload_verify.c \
     src/dsp/mdi/mdi_queue.c \
     src/dsp/mdi/mdi_trace.c \
     src/host/ppp.c \
@@ -185,6 +209,7 @@ NAT_MAD2_DSP := \
     src/host/wap_gateway.c
 
 NAT_MODELS := \
+    src/models/battery_pack.c \
     src/models/sha1.c \
     src/models/dsp_image_catalog.c \
     src/models/2100/profile.c \
@@ -233,12 +258,45 @@ NAT_SERVICES := \
 # Composition root (refactor Phase 10.5): Dct3Machine wrapper + construction +
 # step driver. Adopted one shell per slice; the unit test proves the wrapper.
 NAT_MACHINE := \
+    $(GSM_FR_CODEC_SRCS) \
     src/machine/machine.c \
+    src/machine/machine_extui.c \
     src/machine/dsp_image_selection.c \
     src/machine/dsp_domain.c \
     src/machine/dsp_domain_worker.c \
+    src/machine/dsp_event_worker.c \
+    src/machine/dsp_cold_boot.c \
+    src/machine/dsp_cold_radio_reports.c \
+    src/machine/dsp_cold_mu4.c \
+    src/machine/dsp_cold_fbus.c \
+    src/machine/dsp_cold_runtime.c \
+    src/machine/dsp_rom4_gain.c \
+    src/machine/dsp_cold_snapshot.c \
+    src/machine/dsp_boot_aux_control.c \
+    src/machine/dsp_boot_mdi.c \
+    src/machine/dsp_boot_radio.c \
+    src/machine/dsp_boot_radio_scan.c \
+    src/machine/dsp_boot_rom6_sweep.c \
+    src/machine/dsp_boot_rom6_sweep_pages.c \
+    src/machine/dsp_boot_rom6_paging.c \
+    src/machine/dsp_boot_traffic.c \
+    src/machine/dsp_boot_csd.c \
+    src/machine/dsp_boot_radio_hw.c \
+    src/machine/dsp_boot_rom4_fcch.c \
+    src/machine/dsp_boot_rom4_candidate.c \
+    src/machine/dsp_boot_rom4_mode3.c \
+    src/machine/dsp_boot_rom4_bcch.c \
+    src/machine/dsp_boot_rom4_sch.c \
+    src/machine/rom6_sound_meter.c \
+    src/machine/rom6_sound_meter_session.c \
+    src/machine/dsp_rom6_voice_capture.c \
+    src/machine/dsp_rom6_voice_features.c \
+    src/machine/dsp_rom6_voice_spectrum.c \
+    src/machine/dsp_rom6_voice_template.c \
+    src/machine/dsp_rom6_voice_playback.c \
     src/machine/dsp_sync_observer.c \
     src/machine/dsp_transport.c \
+    src/machine/charger.c \
     src/machine/scheduler.c
 NAT_MACHINE_CPU := src/machine/warm_reset.c
 

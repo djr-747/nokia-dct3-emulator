@@ -26,8 +26,8 @@
 //   DSP54_RF_CAPTURE_P03_PIPELINE standard co-sim sub-knob: same resolver and
 //                         defaults as FREEFRAME; explicit =0/=1 wins
 //   DSP54_IMAGE=<path>   override the typed catalog-selected DSP image
-//   DSP54_RATIO=<n>      integer DSP/ARM clock override (default 7/2: 45.5/13 MHz)
-//   DSP54_RATIO_NUM/DEN  cached rational ratio override for same-rate remainder/interleave A/B
+//   DSP54_RATIO=<n>      fixed integer DSP/ARM clock override
+//   DSP54_RATIO_NUM/DEN  fixed rational override (ROM4 and ROM6 use CLKMD by default)
 //   DSP54_INTVEC=<n>     C54x interrupt vector pulsed on DSPINT (default 18 = INT2 ->
 //                        vector 0xFFC8 -> host-cmd ISR 0x3598/0x35B9; full.s54 vector table)
 //   DSP54_LOG=1          trace lazy-init + first port/HPI activity
@@ -78,27 +78,26 @@
 #include "hw/mad2/mad2.h"
 #include "mad2/cobba.h"
 #include "hw/cobba/cobba_audio.h"
+#include "host/audio.h"
 #include "gsm/l1/gsm_dl.h"
 #include "gsm/radio/radio_api.h"
 #include "gsm/radio/radio_owner.h"
 #include "dct3_dsp54.h"
 #include "mad2_dsp_c54x.h"
+#include "mu4/board.h"
 #include "machine/machine.h"
 #include "machine/dsp_domain.h"
-#include "calypso_c54x.h"   // C54X_DATA_SIZE (image buffer bound)
 #include "dsp54_bridge_diag.h"
 #include "harness/diagnostics/dsp54_diag_edge_io.h"
 #include "dsp54_bridge_internal.h"
+#include "dsp54_bridge_ports_internal.h"
 #include "dsp54_bridge_txlanes.h"
-#include "dsp54_cosim_idle_hb.h"
 #include "dsp/host/dsp54_reset_trace.h"
 #include "dsp/host/dsp54_upload_trace.h"
-#include "hw/arm/calypso/calypso_debug.h"
 #include "dsp/mdi/mdi.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 
@@ -302,92 +301,12 @@ static inline int mad2_dsp_data_write_relevant(uint16_t addr)
 
 /* ---- DSP tick ratio accumulator (Unit 8 slice 1) ----------------------- */
 
-/* Convert elapsed host cycles into a DSP instruction budget at the
- * num/den clock ratio, carrying the sub-instruction remainder across
- * calls.  The budget saturates at DSP54_TICK_BUDGET_CAP so a long stall
- * cannot hand the interpreter an unbounded slice.  Pure: tests reach it
- * through the DSP54_TEST_HOOKS seam. */
-#define DSP54_TICK_BUDGET_CAP 100000u
-int dsp54_tick_ratio_budget(uint64_t elapsed_host_cycles,
-                                   uint64_t num, uint64_t den,
-                                   uint64_t *remainder)
-{
-    uint64_t scaled;
-    uint64_t budget;
-
-    /* The normal co-sim clock is immutable 7/2.  Keep the arithmetic in the
-     * uint64_t domain (including its defined modulo-2^64 wrap) but avoid the
-     * variable-width multiply and divide that otherwise sit on every MCU
-     * tick.  The shift/add form is intentionally equivalent to
-     * elapsed_host_cycles * 7, even when an intermediate overflows. */
-    if (num == 7u && den == 2u) {
-        scaled = (elapsed_host_cycles << 2) +
-                 (elapsed_host_cycles << 1) + elapsed_host_cycles +
-                 *remainder;
-        budget = scaled >> 1;
-        *remainder = scaled & 1u;
-    } else if (den == 1u) {
-        /* A denominator of one has no carry state.  Retain the generic
-         * unsigned multiply's wrap semantics for arbitrary integer numerators
-         * while removing the needless divide/modulo pair. */
-        scaled = elapsed_host_cycles * num + *remainder;
-        budget = scaled;
-        *remainder = 0u;
-    } else {
-        scaled = elapsed_host_cycles * num + *remainder;
-        budget = scaled / den;
-        *remainder = scaled % den;
-    }
-    return budget > DSP54_TICK_BUDGET_CAP ? (int)DSP54_TICK_BUDGET_CAP
-                                          : (int)budget;
-}
-
 #include "dsp54_bridge_hpi.h"
 
 /* COMMLOG family lives in dsp54_bridge_diag.c */
 #include "dsp54_bridge_prelude.h"
-#include "dsp54_mdisnd_inject.h"
+#include "dsp54_mdi_diag.h"
 #include "dsp/host/dsp_hpi_trace.h"
-
-/* The native C54x backend owns the HPI producer-tail edge, but the GSM model
- * owns channel identity.  De-wrap only a committed op02 record here and feed
- * the shared typed radio seam; no DSP-private state is consulted. */
-static void c54x_native_op02_commit(const DspHostServices *svc,
-                                    uint16_t old_tail)
-{
-    CobbaRfOwner owner;
-    CobbaRfNativeChannelConfig config;
-    uint32_t ring_words;
-    uint16_t header;
-    uint8_t payload[192];
-    unsigned length;
-
-    if (!svc || !svc->radio.rf || !svc->fw.mdisnd_q ||
-        !svc->fw.mdisnd_tail || svc->fw.mdisnd_tail <= svc->fw.mdisnd_q)
-        return;
-    ring_words = (svc->fw.mdisnd_tail - svc->fw.mdisnd_q) / 2u;
-    if (ring_words < 2u || old_tail >= ring_words)
-        return;
-    header = dsp54_hpi_read(g_dsp, svc->fw.mdisnd_q +
-                            2u * (uint32_t)old_tail);
-    if ((header & 0xffu) != 0x02u)
-        return;
-    length = (unsigned)(header >> 8);
-    if (!length || length > sizeof payload ||
-        1u + (length + 1u) / 2u >= ring_words)
-        return;
-    for (unsigned i = 0u; i < length; ++i) {
-        unsigned word_index = (unsigned)old_tail + 1u + i / 2u;
-        uint16_t word = dsp54_hpi_read(
-            g_dsp, svc->fw.mdisnd_q +
-            2u * (uint32_t)(word_index % ring_words));
-        payload[i] = (uint8_t)((i & 1u) ? word : (word >> 8));
-    }
-    if (!cobba_rf_native_channel_parse(payload, length, &config))
-        return;
-    owner = cobba_rf_owner_from_state(svc->radio.rf);
-    (void)cobba_rf_native_channel_configure(&owner, &config);
-}
 
 /* Unit 11: HWTRACE state lives in dsp54_bridge_diag.c */
 
@@ -673,24 +592,6 @@ int mad2_dsp_c54x_test_data_write_relevant(uint16_t addr)
     return mad2_dsp_data_write_relevant(addr);
 }
 
-/* Test-only bridge seam: route one ordinary core data-store operation through
- * the callback registered by c54x_lazy_init().  Production code has no caller
- * for this symbol and therefore retains a pure address-level observer. */
-int mad2_dsp_c54x_test_data_store(uint16_t addr, uint16_t value)
-{
-    if (g_state != 1 || !g_dsp)
-        return 0;
-    dsp54_test_data_store(g_dsp, addr, value);
-    return 1;
-}
-
-int mad2_dsp_c54x_test_snapshot_roundtrip(const char *path)
-{
-    if (g_state != 1 || !g_dsp || !path)
-        return 0;
-    return dsp54_test_snapshot_roundtrip(g_dsp, path) == 0;
-}
-
 #endif
                                //   cold 0x20002 reset-release edge, then it drives the live MCU upload
                                //   held in reset (0) until the firmware releases it (1).
@@ -728,7 +629,7 @@ static int c54x_crossing(void* ctx, uint32_t addr, int is_write) {
     if (g_state != 1) return 1;
     addr = dsp54_hpi_norm(m, addr);
     if (is_write) {
-        if (addr >= HPI_LO && addr <= HPI_HI) return 1;
+        if (dsp_hpi_host_contains(addr)) return 1;
         if (addr == 0x00020002u || addr == 0x00020003u) return 1;
         if (addr == 0x00030000u || addr == 0x00030001u) return 1;
         if (addr == m->fw.dsp_mbox0 || addr == m->fw.dsp_mbox1) return 1;
@@ -736,7 +637,7 @@ static int c54x_crossing(void* ctx, uint32_t addr, int is_write) {
         if (addr == m->fw.mdisnd_tail) return 1;
         return 0;
     }
-    if (g_state == 1 && g_cosim && addr >= HPI_LO && addr <= HPI_HI)
+    if (g_state == 1 && g_cosim && dsp_hpi_host_contains(addr))
         return 1;
     if (addr == m->fw.dsp_mbox0 || addr == m->fw.dsp_mbox1) return 1;
     if (addr == 0x00010002u) return 1;
@@ -763,12 +664,26 @@ static int c54x_read(void* ctx, const DspHostServices* svc, uint32_t addr, int s
                            "RD", addr, size, ram_value);
     dsp54_diag_commlog_read_cell(g_dsp, svc->clock.dsp_steps,
                                  svc->observer.mcu_pc, addr);
-    if (g_state == 1 && g_cosim && addr >= HPI_LO && addr <= HPI_HI) {
+    if (g_state == 1 && g_cosim && dsp_hpi_host_contains(addr)) {
         /* Observed MCU traffic addresses these correlated cells throughout
          * reset and upload. Visibility in the model therefore cannot depend
          * on MCU-private `dsp_uploaded` or on a DSP PC/state milestone. This
          * does not claim undocumented MAD2 aperture semantics. */
-        *out = dsp54_hpi_read(g_dsp, addr);
+        if (size == 4) {
+            const uint32_t aligned = addr & ~3u;
+            const uint16_t high = dsp54_hpi_read(g_dsp, aligned);
+            *out = dsp_hpi_join_read32(addr, high, dsp54_hpi_read(g_dsp, aligned + 2u));
+        } else {
+            *out = dsp54_hpi_read(g_dsp, addr);
+            if (bc->cold_upload_payload && size == 2) {
+                const unsigned bank = cold_upload_mailbox_bit(addr);
+                if (*out == 1u)
+                    bc->cold_upload_mcu_banks |= bank;
+                else
+                    bc->cold_upload_mcu_banks &= ~bank;
+            }
+        }
+        dsp54_hpi_resident_read(bc, svc, addr, size);
         return 1;
     }
     return dsp_mailbox_read(m, addr, size, ram_value, out, &bc->drv);
@@ -778,8 +693,9 @@ static int c54x_read(void* ctx, const DspHostServices* svc, uint32_t addr, int s
  * at tick start through the backend's own handler (live statics). */
 static void bridge_input_replay(void *opaque, uint32_t addr, int size,
                                 uint32_t value) {
-    (void)opaque;
-    dsp54_hpi_dspif_doorbell(g_bc, addr, size, value, g_hpivec, g_dsp_run);
+    Dsp54BridgeCtx *bridge = opaque;
+    dsp54_hpi_dspif_doorbell(bridge, addr, size, value,
+                             bridge->hpivec, bridge->dsp_run);
 }
 
 // DSP-region WRITE. Pass-through delegates to the legacy model. In co-sim we mirror the
@@ -845,6 +761,11 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
         }
         if (addr == 0x00020002u) {
             int bit0 = (int)(value & 1u);
+            if (!bit0) {
+                dsp54_hpi_resident_reset(bc);
+                bc->cold_upload_payload = 0;
+                bc->cold_upload_mcu_banks = 0u;
+            }
             if (bit0 && !g_dsp_run) {          // reset RELEASE: enter at the REAL reset vector 0xFF80
                 // (NOT 0xF00 directly) so the DSP runs PMST=#0xFFA8 (OVLY=1, IPTR) -> goto 0xF00 —
                 // loader1 needs that machine state; jumping straight to 0xF00 leaves PMST stale.
@@ -860,6 +781,9 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
                 // DSP54_RESEED_ALWAYS=1 forces the old cold-path behaviour on every release (A/B).
                 int cold = (g_bc->release_count == 0) || getenv("DSP54_RESEED_ALWAYS");
                 g_bc->release_count++;
+                bc->cold_upload_payload = g_bc->release_count == 1 &&
+                                          dsp54_cold_upload_batch_supported(bc, svc);
+                bc->cold_upload_mcu_banks = bc->cold_upload_payload ? 3u : 0u;
                 if (!cold) {
                     // C54x "warm boot" SHOULD branch to ALREADY-RESIDENT code (the uploaded block),
                     // NOT re-run loader1 (per the bootloader docs). DSP54_WARMENTRY exposes the entry
@@ -1031,9 +955,11 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
             }
           }
         }
-        if (addr >= HPI_LO && addr <= HPI_HI) {
+        if (dsp_hpi_host_contains(addr)) {
+#if C54X_DIAGNOSTIC_BUILD
             dsp54_mdisnd_inject_hpi_write(g_dsp, g_host_cycle, g_dsp_run,
                                           ctx, svc, addr, size, c54x_write);
+#endif
             // DSP54_UPLOADLOG=1: tally MCU writes per DSP data word, dump the populated
             // ranges at the end — pins WHERE the firmware uploads block payloads (the
             // "accept block upload to correct mem map" question). DSP data word k = (addr-0x10000)/2.
@@ -1041,7 +967,7 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
             static uint32_t *ul = 0;
             if (!ul_init) { ul_init = 1; ul_on = getenv("DSP54_UPLOADLOG") ? 1 : 0; if (ul_on) ul = calloc(0x800, sizeof *ul); }
             if (ul_on && ul) {
-                uint32_t k = (addr - 0x10000u) >> 1;
+                uint32_t k = dsp_hpi_host_index(addr);
                 if (k < 0x800) ul[k]++;
                 if (g_log && (k < 0x800) && ul[k] == 1) {
                     Dsp54UploadTraceEvent event = {0};
@@ -1060,7 +986,7 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
             {
                 static int cl_init = 0, cl_on = 0; static unsigned cl_n = 0;
                 if (!cl_init) { cl_init = 1; cl_on = getenv("DSP54_CMDLOG") ? 1 : 0; }
-                uint32_t k = (addr - 0x10000u) >> 1;
+                uint32_t k = dsp_hpi_host_index(addr);
                 if (cl_on && (k <= 0x53 || k == 0x80 || k == 0x81) && (uint16_t)value != 0 && cl_n < 60) {
                     Dsp54UploadTraceEvent event = {0};
                     event.kind = DSP54_UPLOAD_TRACE_CMDLOG;
@@ -1119,7 +1045,7 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
                 if (hm < 0)
                     hm = getenv("DSP54_HOMELOG") ? 1 : 0;
                 if (hm) {
-                    uint32_t k0 = (addr - 0x10000u) >> 1;
+                    uint32_t k0 = dsp_hpi_host_index(addr);
                     if (k0 >= 0x500u && k0 <= 0x7FFu) {
                         static int hn = 0;
                         if (hn++ < 120) {
@@ -1146,11 +1072,25 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
             // deliberately bounded by dsp54_hpi_write() rather than generalized to private DARAM.
             // The old dsp54_data_poke "upload mirror" was duplicate, non-hardware-visible state.
             {
-                int nw = (size >= 4) ? 2 : 1;
-                for (int w = 0; w < nw; w++) {
-                    uint32_t a  = addr + 2u * (uint32_t)w;
-                    uint16_t hv = (size >= 4) ? (uint16_t)(value >> (16 * (1 - w))) : (uint16_t)value;
+                DspHpiWrite write = dsp_hpi_decode_write(size, value);
+                for (unsigned w = 0; w < write.count; ++w) {
+                    uint32_t a = addr + 2u * w;
+                    uint16_t hv = write.words[w];
+                    const uint32_t halfword = a & ~1u;
+                    if (bc->cold_upload_payload &&
+                        halfword >= COLD_UPLOAD_HEADER_FIRST &&
+                        halfword <= COLD_UPLOAD_HEADER_LAST) {
+                        const unsigned bank = cold_upload_mailbox_bit(halfword);
+                        if (!bank || hv != 0u) {
+                            bc->cold_upload_payload = 0;
+                            bc->cold_upload_mcu_banks = 0u;
+                        } else {
+                            bc->cold_upload_mcu_banks &= ~bank;
+                        }
+                    }
+#if C54X_DIAGNOSTIC_BUILD
                     dsp54_mdisnd_inject_native_write(svc, a);
+#endif
                     // DSP54_CELLWATCH companion: stamp MCU window writes with the ARM PC + step.
                     {
                         static int cw = -1;
@@ -1163,7 +1103,7 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
                                 cw = 0;
                         }
                         if (cw) {
-                            uint32_t da = 0x800u + ((a - 0x10000u) >> 1);
+                            uint32_t da = DSP_HPI_DATA_BASE + dsp_hpi_host_index(a);
                             if (da >= lo && da <= hi && n < 200000) {
                                 n++;
                                 Dsp54UploadTraceEvent event = {0};
@@ -1176,23 +1116,17 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
                             }
                         }
                     }
-                    uint16_t old_mdisnd_tail = 0u;
-                    int is_mdisnd_tail = svc->fw.mdisnd_tail &&
-                        a == svc->fw.mdisnd_tail;
-                    if (is_mdisnd_tail)
-                        old_mdisnd_tail = dsp54_hpi_read(g_dsp, a);
                     dsp54_mcu_hpi_write(a, hv);
-                    if (is_mdisnd_tail)
-                        c54x_native_op02_commit(svc, old_mdisnd_tail);
                     // CMDLEVEL uses only the HPI tail/head and command/mask registers.
                     // TEST-ONLY DSPEDGE: skip the MCU-synchronous eval (the sync vec18
                     // edge under test); DSP-side eval points still observe this post.
-                    { uint32_t k = (a - 0x10000u) >> 1;
-                      if (k >= 0x52u && k <= 0x55u && !dsp54_cmdlevel_dspedge_only())
+                    { uint32_t k = dsp_hpi_host_index(a);
+                      if (k >= 0x52u && k <= 0x55u)
                           cmdlevel_eval(m ? m->dsp_steps : 0u);
                     }
                 }
             }
+            dsp54_hpi_resident_write(bc, addr, size);
             /* Native co-sim owns this transaction completely.  Passing the
              * same HPI write into dsp_mailbox_write() would let the legacy
              * HLE infer self-test/upload behavior from a native transaction. */
@@ -1274,10 +1208,10 @@ static void c54x_sync_cycle(void* ctx, const DspHostServices* svc,
 
 /* Native ticks install current services. Core callbacks use the live
  * post-increment clock while the tick keeps its original input stamp. */
-void c54x_native_tick_fast(void* ctx, const DspTickServices* svc) {
-    Dsp54BridgeCtx* bc = (Dsp54BridgeCtx*)ctx;
-    if (!bc || !svc) return;
-    dsp54_install_tick_services(ctx, svc);
+static inline void c54x_native_tick_at(Dsp54BridgeCtx *bc,
+                                       const DspTickServices *svc)
+{
+    dsp54_install_tick_services(bc, svc);
     /* The scheduler increments dsp_steps immediately before this entry; make
      * synchronous core-port callbacks observe that same live stamp. But the
      * emulated timeline is the tick's input stamp, NOT the owner's live
@@ -1287,7 +1221,68 @@ void c54x_native_tick_fast(void* ctx, const DspTickServices* svc) {
     if (bc->owner) bc->tick_svc.clock = (DspClock){ svc->clock.rtc_mono,
                                                      bc->owner->dsp_steps };
     g_host_cycle = svc->clock.rtc_mono;
-    c54x_tick(ctx, svc);
+    c54x_tick(bc, svc);
+}
+
+uint32_t dsp54_bridge_accif_baud(const Dsp54BridgeCtx *bridge)
+{
+    return dsp54_bridge_requests_selected(bridge) &&
+           bridge->owner && bridge->owner->model
+        ? bridge->owner->model->asic.dsp_accif_baud : 0u;
+}
+
+static inline uint64_t c54x_port_compare_deadline(const Dsp54BridgeCtx *bc)
+{
+    uint64_t due = dsp54_bridge_timed_output_deadline(&bc->timed_output);
+    if (bc->pa09_compare.pending && bc->pa09_compare.deadline_rtc_mono < due)
+        due = bc->pa09_compare.deadline_rtc_mono;
+    uint64_t slot = dsp54_bridge_rom6_slot_deadline(bc);
+    if (slot < due)
+        due = slot;
+    uint64_t serial = dsp54_accessory_deadline(&bc->accessory);
+    if (serial < due)
+        due = serial;
+    return due;
+}
+
+/* A grant crossing a HAGAR edge needs its own copy of the input view. */
+static void __attribute__((noinline))
+c54x_native_tick_before_rf_edge(Dsp54BridgeCtx *bc, const DspTickServices *svc)
+{
+    const uint64_t end = svc->clock.rtc_mono;
+    DspTickServices slice = *svc;
+    while (bc->dsp_run) {
+        uint64_t start = bc->sem.dsp_advanced_cycle;
+        uint64_t due = c54x_port_compare_deadline(bc);
+        if (due <= start || due > end)
+            break;
+
+        /* Service the RF edge between earlier DSP clocks and clocks at due. */
+        uint64_t boundary = due;
+        if (due - start > 1u)
+            --boundary;
+        if (boundary == end)
+            break;
+        slice.clock.rtc_mono = boundary;
+        c54x_native_tick_at(bc, &slice);
+        if (bc->sem.dsp_advanced_cycle != boundary)
+            break;
+    }
+}
+
+void c54x_native_tick_fast(void *ctx, const DspTickServices *svc)
+{
+    Dsp54BridgeCtx *bc = ctx;
+    if (!bc || !svc)
+        return;
+
+    uint64_t end = svc->clock.rtc_mono;
+    if (svc->radio.rf_topology == DSP54_RF_TOPOLOGY_HAGAR &&
+        c54x_port_compare_deadline(bc) <= end &&
+        bc->dsp_run && bc->cosim_active) {
+        c54x_native_tick_before_rf_edge(bc, svc);
+    }
+    c54x_native_tick_at(bc, svc);
 }
 
 /* Phase 9A-13 transitional hub helpers (composition edge, may keep
@@ -1308,47 +1303,40 @@ int c54x_hub_ccont_frame_bit(void *ctx) {
     return (m->ccont.regs[0x06] & 0x02) != 0;
 }
 
-int c54x_hub_pcm_sample(void *ctx, int16_t *sample) {
+int c54x_hub_pcm_sample(void *ctx, uint64_t sample_cycle, int16_t *sample) {
     Dsp54BridgeCtx *bc = (Dsp54BridgeCtx *)ctx;
     Mad2 *m = bc ? bc->owner : NULL;
-    int16_t input = 0;
     if (!m) { if (sample) *sample = 0; return 0; }
-    Dct3AudioInput source = m->pcm_source;
-    if (!source) return 0;
-    uint8_t *valid = &m->pcm_source_valid_mask;
-    uint8_t previous = *valid;
-    *valid &= (uint8_t)~0x02u;
-    int result = source(m, 1, &input);
-    if (result == DCT3_PCM_SOURCE_ABSENT) {
-        *valid = previous;
+    if (!emu_audio_cobba_mic_connected(m,
+        bc->cobba_regs.reg[8], bc->cobba_regs.reg[9], bc->cobba_regs.reg[7])) {
+        if (sample) *sample = 0;
         return 0;
     }
-    if (result)
-        *valid |= 0x02u;
-    else
-        input = 0;
-    m->pcm_source_latch[1] = input;
-    if (sample) *sample = input;
-    return 1;
+    return emu_audio_codec_sample_input(m, sample_cycle, sample);
+}
+
+int c54x_hub_codec_alaw(void *ctx) {
+    const Dsp54BridgeCtx *bc = ctx;
+    return bc && !dsp54_bridge_requests_selected(bc) && dsp54_bsp0_8bit(bc->dsp);
 }
 
 void c54x_hub_pcm_capture(void *ctx, int pc_on, uint16_t frame_word,
                           uint64_t cycle, uint32_t rate) {
     Dsp54BridgeCtx *bc = (Dsp54BridgeCtx *)ctx;
     Mad2 *m = bc ? bc->owner : NULL;
-    if (!m) return;
-    /* Physical 13-bit DAC, then EAR attenuation; DSP/DXR stays raw. */
-    int16_t sample = cobba_audio_dac_sample(frame_word);
-    /* build/bench-c67f proves word-exact ROM6 post-filter (0xC6B2) agreement:
-     * ROM6 firmware chain presents earpiece samples negated at DXR, unlike
-     * ROM4. Invert at this host presentation seam for the selected ROM6
-     * image only; DSP state and DXR-level diagnostics stay raw. */
-    if (dsp54_bridge_requests_selected(bc)) {
-        sample = sample == INT16_MIN ? INT16_MAX : (int16_t)-sample;
-    }
-    sample = cobba_audio_ear_sample(sample, bc->cobba_regs.reg[9]);
-    if (pc_on || m->pcm_sink)
-        pcm_capture_codec_frame(m, 0x21u, (uint16_t)sample, cycle, rate);
+    if (!m || (!pc_on && !m->pcm_sink)) return;
+    /* ROM6 negates earpiece samples at DXR (bench-c67f, post-filter
+     * 0xC6B2), unlike ROM4. Correct polarity only for presentation,
+     * keeping the DSP state and DXR diagnostics raw. */
+    const uint16_t ear = bc->cobba_regs.reg[9];
+    const uint16_t control = bc->cobba_regs.reg[8];
+    const int16_t sample = c54x_hub_codec_alaw(bc)
+        ? cobba_audio_ear_sample(cobba_audio_alaw_sample(frame_word), ear)
+        : cobba_audio_present_sample(frame_word, ear, dsp54_bridge_requests_selected(bc));
+    if (bc->accessory.controller.board && (control & COBBA_AUDIO_HF))
+        mu4_board_xear(bc->accessory.controller.board, cycle, sample);
+    const int16_t routed = emu_audio_cobba_output(m, control, bc->cobba_regs.reg[7], sample);
+    pcm_capture_codec_frame(m, 0x21u, (uint16_t)routed, cycle, rate);
 }
 
 void c54x_hub_lazy_init(void *ctx) {
@@ -1362,183 +1350,15 @@ void c54x_hub_mailbox_tick(void *ctx) {
     dsp_mailbox_tick(bc->owner, &bc->drv);
 }
 
-static int mdireplace_enabled(void);
 void c54x_hub_ring_snapshot_sample(void *ctx) {
     Dsp54BridgeCtx *bc = (Dsp54BridgeCtx *)ctx;
     Mad2 *m = bc ? bc->owner : NULL;
     if (!m) return;
-    (void)c54x_ring_snapshot_sample(machine_from_mad2(m),
-        !dsp54_bridge_requests_selected(bc) || mdireplace_enabled());
-}
-
-/* MDIREPLACE — default-off diagnostic d2m response substitution (DEBT-DIAG-001).
- * Causality probe: shows whether DSP response BYTES (as opposed to DSP timing or
- * MCU/EEPROM state) steer an MCU-side flow. When unset this poll is untouched.
- * When set, newly arrived d2m records matching a rule are patched in DSP API RAM
- * BEFORE the shared tracer below logs them, so MDILOG shows exactly the bytes
- * the firmware will consume.
- *
- * Format: MDIREPLACE=<op>[/<sub>]:<off>:<hex>[;<op>[/<sub>]:<off>:<hex>...]
- *   op   d2m op byte, hex            (e.g. 74)
- *   sub  optional required payload[0], hex (e.g. /35 matches the 0x3532 report)
- *   off  payload byte offset, decimal (payload excludes the {len,op} word0)
- *   hex  replacement bytes, hex, even length
- * Example: MDIREPLACE=74/35:2:0100 — every 0x3532 report's status word -> 01 00
- * (the HLE-minted value; the recovered ROM4 image hardwires 00 00).
- * Fail-closed: malformed rules are skipped; a rule whose span exceeds the
- * record length is skipped. Co-sim d2m only; at most 8 rules, 64 bytes each. */
-#define MDIREPLACE_MAX_RULES 8u
-#define MDIREPLACE_MAX_BYTES 64u
-typedef struct {
-    uint8_t op;
-    uint8_t sub;
-    int has_sub;
-    unsigned off;
-    uint8_t bytes[MDIREPLACE_MAX_BYTES];
-    unsigned nbytes;
-} MdiReplaceRule;
-static int mdireplace_parsed = 0;
-static unsigned mdireplace_nrules = 0;
-static MdiReplaceRule mdireplace_rules[MDIREPLACE_MAX_RULES];
-static uint16_t mdireplace_last_tail = 0;
-static int mdireplace_primed = 0;
-
-static int mdireplace_hexval(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-/* Parse one "op[/sub]:off:hex" rule; returns 1 on success. Strict: any
- * malformed field rejects the whole rule (skipped, never half-applied). */
-static int mdireplace_parse_rule(const char *s, const char *e, MdiReplaceRule *r) {
-    const char *p = s;
-    unsigned v = 0;
-    int d;
-    if (p >= e) return 0;
-    d = mdireplace_hexval(*p++);                       /* op hi */
-    if (d < 0) return 0;
-    v = (unsigned)d;
-    if (p < e && *p != '/' && *p != ':') {             /* op lo (optional) */
-        d = mdireplace_hexval(*p++);
-        if (d < 0) return 0;
-        v = v * 16u + (unsigned)d;
-    }
-    if (v > 0xFFu) return 0;
-    r->op = (uint8_t)v;
-    r->has_sub = 0;
-    if (p < e && *p == '/') {                          /* /sub */
-        ++p;
-        d = (p < e) ? mdireplace_hexval(*p++) : -1;
-        if (d < 0) return 0;
-        v = (unsigned)d;
-        if (p < e && *p != ':') {
-            d = mdireplace_hexval(*p++);
-            if (d < 0) return 0;
-            v = v * 16u + (unsigned)d;
-        }
-        if (v > 0xFFu) return 0;
-        r->sub = (uint8_t)v;
-        r->has_sub = 1;
-    }
-    if (p >= e || *p++ != ':') return 0;
-    v = 0;                                             /* off, decimal */
-    if (p >= e || *p < '0' || *p > '9') return 0;
-    while (p < e && *p >= '0' && *p <= '9') { v = v * 10u + (unsigned)(*p++ - '0'); if (v > 512u) return 0; }
-    r->off = v;
-    if (p >= e || *p++ != ':') return 0;
-    r->nbytes = 0;                                     /* hex payload */
-    while (p + 1 < e + 1 && p < e) {
-        int hi, lo;
-        if (r->nbytes >= MDIREPLACE_MAX_BYTES) return 0;
-        hi = mdireplace_hexval(*p++);
-        if (p >= e) return 0;                          /* odd length */
-        lo = mdireplace_hexval(*p++);
-        if (hi < 0 || lo < 0) return 0;
-        r->bytes[r->nbytes++] = (uint8_t)(hi * 16 + lo);
-    }
-    return r->nbytes > 0;
-}
-
-static void mdireplace_parse_all(void) {
-    const char *env = getenv("MDIREPLACE");
-    const char *p, *e;
-    mdireplace_parsed = 1;
-    mdireplace_nrules = 0;
-    if (!env || !*env) return;
-    p = env;
-    while (*p && mdireplace_nrules < MDIREPLACE_MAX_RULES) {
-        e = p;
-        while (*e && *e != ';') ++e;
-        if (mdireplace_parse_rule(p, e, &mdireplace_rules[mdireplace_nrules]))
-            ++mdireplace_nrules;
-        p = (*e) ? e + 1 : e;
-    }
-}
-
-static int mdireplace_enabled(void)
-{
-    if (!mdireplace_parsed) mdireplace_parse_all();
-    return mdireplace_nrules != 0u;
-}
-
-/* Patch newly arrived d2m records per the parsed rules. Walk mirrors the
- * shared tracer's absolute-domain ring walk (see dump_range in mdi_trace.c):
- * word0 is {len,op}, payload follows, records are word-aligned. Patched via
- * HPI word writes (read-modify-write for odd spans). Narrow-port form: the
- * caller projects the two ring bounds so this TU gains no owner reference. */
-static void mdireplace_patch_new(Dsp54 *dsp, uint32_t base, uint32_t ring_bytes,
-                                 uint16_t from, uint16_t to) {
-    uint32_t ring_words, first_word, span;
-    uint16_t w;
-    unsigned guard;
-    if (!mdireplace_nrules || !dsp || !base || !ring_bytes) return;
-    ring_words = ring_bytes / 2u;
-    if (!ring_words) return;
-    /* Torn-cursor guard: the snapshot races the DSP producer. A window
-     * larger than half the ring cannot be one poll's worth of records —
-     * resync instead of walking garbage (a garbage walk once rewrote an
-     * MSID reply's payload via a coincidental sub match). */
-    span = ((uint32_t)to + ring_words - (uint32_t)from) % ring_words;
-    if (span == 0 || span > ring_words / 2u) return;
-    first_word = (uint16_t)((base & 0x0FFFu) / 2u);
-    w = from;
-    for (guard = 0; guard < ring_words && w != to; ++guard) {
-        uint32_t rel = ((uint32_t)w + ring_words - (uint32_t)first_word) % ring_words;
-        uint32_t off = rel * 2u;
-        uint8_t len = c54x_mdi_peek(NULL, dsp, base + off);
-        uint8_t op = c54x_mdi_peek(NULL, dsp, base + off + 1u);
-        uint32_t step, avail;
-        unsigned i;
-        if (!op && !len) { w = (uint16_t)((w + 1u) % ring_words); continue; }
-        /* Sanity: a zero length or a record running past the observed tail
-         * is a torn read (DSP mid-write) or garbage — stop and retry next
-         * poll rather than matching bytes at a wrong alignment. */
-        step = 1u + ((uint32_t)len + 1u) / 2u;
-        if (!len || len > ring_bytes) break;
-        avail = ((uint32_t)to + ring_words - (uint32_t)w) % ring_words;
-        if (avail < step || step < 1u) break;
-        for (i = 0; i < mdireplace_nrules; ++i) {
-            const MdiReplaceRule *r = &mdireplace_rules[i];
-            unsigned k;
-            if (op != r->op) continue;
-            if (r->off + r->nbytes > len) continue;         /* span check: fail-closed */
-            if (r->has_sub) {
-                uint8_t sub = c54x_mdi_peek(NULL, dsp, base + ((off + 2u) % ring_bytes));
-                if (sub != r->sub) continue;
-            }
-            for (k = 0; k < r->nbytes; ++k) {
-                uint32_t addr = base + ((off + 2u + r->off + k) % ring_bytes);
-                uint32_t wa = addr & ~1u;
-                uint16_t cur = dsp54_hpi_read(dsp, wa);
-                if (addr & 1u) cur = (uint16_t)((cur & 0xFF00u) | r->bytes[k]);
-                else cur = (uint16_t)(((uint16_t)r->bytes[k] << 8) | (cur & 0x00FFu));
-                dsp54_hpi_write(dsp, wa, cur);
-            }
-        }
-        w = (uint16_t)(first_word + (((uint32_t)w - first_word + step) % ring_words));
-    }
+    bool required = !dsp54_bridge_requests_selected(bc);
+#if C54X_DIAGNOSTIC_BUILD
+    required = required || dsp54_mdircv_replace_enabled();
+#endif
+    (void)c54x_ring_snapshot_sample(machine_from_mad2(m), required);
 }
 
 /* MDILOG: the DSP-side ring view. The shared tracer does the decode; this
@@ -1552,22 +1372,12 @@ void c54x_hub_mdi_cosim_poll(void *ctx) {
     Dsp54 *dsp = bc ? bc->dsp : NULL;
     static MdiTrace dsp_view;
     if (!m || !dsp) return;
-    /* MDIREPLACE substitution runs before the trace poll so MDILOG logs the
-     * bytes the firmware will consume (patched), not the DSP's originals. */
-    if (!mdireplace_parsed) mdireplace_parse_all();
-    if (mdireplace_nrules) {
-        const MdiCursorSnapshot *sample = dsp54_ring_snapshot_current();
-        if (sample) {
-            uint16_t cur = sample->rcv_tail;
-            if (!mdireplace_primed) { mdireplace_primed = 1; mdireplace_last_tail = cur; }
-            else if (cur != mdireplace_last_tail) {
-                uint32_t rq = m->fw.mdircv_q;
-                uint32_t rb = (m->fw.mdircv_tail > rq) ? m->fw.mdircv_tail - rq : 0u;
-                mdireplace_patch_new(dsp, rq, rb, mdireplace_last_tail, cur);
-                mdireplace_last_tail = cur;
-            }
-        }
-    }
+#if C54X_DIAGNOSTIC_BUILD
+    /* Trace the bytes the MCU will consume, including requested substitutions. */
+    const MdiCursorSnapshot *sample = dsp54_ring_snapshot_current();
+    if (sample)
+        dsp54_mdircv_replace(dsp, m->fw.mdircv_q, m->fw.mdircv_tail, sample->rcv_tail);
+#endif
     /* The HPI view is canonical for co-sim producer records: it carries the
      * DSP-side execution clock and the exact payload seen by the bridge.  The
      * scheduler masks only its mirrored MCU-side M2D producer below. */
@@ -1575,99 +1385,13 @@ void c54x_hub_mdi_cosim_poll(void *ctx) {
 
 }
 
-/* COSIM idle-telemetry heartbeat (3310-family ROM-6 only).
- *
- * Why this exists: the 0xE4 DSP-liveness watchdog (soft-timer slot 36) is
- * perpetual and counter-driven — it needs >=1 non-0xE4 MDIRCV decode per
- * window or TASK_4 stages reason-0x68. In COSIM the HLE quiet-gate
- * (dsp_hle_quiet) correctly silences every modelled fake-signal source and
- * the real C54x supplies block-acks/IRQ4/self-test organically — but the
- * real ROM-6 DSP goes silent at standby (silicon ring frozen at idx 0xDF),
- * so nothing feeds the counter and the first uninhibited tick stages a
- * SPURIOUS 0x68 (104 at host ~276M of the MT-call run; counter [0x111862]
- * frozen since step ~12M). The existing compatibility deposit feeds that
- * counter through the ordinary drain path. Header0300 is length3/opcode0,
- * not a one-word group-0x03 message; its payload must be published too.
- * This is not native DSP-produced L3 and cannot stand in for call-control
- * evidence. ROM-4 (5110) is excluded by the model gate
- * (it has no such watchdog); DSPNOKEEPALIVE=1 disables; DSPKA_CYC sets
- * the cadence. Its header remains pinned to the existing opcode/length.
- *
- * Called from the c54x_tick tail (shared COSIM tick) every step. */
-void c54x_hub_mdi_idle_heartbeat(void *ctx)
-{
-    Dsp54BridgeCtx *bc = (Dsp54BridgeCtx *)ctx;
-    Mad2 *m;
-    Dsp54 *dsp;
-    uint64_t steps, now;
-    uint16_t head, tail, nt;
-    uint32_t q, elem;
-    static int hb_init = 0, hb_off = 0;
-    static uint64_t hb_cyc = 25000000u; /* Compatibility cadence in RTC cycles. */
-    if (!bc || !(m = bc->owner) || !(dsp = bc->dsp))
-        return;
-    if (!hb_init) {
-        const char *e;
-        hb_init = 1;
-        e = getenv("DSPNOKEEPALIVE");
-        if (e && *e)
-            hb_off = 1;
-        e = getenv("DSPKA_CYC");
-        if (e && *e) {
-            long v = strtol(e, 0, 0);
-            if (v > 0)
-                hb_cyc = (uint64_t)v;
-        }
-    }
-    if (hb_off)
-        return;
-    steps = bc->tick_svc.clock.dsp_steps;
-    now = bc->tick_svc.clock.rtc_mono;
-    /* The pure fire gate cannot arm before START or fire before an
-     * existing deadline. Ring writes cannot change either conclusion. */
-    if (steps <= DSP54_IDLE_HB_START_STEPS ||
-        (bc->drv.hb_next_cyc && now < bc->drv.hb_next_cyc))
-        return;
-    /* 3310-family ROM-6 only ("3315" shares the 3310 v5.79 image). */
-    if (!m->model || !m->model->name ||
-        (strcmp(m->model->name, "3310") != 0 &&
-         strcmp(m->model->name, "3315") != 0))
-        return;
-    /* The real DSP owns the boot handshake in COSIM (the legacy self-test
-     * responder is off by default); start the idle stream once it is up.
-     * If the legacy responder is forced on (DSPNOSELFTEST=0) it owns the
-     * heartbeat and we stay out. */
-    if (!m->dsp_selftest_off)
-        return;
-    head = dsp54_hpi_read(dsp, m->fw.mdircv_head);
-    tail = dsp54_hpi_read(dsp, m->fw.mdircv_tail);
-    if (!dsp54_cosim_idle_hb_fire(1, 0, steps, now, hb_cyc,
-                                 &bc->drv.hb_next_cyc, head, tail))
-        return;
-    /* The retained compatibility header 0300 declares length3/opcode0.
-     * Publish its complete payload before advancing the producer cursor;
-     * a one-word tail advance makes the native observer correctly reject
-     * the frame and leaves the MCU to read stale payload cells. */
-    nt = tail;
-    q = m->fw.mdircv_q;
-    for (unsigned i = 0u; i < DSP54_IDLE_HB_WORDS; ++i) {
-        elem = q + (uint32_t)(uint16_t)(nt - DSP54_IDLE_HB_RING_FIRST) * 2u;
-        dsp54_hpi_write(dsp, elem, i == 0u ? DSP54_IDLE_HB_WORD : 0u);
-        nt = dsp54_idle_hb_next_tail(nt);
-    }
-    dsp54_hpi_write(dsp, m->fw.mdircv_tail, nt);
-    /* Use the executing tick's interrupt port: threaded execution
-     * queues this edge with its captured timestamp/epoch, while
-     * inline execution keeps the ordinary direct controller port. */
-    if (bc->tick_svc.irq.raise_fiq)
-        bc->tick_svc.irq.raise_fiq(bc->tick_svc.irq.ctx, 0);
-    bc->drv.hb_pulses++;
-}
-
 static size_t c54x_snapshot_size_ctx(void* ctx) {
     Dsp54BridgeCtx* bc = (Dsp54BridgeCtx*)ctx;
     if (!bc) return 0;
     return c54x_snapshot_size_impl(bc->owner);
+}
+static bool c54x_snapshot_accepts_size_ctx(void* ctx, size_t size) {
+    return c54x_snapshot_accepts_size_impl(ctx, size);
 }
 static int c54x_snapshot_save_ctx(void* ctx, void* buf, size_t len) {
     Dsp54BridgeCtx* bc = (Dsp54BridgeCtx*)ctx;
@@ -1683,7 +1407,12 @@ static int c54x_snapshot_load_ctx(void* ctx, const void* buf, size_t len,
                                    svc ? &svc->radio : NULL);
     /* Saved host ports belong to the saving process. Refresh them before
      * returning, independently of the next scheduler tick or HPI access. */
-    if (rc == 0) c54x_project_tick_services(ctx, svc);
+    if (rc == 0) {
+        dsp54_hpi_resident_reset(bc);
+        bc->cold_upload_payload = 0;
+        bc->cold_upload_mcu_banks = 0u;
+        c54x_project_tick_services(ctx, svc);
+    }
     return rc;
 }
 
@@ -1708,7 +1437,6 @@ static int c54x_init_ctx(void** ctx_out) {
     c->sem.hwtrace_report_max = 64u;
     c->sem.port1_addr = 0x000100A8u;
     c->sem.port2_addr = 0x000100AAu;
-    c->sem.reserved_port3_addr = 0;
     c->sem.rflog = -1;
     c->sem.rfprodtrace = -1;
     c->sem.fcchpairtrace = -1;
@@ -1719,7 +1447,6 @@ static int c54x_init_ctx(void** ctx_out) {
     c->sem.ring_fiq_snd = 0xffffu;
     c->sem.rf_capture_setup_last_mode = 0xffffu;
     c->sem.rf_capture_setup_last_desc = 0xffffu;
-    c->sem.reserved_seed_daram_done = 0;
     c->sem.rf_xcch_last_mode = 0xffffu;
     c->slottimer_knob = -1;
     c->slottimer_scale = 12;            /* nominal qs tick */
@@ -1728,17 +1455,10 @@ static int c54x_init_ctx(void** ctx_out) {
     c->frame_tick_last_mode = 0;
     c->sem.hint_irq_seen = 0;
     c->sem.rf_aligned_stream = 0;
-    c->sem.reserved_rf_prov_mode2_armed = 0;
     c->sem.ts0_seen0080 = 0;
     c->sem.cobba_cb_next = 0;
     c->sem.cobba_loopback_done = 0;
     c->sem.cobba_loopback_echo_cycle = 0;
-    c->sem.reserved_rach_dsp = NULL;
-    c->sem.reserved_rach_w1838 = 0;
-    c->sem.reserved_rach_write_mask = 0;
-    c->sem.reserved_rach_epoch = 0;
-    c->sem.reserved_rach_pending_epoch = 0;
-    c->sem.reserved_rach_pending = 0;
     c->p39.block_commit_cb = cobba_p39_block_commit;
     /* owner + block_commit_opaque stay NULL until the edge binds them;
      * reset/lazy paths rebind both from Mad2 today. */
@@ -1767,6 +1487,7 @@ void mad2_dsp_c54x_warm_reset(void *ctx,
                               const DspTickServices *tick_services,
                               Dsp54MachineStamp stamp, uint16_t pc) {
     Dsp54BridgeCtx *bc = (Dsp54BridgeCtx *)ctx;
+    dsp54_hpi_resident_reset(bc);
     c54x_backend_warm_reset(bc, tick_services, stamp, pc);
 }
 
@@ -1779,8 +1500,17 @@ const DspOps mad2_dsp_c54x = {
     .reset = c54x_reset_ctx,
     .destroy = c54x_backend_destroy,
     .snapshot_size = c54x_snapshot_size_ctx,
+    .snapshot_accepts_size = c54x_snapshot_accepts_size_ctx,
     .snapshot_save = c54x_snapshot_save_ctx,
     .snapshot_load = c54x_snapshot_load_ctx,
     .fiq_ack = c54x_fiq_ack,
     .crossing = c54x_crossing,
+    .cobba_pdata = c54x_cobba_pdata,
+    .cobba_audio_control = c54x_cobba_audio_control,
+    .mu4_attach = mad2_dsp_c54x_bind_mu4,
+    .fbus_attach = dsp54_bridge_fbus_attach,
+    .mu4_key = dsp54_bridge_mu4_key,
+    .mu4_stereo = dsp54_bridge_mu4_stereo,
+    .mu4_set_stereo = dsp54_bridge_mu4_set_stereo,
+    .mu4_set_mono = dsp54_bridge_mu4_set_mono,
 };

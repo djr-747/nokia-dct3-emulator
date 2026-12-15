@@ -110,7 +110,7 @@ typedef struct {
     uint64_t traffic_svc, sacch_dl;
     /* Assignment generation alone is not a sufficient cursor: native AGCH
      * delivery first exposes the frozen assignment with native epoch zero,
-     * then the matching handset op02 binds that same generation in place.
+     * then the first valid SABM binds that same generation in place.
      * Remember the epoch too so the bind is observable exactly once. */
     uint32_t assignment_generation;
     uint32_t assignment_native_config_epoch;

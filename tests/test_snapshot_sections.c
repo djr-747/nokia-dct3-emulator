@@ -155,7 +155,7 @@ static void test_loader_rejects_noncurrent(void) {
         memcpy(old_cobba + at, comp, comp_len);
         at += comp_len;
         memcpy(old_cobba + at, "COBBA", 5);
-        put_le32(old_cobba + at + 8u, 20u);
+        put_le32(old_cobba + at + 8u, 36u);
         put_le32(old_cobba + at + 12u, 0u);
         write_tmp(path, old_cobba, len);
         assert(machsnap_load(path, NULL, &machine) == -1);
@@ -321,14 +321,17 @@ static void canary_machine(Dct3Machine* pod) {
     mach_machine_pod(&m, pod);
 }
 
+// Only the UART prefix belongs to the handset. The card has its own schema.
+#define MCORE_BYTES (sizeof(Dct3Machine) - sizeof(SimState) + offsetof(SimState, card))
+
 static void test_mad2_comp_registry(void) {
     // Structural registry: 11 components (MCORE + 10 owned structs), MAD2
-    // section ver 4. Lengths track the live structs — see the
+    // section ver 6. Lengths track the live structs — see the
     // layout-change contract above.
-    assert(MACHSNAP_VERSION == 11u); // pending flash WSM and guest-time deadline
+    assert(MACHSNAP_VERSION == 13u); // separate SIM card and reader
     assert(MACHSNAP_MAD2_NCOMP == 11u);
-    assert(MACHSNAP_MAD2_VER == 4u);
-    size_t expect = 16 + sizeof(Dct3Machine)
+    assert(MACHSNAP_MAD2_VER == 6u);
+    size_t expect = 16 + MCORE_BYTES
         + 16 + sizeof(((Dct3Machine*)0)->mad2.mbus)
         + 16 + sizeof(((Dct3Machine*)0)->mad2.keypad)
         + 16 + sizeof(((Dct3Machine*)0)->mad2.flash)
@@ -336,7 +339,7 @@ static void test_mad2_comp_registry(void) {
         + 16 + sizeof(((Dct3Machine*)0)->mad2.ccont)
         + 16 + sizeof(((Dct3Machine*)0)->mad2.rtc)
         + 16 + sizeof(((Dct3Machine*)0)->mad2.wdt)
-        + 16 + sizeof(((Dct3Machine*)0)->mad2.sim)
+        + 16 + offsetof(SimState, card)
         + 16 + sizeof(((Dct3Machine*)0)->native_d2m)
         + 16 + sizeof(((Dct3Machine*)0)->mdi_gsm);
     assert(mach_mad2_comp_packed_size() == expect);
@@ -344,14 +347,18 @@ static void test_mad2_comp_registry(void) {
 
 static void test_mad2_comp_roundtrip(void) {
     Dct3Machine pod;
+    memset(&pod, 0xA5, sizeof pod);
     canary_machine(&pod);
+    assert(pod.dsp_composition == 0);
+    assert(pod.cobba_rf.rf_master_service_qs == 0);
+    assert(pod.dsp_svc_magic == 0 && !pod.dsp_svc_valid && !pod.dsp_svc_mem);
     assert(pod.runtime_identity.has_msid == 1u);
     assert(pod.runtime_identity.msid[0] == 0x83u &&
            pod.runtime_identity.msid[12] == 0x5Au);
     assert(pod.runtime_identity.has_cobba_serial == 1u &&
            pod.runtime_identity.cobba_serial[3] == 0xC3u);
     size_t n = mach_mad2_comp_packed_size();
-    assert(n > sizeof(Dct3Machine));
+    assert(n > MCORE_BYTES);
     uint8_t* buf = malloc(n);
     assert(buf);
     assert(mach_mad2_comp_pack(&pod, buf, n) == n);
@@ -366,7 +373,7 @@ static void test_mad2_comp_roundtrip(void) {
     uint8_t* buf2 = malloc(n2);
     assert(buf2);
     memcpy(buf2, buf, n);
-    memset(buf2 + n, 0, 8);
+    memset(buf2 + n, 0, 16);
     memcpy(buf2 + n, "FUTURE", 6);
     buf2[n + 8] = 1; buf2[n + 12] = 4;   // ver 1, len 4
     memset(buf2 + n + 16, 0xEE, 4);
@@ -413,11 +420,11 @@ static void test_mad2_comp_reject(void) {
     assert(mach_mad2_comp_unpack(&out, mut, n) != 0);
     // Previous selected-image component schema (MAD2 ver 2) fails closed.
     memcpy(mut, buf, n);
-    mut[16 + sizeof(Dct3Machine) + 8] = 2;
+    mut[16 + MCORE_BYTES + 8] = 2;
     memset(&out, 0, sizeof out);
     assert(mach_mad2_comp_unpack(&out, mut, n) != 0);
     // Duplicate first component fails (exactly-once).
-    size_t first_len = 16 + sizeof(Dct3Machine);
+    size_t first_len = 16 + MCORE_BYTES;
     uint8_t* dup = malloc(n + first_len);
     assert(dup);
     memcpy(dup, buf, first_len);
@@ -427,16 +434,16 @@ static void test_mad2_comp_reject(void) {
     free(dup);
     // Missing last component (spliced out, framing intact) fails.
     {
-        size_t sim_len = 16 + sizeof(((Mad2*)0)->sim);
+        size_t last_len = 16 + sizeof(((Dct3Machine*)0)->mdi_gsm);
         memset(&out, 0, sizeof out);
-        assert(mach_mad2_comp_unpack(&out, buf, n - sim_len) != 0);
+        assert(mach_mad2_comp_unpack(&out, buf, n - last_len) != 0);
     }
     free(mut);
     free(buf);
 }
 
 static void test_cobba_exact_size(void) {
-    // Only the exact live size loads; every other length fails closed.
+    // Exact supported sizes load; nearby malformed sizes fail closed.
     // All probes below reject before dereferencing state.
     size_t size = cobba_rf_snapshot_size();
     assert(size > 0);
@@ -445,17 +452,48 @@ static void test_cobba_exact_size(void) {
     assert(st && buf);
     memset(st, 0, sizeof *st);
     memset(buf, 0xA5, size);
-    assert(cobba_rf_snapshot_version() == 35u);
+    assert(cobba_rf_snapshot_version() == 38u);
     assert(cobba_rf_snapshot_save(NULL, buf, size) != 0);
     assert(cobba_rf_snapshot_save(st, NULL, size) != 0);
     assert(cobba_rf_snapshot_save(st, buf, size - 1) != 0);
-    assert(cobba_rf_snapshot_load(NULL, buf, size) != 0);
-    assert(cobba_rf_snapshot_load(st, NULL, size) != 0);
-    assert(cobba_rf_snapshot_load(st, buf, size - 1) != 0);
-    assert(cobba_rf_snapshot_load(st, buf, size + 8) != 0);
-    assert(cobba_rf_snapshot_load(st, buf, 0) != 0);
+    assert(cobba_rf_snapshot_load(NULL, buf, size, false) != 0);
+    assert(cobba_rf_snapshot_load(st, NULL, size, false) != 0);
+    assert(cobba_rf_snapshot_load(st, buf, size - 1, false) != 0);
+    assert(cobba_rf_snapshot_load(st, buf, size + 8, false) != 0);
+    assert(cobba_rf_snapshot_load(st, buf, 0, false) != 0);
     free(buf);
     free(st);
+}
+
+static void test_cobba_broadcast_cells_roundtrip(void) {
+    static CobbaRfState before, restored;
+    const size_t size = cobba_rf_snapshot_size();
+    const size_t start = offsetof(CobbaRfState, bts.scan_cell);
+    const size_t gap = cobba_rf_snapshot_scan_cell_bytes();
+    uint8_t *buf = malloc(size);
+    assert(buf && gap >= sizeof before.bts.scan_cell);
+    before.bts.cfg.arfcn = 1u;
+    before.bts.scan_cell.arfcn = 28u;
+    before.bts.scan_cell.bsic = 13u;
+    before.bts_emit_qs = 210001u;
+    before.handset.fifo_src_arfcn[0] = 1u;
+    before.radio.native_channel_ext.logical_channel = 0x60u;
+    assert(cobba_rf_snapshot_save(&before, buf, size) == (int)size);
+    assert(cobba_rf_snapshot_accepts(38u, size));
+    assert(!cobba_rf_snapshot_accepts(37u, size));
+    assert(!cobba_rf_snapshot_accepts(38u, size - gap));
+    assert(cobba_rf_snapshot_load(&restored, buf, size, false) == 0);
+    assert(restored.bts.cfg.arfcn == 1u && restored.bts.scan_cell.arfcn == 28u);
+    assert(restored.bts.scan_cell.bsic == 13u);
+    assert(restored.bts_emit_qs == 210001u);
+    memmove(buf + start, buf + start + gap, size - start - gap);
+    assert(cobba_rf_snapshot_accepts(37u, size - gap));
+    assert(cobba_rf_snapshot_load(&restored, buf, size - gap, false) == 0);
+    assert(restored.bts.cfg.arfcn == 1u && restored.bts.scan_cell.arfcn == 0u);
+    assert(restored.bts_emit_qs == 210001u);
+    assert(restored.handset.fifo_src_arfcn[0] == 1u);
+    assert(restored.radio.native_channel_ext.logical_channel == 0x60u);
+    free(buf);
 }
 
 static void test_cobba_fifo_source_arfcn_roundtrip(void) {
@@ -497,11 +535,11 @@ static void test_cobba_fifo_source_arfcn_roundtrip(void) {
     assert(cobba_rf_snapshot_save(before, buf, size) == (int)size);
     /* Neither the prior detector-generation schema nor the older schema
      * without per-word source ARFCNs may be read as a current image. */
-    assert(cobba_rf_snapshot_load(after, buf, previous_generation_size) != 0);
-    assert(cobba_rf_snapshot_load(after, buf, older_payload_size) != 0);
+    assert(cobba_rf_snapshot_load(after, buf, previous_generation_size, false) != 0);
+    assert(cobba_rf_snapshot_load(after, buf, older_payload_size, false) != 0);
     assert(cobba_rf_snapshot_load(after,
-        buf, size - sizeof before->radio.acquisition.physical_consumption) != 0);
-    assert(cobba_rf_snapshot_load(after, buf, size) == 0);
+        buf, size - sizeof before->radio.acquisition.physical_consumption, false) != 0);
+    assert(cobba_rf_snapshot_load(after, buf, size, false) == 0);
     assert(memcmp(after->handset.fifo_src_arfcn,
                   before->handset.fifo_src_arfcn,
                   sizeof before->handset.fifo_src_arfcn) == 0);
@@ -540,7 +578,7 @@ static void test_cobba_pending_tch_roundtrip(void) {
     before.radio.target.scheduler.pending[0].record.target.valid = 1u;
     before.radio.target.scheduler.pending[0].record.target.source_seq = 0x42u;
     assert(cobba_rf_snapshot_save(&before, buf, size) == (int)size);
-    assert(cobba_rf_snapshot_load(&after, buf, size) == 0);
+    assert(cobba_rf_snapshot_load(&after, buf, size, false) == 0);
     assert(after.radio.target.lanes.target.valid == 1u);
     assert(after.radio.target.lanes.target.source_seq == 0x42u);
     assert(after.radio.target.lanes.collect.generation == 9u);
@@ -550,6 +588,54 @@ static void test_cobba_pending_tch_roundtrip(void) {
     assert(after.radio.target.scheduler.pending[0].record.target.source_seq ==
            0x42u);
     free(buf);
+}
+
+static void test_cobba_local_peer_continuation(void)
+{
+    CobbaRfState *source = calloc(1, sizeof *source);
+    CobbaRfState *restored = calloc(1, sizeof *restored);
+    const size_t size = cobba_rf_snapshot_size();
+    uint8_t *image = malloc(size);
+    const uint8_t fish_fixture[GSM_TCH_FS_CODEC_BYTES] = {0};
+
+    assert(source && restored && image);
+    source->radio.tch_audio.bound = 1u;
+    source->radio.tch_audio.fish_frame_count = 1u;
+    source->bts.facch_dl_staged.valid = 1u;
+    source->bts.facch_dl_staged_promoted = 1u;
+    source->radio.speech_generation = 14u;
+    source->bts.tch_fs_ul.head = 3u;
+    source->bts.tch_fs_ul.count = 1u;
+    source->bts.tch_fs_ul.next_seq = 42u;
+    assert(cobba_rf_snapshot_save(source, image, size) == (int)size);
+    source->radio.tch_audio.fish_frames = fish_fixture;
+    uint8_t *with_fixture = malloc(size);
+    assert(with_fixture);
+    assert(cobba_rf_snapshot_save(source, with_fixture, size) == (int)size);
+    assert(memcmp(image, with_fixture, size) == 0);
+
+    const CobbaRfOwner owner = cobba_rf_owner_from_state(restored);
+    assert(cobba_rf_snapshot_peer_audio_matches(&owner, image, size, 1u));
+    assert(!cobba_rf_snapshot_peer_audio_matches(&owner, image, size, 2u));
+    assert(!cobba_rf_snapshot_peer_audio_matches(&owner, image, size - 1u, 1u));
+
+    assert(cobba_rf_snapshot_load(restored, image, size, true) == 0);
+    assert(restored->radio.tch_audio.fish_frames == NULL);
+    assert(restored->bts.facch_dl_staged.valid == 1u);
+    assert(restored->bts.facch_dl_staged_promoted == 1u);
+    assert(restored->radio.speech_generation == 14u);
+    assert(restored->bts.tch_fs_ul.head == 3u);
+    assert(restored->bts.tch_fs_ul.next_seq == 42u);
+
+    assert(cobba_rf_snapshot_load(restored, image, size, false) == 0);
+    assert(restored->bts.facch_dl_staged.valid == 0u);
+    assert(restored->bts.facch_dl_staged_promoted == 0u);
+    assert(restored->radio.speech_generation == 0u);
+    assert(restored->bts.tch_fs_ul.count == 0u);
+    free(with_fixture);
+    free(image);
+    free(restored);
+    free(source);
 }
 
 static void test_cobba_tchfill_override_roundtrip(void) {
@@ -570,7 +656,7 @@ static void test_cobba_tchfill_override_roundtrip(void) {
     before.radio.tchfill.previous_valid = 1u;
     before.radio.tchfill.previous_codec[10] = 0x5Au;
     assert(cobba_rf_snapshot_save(&before, buf, size) == (int)size);
-    assert(cobba_rf_snapshot_load(&after, buf, size) == 0);
+    assert(cobba_rf_snapshot_load(&after, buf, size, false) == 0);
     assert(after.radio.tchfill.explicit_disable == 1u);
     /* The raw whole-state image carries the filler fields together; the
      * lifecycle override is the behaviorally important assertion here. */
@@ -637,7 +723,7 @@ static void test_cobba_p1_completion_roundtrip(void) {
     before->bts.facch_done_ring[3].l2[0] = 0x7Eu;
 
     assert(cobba_rf_snapshot_save(before, buf, size) == (int)size);
-    assert(cobba_rf_snapshot_load(after, buf, size) == 0);
+    assert(cobba_rf_snapshot_load(after, buf, size, false) == 0);
 
     assert(after->radio.p1_stream.page == 11u);
     assert(after->radio.p1_stream.rach == 12u);
@@ -754,7 +840,7 @@ static void test_cobba_capture_armed_snapshot_lifecycle(void)
     prepare_snapshot_capture(before_arm, frame);
     assert(cobba_rf_snapshot_save(before_arm, buf, size) == (int)size);
     cobba_rf_state_init(before_arm_restored);
-    assert(cobba_rf_snapshot_load(before_arm_restored, buf, size) == 0);
+    assert(cobba_rf_snapshot_load(before_arm_restored, buf, size, false) == 0);
     CobbaRfOwner cobba_owner =
         cobba_rf_owner_from_state(before_arm_restored);
     assert(cobba_rf_latched_capture_setup_arm(&cobba_owner) == 1);
@@ -766,7 +852,7 @@ static void test_cobba_capture_armed_snapshot_lifecycle(void)
     assert(cobba_rf_latched_capture_setup_arm(&cobba_owner2) == 1);
     assert(cobba_rf_snapshot_save(after_arm, buf, size) == (int)size);
     cobba_rf_state_init(after_arm_restored);
-    assert(cobba_rf_snapshot_load(after_arm_restored, buf, size) == 0);
+    assert(cobba_rf_snapshot_load(after_arm_restored, buf, size, false) == 0);
     cobba_rf_latched_capture_setup_invalidate(after_arm_restored);
     CobbaRfOwner cobba_owner3 =
         cobba_rf_owner_from_state(after_arm_restored);
@@ -824,7 +910,7 @@ static void test_cobba_sch_timing_map_roundtrip(void)
 
     cobba_rf_state_init(after);
     assert(cobba_rf_snapshot_save(before, buf, size) == (int)size);
-    assert(cobba_rf_snapshot_load(after, buf, size) == 0);
+    assert(cobba_rf_snapshot_load(after, buf, size, false) == 0);
     assert(memcmp(&after->radio.timing_map, &established,
                   sizeof established) == 0);
     assert(cobba_rf_timing_map_current(&after->bts, &after->radio,
@@ -845,7 +931,7 @@ static void test_cobba_sch_timing_map_roundtrip(void)
                                         before->bts_on,
                                         before->bts_phase_qs));
     assert(cobba_rf_snapshot_save(before, buf, size) == (int)size);
-    assert(cobba_rf_snapshot_load(after, buf, size) == 0);
+    assert(cobba_rf_snapshot_load(after, buf, size, false) == 0);
     assert(memcmp(&after->radio.timing_map, &established,
                   sizeof established) == 0);
     assert(after->bts.epoch > after->radio.timing_map.bts_epoch);
@@ -858,6 +944,60 @@ static void test_cobba_sch_timing_map_roundtrip(void)
     free(buf);
     free(after);
     free(before);
+}
+
+static void test_replay_cursor_machine_snapshot(void) {
+    char path[256];
+    snapsec_tmp_path(path, sizeof path);
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    DCT3Core *core = dct3_core_create();
+    Dct3Machine *machine = calloc(1, sizeof *machine);
+    const ModelProfile *profile = model_by_name("3310");
+    assert(core && machine && profile);
+    setenv("DSP54_COSIM", "1", 1);
+    assert(machine_init(machine, profile) == DSP54_IMAGE_RESOLVE_OK);
+    machine->mad2.mem = core->ram;
+    machine->mad2.mem_mask = DCT3_RAM_MASK;
+    machine->mad2.rtc_mono = 1000u;
+    machine->mad2.keypad.norm_cols[2] = 2u;
+
+    ReplayEvt events[] = {
+        {.cycle = 800, .hold = 500, .row = 2, .col = 1, .matrix = 1},
+        {.cycle = 2000, .hold = 500, .row = 4, .col = 1, .matrix = 1},
+    };
+    const ProvenanceTimeline saved = {
+        .evts = events, .n = 2, .i = 1, .dur = 500,
+        .down = 1, .down_row = 2, .down_col = 1, .up_cycle = 1300,
+    };
+    assert(machsnap_write_replay(path, core, machine, 42, &saved) == 0);
+
+    ReplayEvt changed[] = {events[0], events[1]};
+    changed[0].hold++;
+    ProvenanceTimeline mismatch = {.evts = changed, .n = 2, .dur = 500};
+    machine->mad2.rtc_mono = 1500u;
+    assert(machsnap_load_replay(path, core, machine, &mismatch) == -1);
+    assert(machine->mad2.rtc_mono == 1500u && !mismatch.down);
+
+    ProvenanceTimeline restored = {.evts = events, .n = 2, .dur = 500};
+    assert(machsnap_load_replay(path, core, machine, &restored) == 42);
+    assert(restored.i == 1 && restored.down && restored.up_cycle == 1300u);
+    assert(restored.down_row == 2 && restored.down_col == 1);
+    assert(machine->mad2.keypad.norm_cols[2] == 2u);
+
+    ProvenanceTimeline future = {.evts = &events[1], .n = 1, .dur = 500};
+    assert(machsnap_load_replay(path, core, machine, &future) == 42);
+    assert(future.i == 0 && future.down && future.up_cycle == 1300u);
+    ProvenanceTimeline no_fixture = {0};
+    assert(machsnap_load_replay(path, core, machine, &no_fixture) == 42);
+    assert(no_fixture.n == 0 && no_fixture.down && no_fixture.up_cycle == 1300u);
+
+    unlink(path);
+    machine_active_dsp(machine)->destroy(machine->mad2.dsp_backend);
+    unsetenv("DSP54_COSIM");
+    free(machine);
+    dct3_core_destroy(core);
 }
 
 static void test_flash_pending_machine_snapshot(void) {
@@ -1149,7 +1289,7 @@ static void test_cobba_link_port_exclusion(void)
 
     /* Restore detaches the port even though the image carried it. */
     memset(restored, 0, sizeof *restored);
-    assert(cobba_rf_snapshot_load(restored, snap_bound, size) == 0);
+    assert(cobba_rf_snapshot_load(restored, snap_bound, size, false) == 0);
     assert(restored->bts.link_port == NULL);
 
     free(st);
@@ -1159,7 +1299,10 @@ static void test_cobba_link_port_exclusion(void)
     free(snap_drained);
 }
 
+void test_sim_handset(void);
+
 int main(void) {
+    test_sim_handset();
     test_cobba_link_port_exclusion();
     test_c3_lock_setup_machine_snapshot();
     test_sharp_machine_snapshot();
@@ -1170,13 +1313,16 @@ int main(void) {
     test_mad2_comp_roundtrip();
     test_mad2_comp_reject();
     test_cobba_exact_size();
+    test_cobba_broadcast_cells_roundtrip();
     test_cobba_fifo_source_arfcn_roundtrip();
     test_cobba_pending_tch_roundtrip();
+    test_cobba_local_peer_continuation();
     test_cobba_tchfill_override_roundtrip();
     test_cobba_p1_completion_roundtrip();
     test_cobba_sch_timing_map_roundtrip();
     test_cobba_capture_armed_snapshot_lifecycle();
     test_flash_pending_machine_snapshot();
+    test_replay_cursor_machine_snapshot();
     puts("snapshot sections: loader/arm/rebind/components/cobba PASS");
     return 0;
 }

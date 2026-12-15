@@ -724,6 +724,9 @@ int dsp54_bridge_rf_edge_preflight_with_pc(
 static void c54x_port_write_impl(void *opaque, uint16_t pa, uint16_t val,
                                  int exact_pc_available, uint16_t pc)
 {
+    if (pa >= 0x0100u)
+        return;
+
     Dsp54BridgeCtx *bridge =
         dsp54_rf_monitor_bridge_from_opaque(opaque, NULL);
 

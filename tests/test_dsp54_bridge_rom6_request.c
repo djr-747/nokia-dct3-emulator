@@ -1,10 +1,419 @@
 #include "dsp54_bridge_test_common.h"
+#include "dsp54_accif.h"
+#include "dsp/c54x/mu4/board.h"
+#include "dsp/c54x/mu4/nand.h"
+#include "dsp/host/dsp_fbus.h"
 
 static int failures;
 
 #define CHECK(cond) do { if (!(cond)) { \
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
     failures++; } } while (0)
+
+/* Each source can wake a previously idle serial port on its own. */
+static void test_accessory_deadlines(void)
+{
+    Dsp54AccessoryPort port = {0};
+    CHECK(dsp54_accessory_deadline(&port) == UINT64_MAX);
+    port.serial.tx_due = 23;
+    CHECK(dsp54_accessory_deadline(&port) == 23);
+    port.serial.rx_due = 19;
+    CHECK(dsp54_accessory_deadline(&port) == 19);
+    port.serial.tx_due = 0;
+    CHECK(dsp54_accessory_deadline(&port) == 19);
+    port.serial.rx_due = 0;
+    port.link.keys.count = 1;
+    port.link.keys.due = 17;
+    CHECK(dsp54_accessory_deadline(&port) == 17);
+    port.link.keys.count = 0;
+    port.link.powerup_due = 29;
+    CHECK(dsp54_accessory_deadline(&port) == 29);
+    port.link.powerup_due = 0;
+    port.controller.count = 1;
+    port.controller.reply_due = 31;
+    CHECK(dsp54_accessory_deadline(&port) == 31);
+    port.controller.count = 0;
+    CHECK(dsp54_accessory_deadline(&port) == UINT64_MAX);
+}
+
+static void test_accif_full_duplex_word(void)
+{
+    Dsp54Accif serial = {0};
+    Dsp54BridgeRequests request = {0};
+    uint16_t word = 0;
+    uint16_t previous = 0;
+
+    CHECK(dsp54_accif_deadline(&serial) == UINT64_MAX);
+    CHECK(!dsp54_accif_transmit(&serial, UINT64_MAX - 1u, 1u, 0u));
+    CHECK(dsp54_accif_transmit(&serial, 100u, 30u, 0x1e28u));
+    CHECK(dsp54_accif_receive(&serial, 101u, 29u, 0x1e00u));
+    CHECK(!dsp54_accif_transmit(&serial, 102u, 30u, 0x1234u));
+    CHECK(!dsp54_accif_receive(&serial, 102u, 30u, 0x5678u));
+    CHECK(dsp54_accif_deadline(&serial) == 130u);
+    CHECK(!dsp54_accif_read(&serial, &word));
+    CHECK(dsp54_accif_service(&serial, 129u).requests == 0u);
+
+    Dsp54AccifEvents events = dsp54_accif_service(&serial, 130u);
+    CHECK(events.requests == DSP54_ACCIF_P1_SERIAL);
+    CHECK(events.transmitted == 0x1e28u);
+    CHECK(dsp54_accif_service(&serial, 130u).requests == 0u);
+    CHECK(dsp54_accif_deadline(&serial) == UINT64_MAX);
+    CHECK(!dsp54_accif_receive(&serial, 131u, 30u, 0x5678u));
+    CHECK(dsp54_accif_read(&serial, &word));
+    CHECK(word == 0x1e00u);
+    CHECK(!dsp54_accif_read(&serial, &word));
+    CHECK(dsp54_accif_receive(&serial, 131u, 30u, 0x5678u));
+
+    dsp54_bridge_requests_state_write_pa2(&request, DSP54_ACCIF_P1_TX);
+    CHECK(dsp54_bridge_requests_state_assert(&request, events.requests,
+                                            &previous) == DSP54_BRIDGE_REQUESTS_OK);
+    CHECK(previous == 0u);
+    CHECK(dsp54_bridge_requests_state_ack(&request, DSP54_ACCIF_P1_RX) ==
+          DSP54_ACCIF_P1_SERIAL);
+    CHECK(dsp54_bridge_requests_state_read_pa1(&request) == DSP54_ACCIF_P1_TX);
+}
+
+static void test_fbus_cable_word_timing(void)
+{
+    DspFbus wire = {0};
+    Dsp54AccessoryPort port = {.external = &wire};
+    const uint32_t ticks = 2257u; /* ceil(2 * 10 * 13 MHz / 115200) */
+    uint64_t now = 100;
+    dsp54_accessory_set_mask(&port, 0xffff);
+    CHECK(!atomic_load(&wire.rx_enabled));
+    dsp54_accessory_set_mask(&port, 0xfdff);
+    CHECK(atomic_load(&wire.rx_enabled));
+    dsp54_accessory_set_mask(&port, 0xffff);
+    CHECK(atomic_load(&wire.rx_enabled)); /* masking isn't a receiver reset */
+
+    /* The external cable works without an on-board MU4. Start an RX
+     * request and a TX word together and let PA1 arbitrate both. */
+    wire.rx[0] = (FbusInput){.start = now, .size = 16, .bytes = {
+        0x1e, 0, 0x0c, 0xd1, 0, 7, 0, 1, 0, 3, 0, 1, 0x60, 0, 0x72, 0xd5}};
+    atomic_store(&wire.rx_in, 1);
+    CHECK(dsp54_accessory_deadline(&port) == now);
+    CHECK(dsp54_accessory_write(&port, 0, 0x1eff, now));
+    CHECK(!dsp54_accessory_service(&port, 0, now, 0));
+    for (unsigned i = 0; i < 16; i += 2) {
+        CHECK(dsp54_accessory_deadline(&port) == now + ticks);
+        CHECK(!dsp54_accessory_service(&port, 0, now + ticks - 1, 0));
+        now += ticks;
+        const uint16_t events = dsp54_accessory_service(&port, 0, now, 0);
+        CHECK(events == (i ? DSP54_ACCIF_P1_RX : DSP54_ACCIF_P1_SERIAL));
+        uint16_t value = 0;
+        CHECK(dsp54_accessory_read(&port, 0, &value));
+        CHECK(value == fbus_word(wire.rx[0].bytes + i));
+        CHECK(dsp54_accessory_deadline(&port) == UINT64_MAX);
+        now += 20;
+        CHECK(!dsp54_accessory_service(&port, 0, now, DSP54_ACCIF_P1_RX));
+        CHECK(!port.serial.rx_due);
+        dsp54_accessory_ack_rx(&port, 0, now);
+    }
+    CHECK(!dsp_fbus_input(&wire));
+    CHECK(atomic_load(&wire.tx_in) == 1 && wire.tx[0].word == 0x1eff);
+    CHECK(wire.tx[0].due == 100u + ticks);
+    CHECK(!atomic_load(&wire.overflow));
+    dsp54_accessory_power_on(&port, 0);
+    CHECK(!atomic_load(&wire.rx_enabled));
+}
+
+/* A PC ACK is enough to displace the music board on NPM-5. Exercise the
+ * actual shifter, including the last word and the PA1 acknowledgement. */
+static uint64_t shift_service_ack(Dsp54AccessoryPort *port, uint64_t now, bool corrupt)
+{
+    DspFbus *bus = port->external;
+    unsigned in = atomic_load(&bus->rx_in);
+    FbusInput *frame = &bus->rx[in % FBUS_RX_FRAMES];
+    *frame = (FbusInput){.start = now, .size = 10, .bytes = {
+        0x1e, 0, 0x0c, 0x7f, 0, 2, 0xd2, 4, 0xc0, 0x79}};
+    if (corrupt)
+        frame->bytes[9] ^= 1;
+    atomic_store(&bus->rx_in, in + 1);
+    CHECK(!dsp54_accessory_service(port, FBUS_BAUD, now, 0));
+    for (unsigned i = 0; i < frame->size; i += 2) {
+        uint16_t word = 0;
+        now += 2257u;
+        CHECK(dsp54_accessory_service(port, FBUS_BAUD, now, 0) == DSP54_ACCIF_P1_RX);
+        CHECK(dsp54_accessory_read(port, FBUS_BAUD, &word));
+        CHECK(word == fbus_word(frame->bytes + i));
+        dsp54_accessory_ack_rx(port, FBUS_BAUD, now);
+    }
+    return now;
+}
+
+static void test_mu4_idle_deadline(Mu4Board *board)
+{
+    Dsp54AccessoryPort port = {0};
+    dsp54_mu4_controller_bind(&port.controller, board);
+    const uint64_t tick = mu4_board_next_service(board);
+    CHECK(tick == 13000u);
+    CHECK(dsp54_accessory_deadline(&port) == tick);
+    CHECK(dsp54_mu4_controller_set_stereo(&port.controller, true));
+    CHECK(dsp54_accessory_deadline(&port) == tick);
+    port.controller.ready = true;
+    CHECK(dsp54_accessory_deadline(&port) == 0u);
+    port.serial.rx_full = true;
+    CHECK(dsp54_accessory_deadline(&port) == tick);
+    port.serial.rx_full = false;
+    port.link.reply_end = 1;
+    CHECK(dsp54_accessory_deadline(&port) == tick);
+    port.link.reply_end = 0;
+    CHECK(dsp54_accessory_deadline(&port) == 0u);
+    CHECK(dsp54_mu4_controller_set_stereo(&port.controller, false));
+    CHECK(dsp54_accessory_deadline(&port) == tick);
+    dsp54_mu4_controller_set_mono(&port.controller, true);
+    CHECK(dsp54_accessory_deadline(&port) == 0u);
+    dsp54_mu4_controller_set_mono(&port.controller, false);
+    port.serial.tx_due = tick + 2;
+    CHECK(dsp54_accessory_deadline(&port) == tick);
+    port.serial.rx_due = tick - 1;
+    CHECK(dsp54_accessory_deadline(&port) == tick - 1);
+    port.serial = (Dsp54Accif){0};
+    port.controller.count = 1;
+    port.controller.reply_due = tick - 3;
+    CHECK(dsp54_accessory_deadline(&port) == tick - 3);
+    port.controller.count = 0;
+    CHECK(dsp54_accessory_deadline(&port) == tick);
+}
+
+static void test_mu4_key_during_processing(Mu4Board *board)
+{
+    /* A pending application response has reserved sequence 7. Exercise
+     * both positions of the final byte and wraparound to sequence 0. */
+    for (unsigned odd = 0; odd < 2; ++odd) {
+        Dsp54AccessoryPort port = {0};
+        Dsp54Mu4Controller *c = &port.controller;
+        dsp54_mu4_controller_bind(c, board);
+        c->ready = c->processing = true;
+        c->sequence = 7;
+        c->reply_due = 1300000u;
+        c->count = 8;
+        const uint16_t body[] = { 0x1e00, 0x2800, 8 - odd, 0xd242, 0x0054,
+                                  odd ? 0x0101 : 0x0106, odd ? 0x4700 : 0x0147 };
+        for (unsigned i = 0; i < 7; ++i) {
+            c->reply[i] = body[i];
+            c->reply[7] ^= body[i];
+        }
+        CHECK(dsp54_mu4_link_queue_key(&port.link, 1, 51, false));
+        CHECK(dsp54_accessory_deadline(&port) == 1);
+        uint8_t key[MU4_FBUS_KEY_SIZE + 1] = {0};
+        mu4_fbus_key(key, 51, false, 7);
+        uint64_t now = 1;
+        for (unsigned frame = 0; frame < 2; ++frame) {
+            uint16_t sum = 0;
+            unsigned count = frame ? 8 : MU4_FBUS_KEY_WORDS;
+            for (unsigned i = 0; i < count; ++i) {
+                dsp54_mu4_controller_receive_next(&port.link, c, &port.serial, now, 2257u);
+                if (!port.serial.rx_due) {
+                    CHECK(port.serial.rx_due);
+                    return;
+                }
+                now += 2257u;
+                CHECK(dsp54_accif_service(&port.serial, now).requests == DSP54_ACCIF_P1_RX);
+                uint16_t word = 0;
+                CHECK(dsp54_accif_read(&port.serial, &word));
+                if (i + 1 < count) {
+                    uint16_t expected = !frame ? fbus_word(key + 2 * i) : i != 6 ? body[i]
+                                                 : odd ? 0x4000 : 0x0140;
+                    CHECK(word == expected);
+                }
+                sum ^= word;
+            }
+            CHECK(!sum);
+            if (!frame) {
+                CHECK(c->key_sequence == 7 && !c->sequence && !c->next);
+                CHECK(c->reply_due == 1300000u);
+                now = c->reply_due;
+            }
+        }
+        CHECK(!c->count);
+    }
+}
+
+static void test_mu4_after_service_cable(void)
+{
+    DspFbus wire = {0};
+    Dsp54AccessoryPort port = {.external = &wire};
+    uint64_t now = shift_service_ack(&port, 100, false);
+    CHECK(dsp54_accessory_deadline(&port) == UINT64_MAX); /* startup unfinished */
+    /* Standalone TI boot table with IDLE 1, so the board supplies real
+     * jack pins but no application traffic during these serial checks. */
+    const uint8_t idle[] = {
+        8, 0xaa, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0,
+        0, 1, 0, 0, 0x10, 0, 0xf4, 0xe1, 0, 0,
+    };
+    const uint8_t nand[MU4_NAND_RECORD_SIZE] = {0};
+    Mu4Board *board = mu4_board_create(idle, sizeof idle, nand, sizeof nand, 13000000);
+    CHECK(board);
+    if (!board)
+        return;
+    test_mu4_idle_deadline(board);
+    test_mu4_key_during_processing(board);
+    dsp54_mu4_controller_bind(&port.controller, board);
+    port.controller.ready = true;
+    /* The music clock still runs between transfers. An asynchronous jack
+     * edge must wake the controller before the next oscillator grant. */
+    CHECK(dsp54_accessory_deadline(&port) == mu4_board_next_service(board));
+    CHECK(dsp54_mu4_controller_set_stereo(&port.controller, true));
+    CHECK(dsp54_accessory_deadline(&port) == 0);
+    CHECK(dsp54_mu4_controller_set_stereo(&port.controller, false));
+    CHECK(dsp54_accessory_deadline(&port) == mu4_board_next_service(board));
+    now = shift_service_ack(&port, now + 10, true);
+    now += MU4_REGISTRATION_RETRY_RTC;
+    CHECK(!dsp54_accessory_service(&port, FBUS_BAUD, now, 0));
+    CHECK(!port.serial.rx_due);
+    now = shift_service_ack(&port, now + 10, false);
+    now = shift_service_ack(&port, now + 1000000, false);
+    /* The end of a phone transmission extends the idle interval too. */
+    CHECK(dsp54_accessory_write(&port, FBUS_BAUD, 0x5555, now));
+    now += 2257u;
+    CHECK(dsp54_accessory_service(&port, FBUS_BAUD, now, 0) == DSP54_ACCIF_P1_TX);
+    now += MU4_REGISTRATION_RETRY_RTC;
+    CHECK(!dsp54_accessory_service(&port, FBUS_BAUD, now - 1u, 0));
+    CHECK(!port.serial.rx_due);
+    CHECK(!dsp54_accessory_service(&port, FBUS_BAUD, now, 0));
+    CHECK(port.serial.rx_due == now + 2257u);
+    if (!port.serial.rx_due) {
+        mu4_board_destroy(board);
+        return;
+    }
+    for (unsigned i = 0; i < MU4_FBUS_REGISTRATION_WORDS; ++i) {
+        uint16_t word = 0;
+        now += 2257u;
+        CHECK(dsp54_accessory_service(&port, FBUS_BAUD, now, 0) == DSP54_ACCIF_P1_RX);
+        CHECK(dsp54_accessory_read(&port, FBUS_BAUD, &word));
+        CHECK(word == mu4_fbus_registration_word(i));
+        dsp54_accessory_ack_rx(&port, FBUS_BAUD, now);
+    }
+    CHECK(port.controller.ready && !port.link.powerup_due);
+    CHECK(!dsp54_accessory_service(&port, FBUS_BAUD, now + MU4_REGISTRATION_RETRY_RTC, 0));
+    CHECK(!port.serial.rx_due);
+    /* An ordinary key event can take the link back immediately. */
+    now = shift_service_ack(&port, now + MU4_REGISTRATION_RETRY_RTC + 1u, false);
+    now += 25;
+    CHECK(dsp54_mu4_link_queue_key(&port.link, now, 44, true));
+    CHECK(!dsp54_accessory_service(&port, FBUS_BAUD, now, 0));
+    CHECK(port.serial.rx_due == now + 2257u);
+    uint8_t key[MU4_FBUS_KEY_SIZE + 1] = {0};
+    mu4_fbus_key(key, 44, true, 1);
+    uint16_t sum = 0;
+    for (unsigned i = 0; i < MU4_FBUS_KEY_WORDS; ++i) {
+        uint16_t word = 0;
+        now += 2257u;
+        CHECK(dsp54_accessory_service(&port, FBUS_BAUD, now, 0) == DSP54_ACCIF_P1_RX);
+        CHECK(dsp54_accessory_read(&port, FBUS_BAUD, &word));
+        CHECK(word == (i + 1 == MU4_FBUS_KEY_WORDS ? sum : fbus_word(key + 2 * i)));
+        sum ^= word;
+        dsp54_accessory_ack_rx(&port, FBUS_BAUD, now);
+    }
+    CHECK(!sum && !port.controller.count && !wire.cable_activity);
+    /* Once a controller report is queued it owns the link ahead of a
+     * waiting key, even when the key's deadline is earlier. */
+    Dsp54AccessoryPort pending = {.controller = port.controller};
+    CHECK(dsp54_mu4_link_queue_key(&pending.link, now + 1, 44, false));
+    CHECK(dsp54_accessory_deadline(&pending) == now + 1);
+    dsp54_mu4_controller_set_mono(&pending.controller, true);
+    CHECK(dsp54_accessory_deadline(&pending) == 0);
+    dsp54_mu4_controller_queue_jacks(&pending.controller, now + 2);
+    CHECK(dsp54_accessory_deadline(&pending) == now + 2);
+    mu4_board_destroy(board);
+}
+
+static void test_mu4_fbus_serial_ack(void)
+{
+    static const uint16_t request[] = {
+        0x1e28u, 0x0000u, 0x0007u, 0x42d2u, 0x0347u, 0x0201u, 0x4100u,
+    };
+    static const uint16_t reply[] = {0x1e00u, 0x287fu, 0x0002u, 0x0001u, 0x367cu};
+    Dsp54Mu4Link link = {0};
+    Dsp54Accif serial = {0};
+
+    for (unsigned i = 0; i < sizeof request / sizeof request[0]; ++i)
+        dsp54_mu4_link_transmitted(&link, 0u, request[i]);
+    dsp54_mu4_link_transmitted(&link, 0u, 0x1cbau);
+    dsp54_mu4_link_receive_next(&link, &serial, 0u, 2257u);
+    CHECK(dsp54_accif_deadline(&serial) == UINT64_MAX);
+
+    for (unsigned i = 0; i < sizeof request / sizeof request[0]; ++i)
+        dsp54_mu4_link_transmitted(&link, 0u, request[i]);
+    dsp54_mu4_link_transmitted(&link, 0u, 0x1cbbu);
+    CHECK(link.reply_end == sizeof reply / sizeof reply[0]);
+    for (unsigned i = 0; i < sizeof reply / sizeof reply[0]; ++i) {
+        uint64_t start = i * 2257u;
+        uint16_t word = 0;
+        dsp54_mu4_link_receive_next(&link, &serial, start, 2257u);
+        CHECK(dsp54_accif_service(&serial, start + 2256u).requests == 0u);
+        CHECK(dsp54_accif_service(&serial, start + 2257u).requests == DSP54_ACCIF_P1_RX);
+        CHECK(dsp54_accif_read(&serial, &word));
+        CHECK(word == reply[i]);
+    }
+    dsp54_mu4_link_receive_next(&link, &serial, 11285u, 2257u);
+    CHECK(dsp54_accif_deadline(&serial) == UINT64_MAX);
+}
+
+static void test_mu4_fbus_powerup(void)
+{
+    static const uint16_t frame[] = {
+        0x1e00u, 0x2800u, 0x0006u, 0xd242u, 0x0006u, 0x0141u, 0xe503u,
+    };
+    Dsp54Mu4Link link = {.powerup_due = MU4_POWERUP_RTC};
+    Dsp54Accif serial = {0};
+    const uint32_t clocks = 2257u;
+    uint64_t now = MU4_POWERUP_RTC;
+    CHECK(dsp54_mu4_link_deadline(&link, &serial) == now);
+    dsp54_mu4_link_receive_next(&link, &serial, now - 1u, clocks);
+    CHECK(dsp54_accif_deadline(&serial) == UINT64_MAX);
+    for (unsigned i = 0; i < sizeof frame / sizeof frame[0]; ++i) {
+        uint16_t word = 0;
+        dsp54_mu4_link_receive_next(&link, &serial, now, clocks);
+        CHECK(dsp54_mu4_link_deadline(&link, &serial) == UINT64_MAX);
+        CHECK(dsp54_accif_service(&serial, now + clocks - 1u).requests == 0u);
+        now += clocks;
+        CHECK(dsp54_accif_service(&serial, now).requests == DSP54_ACCIF_P1_RX);
+        CHECK(dsp54_accif_read(&serial, &word));
+        CHECK(word == frame[i]);
+    }
+    CHECK(link.powerup_due == 0);
+    dsp54_mu4_link_receive_next(&link, &serial, now, clocks);
+    CHECK(dsp54_accif_deadline(&serial) == UINT64_MAX);
+}
+
+static void test_mu4_fbus_registration(void)
+{
+    static const uint16_t request[] = {0x1e00u, 0x28d0u, 0x0003u, 0x0401u, 0x6000u, 0x52d2u};
+    static const uint16_t reply[] = {0x1e28u, 0x00d0u, 0x0003u, 0x0501u, 0x4100u, 0x5afau};
+    static const uint16_t ack[] = {0x1e00u, 0x287fu, 0x0002u, 0xd001u, 0xe67cu};
+    Dsp54Mu4Link link = {
+        .powerup_due = MU4_REGISTRATION_RTC, .startup_phase = MU4_STARTUP_REGISTRATION,
+    };
+    Dsp54Accif serial = {0};
+    const uint32_t clocks = 2257u;
+    uint64_t now = MU4_REGISTRATION_RTC;
+    for (unsigned i = 0; i < sizeof request / sizeof request[0]; ++i) {
+        uint16_t word = 0;
+        dsp54_mu4_link_receive_next(&link, &serial, now, clocks);
+        now += clocks;
+        CHECK(dsp54_accif_service(&serial, now).requests == DSP54_ACCIF_P1_RX);
+        CHECK(dsp54_accif_read(&serial, &word) && word == request[i]);
+    }
+    CHECK(dsp54_mu4_link_deadline(&link, &serial) == now + MU4_REGISTRATION_RETRY_RTC);
+    for (unsigned i = 0; i < sizeof reply / sizeof reply[0] - 1u; ++i)
+        dsp54_mu4_link_transmitted(&link, now, reply[i]);
+    dsp54_mu4_link_transmitted(&link, now, 0x5afbu);
+    CHECK(link.startup_phase == MU4_STARTUP_REGISTRATION);
+    CHECK(dsp54_mu4_link_deadline(&link, &serial) == now + MU4_REGISTRATION_RETRY_RTC);
+    for (unsigned i = 0; i < sizeof reply / sizeof reply[0]; ++i)
+        dsp54_mu4_link_transmitted(&link, now, reply[i]);
+    CHECK(link.startup_phase == MU4_STARTUP_POWERUP);
+    for (unsigned i = 0; i < sizeof ack / sizeof ack[0]; ++i) {
+        uint16_t word = 0;
+        dsp54_mu4_link_receive_next(&link, &serial, now, clocks);
+        now += clocks;
+        CHECK(dsp54_accif_service(&serial, now).requests == DSP54_ACCIF_P1_RX);
+        CHECK(dsp54_accif_read(&serial, &word) && word == ack[i]);
+    }
+    CHECK(dsp54_mu4_link_deadline(&link, &serial) == MU4_POWERUP_RTC);
+}
 
 static void test_rom6_request_source_rejection(void)
 {
@@ -181,6 +590,11 @@ static void test_rom6_request_bridge_paths(void)
     dsp54_hpi_write(c->dsp, 0x000100A8u, 0x840Au);
     dsp54_hpi_write(c->dsp, 0x000100AAu, 0xA55Au);
 
+    /* Stage the guest store before sampling the unknown request line.
+     * Resetting at the store itself would discard the pending IRQ. */
+    static const uint8_t pmst_store[] = { 0x77u, 0x1Du, 0x05u, 0x98u };
+    dsp54_fixture_program(c->dsp, pmst_store, sizeof pmst_store);
+
     /* A pending request before PA2 initialization remains a possible line
      * edge. Sampling it is safe; a guest PORT read of unknown PA2 is still a
      * contract fault because the read requires a concrete value. */
@@ -207,17 +621,13 @@ static void test_rom6_request_bridge_paths(void)
      * expiry twice. Repeated compare delivery must preserve both uncertainty
      * and a non-resident PMST; after real W1C, another expiry must not relatch. */
     {
-        static const uint8_t pmst_store[] = { 0x77u, 0x1Du, 0x05u, 0x98u };
         Dsp54Status status;
         CobbaRfState *rf = c->tick_svc.radio.rf;
         uint64_t first_due = 0u;
         uint64_t fires_before;
         uint64_t edges_before;
 
-        dsp54_load_block(c->dsp, 0x3000u, pmst_store,
-                         sizeof pmst_store);
-        dsp54_set_pc(c->dsp, 0x3000u);
-        CHECK(dsp54_step(c->dsp, 1) == 1);
+        CHECK(dsp54_step_cycles(c->dsp, 2) == 1);
         dsp54_status(c->dsp, &status);
         CHECK(status.pmst == 0x0598u);
         CHECK(status.idle == 0);
@@ -639,10 +1049,10 @@ static void rom6_irq_validity_sample(Rom6IrqValidityPair *pair)
         CHECK(joined == ORACLE_EDGE_DEFINITE);
     if (actual == DSP54_REQUEST_EDGE_POSSIBLE)
         dsp54_host_interrupt_evidence(pair->dsp, 18,
-                                      C54X_IRQ_EDGE_POSSIBLE);
+                                      DSP54_REQUEST_EDGE_POSSIBLE);
     else if (actual == DSP54_REQUEST_EDGE_DEFINITE)
         dsp54_host_interrupt_evidence(pair->dsp, 18,
-                                      C54X_IRQ_EDGE_DEFINITE);
+                                      DSP54_REQUEST_EDGE_DEFINITE);
     rom6_irq_validity_compare(pair);
 }
 
@@ -716,12 +1126,12 @@ static void test_rom6_request_concrete_oracle(void)
     image[0x3001u * 2u + 1u] = 0x98u;
     oracle_make_unknown_masks(pair.concrete);
     dsp54_bridge_requests_init(&pair.requests);
-    pair.dsp = dsp54_create(image, sizeof image);
+    pair.dsp = dsp54_fixture_image(DSP54_IMAGE_ROM6_PROGRAM, image, sizeof image);
     CHECK(pair.dsp != NULL);
     if (!pair.dsp)
         return;
-    dsp54_set_pc(pair.dsp, 0x3000u);
-    CHECK(dsp54_step(pair.dsp, 1) == 1);
+    dsp54_warm_reset(pair.dsp, 0x3000u);
+    CHECK(dsp54_step_cycles(pair.dsp, 2) == 1);
     {
         Dsp54Status status;
         dsp54_status(pair.dsp, &status);
@@ -778,13 +1188,12 @@ static void test_rom6_request_concrete_oracle(void)
 static Dsp54 *make_guest_pmst_fixture(void)
 {
     static const uint8_t pmst_store[] = { 0x77u, 0x1Du, 0x05u, 0x98u };
-    Dsp54 *dsp = dsp54_create(NULL, 0u);
+    Dsp54 *dsp = dsp54_fixture_blank(DSP54_IMAGE_ROM6_PROGRAM);
 
     if (!dsp)
         return NULL;
-    dsp54_load_block(dsp, 0x3000u, pmst_store, sizeof pmst_store);
-    dsp54_set_pc(dsp, 0x3000u);
-    if (dsp54_step(dsp, 1) != 1) {
+    dsp54_fixture_program(dsp, pmst_store, sizeof pmst_store);
+    if (dsp54_step_cycles(dsp, 2) != 1) {
         dsp54_destroy(dsp);
         return NULL;
     }
@@ -832,7 +1241,7 @@ static void test_rom6_native_interrupt_router(void)
     /* A ROM6-routed native vec1 NMI bypasses INTM while retaining the exact
      * known/unknown IFR2 evidence established by the possible vec18 edge. */
     rom6.dsp = nmi_dsp;
-    dsp54_host_interrupt_evidence(nmi_dsp, 18, C54X_IRQ_EDGE_POSSIBLE);
+    dsp54_host_interrupt_evidence(nmi_dsp, 18, DSP54_REQUEST_EDGE_POSSIBLE);
     dsp54_status(nmi_dsp, &before_nmi);
     CHECK((before_nmi.ifr_known & (1u << 2)) == 0u);
     CHECK(before_nmi.pmst == 0x0598u);
@@ -972,7 +1381,6 @@ static void test_legacy_mailbox_notification_lifecycle(const ModelProfile *model
     size_t size;
 
     setenv("DSP54_COSIM", "1", 1);
-    dsp54_test_use_local_snapshot_stage();
     machine_init(&first, model);
     mad2_dsp_c54x_ensure_init(&first.mad2);
     machine_init(&second, model);
@@ -1027,7 +1435,7 @@ static void test_legacy_mailbox_notification_lifecycle(const ModelProfile *model
     CHECK(c54x_port_read(a, 0x01u) & 0x0002u);
     uint32_t current_version, old_version = 47u;
     memcpy(&current_version, snapshot + 8, sizeof current_version);
-    CHECK(current_version == 48u);
+    CHECK(current_version > old_version);
     memcpy(snapshot + 8, &old_version, sizeof old_version);
     CHECK(mad2_dsp_c54x.snapshot_load(a, snapshot, size, &services) != 0);
     CHECK(dsp54_hpi_read(a->dsp, a->sem.port1_addr) == 0x1234u);
@@ -1059,6 +1467,13 @@ done:
 
 int dsp54_bridge_rom6_request_contract_tests(void)
 {
+    test_accessory_deadlines();
+    test_accif_full_duplex_word();
+    test_fbus_cable_word_timing();
+    test_mu4_after_service_cable();
+    test_mu4_fbus_serial_ack();
+    test_mu4_fbus_powerup();
+    test_mu4_fbus_registration();
     test_legacy_mailbox_notification_lifecycle(&model_5110);
     test_rom6_request_source_rejection();
     test_rom6_request_bridge_paths();

@@ -12,9 +12,119 @@ _Static_assert((GUI_PLAYBACK_RESAMPLE_HISTORY & (GUI_PLAYBACK_RESAMPLE_HISTORY-1
                "Resampler history must be a power of two");
 _Static_assert(GUI_PLAYBACK_RESAMPLE_HISTORY >= GUI_PLAYBACK_RESAMPLE_TAPS,
                "Resampler history must retain the complete kernel");
+_Static_assert((GUI_STEREO_CAPACITY & (GUI_STEREO_CAPACITY - 1)) == 0,
+               "Stereo cursor wrap requires a power-of-two capacity");
 
 static uint32_t larger(uint32_t a, uint32_t b) { return a > b ? a : b; }
 static uint32_t smaller(uint32_t a, uint32_t b) { return a < b ? a : b; }
+
+void gui_stereo_queue_push(GuiStereoQueue *q, uint64_t cycle, int16_t left, int16_t right)
+{
+    const uint32_t head = atomic_load_explicit(&q->head, memory_order_relaxed);
+    const uint32_t tail = atomic_load_explicit(&q->tail, memory_order_acquire);
+    if (head - tail == GUI_STEREO_CAPACITY)
+        return;
+    int16_t *frame = q->ring[head % GUI_STEREO_CAPACITY];
+    q->cycle[head % GUI_STEREO_CAPACITY] = cycle;
+    frame[0] = left;
+    frame[1] = right;
+    atomic_store_explicit(&q->head, head + 1u, memory_order_release);
+}
+
+static int stereo_ready(const GuiStereoPlayback *p, uint32_t available, uint32_t rate)
+{
+    return p->primed || available >= rate * 80u / 1000u;
+}
+
+uint64_t gui_stereo_queue_cycle(const GuiStereoQueue *q, uint32_t input_rate)
+{
+    const uint32_t head = atomic_load_explicit(&q->head, memory_order_acquire);
+    const uint32_t tail = atomic_load_explicit(&q->tail, memory_order_relaxed);
+    if (head - tail < 2u || !stereo_ready(&q->playback, head - tail, input_rate))
+        return 0;
+    return q->cycle[tail % GUI_STEREO_CAPACITY];
+}
+
+void gui_stereo_queue_mix(GuiStereoQueue *q, uint32_t input_rate, uint32_t device_rate,
+                          int16_t *out, uint32_t frames)
+{
+    const uint32_t head = atomic_load_explicit(&q->head, memory_order_acquire);
+    uint32_t tail = atomic_load_explicit(&q->tail, memory_order_relaxed);
+    tail = gui_audio_stereo_mix(&q->playback, q->ring, head, tail,
+                                input_rate, device_rate, out, frames);
+    atomic_store_explicit(&q->tail, tail, memory_order_release);
+}
+
+void gui_stereo_queue_discard(GuiStereoQueue *q)
+{
+    const uint32_t head = atomic_load_explicit(&q->head, memory_order_acquire);
+    q->playback = (GuiStereoPlayback){0};
+    atomic_store_explicit(&q->tail, head, memory_order_release);
+}
+
+uint32_t gui_audio_stereo_mix(GuiStereoPlayback *p, const int16_t ring[][2],
+                              uint32_t head, uint32_t tail, uint32_t input_rate,
+                              uint32_t device_rate, int16_t *out, uint32_t frames)
+{
+    p->peak[0] = p->peak[1] = 0;
+    const uint32_t available = head - tail;
+    if (!input_rate || !device_rate || !stereo_ready(p, available, input_rate))
+        return tail;
+    p->primed = 1;
+
+    /* Keep the short-play reserve for the first 30 seconds. For long
+     * songs add one millisecond per second up to 290 ms. This covers
+     * a 250 ms producer delay plus callback and source block jitter.
+     * Count consumed source frames so pausing cannot build up credit. */
+    enum { SHORT_MS = 180, LONG_MS = 290, SHORT_SECONDS = 30 };
+    const uint32_t ramp_start = input_rate * SHORT_SECONDS;
+    const uint32_t ramp_end = ramp_start + input_rate * (LONG_MS - SHORT_MS);
+    const uint32_t extra = p->played > ramp_start ? (p->played - ramp_start) / 1000u : 0u;
+    const uint32_t target = input_rate * SHORT_MS / 1000u + extra;
+    const uint32_t before = tail;
+
+    /* The wall-clock pacer and SDL device are independent. Average fill
+     * over several callbacks to ignore grant jitter. Correct a persistent
+     * difference over roughly one second, bounded to 1/64 of nominal.
+     * Only the host resampler changes rate. */
+    const int32_t error = (int32_t)available - (int32_t)target;
+    p->fill_error += (error - p->fill_error) / 8;
+    const int32_t limit = (int32_t)(input_rate / 64u);
+    int32_t correction = p->fill_error;
+    if (correction < -limit) correction = -limit;
+    if (correction > limit) correction = limit;
+    const uint32_t step = (uint32_t)((int32_t)input_rate + correction);
+
+    for (uint32_t i = 0; i < frames; ++i) {
+        if (head - tail < 2u) {
+            /* Only re-prime after a whole callback without input. A short
+             * block at a key edge can resume at the very next callback. */
+            p->phase = 0;
+            if (!i)
+                *p = (GuiStereoPlayback){0};
+            return head;
+        }
+        const int16_t *a = ring[tail % GUI_STEREO_CAPACITY];
+        const int16_t *b = ring[(tail + 1u) % GUI_STEREO_CAPACITY];
+        for (unsigned ch = 0; ch < 2; ++ch) {
+            int delta = b[ch] - a[ch];
+            int jack = a[ch] + (int)((int64_t)delta * p->phase / device_rate);
+            unsigned level = (unsigned)abs(jack);
+            if (level > p->peak[ch]) p->peak[ch] = level;
+            int sample = out[2u * i + ch] + jack;
+            if (sample < INT16_MIN) sample = INT16_MIN;
+            if (sample > INT16_MAX) sample = INT16_MAX;
+            out[2u * i + ch] = (int16_t)sample;
+        }
+        p->phase += step;
+        while (p->phase >= device_rate && tail != head) {
+            p->phase -= device_rate;
+            ++tail;
+        }
+    }
+    p->played = smaller(p->played + (tail - before), ramp_end);
+    return tail;
+}
 
 double gui_audio_playback_gain_parse(const char *decibels)
 {

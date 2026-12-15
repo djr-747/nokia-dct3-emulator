@@ -55,7 +55,7 @@ def _scratch_parent() -> str | None:
     return str(repo_tmp)
 
 
-def run_fixture(name: str) -> tuple[bool, str]:
+def run_fixture(name: str, env: dict[str, str]) -> tuple[bool, str]:
     src = FIXTURES / name
     try:
         expect = json.loads((src / "expect.json").read_text(encoding="utf-8"))
@@ -72,14 +72,14 @@ def run_fixture(name: str) -> tuple[bool, str]:
             else:
                 shutil.copy2(child, dest)
         subprocess.run(["git", "init", "-q"], cwd=tmp, check=True,
-                       capture_output=True)
+                       capture_output=True, env=env)
         subprocess.run(["git", "add", "-A"], cwd=tmp, check=True,
-                       capture_output=True)
+                       capture_output=True, env=env)
         extra_args = expect.get("args", [])
         assert isinstance(extra_args, list)
         proc = subprocess.run([sys.executable, str(CHECKER),
                                "--root", str(tmp)] + extra_args,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=env)
     except (subprocess.CalledProcessError, OSError) as e:
         return False, f"{name}: harness error: {e}"
     finally:
@@ -112,7 +112,17 @@ def main(argv: list[str]) -> int:
     if not names:
         print("no fixtures found")
         return 2
-    results = [run_fixture(n) for n in names]
+    # Each fixture owns its Git metadata even when this suite is run
+    # against a release candidate assembled in an alternate index.
+    try:
+        local_git_vars = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True
+        ).splitlines()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"Cannot read the Git fixture environment: {exc}", file=sys.stderr)
+        return 2
+    env = {key: value for key, value in os.environ.items() if key not in local_git_vars}
+    results = [run_fixture(n, env) for n in names]
     for ok, line in results:
         print(line)
     failed = sum(1 for ok, _ in results if not ok)

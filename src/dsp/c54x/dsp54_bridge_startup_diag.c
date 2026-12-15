@@ -84,7 +84,7 @@ void dsp54_bridge_arm_startup_diagnostics(
     }
     // DSP54_TIMER (faithful default ON under cosim): the C54x on-chip timer counts and raises
     // TINT (vec 19) — SPRU131G §8.8: at reset TIM=PRD=0xFFFF, TSS cleared, timer free-runs, so
-    // TINT fires every 65536 DSP insns until the firmware reprograms PRD/TDDR. The 5110 run-mode
+    // TINT fires every 65536 timer clocks until the firmware reprograms PRD/TDDR. The 5110 run-mode
     // IVT routes 0xFFCC -> the DARAM RTOS-tick dispatcher 0x241A and IMR bit3 is enabled: this
     // timer is the steady-state heartbeat that wakes the `idle 1` loop (0x31A4) so the superloop
     // can run tasks + the MDIRCV producer. Without it the DSP idles deaf forever.

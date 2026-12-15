@@ -46,5 +46,23 @@ typedef struct DspMdiTraceEvent {
 /* Format one already-decoded event.  The producer calls this synchronously;
  * the formatter retains no event pointer or machine state. */
 void dsp_mdi_trace_emit(const DspMdiTraceEvent *event);
+void dsp_mdi_trace_unmodeled(unsigned rom, uint64_t rtc, unsigned opcode,
+                             unsigned length, unsigned head, unsigned tail);
+void dsp_mdi_trace_unmodeled_short(unsigned rom, uint64_t rtc, unsigned word,
+                                  unsigned head, unsigned tail);
+
+typedef struct DspMdiTraceSchCapture {
+    uint64_t rtc;
+    unsigned frame;
+    unsigned arfcn;
+    unsigned words;
+    unsigned timing;
+    unsigned alignment;
+    unsigned measured;
+    unsigned incomplete;
+    int correction;
+} DspMdiTraceSchCapture;
+
+void dsp_mdi_trace_unmodeled_sch(const DspMdiTraceSchCapture *capture);
 
 #endif /* DSP_HOST_MDI_TRACE_H */

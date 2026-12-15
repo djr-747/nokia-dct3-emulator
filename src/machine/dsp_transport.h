@@ -21,11 +21,12 @@
 #include <stdint.h>
 
 #define DSP_TRANSPORT_CAP 64u          /* power of two */
-#define DSP_TRANSPORT_PAYLOAD_MAX 64u
+#define DSP_TRANSPORT_PAYLOAD_MAX 80u
 
 typedef struct DspTransportMsg {
     uint64_t epoch;                    /* lifecycle/transport generation */
     uint64_t rtc_mono;                 /* emulated timestamp (13 MHz) */
+    uint64_t after_grant;              /* bus boundary in the active worker epoch */
     uint32_t kind;                     /* DspTransportKind or domain code */
     uint32_t len;                      /* valid payload bytes */
     uint8_t payload[DSP_TRANSPORT_PAYLOAD_MAX];
@@ -57,6 +58,9 @@ int dsp_transport_try_pop(DspTransport *q, DspTransportMsg *out);
 /* Peek at the head message's emulated timestamp without consuming.
  * Returns 1 and fills *rtc_out when the queue is non-empty. */
 int dsp_transport_peek_head_stamp(const DspTransport *q, uint64_t *rtc_out);
+/* Consumer side. Leaves transactions beyond the completed grant queued. */
+int dsp_transport_try_pop_through(DspTransport *q, uint64_t completed_grant,
+                                  DspTransportMsg *out);
 /* Snapshot of queued count (diagnostic/tests; racy by nature live). */
 unsigned dsp_transport_count(const DspTransport *q);
 

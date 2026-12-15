@@ -15,12 +15,10 @@
 
 static CobbaRfState g_rf;
 
-/* Local decl: the TCH SACCH sampler lives in the BTS page module; redeclare
- * here instead of widening a component export surface. */
-extern int rf_bts_tch_sacch_sample(void *bts, void *radio, void *handset,
-    void *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle,
-    int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, int bts_locked,
-    uint32_t fn, uint32_t pos, uint16_t arfcn, int16_t *direct_sample);
+int rf_bts_sacch_dl_sample(GsmBtsState *bts, CobbaRadio *radio,
+                           CobbaObserverState *obs, int bts_on, int bts_locked,
+                           uint64_t air_qs, uint32_t fn, uint32_t pos,
+                           uint16_t arfcn, int16_t *direct_sample);
 
 static CobbaRfBtsConfig canonical_bts(void)
 {
@@ -100,19 +98,16 @@ static void setup(void)
 static void test_tch_sacch_fn12_serves(void)
 {
     static const unsigned fns[] = { 12u, 38u, 64u, 90u };
-    unsigned fi, i;
+    unsigned fi;
     int nonzero = 0;
 
     setup();
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_rf);
     for (fi = 0u; fi < sizeof fns / sizeof fns[0]; ++fi) {
-        uint64_t air_qs = (uint64_t)fns[fi] * 5000u + 625u + 100u;
         int16_t sample = INT16_MIN;
         int rc;
 
-        rc = rf_bts_tch_sacch_sample(
-            &g_rf.bts, &g_rf.radio, &g_rf.handset, &g_rf.observer,
-            &g_rf.bts_on, &g_rf.bts_phase_qs, &g_rf.ctsi_oracle,
-            &g_rf.ctsi_bcch_sch, &g_rf.log_on, &g_rf.lcg, 1, fns[fi],
+        rc = rf_bts_tch_sacch_sample(&owner, fns[fi],
             625u + 100u, 1u, &sample);
         assert(rc == 1);
         if (sample != 0)
@@ -132,14 +127,12 @@ static void test_tch_sacch_idle_and_other_fn_silent(void)
     unsigned fi;
 
     setup();
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_rf);
     for (fi = 0u; fi < sizeof fns / sizeof fns[0]; ++fi) {
         int16_t sample = INT16_MIN;
         int rc;
 
-        rc = rf_bts_tch_sacch_sample(
-            &g_rf.bts, &g_rf.radio, &g_rf.handset, &g_rf.observer,
-            &g_rf.bts_on, &g_rf.bts_phase_qs, &g_rf.ctsi_oracle,
-            &g_rf.ctsi_bcch_sch, &g_rf.log_on, &g_rf.lcg, 1, fns[fi],
+        rc = rf_bts_tch_sacch_sample(&owner, fns[fi],
             625u + 100u, 1u, &sample);
         assert(rc == 0);
     }
@@ -152,11 +145,9 @@ static void test_tch_sacch_rejects_sdcch(void)
     int rc;
 
     setup();
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_rf);
     g_rf.radio.rx_assignment.channel_type = 8u;
-    rc = rf_bts_tch_sacch_sample(
-        &g_rf.bts, &g_rf.radio, &g_rf.handset, &g_rf.observer,
-        &g_rf.bts_on, &g_rf.bts_phase_qs, &g_rf.ctsi_oracle,
-        &g_rf.ctsi_bcch_sch, &g_rf.log_on, &g_rf.lcg, 1, 12u,
+    rc = rf_bts_tch_sacch_sample(&owner, 12u,
         625u + 100u, 1u, &sample);
     assert(rc == 0);
 }
@@ -171,12 +162,10 @@ static void test_tch_sacch_hagar_origin_zero(void)
     int rc;
 
     setup();
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_rf);
     g_rf.radio.legacy_rf_rx_window = 0u;
     /* fn 12, tn 1: pos lands 200 QS into the slot; burst 0 of the block. */
-    rc = rf_bts_tch_sacch_sample(
-        &g_rf.bts, &g_rf.radio, &g_rf.handset, &g_rf.observer,
-        &g_rf.bts_on, &g_rf.bts_phase_qs, &g_rf.ctsi_oracle,
-        &g_rf.ctsi_bcch_sch, &g_rf.log_on, &g_rf.lcg, 1, 12u,
+    rc = rf_bts_tch_sacch_sample(&owner, 12u,
         625u + 200u, 1u, &sample);
     assert(rc == 1);
     /* Discrimination premise: the origin-zero cell must differ from the
@@ -196,11 +185,9 @@ static void test_tch_sacch_plussa_lead_preserved(void)
     int rc;
 
     setup();
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_rf);
     g_rf.radio.legacy_rf_rx_window = 1u;
-    rc = rf_bts_tch_sacch_sample(
-        &g_rf.bts, &g_rf.radio, &g_rf.handset, &g_rf.observer,
-        &g_rf.bts_on, &g_rf.bts_phase_qs, &g_rf.ctsi_oracle,
-        &g_rf.ctsi_bcch_sch, &g_rf.log_on, &g_rf.lcg, 1, 12u,
+    rc = rf_bts_tch_sacch_sample(&owner, 12u,
         625u + 200u, 1u, &sample);
     assert(rc == 1);
     assert(g_rf.radio.sacch_wave[0][100][0] !=
@@ -209,35 +196,87 @@ static void test_tch_sacch_plussa_lead_preserved(void)
     assert(sample == expect);
 }
 
+static void test_queued_sacch_slot_origin(unsigned legacy)
+{
+    uint8_t coded[4][114], bits[148];
+    int16_t expected[RF_GMSK_WAVE_QS / 2u][2];
+
+    setup();
+    g_rf.radio.legacy_rf_rx_window = legacy;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_rf);
+    const GsmBtsRxAssignment *assignment = &g_rf.radio.rx_assignment;
+    CobbaRfSacchDlRequest request = {
+        .source_seq = 1u, .cfg_epoch = assignment->config_epoch,
+        .assignment_generation = assignment->generation, .arfcn = 1u,
+        .bsic = 5u, .tn = 1u, .tsc = 5u, .externally_validated = 1u,
+    };
+    assert(cobba_rf_bts_build_sacch_si(&owner, 5u, request.l2));
+    assert(cobba_rf_bts_queue_sacch_dl(&owner, &request));
+    const GsmBtsSacchDl *block = cobba_rf_sacch_dl_ledger(&owner, NULL);
+    const uint64_t start = block->burst_qs[0];
+    assert(start & 1u); /* TN1 starts on the odd serial phase. */
+    cobba_rf_master_cycle(&owner, (start + 1u) * GSM_QS_PER_MCU_CYCLE, NULL);
+    assert(block->air_pending);
+
+    gsm_bcch_encode(request.l2, coded);
+    gsm_normal_burst(coded[0], assignment->tsc, bits);
+    if (legacy)
+        rf_gmsk_laurent_2sps(&g_rf.radio, &g_rf.handset, bits, expected);
+    else
+        rf_gmsk_laurent_2sps_at_qs(&g_rf.radio, &g_rf.handset, bits, start, expected);
+
+    for (unsigned offset = 192u; offset < 224u; ++offset) {
+        const uint64_t qs = start + offset;
+        int16_t actual;
+        assert(rf_bts_sacch_dl_sample(
+            &g_rf.bts, &g_rf.radio, &g_rf.observer, g_rf.bts_on, g_rf.bts_locked,
+            qs, block->burst_fn[0], qs % GSM_QS_PER_FRAME, assignment->arfcn, &actual) == 1);
+        if (legacy) {
+            assert(actual == expected[(offset - 56u) / 2u][offset % 2u]);
+        } else {
+            int16_t serial;
+            assert(gsm_gmsk_serial_sample_at_qs(expected, RF_GMSK_WAVE_QS / 2u,
+                                                start, qs, &serial) == 1);
+            assert(actual == serial);
+        }
+    }
+}
+
 static void test_fallback_sacch_cipher(uint8_t channel_type, uint32_t start,
-                                       unsigned interval, unsigned stride)
+                                       unsigned interval, unsigned stride,
+                                       unsigned legacy)
 {
     static const uint8_t kc[8] = {0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89};
     uint8_t l2[23], coded[4][114], bits[148];
-    int16_t expected[336][2];
+    int16_t expected[RF_GMSK_WAVE_QS / 2u][2];
 
     setup();
     g_rf.radio.rx_assignment.channel_type = channel_type;
+    g_rf.radio.legacy_rf_rx_window = legacy;
     CobbaRfOwner owner = cobba_rf_owner_from_state(&g_rf);
     uint32_t generation = g_rf.radio.rx_assignment.generation;
     assert(gsm_bts_cipher_arm(&g_rf.bts, generation, start, kc));
     assert(gsm_bts_cipher_enable_downlink(&g_rf.bts, generation, start + 1u));
     for (unsigned block = 0; block < 2u; ++block) {
         uint32_t first_frame = start + block * interval;
-        rf_bts_sacch_prepare(
-            &g_rf.bts, &g_rf.radio, &g_rf.handset, &g_rf.observer,
-            &g_rf.bts_on, &g_rf.bts_phase_qs, &g_rf.ctsi_oracle,
-            &g_rf.ctsi_bcch_sch, &g_rf.log_on, &g_rf.lcg, first_frame, block);
+        assert(rf_bts_sacch_prepare(&owner, &g_rf.radio.rx_assignment,
+                                    first_frame, block));
         assert(g_rf.radio.sacch_wave_valid);
         assert(g_rf.radio.sacch_wave_fn == first_frame);
         assert(cobba_rf_bts_build_sacch_si(&owner, 5u + block, l2));
         gsm_bcch_encode(l2, coded);
         for (unsigned burst = 0; burst < 4u; ++burst) {
+            uint32_t frame = first_frame + burst * stride;
             gsm_normal_burst(coded[burst], 5u, bits);
             if (block)
-                gsm_a5_1_normal_burst(bits, kc, first_frame + burst * stride,
-                                      GSM_A5_DOWNLINK);
-            rf_gmsk_laurent_2sps(&g_rf.radio, &g_rf.handset, bits, expected);
+                gsm_a5_1_normal_burst(bits, kc, frame, GSM_A5_DOWNLINK);
+            if (channel_type == 8u && !legacy) {
+                const uint64_t slot_start = (uint64_t)frame * GSM_QS_PER_FRAME + GSM_QS_PER_SLOT;
+                rf_gmsk_laurent_2sps_at_qs(&g_rf.radio, &g_rf.handset, bits,
+                                          slot_start, expected);
+            } else {
+                rf_gmsk_laurent_2sps(&g_rf.radio, &g_rf.handset, bits, expected);
+            }
             assert(!memcmp(g_rf.radio.sacch_wave[burst], expected, sizeof expected));
         }
     }
@@ -250,8 +289,11 @@ int main(void)
     test_tch_sacch_rejects_sdcch();
     test_tch_sacch_hagar_origin_zero();
     test_tch_sacch_plussa_lead_preserved();
-    test_fallback_sacch_cipher(1u, 12u, 104u, 26u);
-    test_fallback_sacch_cipher(8u, 32u, 102u, 1u);
+    test_queued_sacch_slot_origin(0u);
+    test_queued_sacch_slot_origin(1u);
+    test_fallback_sacch_cipher(1u, 12u, 104u, 26u, 0u);
+    test_fallback_sacch_cipher(8u, 32u, 102u, 1u, 0u);
+    test_fallback_sacch_cipher(8u, 32u, 102u, 1u, 1u);
 
     puts("cobba_tch_sacch_serve: TCH SACCH SI on fn12, idle fn25 PASS");
     return 0;

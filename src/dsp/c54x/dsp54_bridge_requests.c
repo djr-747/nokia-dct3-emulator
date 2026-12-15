@@ -1,4 +1,5 @@
 #include "dsp54_bridge_requests.h"
+#include "dsp54_accif.h"
 
 #include <string.h>
 
@@ -8,7 +9,8 @@
 #define DSP54_REQUEST_OUTPUT_COMPLETE_BIT 0x1000u
 #define DSP54_REQUEST_OWNED_MASK (DSP54_REQUEST_FIQ1_ACK_BIT | \
                                   DSP54_REQUEST_TIMER_BIT | \
-                                  DSP54_REQUEST_OUTPUT_COMPLETE_BIT)
+                                  DSP54_REQUEST_OUTPUT_COMPLETE_BIT | \
+                                  DSP54_ACCIF_P1_SERIAL)
 
 void dsp54_bridge_requests_init(Dsp54BridgeRequests *state)
 {
@@ -114,4 +116,13 @@ Dsp54BridgeRequestsResult dsp54_bridge_requests_state_sample_line(
     state->sampled_mask_valid = state->mask_valid;
     state->line_sample_valid = 1u;
     return DSP54_BRIDGE_REQUESTS_OK;
+}
+
+uint16_t dsp54_cmdlevel_request_word(uint16_t raw_port1,
+                                     uint16_t mdisnd_tail,
+                                     uint16_t mdisnd_head) {
+    /* UNFAITHFULL legacy-family projection. Selected ROM6 bypasses this raw
+     * API-cell view and uses the independent request-state adapter. */
+    (void)mdisnd_tail; (void)mdisnd_head;
+    return raw_port1;
 }

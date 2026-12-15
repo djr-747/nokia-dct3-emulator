@@ -6,7 +6,7 @@
 static int native_tuple_match(const GsmMtSmsAdapter *a,
                               const NativeD2mReport *r)
 {
-    /* NOTE (W1): no native_config_epoch term. The handset-private op02 epoch
+    /* NOTE (W1): no native_config_epoch term. The receiver epoch
      * must not gate normal matching; staleness is enforced by BTS-side floors
      * (assignment_generation/config_epoch), report-sequence monotonicity, and
      * the exact FN + L2 UA body match below. */

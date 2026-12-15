@@ -108,6 +108,8 @@ struct CobbaRadio {
     /* Off-channel dwells hear noise instead of the exact-zero floor.
      * Projected from ModelProfile.rf_offchannel_noise at machine setup. */
     uint8_t rf_offchannel_noise;
+    /* Independent scheduled CCCH remains on air before receiver lock. */
+    uint8_t independent_ccch;
     CobbaRfTxScheduler scheduler;
     CobbaRfTxTargetState target;
     CobbaRfTxAirEvent air[COBBA_RF_TX_AIR_EVENTS];
@@ -290,15 +292,15 @@ struct CobbaRadio {
     int capture_replay;
     uint32_t last_sched_pos;
     char last_burst;
-    /* Native cell environment: power-up presence, enable, and the
-     * ARFCN/dBm scan table the channel selection reads (Phase 9.7f);
-     * transient, never serialized. */
+    /* Receiver cell list and explicit override state. */
     int init, on, ncells;
     uint16_t cell_arfcn[RF_MAX_CELLS];
     int cell_dbm[RF_MAX_CELLS];
-    /* Set when the cell table came from an explicit host list rather than
-     * the installed-carrier default; transient, never serialized. */
     int cells_explicit;
+    CobbaRfRetuneAnchor retune_anchor;
+    CobbaRfDwellHoldover dwell_holdover;
+    CobbaRfBcchHold bcch_hold;
+    CobbaRfBurstGainLatch burst_gain;
 };
 
 
@@ -344,8 +346,7 @@ struct CobbaHandset {
      * synth event counters, and the capture setup swap image (Phase 9.7b);
      * transient, never serialized. */
     uint16_t synth_arfcn;
-    /* Generic physical ADC amplitude gain. Zero valid flag preserves the
-     * legacy unity path; programming never rewrites already queued words. */
+    /* ADC gain defaults to unity and applies to future samples. */
     uint32_t rx_gain_q15;
     uint8_t rx_gain_valid;
     int synthtap;

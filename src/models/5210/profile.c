@@ -71,6 +71,7 @@ const ModelProfile model_5210 = {
         // controller RAM == the visible 84x48. io_data/io_cmd = 3310 GENSIO offsets.
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = 0.757f,  // Horizontal/vertical LCD pitch measured in two independent 5210 views.
         .io_data = 0x2E, .io_cmd = 0x6E,
         .x_mirror = 1,   // 5210 panel has REVERSED segment order (text renders backwards
                          // without this) — the one way its LCD differs from other DCT3.
@@ -97,17 +98,13 @@ const ModelProfile model_5210 = {
     // consumed by the harness tints (web palette / gui_sdl LCD bg).
     .led = { .lcd_rgb = 0xFFA040, .kbd_rgb = 0xFFA040 },
     .battery = {
-        // 5210 battery-type detection (RE 2026-06-05): the pre-MMI boot verdict
-        // 0x3C8B52 (boot-cause reason 10) reads CCONT A/D ch3 (BSI) + ch4 (temp) via
-        // 0x3E7B58 and stores a type to [0x13E960]; type 0 -> deliberate clean
-        // power-off (WDT=0 at 0x3E42C8 via the teardown at 0x2DDAD4). Empirically the
-        // valid windows are BSI in [0x13E,0x172] AND temp in [0x133,0x158) — IDENTICAL
-        // to the 8850 (NSM-2, fn 0x2FF716 mode 10). This battery-type window + values are
-        // SHARED across the NSM Li-ion (BLB-2) family: 5210 / 8210 / 8250 / 8850 — reuse these for those bring-ups. The 3310 NiMH defaults
-        // (bsi 0x100, temp 0x200) fall OUTSIDE both -> type 0 -> power-off. These
-        // mid-window values give a valid type and let the boot proceed past ~1.8M.
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        // BLB-2, nominal 68 kΩ BSI. ADC codes include the board calibration.
+        .vbatt = 0x244, .bsi = 0x2F9, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
+        .pack = DCT3_BATTERY_PACK_BLB2_650,
     },
+    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .audio_connector = DCT3_AUDIO_CONNECTOR_GENIO_JANETTE,
     .asic = {
         .irq_sources = 8,           // MAD2 default
         .asic_version = 0,          // unknown for 5210 -> read falls through to RAM

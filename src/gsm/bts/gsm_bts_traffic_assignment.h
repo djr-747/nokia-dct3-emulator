@@ -15,8 +15,8 @@
  *
  * Populated only from an exact RR Assignment Command admitted to the
  * generic SDCCH transport, then marked delivered only after all four
- * downlink bursts have crossed the air interval. A matching native
- * traffic op02 may bind it exactly once. */
+ * downlink bursts have crossed the air interval. The target is bound
+ * once the old control exchange has ended. */
 
 /* Payload geometry as a local constant so this header stays
  * self-contained (assignment command carried over SDCCH/8: 23 octets). */
@@ -72,6 +72,35 @@ typedef struct GsmBtsTrafficAssignmentState {
 static inline uint8_t gsm_bts_traffic_logical_channel(uint8_t mode, uint8_t tn)
 {
     return (uint8_t)((mode == 0x03u ? 0xD8u : 0xC0u) | tn);
+}
+
+/* Reservation starts when the BTS accepts the command. It can send
+ * traffic fill before the handset receives the assignment. A superseded
+ * serving link cannot lend its reservation to the next subscriber. */
+static inline const GsmBtsRxAssignment *gsm_bts_reserved_traffic(
+    const GsmBtsTrafficAssignmentState *state,
+    const GsmBtsRxAssignment *serving, uint32_t epoch, uint32_t generation)
+{
+    const GsmBtsTrafficAssignment *p = &state->pub;
+    const GsmBtsRxAssignment *t = &state->target;
+
+    if (!p->pending || !p->source_seq || !epoch || !generation ||
+        !serving->valid || !serving->locked || !serving->config_frozen ||
+        serving->channel_type == 1u || serving->generation != generation ||
+        serving->config_epoch != epoch || p->cfg_epoch != epoch ||
+        p->serving_assignment_generation != generation ||
+        p->serving_native_config_epoch != serving->native_config_epoch ||
+        !t->valid || !t->locked || !t->config_frozen ||
+        t->config_epoch != epoch || t->source_seq != p->source_seq ||
+        t->transaction_seq != p->source_seq ||
+        t->native_config_epoch != serving->native_config_epoch ||
+        t->channel_type != 1u || p->channel_type != 1u ||
+        t->subslot || p->subslot || t->tn >= 8u || t->tn != p->tn ||
+        t->tsc != p->tsc || t->arfcn != p->arfcn || t->bsic != p->bsic ||
+        t->arfcn != serving->arfcn || t->bsic != serving->bsic ||
+        p->logical_channel != gsm_bts_traffic_logical_channel(p->l2[10], t->tn))
+        return 0;
+    return t;
 }
 
 static inline int gsm_bts_traffic_is_csd(const GsmBtsTrafficAssignment *ledger,

@@ -157,6 +157,7 @@ typedef struct {
      * waits for the remote endpoint's real progress instead of answering
      * automatically; AUTO_KEEP leaves this clear (legacy behavior). */
     uint8_t answer_hold;
+    uint8_t emergency;
     uint8_t cc_ti_pd_valid;
     uint8_t cc_mobile_ti_pd;
     uint8_t cipher_algorithm;
@@ -175,6 +176,13 @@ typedef struct {
 
 #define GSM_MO_CALL_DEFAULT_CALLED_NUMBER "12345"
 
+typedef enum {
+    GSM_MO_SERVICE_INVALID = 0,
+    GSM_MO_SERVICE_ORDINARY = 1,
+    GSM_MO_SERVICE_EMERGENCY = 2
+} GsmMoService;
+
+GsmMoService gsm_mo_call_service_request(const uint8_t *frame);
 void gsm_mo_call_init(GsmMoCall *call);
 int gsm_mo_call_configure_called_number(GsmMoCall *call,
                                         const char *digits);
@@ -251,10 +259,6 @@ int gsm_mo_call_prepare_network_channel_release(const GsmMoCall *call,
  * the release afterwards. */
 int gsm_mo_call_prepare_network_channel_release_from_active(
     const GsmMoCall *call, GsmMoCallResult *result);
-/* Proactive UA after the Channel Release duplicate delivers (see above).
- * Same bytes/sequence as the DISC-answered UA, without the uplink. */
-int gsm_mo_call_prepare_proactive_ua(GsmMoCall *call,
-                                     GsmMoCallResult *result);
 int gsm_mo_call_commit(GsmMoCall *call, const GsmMoCallResult *result);
 int gsm_mo_call_step(GsmMoCall *call,
                      const uint8_t uplink[GSM_MO_CALL_FRAME_BYTES],
@@ -320,14 +324,8 @@ int gsm_mo_call_admit_release_delivery(GsmMoCall *call,
                                        unsigned source_sequence);
 int gsm_mo_call_admit_channel_release_delivery(GsmMoCall *call,
                                                unsigned source_sequence);
-/* Network-side guard-time release from WCRD.  CHANNEL RELEASE is a UI
- * frame with no L2 acknowledgement in reality: a real network
- * deactivates on guard-timer after airing it, never on an ack.  The
- * scheduler calls this only after the CH-REL DL aired and the guard
- * elapsed with no contrary uplink evidence; it crosses WCRD->RELEASED
- * without requiring self-consume delivery.  Fail-closed elsewhere.
- * Like the alerting dwell, the timer lives outside this deterministic
- * protocol module. */
+/* The scheduler may expire the release guard after the downlink aired
+ * if no further uplink arrived. The timer lives outside this module. */
 int gsm_mo_call_admit_channel_release_guard(GsmMoCall *call);
 /* Quiet-guard release from WAIT_DISC.  After a channel release the peer
  * may drop the link without the final LAPDm DISC/UA exchange; if the

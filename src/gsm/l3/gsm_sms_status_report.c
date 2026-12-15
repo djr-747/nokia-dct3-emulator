@@ -45,7 +45,7 @@ int gsm_sms_status_report_encode(const GsmSmsStatusReport *s,uint8_t *out,
         rc=gsm_sms_i_ud_encode(s->dcs,s->udh,s->udh_len,s->ud,s->ud_len,
             field,sizeof field,&field_len,&udl);
         if (rc!=GSM_SMS_OK) return rc;
-    } else if (s->has_dcs && s->dcs!=0u && s->dcs!=4u && s->dcs!=8u) return GSM_SMS_UNSUPPORTED;
+    } else if (s->has_dcs && !gsm_sms_i_dcs_supported(s->dcs)) return GSM_SMS_UNSUPPORTED;
     size_t need=19u+s->ra_len+s->pi_present+s->has_pid+s->has_dcs+s->has_ud+field_len;
     if (need>sizeof bytes || need>capacity) return GSM_SMS_TOO_LARGE;
     bytes[n++]=s->first_octet; bytes[n++]=s->message_ref;
@@ -86,14 +86,14 @@ int gsm_sms_status_report_decode(const uint8_t *in,size_t length,GsmSmsStatusRep
         if (s.has_dcs) s.dcs=in[n++];
         if (s.has_ud) {
             size_t udl=in[n++],field_len,udh_len=0u,ud_len=0u;
-            if (s.dcs!=0u && s.dcs!=4u && s.dcs!=8u) return GSM_SMS_UNSUPPORTED;
-            field_len=s.dcs ? udl : (udl*7u+7u)/8u;
+            rc=gsm_sms_i_ud_wire_size(s.dcs,udl,&field_len);
+            if (rc!=GSM_SMS_OK) return rc;
             if (field_len>length-n) return GSM_SMS_TRUNCATED;
             rc=gsm_sms_i_ud_decode(s.dcs,!!(s.first_octet & 0x40u),in+n,field_len,udl,
                 s.udh,sizeof s.udh,&udh_len,s.ud,sizeof s.ud,&ud_len);
             if (rc!=GSM_SMS_OK) return rc;
             s.udh_len=(uint8_t)udh_len; s.ud_len=(uint8_t)ud_len; n+=field_len;
-        } else if (s.has_dcs && s.dcs!=0u && s.dcs!=4u && s.dcs!=8u) return GSM_SMS_UNSUPPORTED;
+        } else if (s.has_dcs && !gsm_sms_i_dcs_supported(s.dcs)) return GSM_SMS_UNSUPPORTED;
         /* Reserved PI bits announce trailing future information: ignore it
          * as specified, while validating all known mandatory/optional fields. */
         if (!(pi & 0x78u) && n!=length) return GSM_SMS_INVALID;

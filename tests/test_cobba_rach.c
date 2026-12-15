@@ -1,4 +1,5 @@
 #include "mad2/cobba.h"
+#include "gsm/radio/clocks.h"
 #include "harness/p1_stream.h"
 #include "gsm/radio/gsm_radio_tx.h"
 #include "gsm/radio/gsm_radio_tx_wave.h"
@@ -434,8 +435,8 @@ static void test_native_edge_schedule_and_decode(void)
            receiver_assignment.transaction_seq == agch.seq &&
            receiver_assignment.block_fn == agch.block_fn &&
            receiver_assignment.delivery_fn == agch.delivery_fn);
-    /* The assigned receiver path is ready directly from the delivered BTS
-     * IA while the native MDI channel view remains empty. */
+    /* An IA reserves the receiver. It does not prove that the handset
+     * has established a dedicated link. */
     CobbaRfNativeChannelState native_state;
     cobba_rf_native_channel_state(&g_test_rf_state.radio, &native_state);
     assert(native_state.valid == 0u);
@@ -508,6 +509,11 @@ static void test_native_edge_schedule_and_decode(void)
     assert(tx_stats.bts_consumed == 4u && tx_stats.bts_decoded == 1u &&
            tx_stats.bts_rejected == 0u);
 
+    /* The first valid on-air SABM binds the reserved SDCCH. A rejected
+     * second RACH must preserve that exact channel and assignment. */
+    const uint32_t sabm_epoch =
+        test_cobba_rach_assert_sabm_link(&g_test_rf_state, &receiver_assignment);
+
     /* The lane fixture advances the shared producer cursor to stamp four
      * absolute frames.  Restore the pre-fixture cursor before continuing with
      * the independent RACH succession below; published TX records retain
@@ -527,9 +533,8 @@ static void test_native_edge_schedule_and_decode(void)
     assert(paging_nonzero);
     assert(memcmp(agch_samples, paging_samples, sizeof agch_samples) != 0);
 
-    /* A second physical RACH is accepted after the first AGCH delivery.  It
-     * gets a new event sequence and cannot be mistaken for the delivered
-     * tuple. */
+    /* A second physical RACH is decoded, but the dedicated link prevents
+     * a second assignment. */
     CobbaRfContractState second_now;
     CobbaRfOwner cobba_owner59 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_contract_state(&cobba_owner59, &second_now);
@@ -574,21 +579,15 @@ static void test_native_edge_schedule_and_decode(void)
     assert(agch.request_count == 1u &&
            agch.duplicate_count == second_duplicate_before + 1u);
     assert(!agch.assignment_pending && !agch.staged_valid);
-    CobbaRfOwner cobba_owner73 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    assert(cobba_rf_bts_rx_assignment_state(&cobba_owner73, &receiver_assignment) == 1);
-    assert(receiver_assignment.transaction_seq == 1u);
 
     /* No second physical IA exists after the dedicated-link rejection; the
      * first delivered assignment remains the active BTS identity. */
     CobbaRfOwner cobba_owner74 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_agch_ledger(&cobba_owner74, &agch);
     assert(!agch.pending && !agch.air_pending && agch.delivered == 1u);
-    CobbaRfOwner cobba_owner75 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    assert(cobba_rf_bts_rx_assignment_state(&cobba_owner75, &receiver_assignment) == 1);
-    assert(receiver_assignment.native_config_epoch == 0u &&
-           receiver_assignment.transaction_seq == 1u);
-    cobba_rf_native_channel_state(&g_test_rf_state.radio, &native_state);
-    assert(native_state.valid == 0u);
+    assert(receiver_assignment.transaction_seq == 1u);
+    assert(test_cobba_rach_assert_sabm_link(&g_test_rf_state, &receiver_assignment)
+           == sabm_epoch);
 
     /* The second RACH was already rejected because the dedicated link is
      * active.  Model the real physical release boundary here as an already
@@ -608,8 +607,11 @@ static void test_native_edge_schedule_and_decode(void)
                                           &g_test_rf_state.radio));
     assert(g_test_rf_state.bts.assignment_generation !=
            assignment_generation_before_teardown);
+    /* DISC releases the BTS grant independently of the last observed
+     * handset tuning. Neither a second SABM nor a retune occurred. */
     cobba_rf_native_channel_state(&g_test_rf_state.radio, &native_state);
-    assert(native_state.valid == 0u);
+    assert(native_state.valid && native_state.generation == sabm_epoch);
+    assert(g_test_rf_state.radio.rx_assignment.native_config_epoch == 0u);
     CobbaRfOwner cobba_owner_teardown =
         cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_agch_ledger(&cobba_owner_teardown, &agch);
@@ -676,8 +678,11 @@ static void test_native_edge_schedule_and_decode(void)
     assert(cobba_rf_bts_rx_assignment_state(&cobba_owner103, &receiver_assignment) == 1);
     assert(receiver_assignment.native_config_epoch == 0u &&
            receiver_assignment.transaction_seq == 2u);
-    cobba_rf_native_channel_state(&g_test_rf_state.radio, &native_state);
-    assert(native_state.valid == 0u);
+    /* The old SABM cannot bind a new grant on the same timeslot. */
+    assert(receiver_assignment.generation != tx_block.meta.cfg_epoch);
+    rf_sdcch_uplink_received(&g_test_rf_state.bts, &g_test_rf_state.radio, &tx_block);
+    assert(g_test_rf_state.radio.rx_assignment.native_config_epoch == 0u);
+    assert(!rf_dedicated_link_established(&g_test_rf_state.bts, &g_test_rf_state.radio));
 
     /* Leave a fourth IA queued so the following BTS reconfiguration still
      * proves that pending physical assignment state is dropped atomically. */
@@ -822,10 +827,13 @@ static void test_native_edge_schedule_and_decode(void)
                ledger.request_base_word == 0u);
         assert(ledger.request_ra_word == 0x17u &&
                ledger.emitted_ra == 0x17u);
+        /* The P0F release is after the downlink rollover and before the
+         * uplink rollover. The BTS still receives the preceding uplink FN. */
+        assert((seam.master_qs + seam.bts_phase_qs) % GSM_QS_PER_FRAME <
+               GSM_UL_OFFSET_QS);
         assert(ledger.request_now_fn == seam.frame - 1u &&
                ledger.target_fn == seam.frame - 1u &&
-               ledger.air_fn == seam.frame &&
-               ledger.target_fn != ledger.air_fn);
+               ledger.air_fn == seam.frame - 1u);
         assert(ledger.air_start_qs == seam.master_qs + seam.bts_phase_qs);
         assert(ledger.air_active_end_qs == ledger.air_start_qs + 352u);
         assert(ledger.air_slot_end_qs == ledger.air_start_qs + 625u);
@@ -842,7 +850,7 @@ static void test_native_edge_schedule_and_decode(void)
         assert(!ledger.air_pending && ledger.air_consumed != 0u);
         assert(ledger.decoded == decoded_before + 1u &&
                ledger.decoded_ra == 0x17u &&
-               ledger.decoded_fn == seam.frame);
+               ledger.decoded_fn == seam.frame - 1u);
         assert(ledger.decode_result == GSM_RACH_DECODE_OK &&
                ledger.sync_errors == 0u && ledger.bit_errors == 0u);
         CobbaRfOwner cobba_owner144 = cobba_rf_owner_from_state(&(g_test_rf_state));

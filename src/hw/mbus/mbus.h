@@ -8,12 +8,13 @@
 #ifndef HW_MBUS_MBUS_H
 #define HW_MBUS_MBUS_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct MbusState {
     uint8_t  ctrl;              // 0x18 shadow (bit5 = TX enable/start, bit6 = RX enable)
     uint8_t  txe;               // TX byte shifted out -> status bit4 (TX register empty)
-    uint64_t tx_deadline_cyc;   // rtc_mono deadline for loaded TX byte (0 = inactive)
+    uint64_t deadline_cyc;      // TX shift or connected peer deadline (0 = inactive)
     uint8_t  tx_byte;           // 0x1A latched byte, shifting out
     uint8_t  tx_pending;        // a latched byte is mid-shift (emit on completion)
     uint8_t  tx_out[64];        // shifted-out TX byte ring (host bridge drains)
@@ -43,11 +44,24 @@ void     mbus_ctrl_write(MbusState *st, uint8_t value,
                          uint8_t *fiq_pending);   // 0x18 control write
 void     mbus_tx_latch(MbusState *st, uint8_t value, uint64_t rtc_mono,
                        uint8_t *fiq_pending);  // 0x1A TX write
-void     mbus_tx_tick(MbusState *st, uint64_t rtc_mono,
-                      uint8_t *fiq_pending);  // shift-completion on deadline
-uint64_t mbus_tx_deadline(const MbusState *st);
+bool     mbus_tick(MbusState *st, uint64_t rtc_mono, uint8_t *fiq_pending,
+                   bool hfu2_connector); // true when a peer byte arrived
+uint64_t mbus_next_wake(const MbusState *st);
 int      mbus_rx_enabled(const MbusState *st);    // control bit6 (RX enable)
 int      mbus_tx_enabled(const MbusState *st);    // control bit5 (TX enable/start)
 int      mbus_fiq2_level(const MbusState *st);    // level-triggered FIQ2 source predicate
+
+void mbus_hfu2_connect(MbusState *st, bool connected, uint64_t rtc_mono);
+typedef enum {
+    MBUS_HFU2_IGNITION = 1u << 1,
+    MBUS_HFU2_HANDSET_LIFTED = 1u << 6,
+} MbusHfu2Input;
+uint8_t mbus_hfu2_inputs(const MbusState *st);
+void mbus_hfu2_set_inputs(MbusState *st, uint8_t inputs, uint64_t rtc_mono);
+bool mbus_hfu2_speaker_on(const MbusState *st);
+bool mbus_hfu2_receiving(const MbusState *st);
+
+// The MBUS FIQ3 timer runs at 423.1 Hz on the 13 MHz MCU clock.
+#define MBUS_TIMER_RTC 30725u
 
 #endif // HW_MBUS_MBUS_H

@@ -141,6 +141,94 @@ static void generation_signature_and_partition_bounds(void) {
     assert(!memcmp(saved, image, sizeof image));
 }
 
+enum { RING_SRC = 0x200, RING_DIR = 0x80, RING_N = 6, RING_LEN = 12, RING_SIZE = 72 };
+
+// Synthetic data, separate from both the hardware calibration and any MCU.
+static uint32_t ringing_setup(void) {
+    setup();
+    put32(RING_DIR, 0x754); put16(RING_DIR+6, 304);
+    put32(RING_DIR+8, 0x755); put16(RING_DIR+12, LOGICAL); put16(RING_DIR+14, RING_LEN);
+    put32(RING_DIR+16, 0x756); put16(RING_DIR+22, 20);
+    memset(image+FLAT+LOGICAL, 0, RING_SIZE);
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < 24; ++i) hash = (hash ^ image[RING_DIR+i]) * 16777619u;
+    for (size_t i = 0; i < RING_SIZE; ++i) {
+        uint8_t value = i % RING_LEN == 10 ? (uint8_t)(11+i/RING_LEN) : (uint8_t)(i*3);
+        image[RING_SRC+i] = value;
+        hash = (hash ^ value) * 16777619u;
+    }
+    return hash;
+}
+
+static int ringing(uint32_t sig) {
+    return rom6_ringing_provision(image, sizeof image, EE, sizeof image-EE, sig, NULL, NULL);
+}
+
+static void unchanged(uint32_t sig, int expected) {
+    memcpy(saved, image, sizeof image);
+    assert(ringing(sig) == expected);
+    assert(!memcmp(image, saved, sizeof image));
+}
+
+static void ringing_initializes_only_the_empty_bank(void) {
+    uint32_t sig = ringing_setup();
+    unchanged(0, 0);
+    unchanged(sig ^ 1u, -1);
+    memcpy(saved, image, sizeof image);
+    assert(ringing(sig) == RING_N);
+    static uint8_t result[sizeof image];
+    memcpy(result, image, sizeof image);
+    memcpy(image, saved, sizeof image);
+    size_t p = JOURNAL;
+    for (size_t off = 0; off < RING_SIZE; off += RING_LEN)
+        p = append(p, LOGICAL+off, image+RING_SRC+off, RING_LEN);
+    assert(!memcmp(image, result, sizeof image));
+    unchanged(sig, 0);
+
+    ringing_setup();
+    image[FLAT+LOGICAL+RING_SIZE-1] = 1;
+    unchanged(sig, 0);
+    ringing_setup();
+    uint8_t user[2] = {0x04,0};
+    append(JOURNAL, LOGICAL+RING_LEN+2, user, sizeof user);
+    unchanged(sig, 0);
+    image[JOURNAL+1] ^= 1;
+    unchanged(sig, -1);
+    ringing_setup();
+    size_t next = append(JOURNAL, LOGICAL, image+FLAT+LOGICAL, RING_LEN);
+    assert(ringing(sig) == RING_N && image[next] == RING_LEN*4);
+    unchanged(sig, 0);
+}
+
+static void ringing_rejects_ambiguous_or_unsafe_inputs(void) {
+    uint32_t sig = ringing_setup();
+    memcpy(image+RING_SRC+RING_SIZE, image+RING_SRC, RING_SIZE);
+    unchanged(sig, -1);
+    ringing_setup();
+    memcpy(image+RING_DIR+24, image+RING_DIR, 24);
+    unchanged(sig, -1);
+    ringing_setup();
+    memset(image+FLAT+0x300, 0, RING_SIZE);
+    put16(RING_DIR+12, 0x300); // different zero-filled field, still in bounds
+    unchanged(sig, -1);
+    ringing_setup();
+    image[RING_SRC] ^= 1; // correct name IDs, wrong settings
+    unchanged(sig, -1);
+    ringing_setup();
+    put16(RING_DIR+12, 0xfff); // last record would run into the journal
+    unchanged(sig, -1);
+    ringing_setup();
+    image[JOURNAL+RING_N*(RING_LEN+4)-1] = 0; // can't append the entire batch
+    unchanged(sig, -1);
+    ringing_setup();
+    block(EE+0x10000, 2); // newer generation with existing user settings
+    unchanged(sig, 0);
+    memset(image+FLAT+0x10000+LOGICAL, 0, RING_SIZE);
+    assert(ringing(sig) == RING_N && image[JOURNAL] == 0xff);
+    assert(image[JOURNAL+0x10000] == 4*RING_LEN);
+    unchanged(sig, 0);
+}
+
 int main(void) {
     erased_and_fixed_point();
     preserve_populated_and_partial_record();
@@ -148,6 +236,8 @@ int main(void) {
     corrupt_checksums_do_not_shadow_flat_data();
     capacity_and_malformed_store_are_atomic();
     generation_signature_and_partition_bounds();
+    ringing_initializes_only_the_empty_bank();
+    ringing_rejects_ambiguous_or_unsafe_inputs();
     puts("rom6 audio provisioning: erased-only, journal, NOR, capacity, generations and bounds PASS");
     return 0;
 }

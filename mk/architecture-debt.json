@@ -48,7 +48,7 @@
         "src/dsp/c54x/*.h"
       ],
       "rule": "c54x-owner-backreference",
-      "baseline": 64,
+      "baseline": 62,
       "risk": "Bridge/HPI/diagnostic interiors can recover whole-machine owners",
       "containment": "No new occurrences; production bridge eventually receives only context/services +1 (2026-11-16, T6): dsp54_bridge_diag.c recovers its machine once to publish threaded codec PCM via the public dsp_domain API (same seam as the transitional-api +1). +1 (2026-11-16, T5d-1): same DSPIF deferral recovery line in mad2_dsp_c54x.c. +1 (2026-11-16, F3): c54x_crossing reads the owner link once to classify bus accesses from lifecycle-stable profile fields (pure; same recovery pattern as the read/write handlers it gates).",
       "exit": "Bridge receives narrow ports plus opaque context; no Mad2/Dct3Machine recovery",
@@ -97,7 +97,7 @@
         "src/dsp/mdi/*.h"
       ],
       "rule": "backend-lifecycle-mechanic",
-      "baseline": 18,
+      "baseline": 15,
       "risk": "Init, self-test, verification, upload and readiness stay backend-specific",
       "containment": "No new backend-specific lifecycle entry points outside dsp packages",
       "exit": "One explicit lifecycle contract with backend implementations",
@@ -180,7 +180,7 @@
         "src/hw/sim/sim.h"
       ],
       "rule": "sim-implementation-coupling",
-      "baseline": 70,
+      "baseline": 42,
       "risk": "UART, T=0, filesystem, identity and host-card integration share one implementation",
       "containment": "No new whole-machine, environment, or logging coupling in the SIM package",
       "exit": "Separate hardware, protocol, card, identity and host adapters",
@@ -205,7 +205,7 @@
         "src/models/*.h"
       ],
       "rule": "whole-machine-reachability",
-      "baseline": 119,
+      "baseline": 112,
       "risk": "Hardware/model/composition surfaces expose foreign state via Mad2",
       "containment": "No new Mad2 references in hardware, model, or machine packages",
       "exit": "Hardware-only Mad2; access through machine/package APIs",
@@ -274,9 +274,9 @@
         "src/services/*.h"
       ],
       "rule": "diagnostic-policy-in-production",
-      "baseline": 878,
+      "baseline": 758,
       "risk": "Environment parsing and logging policy live inside production packages",
-      "containment": "No new env-parsing, host-I/O, or logging-policy calls in production packages (now including dsp-hle). 2026-11-16 reviewed +3: T3 dsp_domain.c reads DSP54_EXEC once (cached; T0-frozen execution knob, validated again at the shell edge) and reports worker-creation/grant failure on stderr \u2014 composition policy, not a diagnostic collector. +2: T4 delay-injection test hook (DSP54_THREAD_DELAY_US/TICKS, cached reads in the worker tick; test-only, unset in normal runs). +3: T5 window probe (DSP54_WINDOW_PROBE cached read + atexit summary print; diagnostic only, off by default). +1: T5b IRQ edge-queue overflow halt report. +1: T5c DSP54_THREAD_SCHED cached read (T0-frozen knob). +2 (2026-11-16, T6): dsp_domain.c failure reporting for codec PCM queue allocation failure + overflow halt; defined-error reporting on the domain seam, no new env parsing. +1 (2026-11-16, T5d-1): deferred-input queue overflow halt report in dsp_domain.c. +2 (2026-11-16, T5d-2): DSP54_THREAD_WINDOW cached read + window-wait failure halt report in dsp_domain.c. +1 (2026-11-16, F1): grant stamp ring (DSP_DOMAIN_GRANT_CAP) allocation-failure report in dsp_domain.c; defined-error reporting on the domain seam, no new env parsing.",
+      "containment": "No new env-parsing, host-I/O, or logging-policy calls in production packages (now including dsp-hle). 2026-11-16 reviewed +3: T3 dsp_domain.c reads DSP54_EXEC once (cached; T0-frozen execution knob, validated again at the shell edge) and reports worker-creation/grant failure on stderr \u2014 composition policy, not a diagnostic collector. +2: T4 delay-injection test hook (DSP54_THREAD_DELAY_US/TICKS, cached reads in the worker tick; test-only, unset in normal runs). +3: T5 window probe (DSP54_WINDOW_PROBE cached read + atexit summary print; diagnostic only, off by default). +1: T5b IRQ edge-queue overflow halt report. +1: T5c DSP54_THREAD_SCHED cached read (T0-frozen knob). +2 (2026-11-16, T6): dsp_domain.c failure reporting for codec PCM queue allocation failure + overflow halt; defined-error reporting on the domain seam, no new env parsing. +1 (2026-11-16, T5d-1): deferred-input queue overflow halt report in dsp_domain.c. +2 (2026-11-16, T5d-2): DSP54_THREAD_WINDOW cached read + window-wait failure halt report in dsp_domain.c. +1 (2026-11-16, F1): grant stamp ring (DSP_DOMAIN_GRANT_CAP) allocation-failure report in dsp_domain.c; defined-error reporting on the domain seam, no new env parsing. 2026-12-04: moved the MMIO audit report to the diagnostics package.",
       "exit": "Immutable config and observer ports supplied at application edge",
       "target_milestone": "opportunistic"
     },
@@ -307,7 +307,7 @@
         "src/models/*/*.h"
       ],
       "rule": "transitional-api-reference",
-      "baseline": 83,
+      "baseline": 77,
       "risk": "Owner-recovery helpers and compatibility engine names remain in production use",
       "containment": "No new consumers of owner-recovery or transitional engine names +1 (2026-11-16, T6): dsp54_bridge_diag.c recovers its machine once to publish threaded codec PCM through the public dsp_domain API; the bridge already depends on machine/machine.h transitively. +1 (2026-11-16, T5d-1): mad2_dsp_c54x.c recovers its machine once per DSPIF doorbell write to reach the public dsp_domain deferral API (same TU already uses the recovery pattern).",
       "exit": "Final public package APIs with zero transitional consumers",
@@ -347,16 +347,14 @@
       "owner": "compat-facade",
       "scope": [
         "flasher/proxy/dspbridge.c",
-        "src/dsp/c54x/dct3_dsp54.c",
         "src/hw/sim/sim.c",
         "src/web/main.c",
-        "third_party/c54x/calypso_c54x.c",
         "tools/dbgcon/dbgcon_selftest.c"
       ],
       "rule": "block-scope-extern",
-      "baseline": 12,
+      "baseline": 3,
       "risk": "Cross-unit references declared inside function bodies bypass header review",
-      "containment": "No new block-scope externs; the 12 known sites are documented here",
+      "containment": "No new block-scope externs. Three sites remain in the listed files.",
       "exit": "All cross-unit references declared at file scope in shared headers",
       "target_milestone": "phase-13-follow-on"
     },
@@ -371,13 +369,12 @@
         "src/harness/scenarios/gsm_call_adapter.c",
         "src/harness/scenarios/gsm_mo_call_adapter.c",
         "src/harness/scenarios/gsm_mo_sms_adapter.c",
-        "src/harness/scenarios/gsm_mt_sms_adapter.c",
-        "third_party/c54x/calypso_c54x.c"
+        "src/harness/scenarios/gsm_mt_sms_adapter.c"
       ],
       "rule": "weak-symbol-seam",
-      "baseline": 49,
+      "baseline": 45,
       "risk": "Link-time replacement points invisible to the type system and review",
-      "containment": "No new weak seams; the 49 known sites (harness scenario adapters, heap shadow, third-party core) are documented here",
+      "containment": "No new weak seams; the 45 known sites (harness scenario adapters and heap shadow) are documented here",
       "exit": "Explicit context/port injection replaces link-time seams",
       "target_milestone": "phase-13-follow-on"
     }

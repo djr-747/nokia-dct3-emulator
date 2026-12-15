@@ -1,0 +1,46 @@
+.sim-tray {
+  box-sizing: border-box;
+  width: min(100%, 38rem);
+  margin: .7rem auto;
+  padding: .75rem .8rem;
+  color: inherit;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: .7rem;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  font-size: .9rem;
+}
+.sim-tray summary { cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
+.sim-tray summary span { margin-left: .35rem; font-weight: 400; }
+.sim-fields {
+  display: grid;
+  margin-top: .8rem;
+  grid-template-columns: minmax(0, 1fr) minmax(6.6rem, .72fr);
+  gap: .55rem;
+  align-items: end;
+  text-align: left;
+}
+.sim-fields label { display: grid; gap: .2rem; min-width: 0; font-size: .78rem; }
+.sim-fields input, .sim-fields select, .sim-fields button {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 2.3rem;
+  border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+  border-radius: .38rem;
+  padding: .3rem .35rem;
+  font: inherit;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  color: inherit;
+}
+.sim-fields option { background: Canvas; color: CanvasText; }
+.sim-fields button { font-size: .82rem; cursor: pointer; }
+.sim-fields button:disabled { opacity: .48; cursor: default; }
+.sim-fields button:enabled:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
+.sim-fields :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.sim-fields small, .sim-fields output {
+  grid-column: 1 / -1;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.sim-fields output:empty { display: none; }
+.sim-fields .sim-error { border-left: 3px solid #e38942; padding-left: .5rem; }

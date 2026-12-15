@@ -58,16 +58,32 @@ static void test_profile_receive_window(void)
 {
     CobbaRfState state;
     ModelProfile profile;
+    CobbaRfOwner owner;
 
     memset(&profile, 0, sizeof profile);
+    assert(unsetenv("DSP54_RF_FS") == 0);
     cobba_rf_state_init(&state);
     profile.rf_topology = DSP54_RF_TOPOLOGY_PLUSSA_CRFU;
     cobba_rf_apply_model_profile(&state, &profile);
     assert(state.radio.legacy_rf_rx_window == 1u);
+    owner = cobba_rf_owner_from_state(&state);
+    cobba_rf_clock_block(&owner, 1u, 0u);
+    assert(state.observer.fs_dbm == -40);
 
+    cobba_rf_state_init(&state);
     profile.rf_topology = DSP54_RF_TOPOLOGY_HAGAR;
+    profile.rf_adc_full_scale_dbm = -16;
     cobba_rf_apply_model_profile(&state, &profile);
     assert(state.radio.legacy_rf_rx_window == 0u);
+    cobba_rf_clock_block(&owner, 586u, 0u);
+    assert(state.observer.fs_dbm == -16);
+
+    assert(setenv("DSP54_RF_FS", "-28", 1) == 0);
+    cobba_rf_state_init(&state);
+    cobba_rf_apply_model_profile(&state, &profile);
+    cobba_rf_clock_block(&owner, 586u, 0u);
+    assert(state.observer.fs_dbm == -28);
+    assert(unsetenv("DSP54_RF_FS") == 0);
 }
 
 static void fixture_bts_timeline(void)
@@ -252,6 +268,77 @@ static uint64_t collect_air_window(CobbaRfState *st, uint32_t fn,
     return energy;
 }
 
+static void test_scheduled_fcch_matches_different_receive_histories(void)
+{
+    CobbaRfState direct, prior;
+    uint16_t expected[32], actual[32];
+    const uint64_t start_qs = 683u * 5000u;
+    fixture_air_clock_profile(&direct, -1, 1u);
+    fixture_air_clock_profile(&prior, -1, 1u);
+    assert(!direct.radio.legacy_rf_rx_window);
+    assert(!prior.radio.legacy_rf_rx_window);
+
+    /* Drain a pair from the same burst before the next receive window. */
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&prior);
+    prior.bts.clock.qs = start_qs + 2u;
+    prior.bts_emit_qs = start_qs;
+    cobba_rf_clock_block(&owner, 586u, 2u);
+    (void)cobba_rf_sample_result(&owner, 586u, NULL);
+    (void)cobba_rf_sample_result(&owner, 586u, NULL);
+
+    (void)collect_air_window(&direct, 683u, 100u, 586u, expected);
+    (void)collect_air_window(&prior, 683u, 100u, 586u, actual);
+    assert(memcmp(expected, actual, sizeof expected) == 0);
+}
+
+static void test_receive_block_uses_compare_time(void)
+{
+    CobbaRfState on_time, delayed;
+    uint16_t expected[32];
+    const uint64_t start_qs = 683u * 5000u + 100u;
+    const uint64_t compare_qs = start_qs + 32u;
+
+    fixture_air_clock(&on_time, -1);
+    fixture_air_clock(&delayed, -1);
+    (void)collect_air_window(&on_time, 683u, 100u, 586u, expected);
+
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&delayed);
+    delayed.bts_phase_qs = 0u;
+    delayed.bts.clock.qs = compare_qs + 6u;
+    delayed.bts_emit_qs = start_qs - 8u;
+    cobba_rf_clock_block_at(&owner, 586u, 32u, compare_qs);
+    assert(delayed.handset.fifo_count == 32u);
+    for (unsigned i = 0u; i < 32u; ++i) {
+        CobbaRfSampleResult sample = cobba_rf_sample_result(&owner, 586u, NULL);
+        assert(sample.value == expected[i]);
+        assert(delayed.handset.last_sample_src_qs == start_qs + i);
+    }
+    assert(delayed.bts.clock.qs == compare_qs + 6u);
+}
+
+static void test_scheduled_sch_uses_bts_airtime(void)
+{
+    CobbaRfState before, armed;
+    uint16_t expected[32], actual[32];
+    fixture_air_clock_profile(&before, -1, 1u);
+    fixture_air_clock_profile(&armed, -1, 1u);
+    armed.radio.acquisition.sch_capture_armed = 1;
+
+    assert(collect_air_window(&before, 684u, 100u, 586u, expected) != 0u);
+    (void)collect_air_window(&armed, 684u, 100u, 586u, actual);
+    assert(memcmp(expected, actual, sizeof expected) == 0);
+
+    (void)collect_air_window(&before, 684u, 608u, 586u, expected);
+    (void)collect_air_window(&armed, 684u, 608u, 586u, actual);
+    assert(memcmp(expected, actual, sizeof expected) == 0);
+
+    /* A different transmitting cell at the same FN changes the codeword. */
+    (void)collect_air_window(&armed, 684u, 24u, 586u, expected);
+    armed.bts.cfg.bsic = 0x2Eu;
+    (void)collect_air_window(&armed, 684u, 24u, 586u, actual);
+    assert(memcmp(expected, actual, sizeof expected) != 0);
+}
+
 static void test_configured_c0_idle_fill(void)
 {
     static const char *const env_names[] = {
@@ -277,6 +364,9 @@ static void test_configured_c0_idle_fill(void)
     assert(setenv("DSP54_RFMODEL", "1", 1) == 0);
     assert(setenv("DSP54_RF_BTS", "1", 1) == 0);
 
+    test_receive_block_uses_compare_time();
+    test_scheduled_fcch_matches_different_receive_histories();
+    test_scheduled_sch_uses_bts_airtime();
     fixture_air_clock(&enabled, -1);
     fill_energy = collect_air_window(&enabled, 678u, 1418u, 586u, fill);
     assert(gsm_ts0_sched(678u % 51u) == 'C');
@@ -372,125 +462,7 @@ static void test_configured_c0_idle_fill(void)
         restore_env_value(env_names[i], &saved[i]);
 }
 
-static void test_receiver_gain_scales_future_adc_only(void)
-{
-    SavedEnvValue saved_model = save_env_value("DSP54_RFMODEL");
-    SavedEnvValue saved_bts = save_env_value("DSP54_RF_BTS");
-    SavedEnvValue saved_continuous = save_env_value("DSP54_RF_CONTINUOUS");
-    CobbaRfState st, noise_unity_state, noise_gain_state;
-    CobbaRfOwner owner;
-    uint16_t queued_before[32], unity[32], gained[32];
-    uint16_t noise_unity[32], noise_gain[32];
-    uint64_t unity_energy = 0u, gained_energy = 0u, noise_energy = 0u;
-    uint64_t start = (uint64_t)678u * 5000u + 1418u;
-    uint32_t reads_before;
-    uint16_t channel_before;
-
-    /* Exercise the real physical source independently of the preceding
-     * fixture's temporary environment; lazy initialization owns these gates. */
-    assert(setenv("DSP54_RFMODEL", "1", 1) == 0);
-    assert(setenv("DSP54_RF_BTS", "1", 1) == 0);
-    fixture_air_clock(&st, 1);
-    assert(cobba_rf_receiver_gain_q15(&st.handset) == 32768u);
-    assert(st.handset.rx_gain_valid == 0u);
-    assert(cobba_rf_adc_scale(&st.handset, 1234) == 1234);
-    assert(cobba_rf_adc_scale(&st.handset, -1234) == -1234);
-
-    owner = cobba_rf_owner_from_state(&st);
-    st.bts.clock.qs = start + 32u;
-    st.bts_emit_qs = start;
-    st.bts_phase_qs = 0u;
-    cobba_rf_clock_block(&owner, 586u, 32u);
-    assert(st.handset.fifo_count == 32u);
-    for (unsigned i = 0u; i < 32u; ++i)
-        queued_before[i] = st.handset.fifo[
-            (st.handset.fifo_head + i) % RF_FIFO_WORDS];
-    channel_before = st.handset.synth_arfcn;
-    reads_before = st.radio.nreads;
-    {
-        uint64_t emitted_before = st.bts_emit_qs;
-        uint64_t master_before = st.bts.clock.qs;
-        cobba_rf_receiver_gain_set(&owner, 8192u);
-        assert(cobba_rf_receiver_gain_q15(&st.handset) == 8192u);
-        assert(st.handset.rx_gain_valid == 1u);
-        assert(st.handset.synth_arfcn == channel_before);
-        assert(st.radio.nreads == reads_before);
-        assert(st.bts_emit_qs == emitted_before);
-        assert(st.bts.clock.qs == master_before);
-        assert(st.handset.fifo_count == 32u);
-    }
-    for (unsigned i = 0u; i < 32u; ++i) {
-        CobbaRfSampleResult sample = cobba_rf_sample_result(&owner, 586u, NULL);
-        assert(sample.value == queued_before[i]);
-        unity[i] = sample.value;
-        {
-            int32_t v = (int16_t)unity[i];
-            unity_energy += (uint64_t)(v * v);
-        }
-    }
-    assert(st.handset.fifo_count == 0u);
-
-    gained_energy = collect_air_window(&st, 678u, 1418u, 586u, gained);
-    assert(unity_energy != 0u && gained_energy < unity_energy);
-    assert(st.handset.synth_arfcn == channel_before);
-
-    /* The handset can configure BCCH while the BTS retains its SDCCH
-     * assignment until the release timer. Its ADC must use idle gain. */
-    const CobbaRfNativeChannelConfig bcch = {
-        .logical_channel = 0x60u, .arfcn = 586u,
-    };
-    const GsmBtsRxAssignment sdcch = {
-        .valid = 1u, .locked = 1u, .config_frozen = 1u,
-        .config_epoch = 7u, .arfcn = 586u, .bsic = 0x21u,
-        .channel_type = 8u, .tn = 1u, .tsc = 1u,
-    };
-    assert(collect_air_window(&st, 678u, 128u, 586u, gained) > 0u);
-    cobba_rf_bts_rx_assignment_install(&owner, &sdcch);
-    assert(st.radio.rx_assignment.valid);
-    assert(cobba_rf_native_channel_configure(&owner, &bcch) == 1);
-    assert(st.radio.rx_assignment.valid);
-    collect_air_window(&st, 678u, 128u, 586u, unity);
-    assert(memcmp(unity, gained, sizeof gained) == 0);
-
-    /* Known-unmatched routing still emits deterministic receiver noise; a
-     * paired fresh fixture proves that future noise samples use the same gain
-     * while never falling back to the configured BTS carrier. */
-    fixture_air_clock(&noise_unity_state, 1);
-    fixture_air_clock(&noise_gain_state, 1);
-    noise_unity_state.handset.synth_arfcn = COBBA_RF_ARFCN_NO_MATCH;
-    noise_unity_state.handset.synthtap = 0u;
-    noise_unity_state.handset.synth_discriminator = 0u;
-    noise_gain_state.handset.synth_arfcn = COBBA_RF_ARFCN_NO_MATCH;
-    noise_gain_state.handset.synthtap = 0u;
-    noise_gain_state.handset.synth_discriminator = 0u;
-    owner = cobba_rf_owner_from_state(&noise_unity_state);
-    assert(cobba_rf_sample_source_arfcn(&owner, 586u) ==
-           COBBA_RF_ARFCN_NO_MATCH);
-    owner = cobba_rf_owner_from_state(&noise_gain_state);
-    assert(cobba_rf_sample_source_arfcn(&owner, 586u) ==
-           COBBA_RF_ARFCN_NO_MATCH);
-    cobba_rf_receiver_gain_set(&owner, 131072u);
-    assert(noise_gain_state.handset.synth_arfcn == COBBA_RF_ARFCN_NO_MATCH);
-    assert(collect_air_window(&noise_unity_state, 678u, 1418u,
-                              COBBA_RF_ARFCN_NO_MATCH,
-                              noise_unity) != 0u);
-    noise_energy = collect_air_window(&noise_gain_state, 678u, 1418u,
-                                      COBBA_RF_ARFCN_NO_MATCH, noise_gain);
-    assert(noise_energy != 0u);
-    for (unsigned i = 0u; i < 32u; ++i) {
-        int16_t expected = cobba_rf_adc_scale(&noise_gain_state.handset,
-                                              (int16_t)noise_unity[i]);
-        assert(noise_gain[i] == (uint16_t)expected);
-    }
-    assert(cobba_rf_adc_scale(&st.handset, 32767) == 8191);
-    cobba_rf_receiver_gain_set(&owner, 524288u);
-    assert(cobba_rf_adc_scale(&noise_gain_state.handset, 4096) == INT16_MAX);
-    assert(cobba_rf_adc_scale(&noise_gain_state.handset, -4096) == INT16_MIN);
-
-    restore_env_value("DSP54_RF_CONTINUOUS", &saved_continuous);
-    restore_env_value("DSP54_RF_BTS", &saved_bts);
-    restore_env_value("DSP54_RFMODEL", &saved_model);
-}
+#include "test_cobba_gain_contract.h"
 
 static void test_cell_dbm_set_changes_only_configured_cell_input(void)
 {
@@ -808,6 +780,42 @@ static void test_assigned_idle_owns_its_timeslot(void)
             assert(g_producer_decision.fn == 9078u + burst);
             assert(g_producer_decision.provider == COBBA_RF_PRODUCER_ASSIGNED_IDLE);
         }
+    }
+}
+
+static void test_sdcch_sacch_uses_dedicated_assignment(void)
+{
+    CobbaRfState *st = &g_test_rf_state;
+    prepare_assigned_idle_fixture(st, 5u);
+    st->bts_locked = 0;
+    st->bts.assignment_generation = st->radio.rx_assignment.generation;
+    st->observer.raw_amp = 32767;
+    st->radio.legacy_rf_rx_window = 0;
+
+    CobbaRfOwner owner = cobba_rf_owner_from_state(st);
+    CobbaRfSampleObserverContext context;
+    cobba_rf_sample_observer_context_init(&context, NULL, NULL);
+    cobba_rf_sample_observer_set_producer(
+        &context, remember_producer_decision, &g_producer_decision);
+    owner.producer_observer = &context;
+
+    /* Subslot 0 SACCH starts at multiframe position 32 on its assigned TN.
+     * HAGAR already has signal before the legacy 56-QS receive lead. */
+    for (unsigned burst = 0; burst < 4u; ++burst) {
+        unsigned signal_words = 0;
+        uint32_t fn = 2174u + burst;
+        for (unsigned offset = 0; offset < 56u; ++offset) {
+            uint64_t air = (uint64_t)fn * GSM_QS_PER_FRAME + RF_SLOT_QS + offset;
+            st->bts_emit_qs = air;
+            st->bts.clock.qs = air + 1u;
+            st->bts.clock.cycle = st->bts.clock.qs * GSM_QS_PER_MCU_CYCLE;
+            cobba_rf_clock_block(&owner, 17u, 1u);
+            (void)cobba_rf_sample_result(&owner, 17u, NULL);
+            assert(g_producer_decision.fn == fn);
+            assert(g_producer_decision.provider == COBBA_RF_PRODUCER_SACCH);
+            signal_words += g_producer_decision.sample != 0;
+        }
+        assert(signal_words > 0);
     }
 }
 
@@ -1249,11 +1257,11 @@ static void test_diagnostic_window_snapshot_and_reset(void)
     snapshot = (uint8_t *)malloc(snapshot_size);
     assert(snapshot != NULL);
     cobba_rf_receiver_gain_set(&owner, 65536u);
-    assert(cobba_rf_snapshot_version() == 35u);
+    assert(cobba_rf_snapshot_version() == 38u);
     assert(cobba_rf_snapshot_save(st, snapshot, snapshot_size) ==
            (int)snapshot_size);
     cobba_rf_state_init(st);
-    assert(cobba_rf_snapshot_load(st, snapshot, snapshot_size) == 0);
+    assert(cobba_rf_snapshot_load(st, snapshot, snapshot_size, false) == 0);
     free(snapshot);
     assert(st->radio.init == 0);
     assert(st->radio.on == 0);
@@ -1506,10 +1514,12 @@ int main(void)
     test_untimed_scan_block();
     test_configured_c0_idle_fill();
     test_receiver_gain_scales_future_adc_only();
+    test_receiver_gain_midburst_snapshot();
     test_cell_dbm_set_changes_only_configured_cell_input();
     test_source_channel_provenance();
     test_producer_decision_observer_is_inert();
     test_assigned_idle_owns_its_timeslot();
+    test_sdcch_sacch_uses_dedicated_assignment();
     test_assigned_idle_cannot_escape_offcarrier_filter();
     test_cbch_owns_only_its_bursts();
     test_diagnostic_window_is_one_fifo_block();

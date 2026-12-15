@@ -1,0 +1,21 @@
+{
+  "base": "3310",
+  "name": "Nokia 3330 in silver and navy",
+  "gradients": {
+    "case": ["#8e919a", "#d1d1d4", "#c2c3c8", "#c6c7cb", "#c0c1c5", "#b8babf", "#c6c8cc", "#9699a2"],
+    "mould": ["#f5f5f6", "#aaaeb6", "#9b9ea5"],
+    "rolled-edge": ["#dedfe2", "#c6c8cd", "#a4a6ad", "#b0b3ba", "#ced0d3"],
+    "trim": ["#252838", "#424965", "#353e5a", "#4a5572", "#282b3d"],
+    "rim-inner": ["#28293b", "#32374e", "#393f5a", "#30344b"],
+    "rim-crest": ["#606276", "#434964", "#414861", "#64697b"],
+    "ear-wall": ["#a6a8ae", "#a5a7ac", "#a2a4a9", "#acadb1", "#d9d9db", "#d2d2d5", "#bdbec3"],
+    "hole-lip": ["#97999f", "#b6b7bd", "#dcdde0", "#bdbfc5"]
+  },
+  "accents": {
+    "#171b26": "#94979e",
+    "#1c202c": "#848891",
+    "#64656e": "#666a75",
+    "#171822": "#70737b",
+    "#319fc8": "#62b0cc"
+  }
+}

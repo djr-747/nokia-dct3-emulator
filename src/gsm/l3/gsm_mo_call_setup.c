@@ -26,12 +26,59 @@ static int classmark2_valid(const uint8_t *cm)
     return 1;
 }
 
-int gsm_mo_call_service_request_valid(const uint8_t *frame) {
-    /* Parse, don't allowlist: classmark advertises per-phone capabilities and the IMSI varies per SIM, so match framing + types, not bytes. */
-    static const uint8_t prefix[] = { 0x05u, 0x24u, 0x01u, 0x03u };
+GsmMoService gsm_mo_call_service_request(const uint8_t *frame)
+{
+    /* Both calls use CM SERVICE REQUEST in a SAPI-0 SABM. Validate
+     * framing and identity before classifying the service octet. */
+    static const uint8_t prefix[] = {0x01u, 0x3fu, 0x41u, 0x05u, 0x24u};
+    if (!frame || memcmp(frame, prefix, sizeof prefix) ||
+        (frame[5] != GSM_MO_SERVICE_ORDINARY && frame[5] != GSM_MO_SERVICE_EMERGENCY) ||
+        frame[6] != 0x03u || !classmark2_valid(frame + 7u) || frame[10] != 0x08u ||
+        !mobile_identity_imsi_valid(frame + 11u, 8u))
+        return GSM_MO_SERVICE_INVALID;
+    for (unsigned i = 19u; i < GSM_MO_CALL_FRAME_BYTES; ++i) {
+        if (frame[i] != GSM_MO_CALL_FILL)
+            return GSM_MO_SERVICE_INVALID;
+    }
+    return (GsmMoService)frame[5];
+}
 
-    if (!frame || frame[0] != 0x01u || frame[1] != 0x3fu || frame[2] != 0x41u || memcmp(frame + 3u, prefix, sizeof prefix) || !classmark2_valid(frame + 7u) || frame[10] != 0x08u || !mobile_identity_imsi_valid(frame + 11u, 8u)) return 0;
-    for (unsigned i = 19u; i < GSM_MO_CALL_FRAME_BYTES; ++i) if (frame[i] != GSM_MO_CALL_FILL) return 0;
+int gsm_mo_call_decode_emergency_setup(const uint8_t *info, unsigned length,
+                                       uint8_t *mobile_ti_pd)
+{
+    /* 3GPP TS 24.008 9.3.8. GSM permits speech with no Bearer
+     * Capability IE. EMERGENCY SETUP has no Called Party Number IE. */
+    if (length < 2u || (info[0] & 0x0fu) != 0x03u ||
+        (info[1] & 0xbfu) != 0x0eu)
+        return 0;
+    unsigned offset = 2u;
+    while (offset < length) {
+        const uint8_t tag = info[offset++];
+        if (offset == length)
+            return 0;
+        const unsigned size = info[offset++];
+        if (!size || size > length - offset)
+            return 0;
+        switch (tag) {
+        case 0x04u: /* Bearer Capability */
+            if (size > 9u || (info[offset] & 0x0fu))
+                return 0;
+            break;
+        case 0x2du: /* Stream Identifier */
+        case 0x2eu: /* Emergency Category */
+            if (size != 1u)
+                return 0;
+            break;
+        case 0x40u: /* Supported Codec List */
+            if (size < 3u)
+                return 0;
+            break;
+        default:
+            return 0;
+        }
+        offset += size;
+    }
+    *mobile_ti_pd = info[0];
     return 1;
 }
 
@@ -58,6 +105,9 @@ int gsm_mo_call_decode_setup(const uint8_t *info, unsigned length, char out[21],
     while (offset < length) {
         unsigned ie_length;
         uint8_t iei = info[offset++];
+        /* 24.008 table 9.70a defines CLIR suppression as a tag-only IE. */
+        if (iei == 0xa1u)
+            continue;
         if (offset >= length)
             return 0;
         ie_length = info[offset++];

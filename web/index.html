@@ -11,6 +11,7 @@
   <!-- OTA settings builder (pure computation, shared with tools/otasettings.mjs);
        main.js reads window.DCT3_OTA for the "OTA settings SMS" button. -->
   <script>document.write('<scr' + 'ipt src="otasettings.js?v=' + Date.now() + '"></scr' + 'ipt>');</script>
+  <link rel="stylesheet" href="sim-cards.css">
 </head>
 <body>
   <header class="topbar">
@@ -96,7 +97,7 @@
         </div>
         <div class="controls">
           <label title="Load an EEPROM/NVRAM image and reboot into it: raw 192 KB .bin, or a FIASCO .pmm/.390 dump.">Load EEPROM
-            <input type="file" id="eeprom-file" accept=".bin,.pmm,.390,.eep,.img">
+            <input type="file" id="eeprom-file" accept=".fls,.bin,.pmm,.390,.eep,.img">
           </label>
           <span id="eeprom-file-name" class="val"></span>
         </div>
@@ -109,6 +110,13 @@
             <input type="file" id="fw-file" accept=".fls,.bin,.img">
           </label>
           <span id="fw-name" class="val"></span>
+          <span id="nhm5-variant" hidden><label>Handset <select id="nhm5-handset"><option value="3310">Nokia 3310</option><option value="3315">Nokia 3315</option></select></label></span>
+        </div>
+        <div class="controls">
+          <label>5510 music board
+            <input type="file" id="mu4-files" accept=".bin" multiple aria-describedby="mu4-status">
+          </label>
+          <span id="mu4-status" role="status">Choose ResidentBoot.bin and FactoryNAND.pages.bin together for the 5510. Both stay in this tab.</span>
         </div>
         <div class="controls">
           <label title="3410 only: inject a J2ME MIDlet into the phone's PMM game store, then reboot into the modified image. Select BOTH the game's .jar and its .jad together. Small games only (must fit the games block's free space).">Load game (.jar + .jad)
@@ -136,6 +144,8 @@
         <span id="out-incoming" class="val" role="status" aria-live="polite"></span>
       </div>
 
+      <details class="sim-tray" id="sim-tray"><summary>SIM cards</summary></details>
+
       <div class="group">
         <h3>Tuning</h3>
         <div class="tuning">
@@ -157,7 +167,7 @@
           <label><input type="checkbox" id="chk-sim" checked> SIM inserted <span id="out-sim" class="val"></span></label>
           <label><input type="checkbox" id="chk-pin"> PIN (CHV1) enabled</label>
           <label>PIN code
-            <input type="text" id="in-pin" value="1234" size="6"
+            <input type="text" id="in-pin" placeholder="4–8 digits" maxlength="8" inputmode="numeric" size="9"
                    title="Stored CHV1. The firmware's Enter-PIN screen must match this.">
             <span id="out-pin" class="val"></span>
           </label>
@@ -181,6 +191,7 @@
         <label title="Auto uses the realistic device shell (photo body + clickable keys) when one exists for the detected model, falling back to the classic grid keypad otherwise. Force the grid to test the keymap layout directly.">View
           <select id="view-override">
             <option value="auto" selected>Auto (device shell)</option>
+            <option value="photo">Original photo shell (if installed)</option>
             <option value="grid">Classic grid</option>
           </select>
         </label>
@@ -310,7 +321,10 @@
           // dct3.js resolves dct3.wasm / dct3.data via locateFile → map to hashed.
           window.__DCT3_LOCATE = function (p) { return F[p] ? base + F[p] : p; };
           console.log("[DCT3] asset-manifest: wasm=" + m.wasmHash + "  builtAt=" + m.builtAt);
-          return load(base + F["dct3.js"]).then(function () { return load(base + F["main.js"]); });
+          return load(base + F["dct3.js"])
+            .then(function () { return load(base + F["sim-cards.js"]); })
+            .then(function () { return load(base + F["mu4.js"]); })
+            .then(function () { return load(base + F["main.js"]); });
         })
         .catch(function (e) {
           var s = document.getElementById("status");

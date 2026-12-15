@@ -23,8 +23,41 @@
 #define GSM_QS_PER_FRAME      5000u        // 1250 symbols x 4
 #define GSM_QS_PER_SLOT       625u         // 8 timeslots per frame
 #define GSM_SLOTS_PER_FRAME   8u
-#define GSM_UL_OFFSET_QS      (3u * GSM_QS_PER_SLOT) // TS 45.002 §4.3.2
+#define GSM_UL_OFFSET_QS      (3u * GSM_QS_PER_SLOT) // TS 45.002 §4.3.1
 #define GSM_FN_MODULUS        2715648u     // hyperframe length in frames
+
+enum { GSM_TCH_F_MULTIFRAME = 26, GSM_TCH_F_SACCH_PERIOD = 4 * GSM_TCH_F_MULTIFRAME };
+
+/* Contiguous full-rate burst index inside the hyperframe. The SACCH and
+ * idle positions do not consume a traffic burst. */
+static inline int gsm_tchf_burst_index(uint32_t frame)
+{
+    const unsigned phase = frame % GSM_TCH_F_MULTIFRAME;
+    if (phase == 12u || phase == 25u)
+        return -1;
+    return (int)(frame / GSM_TCH_F_MULTIFRAME * 24u + phase - (phase > 12u));
+}
+
+/* TS 45.002 staggers each TN's four-burst SACCH/F block by half of a
+ * traffic multiframe. The first lane's phase also specifies which gap
+ * of that timeslot's 26-frame multiframe carries SACCH. */
+static inline unsigned gsm_tchf_sacch_start_phase(unsigned tn)
+{
+    return 12u + 13u * tn;
+}
+
+static inline unsigned gsm_tchf_sacch_block_gap(uint32_t frame, unsigned tn)
+{
+    return (gsm_tchf_sacch_start_phase(tn) + GSM_TCH_F_SACCH_PERIOD -
+            frame % GSM_TCH_F_SACCH_PERIOD) % GSM_TCH_F_SACCH_PERIOD;
+}
+
+static inline int gsm_tchf_sacch_lane(uint32_t frame, unsigned tn)
+{
+    const unsigned phase = (frame % GSM_TCH_F_SACCH_PERIOD + GSM_TCH_F_SACCH_PERIOD -
+        gsm_tchf_sacch_start_phase(tn)) % GSM_TCH_F_SACCH_PERIOD;
+    return phase % GSM_TCH_F_MULTIFRAME ? -1 : (int)(phase / GSM_TCH_F_MULTIFRAME);
+}
 
 typedef struct { uint64_t cyc; } McuCycles;  // rtc_mono domain
 typedef struct { uint64_t qs; } GsmQs;       // quarter-symbol air time

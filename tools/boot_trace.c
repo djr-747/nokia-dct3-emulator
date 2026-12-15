@@ -24,7 +24,9 @@
 #include "core/dct3_core.h"
 #include "hw/mad2/mad2.h"
 #include "machine/machine.h"   // Harness owns a Dct3Machine (Phase 10.5b)
+#include "machine/dsp_cold_boot.h"
 #include "machine/dsp_domain.h"  // T3: DSP54_EXEC validation + worker detach
+#include "dsp/c54x/mad2_dsp_c54x.h"
 #include "dsp/c54x/dsp54_bridge_internal.h" // Dsp54BridgeCtx for the c54x driver-block fallback
 #include "mad2/cobba.h"        // whole-machine snapshot: RF/BTS statics save/load
 #include "host/audio.h"     // emu_keyline: shared KeyId -> active model's (row,col)
@@ -43,48 +45,10 @@
 #include "mbus_bridge.h"       // optional host-serial MBUS service bridge (MBUSPORT/MBUSPTY)
 #include "boot_trace_sync_stats.h"
 #include "boot_trace_config.h" // BootTraceConfig: every env knob, one table (Phase-2 J)
+#include "mu4_native.h"
+#include "fbus_bridge.h"
+#include "fiasco.h"
 #include "harness/observation.h" // W2: per-machine observation request, resolved once at composition
-#include "calypso_c54x.h"     // c54x_set_pc_histogram (provisional ROM6-decomp oracle)
-
-/* Provisional ROM6-decomp full-bitmap oracle (uncommitted experiment).
- * DSP54_PCHISTFILE=<path> installs an app-edge 64K PC histogram that the
- * bridge leaves alone (first-install wins), then dumps nonzero
- * "addr count" lines at process exit. No-op when unset. */
-static uint32_t *g_pchistfile_buf;
-static char g_pchistfile_path[1024];
-static void pchistfile_dump_on_exit(void)
-{
-    FILE *f;
-    uint32_t a;
-    if (!g_pchistfile_buf || !g_pchistfile_path[0])
-        return;
-    f = fopen(g_pchistfile_path, "w");
-    if (!f) {
-        fprintf(stderr, "[pchistfile] cannot open %s\n", g_pchistfile_path);
-        return;
-    }
-    for (a = 0; a < 0x10000u; a++)
-        if (g_pchistfile_buf[a])
-            fprintf(f, "%04x %u\n", a, g_pchistfile_buf[a]);
-    fclose(f);
-    fprintf(stderr, "[pchistfile] dumped to %s\n", g_pchistfile_path);
-}
-static void pchistfile_maybe_init(const char *p)
-{
-    size_t n;
-    if (!p || !*p)
-        return;
-    g_pchistfile_buf = (uint32_t *)calloc(0x10000u, sizeof *g_pchistfile_buf);
-    if (!g_pchistfile_buf)
-        return;
-    n = strlen(p);
-    if (n >= sizeof g_pchistfile_path)
-        n = sizeof g_pchistfile_path - 1u;
-    memcpy(g_pchistfile_path, p, n);
-    g_pchistfile_path[n] = 0;
-    c54x_set_pc_histogram(g_pchistfile_buf);
-    atexit(pchistfile_dump_on_exit);
-}
 #include "services/identity_provision.h"   // REPROVISION=1 — EEPROM identity re-provisioning
 #include "services/cobba_serial.h"       // modeled COBBA key for the identity edge
 #include "services/rom6_identity.h"      // pre-boot COBBA/MSID decode + DSP provision (cosim)
@@ -102,6 +66,7 @@ static void pchistfile_maybe_init(const char *p)
 #include "gsm_link_bootstrap.h"
 #include "gsm_live_peer_pcm.h"
 #include "gsm_live_peer_script.h"
+#include "gsm_live_peer_snapshot.h"
 #include "gsm_live_peer_gui_queue.h"
 #include "native_report_queue.h"
 #include "gsm/radio/gsm_radio_tch_audio.h"              // live-peer TCH source edge
@@ -117,7 +82,7 @@ static void pchistfile_maybe_init(const char *p)
 #include "host/ppp.h"
 #include "host/rlp.h"
 #include "gsm/radio/radio_api.h"
-#include "sim_swsim.h"                      // card-only swSIM persistence (native trace/gui)
+#include "sim_host.h"
 #include <time.h>              // MBUS-bridge wall-clock pacing
 #include <mgba/internal/arm/decoder.h>
 #include <mgba/internal/arm/isa-inlines.h>   // ThumbWritePC/_ARMSetMode for the CALL primitive
@@ -142,11 +107,19 @@ static void pchistfile_maybe_init(const char *p)
 #ifdef DCT3_SDL
 /* Signal handlers must not call SDL.  They only request the regular main-loop
  * exit, which reaches gui_shutdown() and closes the PipeWire/SDL stream. */
-static volatile sig_atomic_t g_gui_stop_requested = 0;
+static sig_atomic_t g_gui_stop_requested;
+_Static_assert(__atomic_always_lock_free(sizeof(g_gui_stop_requested), NULL),
+               "GUI signal flag must be lock-free");
+
+static bool gui_stop_requested(void)
+{
+    return __atomic_load_n(&g_gui_stop_requested, __ATOMIC_RELAXED);
+}
+
 static void gui_stop_signal_handler(int signo)
 {
     (void)signo;
-    g_gui_stop_requested = 1;
+    __atomic_store_n(&g_gui_stop_requested, 1, __ATOMIC_RELAXED);
 }
 
 static void gui_install_stop_handlers(void)
@@ -260,9 +233,7 @@ static uint8_t gsm_p1_serving_state(DCT3Core* c) {
         }
         return 0;
     }
-    const uint32_t word = dct3_read32(c, a & ~3u);
-    const unsigned shift = (3u - (a & 3u)) * 8u;
-    return (uint8_t)((word >> shift) & 0xFFu);
+    return c->ram[a & DCT3_RAM_MASK];
 }
 
 /* Legacy adapter arming callers already have an RF owner. Read the same
@@ -271,6 +242,34 @@ static int gsm_bts_registration_known(const CobbaRfOwner *o)
 {
     return o && o->bts &&
            gsm_bts_lu_accept_current(&o->bts->lu_accept, o->bts->epoch);
+}
+
+/* A call or SMS can start only after this subscriber's location update.
+ * These observers run at every instruction while waiting. Reading the
+ * whole diagnostic contract would also refresh the DSP-owned air cursor.
+ * Sample the same serving bits as the registration census, and retain
+ * the BTS clock only for the report when the adapter actually arms. */
+typedef struct SubscriberRegistration {
+    unsigned bts_timeline, bts_locked, bts_cfg_frozen;
+    int wait_mask;
+    uint64_t master_cycle;
+} SubscriberRegistration;
+
+static SubscriberRegistration subscriber_registration(CobbaRfState *rf)
+{
+    const CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
+    const int registered = gsm_bts_registration_known(&owner);
+    SubscriberRegistration s;
+    cobba_rf_contract_serving_bits(&owner, &s.bts_timeline, &s.bts_locked,
+                                   &s.bts_cfg_frozen);
+    /* ROM6 need not acquire a host SCH lock. Bit 8 still requires a
+     * real LU accept on this cell epoch. The MMI byte is diagnostic. */
+    s.wait_mask = (!s.bts_timeline ? 1 : 0) |
+                  (!(s.bts_locked || registered) ? 2 : 0) |
+                  (!s.bts_cfg_frozen ? 4 : 0) |
+                  (!registered ? 8 : 0);
+    s.master_cycle = owner.bts->clock.cycle;
+    return s;
 }
 
 /* R0 registration census join (observation-only; never mutates guest or RF
@@ -497,117 +496,23 @@ static uint8_t* slurp(const char* path, long* nout) {
     fclose(f); *nout = n; return b;
 }
 
-static uint8_t* slurp_bounded(const char* path, long min_len, long max_len,
-                              long* nout) {
-    *nout = 0;
-    FILE* f = fopen(path, "rb");
-    if (!f) {
-        provenance_err("cannot open %s: %s\n", path, strerror(errno));
-        return NULL;
-    }
-    if (fseek(f, 0, SEEK_END) != 0) {
-        provenance_err("cannot size %s: %s\n", path, strerror(errno));
-        fclose(f);
-        return NULL;
-    }
-    long n = ftell(f);
-    if (n < min_len || n > max_len) {
-        provenance_err("rejected %s: size=%ld (expected %ld..%ld)\n",
-                path, n, min_len, max_len);
-        fclose(f);
-        return NULL;
-    }
-    if (fseek(f, 0, SEEK_SET) != 0) {
-        provenance_err("cannot rewind %s: %s\n", path, strerror(errno));
-        fclose(f);
-        return NULL;
-    }
-    uint8_t* b = malloc((size_t)n);
-    if (!b || fread(b, 1, (size_t)n, f) != (size_t)n) {
-        provenance_err("read failed for %s\n", path);
-        fclose(f);
-        free(b);
-        return NULL;
-    }
-    fclose(f);
-    *nout = n;
-    return b;
-}
-
-/* Persist only the live swSIM card filesystem.  Keep this outside the ARM loop:
- * SWSIM_OUT is an explicit host request and therefore errors are fatal/reportable,
- * never a silent factory-card fallback.  A sibling temporary followed by rename
- * prevents a killed run from replacing a good card image with a torn file. */
-static int swsim_write_card_image(const char* path) {
-    uint8_t* image = NULL;
-    int image_len = 0;
-    if (!path || !*path) {
-        provenance_err("[swsim] SWSIM_OUT requires a non-empty path\n");
-        return 0;
-    }
-    if (swsim_backend_snapshot(&image, &image_len) <= 0 || !image || image_len <= 0) {
-        provenance_err("[swsim] SWSIM_OUT failed: live card snapshot unavailable\n");
-        return 0;
-    }
-    char tmp[1200];
-    int n = snprintf(tmp, sizeof tmp, "%s.tmp.%ld", path, (long)getpid());
-    if (n < 0 || (size_t)n >= sizeof tmp) {
-        provenance_err("[swsim] SWSIM_OUT path too long: %s\n", path);
-        return 0;
-    }
-    FILE* f = fopen(tmp, "wb");
-    if (!f) {
-        provenance_err("[swsim] SWSIM_OUT cannot open temporary %s: %s\n",
-                tmp, strerror(errno));
-        return 0;
-    }
-    int ok = fwrite(image, 1, (size_t)image_len, f) == (size_t)image_len;
-    if (ok && fflush(f) != 0) ok = 0;
-    if (ok && fsync(fileno(f)) != 0) ok = 0;
-    if (fclose(f) != 0) ok = 0;
-    if (!ok) {
-        provenance_err("[swsim] SWSIM_OUT write failed for %s: %s\n",
-                tmp, strerror(errno));
-        unlink(tmp);
-        return 0;
-    }
-    if (rename(tmp, path) != 0) {
-        provenance_err("[swsim] SWSIM_OUT rename %s -> %s failed: %s\n",
-                tmp, path, strerror(errno));
-        unlink(tmp);
-        return 0;
-    }
-    provenance_out("[swsim] SWSIM_OUT %s (%d bytes)\n", path, image_len);
-    return 1;
-}
-
-// Load a Nokia firmware file into the core. Nokia .390/.39x/.pmm images are
-// FIASCO-wrapped: a chain of blocks, each a 9-byte header
-//   0x0b <addr:3 BE> <flag:1> <len:2 LE> <pad:1> <cksum:1>  followed by <len>
-// data bytes; we place each block's data at its target address. (Block stride is
-// 9 + len.) A leading byte other than 0x0b means a raw image, written verbatim at
-// raw_base (e.g. a .fls). The 9-byte header was confirmed by matching the v6.39
-// MCU boot code at 0x200040 against the raw v5.79 dump.
-// Returns the number of flash bytes the image occupies from `raw_base` (raw .fls =
-// file size; FIASCO = span to the top loaded address), so the caller can size-detect
-// the model. 0 on load failure.
-static long fw_load(DCT3Core* c, const char* path, uint32_t raw_base) {
+// Load a flat image at raw_base or FIASCO records at their own addresses.
+// Return the flash span from raw_base for model detection, or zero on failure.
+static long fw_load(DCT3Core* c, const char* path, uint32_t raw_base, bool *split_mcu) {
     long sz; uint8_t* b = slurp(path, &sz);
     if (!b) return 0;
     long loaded;
-    if (sz > 9 && b[0] == 0x0b) {
-        long off = 0; int n = 0; uint32_t lo = 0xFFFFFFFFu, hi = 0;
-        while (off + 9 <= sz && b[off] == 0x0b) {
-            uint32_t addr = ((uint32_t)b[off+1] << 16) | ((uint32_t)b[off+2] << 8) | b[off+3];
-            uint32_t len  = (uint32_t)b[off+5] | ((uint32_t)b[off+6] << 8);
-            if (off + 9 + (long)len > sz) len = (uint32_t)(sz - off - 9);
-            dct3_write_bytes(c, addr, b + off + 9, len);
-            if (addr < lo) lo = addr;
-            if (addr + len > hi) hi = addr + len;
-            off += 9 + (long)len; n++;
+    const bool split = sz > 0 && b[0] == 0x0b;
+    if (split_mcu) *split_mcu = split;
+    if (split) {
+        FiascoSpan span;
+        if (!fiasco_load(c->ram, DCT3_RAM_SIZE, FLASH_BASE, b, (size_t)sz, split_mcu != NULL, &span)) {
+            provenance_err("Invalid or truncated FIASCO block in %s at byte %zu\n", path, span.offset);
+            free(b);
+            return 0;
         }
-        provenance_out("  FIASCO %s: %d blocks 0x%06X-0x%06X\n", path, n, lo, hi);
-        loaded = (hi > raw_base) ? (long)(hi - raw_base) : sz;
+        provenance_out("  FIASCO %s: %zu blocks 0x%06X-0x%06X\n", path, span.blocks, span.lo, span.hi);
+        loaded = (span.hi > raw_base) ? (long)(span.hi - raw_base) : sz;
     } else {
         dct3_write_bytes(c, raw_base, b, (size_t)sz);
         provenance_out("  raw    %s: -> 0x%06X (%ld bytes)\n", path, raw_base, sz);
@@ -675,7 +580,7 @@ static void boot_trace_checkpoint_child(DCT3Core* c, Dct3Machine* mach,
 
         // Deliver interrupts observed after this instruction.
         int fiq = -1, irq = -1;
-        mad2_preempt_poll(&mach->mad2, &fiq, &irq);
+        dsp_domain_preempt_poll(mach, !cpu->cpsr.f, !cpu->cpsr.i, &fiq, &irq);
         if (!cpu->cpsr.f && fiq >= 0) {
             ARMRaiseFIQ(cpu);
             mach->mad2.fiqs_raised++;
@@ -811,15 +716,12 @@ static void gsm_mo_sms_expected_ul_diag(const CobbaRfP1Event *e,
 }
 
 static int gsm_mo_sms_submit_matches_fixture(const GsmMoSmsAdapter *a,
-                                               int t9_sentence_case)
+                                               const char *text)
 {
     static const uint8_t to[] = { 0x21u, 0x43u, 0xF5u };
     static const uint8_t smsc[] =
         { 0x91u, 0x21u, 0x43u, 0x65u, 0x87u, 0x09u };
-    /* Multitap ABC mode yields all-caps; 3310 T9 defaults to sentence case. */
-    static const uint8_t text_abc[] = { 'H', 'E', 'L', 'L', 'O' };
-    static const uint8_t text_t9[] = { 'H', 'e', 'l', 'l', 'o' };
-    const uint8_t *text = t9_sentence_case ? text_t9 : text_abc;
+    const size_t text_len = strlen(text);
     return a && a->sms.payload_valid &&
            a->sms.submit.first_octet == 0x11u &&
            a->sms.submit.validity_period == 0xa7u &&
@@ -828,8 +730,8 @@ static int gsm_mo_sms_submit_matches_fixture(const GsmMoSmsAdapter *a,
            a->sms.submit.da_len == sizeof to &&
            memcmp(a->sms.submit.da, to, sizeof to) == 0 &&
            a->sms.submit.pid == 0u && a->sms.submit.dcs == 0u &&
-           a->sms.submit.ud_len == sizeof text_abc &&
-           memcmp(a->sms.submit.ud, text, sizeof text_abc) == 0 &&
+           a->sms.submit.ud_len == text_len &&
+           memcmp(a->sms.submit.ud, text, text_len) == 0 &&
            a->sms.rp.da_len == sizeof smsc &&
            memcmp(a->sms.rp.da, smsc, sizeof smsc) == 0;
 }
@@ -1007,10 +909,14 @@ static struct {
     int16_t *storage;
     size_t input_samples;
     uint64_t gate_denials;
+    uint64_t start_rtc;
+    uint64_t first_rtc;
+    uint64_t last_rtc;
     uint32_t source_rate_hz;
     int enabled;
     int bound;
     int local;
+    int timeline;
 } g_pcmin_file;
 
 static struct {
@@ -1042,7 +948,8 @@ static uint32_t pcmin_fixture_hash_sample(uint32_t hash, int16_t sample)
     return hash;
 }
 
-static int pcmin_fixture_source(Mad2* m, int ch, int16_t* sample)
+static int pcmin_fixture_source(Mad2* m, int ch, uint64_t sample_cycle,
+                                int16_t* sample)
 {
     const uint64_t total = PCMIN_FIXTURE_PREFIX + PCMIN_FIXTURE_TONE +
                            PCMIN_FIXTURE_SUFFIX;
@@ -1091,8 +998,8 @@ static int pcmin_fixture_source(Mad2* m, int ch, int16_t* sample)
     }
     *sample = value;
     if (!g_pcmin_fixture.sample_index)
-        g_pcmin_fixture.first_cycle = m->rtc_mono;
-    g_pcmin_fixture.last_cycle = m->rtc_mono;
+        g_pcmin_fixture.first_cycle = sample_cycle;
+    g_pcmin_fixture.last_cycle = sample_cycle;
     if (value)
         ++g_pcmin_fixture.nonzero;
     g_pcmin_fixture.hash =
@@ -1122,25 +1029,45 @@ static int pcmin_fixture_init(void)
     return 1;
 }
 
-static int pcmin_file_source(Mad2 *m, int ch, int16_t *sample)
+static int pcmin_file_next(uint64_t rtc, int16_t *sample)
+{
+    const uint64_t period = GSM_MCU_HZ / DCT3_CODEC_HZ;
+    const int available = g_pcmin_file.timeline
+        ? pcm_input_recording_sample(&g_pcmin_file.adapter,
+                                     rtc / period - g_pcmin_file.start_rtc / period, sample)
+        : pcm_input_next(&g_pcmin_file.adapter, sample);
+    if (!available)
+        return 0;
+    if (!g_pcmin_file.first_rtc)
+        g_pcmin_file.first_rtc = rtc;
+    g_pcmin_file.last_rtc = rtc;
+    return 1;
+}
+
+static int pcmin_file_source(Mad2 *m, int ch, uint64_t sample_cycle,
+                             int16_t *sample)
 {
     if (!m || ch != 1 || !sample || !g_pcmin_file.enabled)
         return 0;
+    if (sample_cycle < g_pcmin_file.start_rtc)
+        return DCT3_PCM_SOURCE_ABSENT;
     if (!gsm_live_peer_pcm_bts_tch_ready(m)) {
         ++g_pcmin_file.gate_denials;
         return 0;
     }
-    return pcm_input_next(&g_pcmin_file.adapter, sample);
+    return pcmin_file_next(sample_cycle, sample);
 }
 
 /* The call fixture follows the traffic assignment. Local file replay
  * supplies the analog input whenever the codec clocks an ADC frame. */
-static int pcmin_file_pull_source(Mad2 *m, int ch, int16_t *sample)
+static int pcmin_file_pull_source(Mad2 *m, int ch, uint64_t sample_cycle,
+                                  int16_t *sample)
 {
     if (!m || ch != 1 || !sample || !g_pcmin_file.enabled ||
+        sample_cycle < g_pcmin_file.start_rtc ||
         (!g_pcmin_file.local && !gsm_live_peer_pcm_bts_tch_ready(m)))
         return DCT3_PCM_SOURCE_ABSENT;
-    return pcm_input_next(&g_pcmin_file.adapter, sample);
+    return pcmin_file_next(sample_cycle, sample);
 }
 
 static int pcmin_file_bind_init(void)
@@ -1155,11 +1082,28 @@ static int pcmin_file_init(const char *path)
     size_t samples;
     uint32_t source_rate = 48000u;
     const char *rate_env = g_boot_trace_config.dsp54_pcmin_rate;
+    const char *start_env = g_boot_trace_config.dsp54_pcmin_start_rtc;
+    const char *timeline_env = g_boot_trace_config.dsp54_pcmin_timeline;
+    const int timeline = timeline_env && atoi(timeline_env) != 0;
+    uint64_t start_rtc = 0;
 
     if (!path || !*path)
         return 0;
     if (rate_env && *rate_env)
         source_rate = (uint32_t)strtoul(rate_env, NULL, 0);
+    if (timeline && source_rate != DCT3_CODEC_HZ) {
+        provenance_err("[pcmin-file] DSP54_PCMIN_TIMELINE requires 8 kHz input\n");
+        return 0;
+    }
+    if (start_env) {
+        char *end;
+        errno = 0;
+        start_rtc = strtoull(start_env, &end, 0);
+        if (!isdigit((unsigned char)start_env[0]) || *end || errno == ERANGE) {
+            provenance_err("[pcmin-file] DSP54_PCMIN_START_RTC requires a guest clock value\n");
+            return 0;
+        }
+    }
     file = fopen(path, "rb");
     if (!file) {
         provenance_err("[pcmin-file] cannot open %s: %s\n",
@@ -1204,12 +1148,15 @@ static int pcmin_file_init(const char *path)
     }
     g_pcmin_file.input_samples = samples;
     g_pcmin_file.source_rate_hz = source_rate;
+    g_pcmin_file.timeline = timeline;
+    g_pcmin_file.start_rtc = start_rtc;
     g_pcmin_file.enabled = 1;
     const char *local = g_boot_trace_config.dsp54_pcmin_local;
     g_pcmin_file.local = local && atoi(local) != 0;
     g_a1_tch.codec_hash = 2166136261u;
-    provenance_err("[pcmin-file] ready path=%s input=%zu rate=%u target=%u format=S16LE-mono finite=1\n",
-            path, samples, source_rate, DCT3_CODEC_HZ);
+    provenance_err("[pcmin-file] ready path=%s input=%zu rate=%u target=%u "
+                   "format=S16LE-mono finite=1 start_rtc=%llu timeline=%d\n",
+            path, samples, source_rate, DCT3_CODEC_HZ, (unsigned long long)start_rtc, timeline);
     return 1;
 }
 
@@ -1374,7 +1321,7 @@ static const DspDriverState *mach_dsp_drv(const Dct3Machine *mach) {
     const DspOps *d = machine_active_dsp(mach);
     if (d == &mad2_dsp_rom6) return &mach->mad2.rom6.drv;
     if (d == &mad2_dsp_rom4) return &mach->mad2.rom4.drv;
-    {
+    if (mach->dsp_composition == DSP_COMPOSITION_C54X) {
         const Dsp54BridgeCtx *bc = (const Dsp54BridgeCtx *)mach->mad2.dsp_backend;
         if (bc) return &bc->drv;
     }
@@ -1415,18 +1362,23 @@ typedef struct MixedP1ProvisionRequest {
 
 typedef struct MixedMoSmsArmRequest {
     uint64_t cycle, step;
-    CobbaRfContractState state;
+    SubscriberRegistration state;
     uint8_t serving;
     uint8_t pending;
 } MixedMoSmsArmRequest;
 
+#include "boot_trace_power.h"
+
 typedef struct BootTraceRun {
+    Mu4Native *mu4;
     const char * path;  /* main @1688 */
     long budget;  /* main @1689 */
-    uint64_t rf_cell_dbm_at_cycle;
-    uint16_t rf_cell_dbm_arfcn;
-    int rf_cell_dbm_value;
-    int rf_cell_dbm_pending;
+    BootTraceRfCellDbmChange rf_cell_dbm_changes[BOOT_TRACE_RF_CELL_DBM_MAX];
+    size_t rf_cell_dbm_count;
+    size_t rf_cell_dbm_next;
+    uint64_t rf_bts_phase_cycle;
+    uint32_t rf_bts_phase_qs;
+    bool rf_bts_phase_pending;
     uint64_t rx_conjugate_after_cycle;
     uint64_t rx_conjugate_until_cycle;
     int rx_conjugate_pending;
@@ -1446,7 +1398,7 @@ typedef struct BootTraceRun {
     PppPeer csd_ppp;
     uint32_t csd_generation;
     uint64_t csd_last_uplink;
-    uint8_t replay_roller_phase;
+    uint8_t roller_phase;
     GsmLinkWorker link_worker;  /* internet handset link (opt-in GSM_LINK) */
     int link_worker_up;
     int link_reg_state;       /* last published registration readiness */
@@ -1466,7 +1418,10 @@ typedef struct BootTraceRun {
     /* F4b: GUI actions cross main->worker as queued requests
      * (SPSC: main publishes tail, worker consumes head). */
     GsmLivePeerGuiQueue lp_gui_queue;
-    const char * swsim_out_path;  /* main @1768 */
+    /* Exclusive RTC bound from the last call service. Zero forces a poll. */
+    uint64_t call_quiet_until;
+    bool quiet_peer;
+    SimHost sim_host;
     const char * snapshot_in_path;  /* main @1769 */
     GsmMixedChain gsm_mixed_chain;  /* main @1810 */
     int gsm_mixed_chain_enabled;  /* main @1812 */
@@ -1527,6 +1482,7 @@ typedef struct BootTraceRun {
     uint64_t gsm_sms_loopback_mo_source_sequence;  /* main @1978 */
     GsmMoSmsAdapter gsm_mo_sms;  /* main @2001 */
     GsmMoSmsConfig gsm_mo_sms_cfg;  /* main @2003 */
+    const char *gsm_mo_sms_fixture_text;
     uint64_t gsm_mo_sms_after;  /* main @2009 */
     int gsm_mo_sms_enabled;  /* main @2011 */
     int gsm_mo_sms_armed;  /* main @2014 */
@@ -1616,10 +1572,7 @@ typedef struct BootTraceRun {
     int gsm_mo_auto_disabled;  /* main @2307 */
     int gsm_mo_auto;  /* main @2316 */
     int gsm_mo_sms_auto;  /* main @2317 */
-    const char * vbatt_env;  /* main @2371 */
-    const char * bsi_env;  /* main @2371 */
-    const char * btemp_env;  /* main @2372 */
-    const char * charger_env;  /* main @2372 */
+    BootPowerEvents power_events;
     const char * verbose_env;  /* main @2373 */
     const char * ccverbose_env;  /* main @2373 */
     int verbose_all;  /* main @2390 */
@@ -1711,6 +1664,8 @@ typedef struct BootTraceRun {
     ProvenanceCheckpoint replay_ck;  /* main @2880 */
     HarnessConfig hc;  /* main @2899 */
     void (*audio_sink)(Mad2*, int, int16_t);  /* frontend-owned HAL binding */
+    FbusBridge *fbus;
+    uint64_t fbus_poll;
     int mbus_fd;  /* main @2971 */
     RegistrationRun reg_run;      /* R0 census join: handset + BTS + reset ledger */
     int reg_run_bound;            /* source bound from the resolved profile */
@@ -1841,9 +1796,8 @@ static void boot_trace_link_init(BootTraceRun *run)
             return;
         }
     }
-    /* No forced registration: REGISTER publishes only after the BTS
-     * observes genuine LU accept (edge-synced at the domain-service
-     * control boundary below); the agent holds REGISTER until then. */
+    /* The agent holds REGISTER until the peer owner observes LU accept
+     * at its control boundary. */
     run->link_reg_state = 0;
     run->link_machine_epoch = cfg.machine_epoch;
     run->link_worker_up = 1;
@@ -1879,7 +1833,18 @@ static void boot_trace_link_drain(BootTraceRun *run)
 {
     if (!run || !run->link_worker_up)
         return;
-    (void)gsm_live_peer_link_drain(&run->gsm_live_peer);
+    if (gsm_live_peer_link_drain(&run->gsm_live_peer))
+        run->call_quiet_until = 0;
+    const GsmBtsState *bts = &run->h.mach.cobba_rf.bts;
+    int ready = gsm_bts_lu_accept_current(&bts->lu_accept, bts->epoch);
+    if (ready != run->link_reg_state) {
+        run->call_quiet_until = 0;
+        run->link_reg_state = ready;
+        gsm_link_worker_set_registration(&run->link_worker, ready,
+                                         run->link_machine_epoch);
+        provenance_out("[gsm-link] registration %s (BTS-observed)\n",
+                       ready ? "ready" : "lost");
+    }
 }
 #endif
 
@@ -2083,7 +2048,7 @@ static void boot_trace_mo_sms_events(BootTraceRun *run)
         run->gsm_mo_sms_payload_checked = 1;
         run->gsm_mo_sms_payload_ok =
             gsm_mo_sms_submit_matches_fixture(&run->gsm_mo_sms,
-                run->prof == model_by_name("3310"));
+                run->gsm_mo_sms_fixture_text);
         provenance_out("[gsm-mo-sms] submit-check=%s ti=%u rp_mr=%u tp_mr=%u "
                "to_digits=%u toa=%02X text_len=%u smsc_len=%u\n",
                run->gsm_mo_sms_payload_ok ? "PASS" : "FAIL",
@@ -2149,20 +2114,10 @@ static void boot_trace_p1_provision(BootTraceRun *run,
     const GsmMixedLeg gsm_mixed_active_leg =
         gsm_mixed_chain_leg(&run->gsm_mixed_chain);
     if (!run->gsm_p1_provisioned) {
-        CobbaRfContractState cs;
         const uint64_t completed_step = (uint64_t)run->steps + 1u;
         const uint8_t serving = gsm_p1_serving_state(run->c);
-        CobbaRfOwner cobba_owner24 = cobba_rf_owner_from_state(&run->h.mach.cobba_rf);
-        cobba_rf_contract_state(&cobba_owner24, &cs);
-        /* Bit 8 is BTS-visible registration; the MMI serving byte is
-         * provenance only. */
-        const int p1_bts_registered =
-            gsm_bts_registration_known(&cobba_owner24);
-        const int wait_mask = (!cs.bts_timeline ? 1 : 0) |
-            /* BTS readiness (see mo-sms): registration, not SCH lock. */
-            (!(cs.bts_locked || p1_bts_registered) ? 2 : 0) |
-            (!cs.bts_cfg_frozen ? 4 : 0) |
-            (!p1_bts_registered ? 8 : 0);
+        const SubscriberRegistration cs = subscriber_registration(&run->h.mach.cobba_rf);
+        const int wait_mask = cs.wait_mask;
         const int rearm_dwell = run->gsm_p1_rearm_dwell_pending &&
             completed_step < run->gsm_p1_rearm_due_step;
         /* The lower-bound gate is sampled once per completed ARM step,
@@ -2181,7 +2136,7 @@ static void boot_trace_p1_provision(BootTraceRun *run,
                    !cs.bts_timeline ? "timeline " : "",
                    !cs.bts_locked ? "locked " : "",
                    !cs.bts_cfg_frozen ? "frozen " : "",
-                   !p1_bts_registered ? "serving" : "");
+                   (wait_mask & 8) ? "serving" : "");
         }
         run->gsm_p1_last_wait_mask = wait_mask;
         run->gsm_p1_last_serving = serving;
@@ -2284,59 +2239,46 @@ static void boot_trace_mo_native(BootTraceRun *run,
 static void boot_trace_mo_arm(BootTraceRun *run,
                                const MixedMoArmRequest *request)
 {
+    if (run->gsm_mo_armed)
+        return;
     const GsmMixedLeg gsm_mixed_active_leg =
         gsm_mixed_chain_leg(&run->gsm_mixed_chain);
-    CobbaRfContractState cs;
     const uint8_t serving = gsm_p1_serving_state(run->c);
-    const int wait_mask_base = 0;
-    int wait_mask;
-
-    CobbaRfOwner cobba_owner18 = cobba_rf_owner_from_state(&run->h.mach.cobba_rf);
-    cobba_rf_contract_state(&cobba_owner18, &cs);
-    /* Bit 8 is BTS-visible registration; the MMI serving byte is
-     * provenance only. */
-    const int mo_bts_registered = gsm_bts_registration_known(&cobba_owner18);
-    wait_mask = wait_mask_base |
-        (!cs.bts_timeline ? 1 : 0) |
-        /* BTS readiness (see mo-sms): registration, not SCH lock. */
-        (!(cs.bts_locked || mo_bts_registered) ? 2 : 0) |
-        (!cs.bts_cfg_frozen ? 4 : 0) |
-        (!mo_bts_registered ? 8 : 0);
-    if (!run->gsm_mo_armed) {
-        if (wait_mask != 0 && wait_mask != run->gsm_mo_last_wait_mask) {
-            provenance_out("[gsm-mo] wait step=%llu timeline=%u locked=%u "
-                   "frozen=%u serving=%02X missing=%s%s%s%s\n",
-                   (unsigned long long)request->step,
-                   cs.bts_timeline, cs.bts_locked,
-                   cs.bts_cfg_frozen, serving,
-                   !cs.bts_timeline ? "timeline " : "",
-                   !cs.bts_locked ? "locked " : "",
-                   !cs.bts_cfg_frozen ? "frozen " : "",
-                   !mo_bts_registered ? "serving" : "");
+    const SubscriberRegistration cs = subscriber_registration(&run->h.mach.cobba_rf);
+    const int wait_mask = cs.wait_mask;
+    if (wait_mask != 0 && wait_mask != run->gsm_mo_last_wait_mask) {
+        provenance_out("[gsm-mo] wait step=%llu timeline=%u locked=%u "
+               "frozen=%u serving=%02X missing=%s%s%s%s\n",
+               (unsigned long long)request->step,
+               cs.bts_timeline, cs.bts_locked,
+               cs.bts_cfg_frozen, serving,
+               !cs.bts_timeline ? "timeline " : "",
+               !cs.bts_locked ? "locked " : "",
+               !cs.bts_cfg_frozen ? "frozen " : "",
+               (wait_mask & 8) ? "serving" : "");
+    }
+    run->gsm_mo_last_wait_mask = wait_mask;
+    if (wait_mask == 0 &&
+        (!run->gsm_mo_auto ||
+         gsm_mo_auto_arm_should_arm(&run->gsm_mo_auto_policy)) &&
+        gsm_mo_call_p1_arm(&run->gsm_mo)) {
+        gsm_mo_auto_arm_armed(&run->gsm_mo_auto_policy);
+        run->gsm_mo_armed = 1;
+        if (run->gsm_mixed_chain_enabled &&
+            gsm_mixed_leg_is_mo_call(gsm_mixed_active_leg) &&
+            !gsm_mixed_arm_after_adapter(&run->gsm_mixed_chain)) {
+            provenance_verdict_report(&(ProvenanceVerdictEvent){
+                .kind = PROVENANCE_VERDICT_MIXED_MO_CALL_ARM_OWNER_REJECTED,
+                .enabled = &run->gsm_mo_enabled });
+            gsm_mixed_chain_fail(&run->gsm_mixed_chain,
+                                 GSM_MIXED_REASON_LEG_ORDER);
         }
-        run->gsm_mo_last_wait_mask = wait_mask;
-        if (wait_mask == 0 &&
-            (!run->gsm_mo_auto ||
-             gsm_mo_auto_arm_should_arm(&run->gsm_mo_auto_policy)) &&
-            gsm_mo_call_p1_arm(&run->gsm_mo)) {
-            gsm_mo_auto_arm_armed(&run->gsm_mo_auto_policy);
-            run->gsm_mo_armed = 1;
-            if (run->gsm_mixed_chain_enabled &&
-                gsm_mixed_leg_is_mo_call(gsm_mixed_active_leg) &&
-                !gsm_mixed_arm_after_adapter(&run->gsm_mixed_chain)) {
-                provenance_verdict_report(&(ProvenanceVerdictEvent){
-                    .kind = PROVENANCE_VERDICT_MIXED_MO_CALL_ARM_OWNER_REJECTED,
-                    .enabled = &run->gsm_mo_enabled });
-                gsm_mixed_chain_fail(&run->gsm_mixed_chain,
-                                     GSM_MIXED_REASON_LEG_ORDER);
-            }
-            provenance_out("[gsm-mo] armed step=%llu timeline=%u locked=%u "
-                   "frozen=%u serving=%02X master_cycle=%llu\n",
-                   (unsigned long long)request->step,
-                   cs.bts_timeline, cs.bts_locked,
-                   cs.bts_cfg_frozen, serving,
-                   (unsigned long long)cs.master_cycle);
-        }
+        provenance_out("[gsm-mo] armed step=%llu timeline=%u locked=%u "
+               "frozen=%u serving=%02X master_cycle=%llu\n",
+               (unsigned long long)request->step,
+               cs.bts_timeline, cs.bts_locked,
+               cs.bts_cfg_frozen, serving,
+               (unsigned long long)cs.master_cycle);
     }
 }
 
@@ -2687,19 +2629,9 @@ static void boot_trace_mt_sms_arm(BootTraceRun *run,
         (!run->gsm_sms_loopback_enabled ||
          run->gsm_sms_loopback.state == GSM_SMS_LOOPBACK_WAIT_MT_ASSIGNMENT) &&
         (uint64_t)run->steps + 1u >= run->gsm_mt_sms_after) {
-        CobbaRfContractState cs;
         const uint8_t serving = gsm_p1_serving_state(run->c);
-        CobbaRfOwner cobba_owner14 = cobba_rf_owner_from_state(&run->h.mach.cobba_rf);
-        cobba_rf_contract_state(&cobba_owner14, &cs);
-        /* Bit 8 is BTS-visible registration; the MMI serving byte is
-         * provenance only. */
-        const int mt_sms_bts_registered =
-            gsm_bts_registration_known(&cobba_owner14);
-        const int wait_mask = (!cs.bts_timeline ? 1 : 0) |
-            /* BTS readiness (see mo-sms): registration, not SCH lock. */
-            (!(cs.bts_locked || mt_sms_bts_registered) ? 2 : 0) |
-            (!cs.bts_cfg_frozen ? 4 : 0) |
-            (!mt_sms_bts_registered ? 8 : 0);
+        const SubscriberRegistration cs = subscriber_registration(&run->h.mach.cobba_rf);
+        const int wait_mask = cs.wait_mask;
         if (wait_mask != 0 && wait_mask != run->gsm_mt_sms_last_wait_mask) {
             provenance_out("[gsm-sms] wait after-lower-bound=%llu step=%llu "
                    "timeline=%u locked=%u frozen=%u serving=%02X "
@@ -2710,7 +2642,7 @@ static void boot_trace_mt_sms_arm(BootTraceRun *run,
                    !cs.bts_timeline ? "timeline " : "",
                    !cs.bts_locked ? "locked " : "",
                    !cs.bts_cfg_frozen ? "frozen " : "",
-                   !mt_sms_bts_registered ? "serving" : "");
+                   (wait_mask & 8) ? "serving" : "");
         }
         run->gsm_mt_sms_last_wait_mask = wait_mask;
         if (wait_mask == 0 && run->mt_sms_domain_owned) {
@@ -3071,12 +3003,18 @@ static void boot_trace_mt_sms_service(BootTraceRun *run, uint64_t steps)
         gsm_mt_sms_adapter_complete(&run->gsm_mt_sms);
 }
 
-static void boot_trace_drain_tch(Dct3Machine *mach)
+static void __attribute__((noinline)) boot_trace_drain_tch_pending(Dct3Machine *mach)
 {
     GsmBtsTchFsUlFrame frame;
     unsigned budget = 16u;
     while (budget-- && cobba_rf_tx_ul_take_tch_fs(&mach->cobba_rf.bts, &frame) > 0)
         a1_tch_frame_consume(&mach->mad2, &frame);
+}
+
+static inline void boot_trace_drain_tch(Dct3Machine *mach)
+{
+    if (mach->cobba_rf.bts.tch_fs_ul.count)
+        boot_trace_drain_tch_pending(mach);
 }
 
 static int boot_trace_scenario_owns_tch(const BootTraceRun *run)
@@ -3140,6 +3078,49 @@ static void boot_trace_csd_service(BootTraceRun *run, CobbaRfState *rf)
         rlp_hdr_ns(header) != 62u)
         fprintf(stderr, "[csd] queued downlink RLP=%04x\n", header);
 }
+
+static inline bool boot_trace_sms_active(const GsmLivePeer *peer)
+{
+    return peer->state == GSM_LIVE_PEER_MT_SMS || peer->state == GSM_LIVE_PEER_MO_SMS ||
+           peer->state == GSM_LIVE_PEER_MO_SMS_LOOPBACK;
+}
+
+static inline bool boot_trace_peer_call_quiet(const BootTraceRun *run,
+                                              const CobbaRfState *rf,
+                                              int p1_ready, uint64_t through)
+{
+    const GsmBtsSacchDl *sacch = &rf->bts.sacch_dl.pub;
+    return through < run->call_quiet_until && rf->bts.clock.cycle < run->call_quiet_until &&
+           !p1_ready && !rf->bts.tch_fs_ul.count &&
+           (sacch->pending || sacch->air_pending ||
+            (run->gsm_live_peer.state == GSM_LIVE_PEER_MT_CALL &&
+             !run->gsm_live_peer.mt_call.sacch_stream_on)) &&
+           (!rf->radio.rx_assignment.valid || !gsm_bts_traffic_is_csd(
+               &rf->bts.traffic_assignment.pub, rf->radio.rx_assignment.generation));
+}
+
+/* Only connected voice can admit an empty network interval. The
+ * consumer samples the same publication cursor as the link drain.
+ * Retained responses, loss of service and a queued remote control
+ * all require the ordinary service before the next native tick. */
+static bool boot_trace_peer_inputs_quiet(void *opaque, uint64_t through)
+{
+    const BootTraceRun *run = opaque;
+    if (gsm_live_peer_gui_queue_due(&run->lp_gui_queue, through))
+        return false;
+#ifndef DCT3_RELEASE
+    if (run->link_worker_up) {
+        const GsmLivePeer *peer = &run->gsm_live_peer;
+        const GsmBtsState *bts = &run->h.mach.cobba_rf.bts;
+        return peer->audio_connected && through < run->call_quiet_until &&
+               gsm_bts_lu_accept_current(&bts->lu_accept, bts->epoch) == run->link_reg_state &&
+               !gsm_live_peer_link_drain_pending(peer);
+    }
+#endif
+    return true;
+}
+
+static bool boot_trace_peer_quiet_through(void *opaque, uint64_t through);
 
 static void boot_trace_domain_service(void *opaque, Dct3Machine *mach,
                                       uint64_t rtc, uint64_t steps)
@@ -3245,36 +3226,36 @@ static void boot_trace_domain_service(void *opaque, Dct3Machine *mach,
     /* Requests carry main's guest submission time. A lagging worker must
      * retain a future head instead of applying it in its captured past. */
     GuiCosimAction action;
-    while (gsm_live_peer_gui_queue_take_due(&run->lp_gui_queue, rtc, &action))
+    while (gsm_live_peer_gui_queue_take_due(&run->lp_gui_queue, rtc, &action)) {
+        run->quiet_peer = false;
+        run->call_quiet_until = 0;
         boot_trace_live_peer_action(&run->gsm_live_peer, &action);
-    gsm_live_peer_script_service(&run->gsm_live_peer_script,
-                                 &run->gsm_live_peer, rtc);
+    }
+    GsmLivePeerScript *script = &run->gsm_live_peer_script;
+    if (script->next < script->count && rtc >= script->actions[script->next].cycle) {
+        run->quiet_peer = false;
+        run->call_quiet_until = 0;
+        gsm_live_peer_script_service(script, &run->gsm_live_peer, rtc);
+    }
+    bool link_polled = false;
 #ifndef DCT3_RELEASE
     /* Internet handset-link intake on the peer's execution owner: the
      * domain service is the F4b control boundary (the main loop skips
      * its drain while domain_owned). */
     boot_trace_link_drain(run);
-    /* Genuine registration gating: REGISTER publishes only after the
-     * BTS observes LU accept, and availability is withdrawn when
-     * service is lost.  Edge-triggered mailbox publish on the
-     * executing thread; the agent holds REGISTER until the first
-     * ready edge. */
-    if (run->link_worker_up) {
-        const GsmBtsState *bts = &mach->cobba_rf.bts;
-        int link_ready = gsm_bts_lu_accept_current(&bts->lu_accept,
-                                                   bts->epoch);
-        if (link_ready != run->link_reg_state) {
-            run->link_reg_state = link_ready;
-            gsm_link_worker_set_registration(&run->link_worker,
-                                             link_ready,
-                                             run->link_machine_epoch);
-            provenance_out("[gsm-link] registration %s (BTS-observed)\n",
-                           link_ready ? "ready" : "lost");
-        }
-    }
+    link_polled = run->link_worker_up;
 #endif
     CobbaRfState *rf = &run->h.mach.cobba_rf;
-    if (cobba_rf_p1_has_work(&rf->bts, &rf->radio)) {
+    const int p1_ready = cobba_rf_p1_has_work(&rf->bts, &rf->radio);
+    /* A settled local peer needs service again at the original callback
+     * stamp when an action, P1 publication or media transition is due. */
+    const GsmLivePeer *lp = &run->gsm_live_peer;
+    if (boot_trace_peer_call_quiet(run, rf, p1_ready, rtc) ||
+        (run->quiet_peer && boot_trace_sms_active(lp) && !p1_ready &&
+         !rf->bts.tch_fs_ul.count && gsm_live_peer_sms_poll_quiet(lp, rtc))) {
+        return;
+    }
+    if (p1_ready) {
         owner = cobba_rf_owner_from_state(rf);
         while (budget-- && cobba_rf_p1_stream_pop(&owner, &event) > 0)
             (void)gsm_live_peer_service_p1(&run->gsm_live_peer, &event);
@@ -3284,6 +3265,49 @@ static void boot_trace_domain_service(void *opaque, Dct3Machine *mach,
     gsm_live_peer_script_report(&run->gsm_live_peer_script,
                                 &run->gsm_live_peer, rtc);
     boot_trace_drain_tch(mach);
+    /* No peer mutation is possible between these polls without a GUI,
+     * script, link or P1 event. Recheck the live radio on every grant.
+     * Keep T301, CC retries and radio release deadlines exclusive. */
+    bool sms_wait = false;
+    run->call_quiet_until = 0;
+    if (!run->mixed_mo_sms_domain_owned && !run->mt_sms_domain_owned &&
+        !observation_wants(&run->obs_req, OBS_FEATURE_NATIVE_JOIN) && !run->csd_generation) {
+        if (lp->audio_connected && gsm_live_peer_voice_poll_stable(lp, link_polled))
+            run->call_quiet_until = UINT64_MAX;
+        else if (!link_polled && lp->state == GSM_LIVE_PEER_MT_CALL)
+            run->call_quiet_until = gsm_live_peer_mt_wait_until(lp, rtc);
+        else if (!run->gsm_mixed_chain_enabled && !mach->native_d2m.poll_enabled)
+            sms_wait = boot_trace_sms_active(lp);
+    }
+    /* Ringing, pending local FACCH delivery and connected speech all
+     * preserve exclusive timer edges. The offer rechecks pending input,
+     * RF work and the proposed end before every group. SMS rechecks
+     * the current block and deadlines even on ungrouped grants. */
+    run->quiet_peer = link_polled
+        ? lp->audio_connected && run->call_quiet_until
+        : run->call_quiet_until || lp->state == GSM_LIVE_PEER_READY ||
+          (lp->state == GSM_LIVE_PEER_MO_CALL && !lp->audio_connected) || sms_wait;
+}
+
+static void boot_trace_live_peer_bind_owner(BootTraceRun *run, bool restored)
+{
+    dsp_domain_materialize(&run->h.mach);
+    run->quiet_peer = false;
+    run->call_quiet_until = 0;
+    if (!restored)
+        gsm_live_peer_gui_queue_reset(&run->lp_gui_queue);
+    /* C54x runs the service on its tick owner. Event DSP RF commits
+     * return to the MCU owner, which services the peer after the step. */
+    run->gsm_live_peer_domain_owned =
+        run->h.mach.dsp_composition == DSP_COMPOSITION_C54X;
+    if (run->gsm_live_peer_domain_owned) {
+        dsp_domain_set_service(&run->h.mach, boot_trace_domain_service, run);
+        if (!boot_trace_config_tick_diagnostics_requested())
+            dsp_domain_set_quiet_service(&run->h.mach, boot_trace_domain_service,
+                                         &run->quiet_peer,
+                                         boot_trace_peer_quiet_through,
+                                         boot_trace_peer_inputs_quiet);
+    }
 }
 
 /* F4 step 3: does any functional GSM consumer still run on the main
@@ -3330,27 +3354,33 @@ static int boot_trace_pcm_bind_domain(BootTraceRun *run)
 {
     if (dsp_domain_sync_reason(&run->h.mach, DSP_SYNC_SERVICE_CONFIGURATION) != 0) return 0;
     const int native = run->h.mach.dsp_composition == DSP_COMPOSITION_C54X;
+    const DspOps *dsp = machine_active_dsp(&run->h.mach);
+    const int event_backend = !native && dsp && dsp->inspect_event;
+    const int codec_backend = native || event_backend;
     const int gui_mic = gui_pcm_source_active();
-    const int local_file = native && g_pcmin_file.enabled && g_pcmin_file.local;
-    const int local_mic = native && gui_mic && !g_pcmin_file.enabled && !g_pcmin_fixture.enabled;
-    g_pcmin_any_source_active = (g_pcmin_file.enabled && !local_file) ||
+    const int local_file = codec_backend && g_pcmin_file.enabled && g_pcmin_file.local;
+    const int local_mic = codec_backend && gui_mic && !g_pcmin_file.enabled && !g_pcmin_fixture.enabled;
+    g_pcmin_any_source_active = (g_pcmin_file.enabled && !local_file && !event_backend) ||
         g_pcmin_fixture.enabled;
     /* Classify the other consumers with PCM provisionally domain-owned.
      * Legacy scenario drains retain their original platform-step ordering. */
     run->pcm_input_domain_owned = native;
     if (g_pcmin_fixture.enabled || boot_trace_main_gsm_sync_reason(run) != DSP_SYNC_UNCLASSIFIED)
         run->pcm_input_domain_owned = 0;
-    if (!native) return 1;
+    if (!codec_backend) return 1;
     Mad2 *m = &run->h.mach.mad2;
-    if (local_mic || local_file || (run->pcm_input_domain_owned && g_pcmin_file.enabled)) {
-        if (!dsp_domain_set_after_tick_service(&run->h.mach, NULL, run))
+    /* The event codec pulls on the machine thread. The file adapter checks
+     * TCH readiness at each sample when local-file mode is off. */
+    const int pull_file = (event_backend || run->pcm_input_domain_owned) && g_pcmin_file.enabled;
+    if (local_mic || local_file || pull_file) {
+        if (native && !dsp_domain_set_after_tick_service(&run->h.mach, NULL, run))
             return 0;
         emu_set_pcm_source(m, local_mic ? gui_pcm_source : pcmin_file_pull_source);
         return 1;
     }
     emu_clear_audio_input(m, gui_pcm_source);
     emu_clear_audio_input(m, pcmin_file_pull_source);
-    return dsp_domain_set_after_tick_service(&run->h.mach,
+    return !native || dsp_domain_set_after_tick_service(&run->h.mach,
         run->pcm_input_domain_owned && g_pcmin_any_source_active
             ? boot_trace_pcm_after_tick : NULL, run);
 }
@@ -3397,21 +3427,6 @@ static int boot_trace_mt_sms_bind_domain(BootTraceRun *run)
     return 1;
 }
 
-
-#ifdef DCT3_SDL
-/* GUI status/monitor rings are frontend-owned views of the domain, not
- * concurrent queues. Park once per presentation boundary before attaching,
- * collecting, rendering or applying panel mutations. No work is issued
- * again until the GUI returns to the machine loop. */
-static int boot_trace_gui_boundary(BootTraceRun *run)
-{
-#ifndef DCT3_RELEASE
-    gui_link_status_update(run->link_worker_up ? &run->link_worker : NULL, g_boot_trace_config.gsm_link);
-#endif
-    return cosim_console_present(&g_gui_cosim, &run->h.mach);
-}
-
-#endif
 
 /* R0 census helpers needing the complete BootTraceRun type. The validity
  * callback reuses the BTS contract state the call/SMS paths already gate
@@ -3523,21 +3538,8 @@ static int boot_trace_reg_serving_valid(void *ctx, uint8_t *valid)
                 cobba_rf_registration_ledger(cobba_owner, &reg_ledger);
                 reg_ledger_fresh = 1;
             }
-            *valid = (uint8_t)((reg_ledger.config_epoch ==
-                                    run->reg_run.completion_config_epoch &&
-                                reg_ledger.cell.arfcn ==
-                                    run->reg_run.completion_arfcn &&
-                                reg_ledger.cell.bsic ==
-                                    run->reg_run.completion_bsic &&
-                                reg_ledger.cell.lac ==
-                                    run->reg_run.completion_lac &&
-                                reg_ledger.cell.cid ==
-                                    run->reg_run.completion_cid &&
-                                memcmp(reg_ledger.cell.plmn,
-                                       run->reg_run.completion_plmn,
-                                       sizeof reg_ledger.cell.plmn) == 0)
-                                   ? 1u
-                                   : 0u);
+            *valid = (uint8_t)registration_run_cell_matches(&run->reg_run,
+                                                              &reg_ledger);
         }
     }
     return 1;
@@ -3574,15 +3576,6 @@ static void boot_trace_reg_bind_source(BootTraceRun *run)
  * returns clear it before main exits. */
 static BootTraceRun *g_active_run_for_fault_dump;
 
-static void boot_trace_warm_reset_new_boot(void *opaque)
-{
-    (void)opaque;
-#ifdef SWSIM_BUILD
-    /* machine_warm_reset() calls hooks only after consuming a valid request. */
-    swsim_backend_new_boot();
-#endif
-}
-
 static void boot_trace_warm_reset_rebind(void *opaque, DCT3Core *core,
                                          Dct3Machine *machine)
 {
@@ -3604,7 +3597,7 @@ static void boot_trace_warm_reset_rebind(void *opaque, DCT3Core *core,
 static int boot_trace_consume_warm_reset(BootTraceRun *run)
 {
     MachineWarmResetHooks hooks = {
-        boot_trace_warm_reset_new_boot,
+        NULL,
         boot_trace_warm_reset_rebind,
         run
     };
@@ -3735,6 +3728,7 @@ static void boot_trace_rom6_identity(const BootTraceConfig* cfg, BootTraceRun* r
         ? (uint32_t)strtoul(cfg->rom6_key_hi, NULL, 0) : ROM6_ID_KEY_HI_DEFAULT;
     icfg.have_user_regs = (p5 && *p5) || (p6 && *p6);
     icfg.origimei_slot = run->prof->fw.origimei_slot;
+    icfg.origimei_journal = run->prof->origimei_journal;
     cobba_serial_resolve_msid(run->prof->identity.msid, icfg.dsp_key);
     icfg.emit = rom6_identity_sink;
     icfg.emit_ctx = NULL;
@@ -3789,6 +3783,11 @@ static void boot_trace_rom6_identity(const BootTraceConfig* cfg, BootTraceRun* r
             ee_file_off, ee_len, run->prof->flash_audio_defaults,
             rom6_identity_sink, NULL) < 0)
         rom6_identity_sink(NULL, "[audio-provision] unknown or unsafe audio store; unchanged\n");
+    if (ee_len && !icfg.opt_out &&
+        rom6_ringing_provision(run->c->ram + FLASH_BASE, (size_t)mcu_sz,
+            ee_file_off, ee_len, run->prof->ringing_profiles_fnv1a,
+            rom6_identity_sink, NULL) < 0)
+        rom6_identity_sink(NULL, "[audio-provision] unverified ringing profiles; unchanged\n");
     if (ee_len)
         rom6_identity_prepare(run->c->ram + FLASH_BASE, (size_t)mcu_sz,
             ee_file_off, ee_len, run->prof->identity.msid,
@@ -3848,9 +3847,58 @@ static void boot_trace_rom6_identity(const BootTraceConfig* cfg, BootTraceRun* r
         rom6_manifest_store(mdir, mkey, rep.algo, rep.cobba);
 }
 
-/* Phase config: firmware load, model/machine build, harness configuration.
- * Was main() lines 1711-2445. Hoisted locals read run->...; the rest are
- * function-local. Returns BT_CONTINUE / BT_EXIT(*status). */
+static Dsp54ImageResolveError boot_trace_init_machine(const BootTraceConfig *cfg,
+                                                       BootTraceRun *run, int *modeled)
+{
+    Dsp54ImageRequest request;
+    dsp54_image_request_from_env(run->prof, &request);
+    *modeled = !cfg->dsp54_cosim && cfg->hle_cold_boot &&
+        strcmp(cfg->hle_cold_boot, "1") == 0 && dsp54_image_request_profile_only(&request);
+    return machine_init_with_image_request(&run->h.mach, run->prof, *modeled ? NULL : &request);
+}
+
+static int boot_trace_configure_native_dsp(const BootTraceConfig *cfg, BootTraceRun *run,
+                                           int modeled)
+{
+    Dct3Machine *mach = &run->h.mach;
+    if ((cfg->bts_second_arfcn || cfg->bts_second_plmn) &&
+        !machine_install_scan_cell(mach, cfg->bts_second_arfcn,
+                                    cfg->bts_second_plmn)) {
+        provenance_err("[rf] invalid secondary BTS carrier or PLMN\n");
+        return -1;
+    }
+    if (cfg->hle_cold_boot && strcmp(cfg->hle_cold_boot, "1") == 0) {
+        int attached = modeled ? machine_attach_profile_dsp_cold_boot(mach)
+                               : machine_attach_selected_dsp_cold_boot(mach);
+        if (attached != 0) {
+            provenance_err("[dspb] HLE_COLD_BOOT requires a supported native stock profile\n");
+            return -1;
+        }
+        provenance_out("[dspb] DSP backend = event-driven cold loader\n");
+        if (modeled)
+            provenance_out("[dspb] Using model profile without DSP image files\n");
+    }
+    run->fbus_poll = 0;
+    if (!fbus_bridge_attach(&run->fbus, mach, cfg->fbusport, cfg->fbuspty, cfg->fbusbridge))
+        return -1;
+    if (!mu4_native_attach(&run->mu4, mach, cfg->mu4_dir, cfg->mu4_state, run->gui_on,
+                           observation_wants(&run->obs_req, OBS_FEATURE_MDI_TRACE))) {
+        provenance_err("[mu4] music DSP assets, NAND state or backend unavailable\n");
+        return -1;
+    }
+    return 0;
+}
+
+static void boot_trace_bind_runtime_identity(BootTraceRun *run)
+{
+    if (!run->rom6_identity_resolved)
+        return;
+    const Rom6IdentityReport *id = &run->rom6_identity;
+    machine_set_runtime_identity(&run->h.mach, id->msid, id->have_msid, id->cobba,
+                                 run->rom6_identity_cobba_available);
+}
+
+/* Load firmware, construct the machine and configure the harness. */
 static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run, int *status) {
     if (cfg->dsp54_rom6_rx_conjugate_after ||
         cfg->dsp54_rom6_rx_conjugate_until) {
@@ -3865,37 +3913,53 @@ static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run
         }
         run->rx_conjugate_pending = 1;
     }
-    if (cfg->rf_cell_dbm_at && *cfg->rf_cell_dbm_at) {
-        if (!boot_trace_config_parse_rf_cell_dbm_at(cfg->rf_cell_dbm_at,
-                &run->rf_cell_dbm_at_cycle, &run->rf_cell_dbm_arfcn,
-                &run->rf_cell_dbm_value)) {
-            provenance_err("[rf-cell-dbm] invalid RF_CELL_DBM_AT (expected master_cycle:arfcn:dbm)\n");
+    if (cfg->rf_bts_phase_at) {
+        if (!boot_trace_config_parse_rf_bts_phase_at(cfg->rf_bts_phase_at,
+                &run->rf_bts_phase_cycle, &run->rf_bts_phase_qs)) {
+            provenance_err("[rf-bts-phase] invalid RF_BTS_PHASE_AT (expected master_cycle:offset_quarter_symbols)\n");
             *status = 2;
             return BT_EXIT;
         }
-        run->rf_cell_dbm_pending = 1;
+        run->rf_bts_phase_pending = true;
+    }
+    if (cfg->rf_cell_dbm_at && *cfg->rf_cell_dbm_at) {
+        run->rf_cell_dbm_count = boot_trace_config_parse_rf_cell_dbm_at(
+            cfg->rf_cell_dbm_at, run->rf_cell_dbm_changes, BOOT_TRACE_RF_CELL_DBM_MAX);
+        if (!run->rf_cell_dbm_count) {
+            provenance_err("[rf-cell-dbm] invalid RF_CELL_DBM_AT (expected comma-separated master_cycle:arfcn:dbm with increasing cycles)\n");
+            *status = 2;
+            return BT_EXIT;
+        }
     }
     run->c = dct3_core_create();
     // Firmware images (FIASCO-unwrapped or raw). MCU (raw .fls or FIASCO .390),
     // then an optional separate PPM language pack, then an optional EEPROM/PMM.
     // The blank EEPROM partition in a raw .fls fails the NVRAM self-test, so a
     // virgin EEPROM is usually needed:  EEPROM=<.pmm>  PPM=<.39x>
-    long mcu_sz = fw_load(run->c, run->path, FLASH_BASE);
+    bool split_mcu = false;
+    long mcu_sz = fw_load(run->c, run->path, FLASH_BASE, &split_mcu);
+    if (!mcu_sz) { *status = 2; return BT_EXIT; }
 
     // Select the model profile from the loaded MCU image: MODEL=<name> override,
     // else autodetect by product code + real image size, else the 3310 default.
     run->prof = cfg->model ? model_by_name(cfg->model) : NULL;
     if (!run->prof) run->prof = model_detect(run->c->ram + FLASH_BASE, (uint32_t)mcu_sz);
     if (!run->prof) run->prof = model_default();
+    if (split_mcu && mcu_sz < run->prof->mem.flash_size)
+        memset(run->c->ram + FLASH_BASE + mcu_sz, 0xff, run->prof->mem.flash_size - mcu_sz);
     provenance_out("  model  : %s — %s\n", run->prof->name, run->prof->description);
     // Origin rom= is the DSP ROM generation, owned by machine_init
     // (dsp_rom_tag) — never the MCU flash header: retired 2026-10-13.
 
     // An explicitly empty overlay path (EEPROM=/PPM=) means "no sidecar" —
     // honour it silently instead of slurping "" and scaring the log.
-    if (cfg->ppm && cfg->ppm[0]) fw_load(run->c, cfg->ppm, 0x340000);
-    if (cfg->eeprom && cfg->eeprom[0])
-        fw_load(run->c, cfg->eeprom, run->prof->mem.eeprom_base);
+    if (cfg->ppm && cfg->ppm[0] && !fw_load(run->c, cfg->ppm, 0x340000, NULL)) {
+        *status = 2;
+        return BT_EXIT;
+    }
+    const long eeprom_span = cfg->eeprom && cfg->eeprom[0]
+        ? fw_load(run->c, cfg->eeprom, run->prof->mem.eeprom_base, NULL) : 0;
+    if (cfg->eeprom && cfg->eeprom[0] && !eeprom_span) { *status = 2; return BT_EXIT; }
     // Repair the MCU flash-region checksum so a file-patched image (e.g. NokiX
     // kill_faid_check, or any FAID/feature poke) passes the boot integrity check
     // instead of warm-rebooting (reset reason 4). No-op on an unpatched image, so
@@ -3907,8 +3971,17 @@ static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run
     // that bridge latches its COBBA identity registers at initialization; the typed
     // machine identity is still installed after machine_init for HLE and snapshots.
     if (run->prof->rom6_identity && run->prof->dsp == &mad2_dsp_rom6 &&
-        run->prof->mem.eeprom_base >= FLASH_BASE)
-        boot_trace_rom6_identity(cfg, run, mcu_sz);
+        run->prof->mem.eeprom_base >= FLASH_BASE) {
+        long flash_span = mcu_sz;
+        if (eeprom_span > 0 && run->prof->mem.eeprom_size) {
+            const long partition = run->prof->mem.eeprom_size;
+            const long end = run->prof->mem.eeprom_base - FLASH_BASE +
+                (eeprom_span < partition ? eeprom_span : partition);
+            if (end > flash_span)
+                flash_span = end;
+        }
+        boot_trace_rom6_identity(cfg, run, flash_span);
+    }
     // Self-test chunk reseal (pinned descriptors, e.g. 3610 TEXT): the
     // firmware's chunk walker warm-resets on a stale stored sum (donor PPM,
     // factory rewrite). Model-gated (all-zero list skips); runs on the
@@ -3937,14 +4010,17 @@ static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run
     run->h.replay_build_supported = run->prof == model_by_name("3310") &&
         boot_trace_fw_build_id(run->c) == REPLAY_3310_V579_BUILD_ID;
     {
-        Dsp54ImageRequest image_request;
-        dsp54_image_request_from_env(run->prof, &image_request);
-        const Dsp54ImageResolveError image_error =
-            machine_init_with_image_request(&run->h.mach, run->prof,
-                                            &image_request);
+        int modeled;
+        const Dsp54ImageResolveError image_error = boot_trace_init_machine(cfg, run, &modeled);
         if (image_error != DSP54_IMAGE_RESOLVE_OK) {
             provenance_err("[dspb] DSP54_IMAGE rejected before boot: %s\n",
                     dsp54_image_resolve_error_name(image_error));
+            dct3_core_destroy(run->c);
+            run->c = NULL;
+            *status = 2;
+            return BT_EXIT;
+        }
+        if (boot_trace_configure_native_dsp(cfg, run, modeled) != 0) {
             dct3_core_destroy(run->c);
             run->c = NULL;
             *status = 2;
@@ -3973,12 +4049,7 @@ static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run
                     run->h.mach.dsp_image.program_sha1,
                     (unsigned)run->h.mach.dsp_image.protocol,
                     (unsigned)run->h.mach.dsp_image.has_protocol_override);
-        if (run->rom6_identity_resolved) {
-            const Rom6IdentityReport *id = &run->rom6_identity;
-            machine_set_runtime_identity(&run->h.mach, id->msid,
-                                         id->have_msid, id->cobba,
-                                         run->rom6_identity_cobba_available);
-        }
+        boot_trace_bind_runtime_identity(run);
     }
     cosim_console_init(&g_gui_cosim, &g_gui_rx_monitor, &g_gui_tx_monitor);
     (void)cosim_console_bind_machine(&g_gui_cosim, &run->h.mach);
@@ -4001,45 +4072,11 @@ static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run
     memset(&run->gsm_live_peer_ports, 0, sizeof run->gsm_live_peer_ports);
     memset(&run->gsm_live_peer_cfg, 0, sizeof run->gsm_live_peer_cfg);
     gsm_live_peer_script_init(&run->gsm_live_peer_script);
-    /* Native card-only persistence uses a separate format from the
-     * whole-machine SNAPSHOT_IN/OUT image. Cache the knobs once during setup,
-     * mount SWSIM_IN after MAD2 construction but before dct3_boot_at can issue
-     * its first APDU, and fail closed when an explicit load fails. A card-only
-     * image cannot coherently replace the exact mid-APDU SIM runtime carried
-     * by a whole-machine restore, so reject that combination. */
-    const char* swsim_in_path = cfg->swsim_in;
-    run->swsim_out_path = cfg->swsim_out;
     run->snapshot_in_path = cfg->snapshot_in;
-    if ((swsim_in_path && !*swsim_in_path) ||
-        (run->swsim_out_path && !*run->swsim_out_path)) {
-        provenance_err("[swsim] SWSIM_IN/SWSIM_OUT paths must be non-empty\n");
-        { *status = (2); return BT_EXIT; }
-    }
-    if (swsim_in_path && *swsim_in_path &&
-        run->snapshot_in_path && *run->snapshot_in_path) {
-        provenance_err("[swsim] SWSIM_IN cannot be combined with SNAPSHOT_IN "
-                "(machine snapshot already contains exact SIM runtime)\n");
-        { *status = (2); return BT_EXIT; }
-    }
-    if (swsim_in_path && *swsim_in_path) {
-        long swsim_in_len = 0;
-        uint8_t* swsim_in = slurp_bounded(swsim_in_path, 16,
-                                         64L * 1024L * 1024L,
-                                         &swsim_in_len);
-        if (!swsim_in) {
-            provenance_err("[swsim] SWSIM_IN requested but load failed: %s\n",
-                    swsim_in_path);
-            { *status = (2); return BT_EXIT; }
-        }
-        if (!swsim_backend_card_restore(swsim_in, (int)swsim_in_len)) {
-            provenance_err("[swsim] SWSIM_IN requested but card restore failed: %s\n",
-                    swsim_in_path);
-            free(swsim_in);
-            { *status = (2); return BT_EXIT; }
-        }
-        provenance_out("[swsim] SWSIM_IN %s (%ld bytes; clean card runtime, persistent EFs kept)\n",
-               swsim_in_path, swsim_in_len);
-        free(swsim_in);
+    if (!sim_host_start(&run->sim_host, &run->h.mach, cfg->sim_profile, cfg->sim_in,
+                        cfg->sim_out, cfg->sim_events, run->snapshot_in_path)) {
+        *status = 2;
+        return BT_EXIT;
     }
     /* GSM_CALL_P1 is intentionally a host-only, opt-in harness.  It consumes
      * physical COBBA ledger evidence after each completed platform tick; it
@@ -4246,6 +4283,19 @@ static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run
     const char *gsm_mo_sms_result_env = cfg->gsm_mo_sms_result;
     const char *gsm_mo_sms_error_env = cfg->gsm_mo_sms_rp_error;
     const char *gsm_mo_sms_cause_env = cfg->gsm_mo_sms_rp_cause;
+    const char *entry = cfg->gsm_mo_sms_entry;
+    bool t9 = run->prof == model_by_name("3310") || run->prof == model_by_name("3315");
+    if (entry && *entry) {
+        if (!strcmp(entry, "t9"))
+            t9 = true;
+        else if (!strcmp(entry, "multitap"))
+            t9 = false;
+        else {
+            provenance_err("[gsm-mo-sms] GSM_MO_SMS_ENTRY expects t9 or multitap\n");
+            { *status = (2); return BT_EXIT; }
+        }
+    }
+    run->gsm_mo_sms_fixture_text = t9 ? "Hello" : "HELLO";
     run->gsm_mo_sms_after = gsm_mo_sms_after_env && *gsm_mo_sms_after_env
         ? strtoull(gsm_mo_sms_after_env, NULL, 0) : 0u;
     run->gsm_mo_sms_enabled = !run->gsm_live_peer_enabled &&
@@ -4333,12 +4383,12 @@ run->gsm_mixed_runtime_fault = 0;
             { *status = (2); return BT_EXIT; }
         }
         provenance_out("[gsm-mo-sms] opt-in enabled after-lower-bound=%llu outcome=%s cause=%02X "
-               "fixture=stock-UI/12345/HELLO/SMSC:+1234567890 "
+               "fixture=stock-UI/12345/%s/SMSC:+1234567890 "
                "(registration gate: mmi_serving_state==registered)\n",
                (unsigned long long)run->gsm_mo_sms_after,
                run->gsm_mo_sms_cfg.outcome == GSM_MO_SMS_OUTCOME_SUCCESS
                    ? "success" : "rp-error",
-               run->gsm_mo_sms_cfg.rp_error_cause);
+               run->gsm_mo_sms_cfg.rp_error_cause, run->gsm_mo_sms_fixture_text);
         if (run->gsm_sms_loopback_enabled)
             provenance_out("[gsm-loopback] opt-in delay_frames=%llu delay_qs=%llu "
                    "fixture=self:12345/HELLO state=%s\n",
@@ -4349,7 +4399,7 @@ run->gsm_mixed_runtime_fault = 0;
         memset(&run->gsm_mo_sms, 0, sizeof run->gsm_mo_sms);
     }
 if (run->gsm_mixed_chain_enabled)
-        run->gsm_mixed_update_floor = run->gsm_mixed_update_seen = swsim_backend_update_serial();
+        run->gsm_mixed_update_floor = run->gsm_mixed_update_seen = run->h.mach.mad2.sim.card.update.serial;
 
     /* GSM_MT_SMS is a physical, event-fed MT-SMS prelude.  Keep every
      * configuration read at setup time: the ARM/RF hot path must only consume
@@ -4495,12 +4545,7 @@ if (run->gsm_mixed_chain_enabled)
 #ifndef DCT3_RELEASE
         boot_trace_link_init(run);
 #endif
-        /* F4b: the domain service owns functional peer consumption
-         * (tick thread); main submits requests and reads reports. */
-        gsm_live_peer_gui_queue_reset(&run->lp_gui_queue);
-        dsp_domain_set_service(&run->h.mach, boot_trace_domain_service,
-                               run);
-        run->gsm_live_peer_domain_owned = 1;
+        boot_trace_live_peer_bind_owner(run, false);
         provenance_out("[gsm-live-peer] native peer armed imsi=%s smsc=%s\n",
                run->gsm_live_peer_imsi, run->gsm_live_peer_smsc);
     }
@@ -4586,12 +4631,12 @@ if (run->gsm_mixed_chain_enabled)
         provenance_out("[gsm-mo-sms] auto-arm engaged (no MO* knobs; editor-gated; "
                "re-arm after every MO-SMS)\n");
         provenance_out("[gsm-mo-sms] opt-in enabled after-lower-bound=%llu outcome=%s cause=%02X "
-               "fixture=stock-UI/12345/HELLO/SMSC:+1234567890 "
+               "fixture=stock-UI/12345/%s/SMSC:+1234567890 "
                "(registration gate: mmi_serving_state==registered)\n",
                (unsigned long long)run->gsm_mo_sms_after,
                run->gsm_mo_sms_cfg.outcome == GSM_MO_SMS_OUTCOME_SUCCESS
                    ? "success" : "rp-error",
-               run->gsm_mo_sms_cfg.rp_error_cause);
+               run->gsm_mo_sms_cfg.rp_error_cause, run->gsm_mo_sms_fixture_text);
     }
     if (run->gsm_mo_network_clear && !run->gsm_mo_enabled) {
         provenance_err("[gsm-mo] GSM_CALL_MO_NETWORK_CLEAR requires GSM_CALL_MO=1\n");
@@ -4601,18 +4646,9 @@ if (run->gsm_mixed_chain_enabled)
     }
     // Single env-read point for GUI warm-reboot knobs: cached here, reused by
     // the warm-reboot phase (no setenv touches these mid-process, so values persist).
-    run->vbatt_env = cfg->vbatt;
-    run->bsi_env = cfg->bsi;
-    run->btemp_env = cfg->btemp;
-    run->charger_env = cfg->charger;
     run->verbose_env = cfg->verbose;
     run->ccverbose_env = cfg->ccverbose;
-    // CCONT A/D overrides (diagnostic): VBATT=adc2 BSI=adc3(battery type) BTEMP=adc4 CHARGER=adc5.
-    // The 8850 uses a Li-ion BLB-2 pack — a different BSI than the 3310 NiMH default.
-    if (run->vbatt_env)   mad2_set_battery_adc(&run->h.mach.mad2, (uint16_t)strtoul(run->vbatt_env, NULL, 0));
-    if (run->bsi_env)     run->h.mach.mad2.ccont.adc[3] = (uint16_t)strtoul(run->bsi_env, NULL, 0);
-    if (run->btemp_env)   run->h.mach.mad2.ccont.adc[4] = (uint16_t)strtoul(run->btemp_env, NULL, 0);
-    if (run->charger_env) mad2_set_charger_adc(&run->h.mach.mad2, (uint16_t)strtoul(run->charger_env, NULL, 0));
+    boot_power_init(&run->power_events, &run->h.mach, cfg);
     run->verbose_all = run->verbose_env ? 1 : 0;
     run->h.mach.mad2.verbose = run->ccverbose_env ? (int)atol(run->ccverbose_env) : 60;
     /* W3: the per-access I/O histogram exists only with a subscription
@@ -4629,7 +4665,7 @@ if (run->gsm_mixed_chain_enabled)
     run->h.verbose = run->verbose_all ? 120 : 0;
     run->h.mach.mad2.mem = run->c->ram;             // flash device programs into the core's backing
     run->h.mach.mad2.mem_mask = DCT3_RAM_MASK;
-    machine_roller_reset(&run->h.mach, &run->replay_roller_phase);
+    machine_roller_reset(&run->h.mach, &run->roller_phase);
     // Resolve firmware-build addresses (signatures over the loaded image, profile
     // fallbacks otherwise) into h.mach.mad2.fw.
     model_resolve(run->prof, run->c->ram, DCT3_RAM_MASK, &run->h.mach.mad2.fw);
@@ -4663,17 +4699,21 @@ static const char *rx_conjugation_request_status_name(
 /* Phase setup: boot entry, pre-loop arming, GUI init.
  * Was main() lines 2447-2945. Hoisted locals read run->...; the rest are
  * function-local. Returns BT_CONTINUE / BT_EXIT(*status). */
+static bool boot_trace_has_native_dsp(const BootTraceRun *run)
+{
+    return run->h.mach.dsp_composition == DSP_COMPOSITION_C54X ||
+           run->h.mach.dsp_composition == DSP_COMPOSITION_EVENT;
+}
+
 static int boot_trace_configure_bts_cipher(const BootTraceConfig *cfg, BootTraceRun *run)
 {
     const char *mode = cfg->gsm_bts_cipher;
     if (!mode || !strcmp(mode, "A5/0"))
         return 1;
-    if (strcmp(mode, "A5/1") != 0 ||
-        run->h.mach.dsp_composition != DSP_COMPOSITION_C54X) {
-        provenance_err("[gsm-cipher] expected A5/0 or A5/1 with native DSP co-sim\n");
+    if (strcmp(mode, "A5/1") != 0 || !boot_trace_has_native_dsp(run)) {
+        provenance_err("[gsm-cipher] A5/1 requires a cipher-capable native DSP backend\n");
         return 0;
     }
-#ifdef SWSIM_BUILD
     /* Test subscriber provisioned independently on the card and network.
      * The BTS receives the derived authentication vector only. */
     static const uint8_t test_ki[16] = {
@@ -4682,28 +4722,25 @@ static int boot_trace_configure_bts_cipher(const BootTraceConfig *cfg, BootTrace
     };
     GsmBtsRegistrationAuth *auth = &run->h.mach.cobba_rf.bts.registration_auth;
     uint8_t vector[12];
-    FILE *entropy = fopen("/dev/urandom", "rb");
+    const char *fixture = cfg->replay_bts_rand;
+    FILE *entropy = fopen(fixture ? fixture : "/dev/urandom", "rb");
     if (!entropy) {
-        provenance_err("[gsm-cipher] could not open random source\n");
+        provenance_err("[gsm-cipher] could not open RAND input\n");
         return 0;
     }
-    size_t got = fread(auth->rand, 1, sizeof auth->rand, entropy);
+    const size_t got = fread(auth->rand, 1, sizeof auth->rand, entropy);
+    const bool exact = !fixture || (fgetc(entropy) == EOF && !ferror(entropy));
     fclose(entropy);
-    if (got != sizeof auth->rand) {
-        provenance_err("[gsm-cipher] could not generate RAND\n");
+    if (got != sizeof auth->rand || !exact) {
+        provenance_err("[gsm-cipher] RAND input must supply exactly 16 bytes for replay\n");
         return 0;
     }
-    swsim_gsm_auth_vector(test_ki, auth->rand, vector);
+    sim_auth_vector(test_ki, auth->rand, vector);
     memcpy(auth->sres, vector, sizeof auth->sres);
     memcpy(auth->kc, vector + sizeof auth->sres, sizeof auth->kc);
-    swsim_backend_provision_gsm_ki(test_ki);
     auth->enabled = 1u;
     provenance_out("[gsm-cipher] A5/1 registration enabled\n");
     return 1;
-#else
-    provenance_err("[gsm-cipher] A5/1 registration requires the software SIM\n");
-    return 0;
-#endif
 }
 
 static int boot_trace_configure_bts_time(const BootTraceConfig *cfg, BootTraceRun *run)
@@ -4715,7 +4752,7 @@ static int boot_trace_configure_bts_time(const BootTraceConfig *cfg, BootTraceRu
         provenance_err("[gsm-time] expected fixed or host\n");
         return 0;
     }
-    if (run->h.mach.dsp_composition != DSP_COMPOSITION_C54X)
+    if (!boot_trace_has_native_dsp(run))
         return 1;
     if (mode && strcmp(mode, "host") == 0) {
         time_t now = time(NULL);
@@ -5010,23 +5047,10 @@ static int boot_trace_phase_setup(const BootTraceConfig *cfg, BootTraceRun *run,
         &run->gsm_mixed_mo_sms_clean_start,
     };
 
-    /* MO expected-number derivation (see decl near gsm_mo init): the digits
-     * dialed before the first originate key become the SETUP gate.  The
-     * originate key is model MMI: "send" (6110/6150 green key) or
-     * "menu"/"soft1" (5110: no green key — Navi/Menu, KK_SOFT1, originates).
-     * First non-empty snapshot wins, so pre-dial nav keys are harmless.
-     * Both MO owners are configured: the headless harness adapter AND the
-     * live peer's (GUI peer-first runs would otherwise keep the 12345
-     * default and stall every non-12345 dial — the GUI serving drop).
-     * Adapters are still in READY — startup, no RACH can have fired —
-     * so re-configure is legal.  Without a replay (or with no dialed
-     * digits) the 12345 stock default stands.  Multi-cycle replays must
-     * dial the same number every cycle: the rearm path preserves cycle
-     * 1's number by design, and a divergent cycle-2 dial fails the gate
-     * loudly rather than silently. */
-    if ((run->gsm_mo_enabled ||
-         (run->gsm_live_peer_enabled && run->gsm_live_peer_initialized)) &&
-        run->replay_tl.evts && run->replay_tl.n > 0) {
+    /* The explicit keypad call scenario checks the first replayed number.
+     * The live peer learns the destination from the received SETUP, including
+     * when the handset originates from a saved contact or voice tag. */
+    if (run->gsm_mo_enabled && run->replay_tl.evts && run->replay_tl.n > 0) {
         char dialed[21];
         size_t dialed_len = 0;
         int have_snapshot = 0;
@@ -5059,16 +5083,9 @@ static int boot_trace_phase_setup(const BootTraceConfig *cfg, BootTraceRun *run,
         }
         if (have_snapshot) {
             strcpy(run->gsm_mo_called_expected_buf, dialed);
-            if (run->gsm_mo_enabled &&
-                !gsm_mo_call_p1_configure_called_number(
+            if (!gsm_mo_call_p1_configure_called_number(
                     &run->gsm_mo, run->gsm_mo_called_expected_buf)) {
                 provenance_err("[gsm-mo] internal: replay-derived digits rejected\n");
-                { *status = (2); return BT_EXIT; }
-            }
-            if (run->gsm_live_peer_enabled && run->gsm_live_peer_initialized &&
-                !gsm_mo_call_p1_configure_called_number(
-                    &run->gsm_live_peer.mo_call, run->gsm_mo_called_expected_buf)) {
-                provenance_err("[gsm-mo] internal: live-peer digits rejected\n");
                 { *status = (2); return BT_EXIT; }
             }
             provenance_out("[gsm-mo] expected digits derived from replay: %s\n",
@@ -5100,7 +5117,7 @@ static int boot_trace_phase_setup(const BootTraceConfig *cfg, BootTraceRun *run,
         if (strstr(t, "all")) run->trace = ~0u;
         if (strstr(t, "dsp")) run->trace |= 1u;
         if (strstr(t, "sim")) run->trace |= 2u;
-        if ((run->trace & 2u) && !cfg->simlog) setenv("SIMLOG", "1", 1);  // APDU lines join the SIM trace
+        if (run->trace & 2u) run->h.mach.mad2.sim.log = 1;
     }
     run->TGATE = (run->h.mach.mad2.fw.sim_gate - 0x1D) & DCT3_RAM_MASK;  // gate var [0x11FCFE]
     run->tr_verdict = run->c->ram[run->h.mach.mad2.fw.verdict      & DCT3_RAM_MASK];
@@ -5148,7 +5165,8 @@ static int boot_trace_phase_setup(const BootTraceConfig *cfg, BootTraceRun *run,
 
 #ifdef DCT3_SDL
     if (run->gui_on) {
-        gui_init(run->prof);
+        gui_sim_bind(&run->sim_host);
+        gui_init(run->prof, run->mu4 != NULL);
         cosim_console_set_enabled(&g_gui_cosim, 1);
         {
             GuiCosimProvider provider = cosim_console_provider(&g_gui_cosim);
@@ -5163,28 +5181,29 @@ static int boot_trace_phase_setup(const BootTraceConfig *cfg, BootTraceRun *run,
         if (gui_pcm_selftest()) { gui_shutdown(); { *status = (0); return BT_EXIT; } }
         // Route the HAL PCM channel to the GUI's SDL audio device so the DSP
         // codec earpiece (e.g. the 5110 cosim keypad beep) is audible live.
-        // Wins over the PCMSINK demo counter when the GUI is up.
+        // Observe the delivered samples when the call harness is armed.
+        gui_audio_set_observer((cfg->pcmsink || run->gsm_mo_enabled)
+            ? pcmsink_count : NULL);
         run->audio_sink = gui_pcm_sink;
         emu_set_audio_sink(&run->h.mach.mad2, run->audio_sink);
         gui_buzzer_playback_attach(&run->h.mach.mad2);
-        // GUIPWROFF=1: start in the OFF state. Render the (blank) panel and wait for a
-        // power-key tap before the firmware runs — mirroring a real phone that boots only
-        // when you press POWER. A PWR tap sets gi.reboot (gui_frame off-state path); we
-        // then fall through to the run loop and boot the already-initialised mad2 normally.
-        // Only on the initial launch (before the run phase) so a later power-on just runs.
-        if (cfg->guipwroff) {
-            provenance_err("[gui] GUIPWROFF: phone is OFF — press P to power on\n");
-            GuiInput gpi = {0, 0, 0};
-            while (!gpi.quit && !gpi.reboot && !g_gui_stop_requested) {
-                gpi = gui_frame(&run->h.mach.mad2, &run->c->cpu, 0, "powered off");
-                cosim_console_apply_actions(&g_gui_cosim);
+        // The initial wait can boot the already-initialized machine.
+        if (cfg->guipwroff && !boot_power_charger_requested(cfg)) {
+            provenance_err("[gui] GUIPWROFF: phone is OFF — press P or plug in a charger\n");
+            if (!boot_power_wait(&run->power_events, &run->h.mach, &run->c->cpu,
+                                 &run->roller_phase, 0, NULL)) {
+                gui_shutdown();
+                *status = 0;
+                return BT_EXIT;
             }
-            if (gpi.quit || g_gui_stop_requested) { gui_shutdown(); { *status = (0); return BT_EXIT; } }
+            boot_power_resume(&run->power_events, &run->h.mach);
         }
     }
 #endif
     return BT_CONTINUE;
 }
+
+#include "boot_trace_frontend.h"
 
 /* Phase run: trace/snapshot setup, main run loop.
  * Was main() lines 2947-6243. Hoisted locals read run->...; the rest are
@@ -5233,7 +5252,7 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
             }
         }
     }
-    struct timespec mbus_anchor = {0, 0}; uint64_t mbus_anchor_cyc = 0; int mbus_anchored = 0;
+    BootTraceUartClock serial_pace = {0};
     uint64_t mbus_poll_period_cyc = cfg->mbuspoll_cyc
         ? strtoull(cfg->mbuspoll_cyc, 0, 0) : 4096u;
     uint64_t mbus_poll_next_cyc = mbus_poll_period_cyc;
@@ -5259,19 +5278,24 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
     // SNAPSHOT_IN=<file>: resume the machine from a whole-machine snapshot
     // written by SNAPSHOT_OUT (below). All setup above ran normally; this
     // overwrites ARM/RAM/Mad2/BTS/DSP state and rewinds the step counter so
-    // `budget` stays an absolute total-step target. The image format has no
-    // live-peer marker, so only idle images accepted by the guarded writer
-    // are supported; an externally loaded future action schedule may remain
-    // queued because it has not crossed the emulation boundary yet.
+    // `budget` stays an absolute total-step target. A local peer snapshot
+    // also carries the coordinator and its queued script and GUI actions.
+    RegistrationCompletion saved_registration = {0};
+    const GsmLivePeerSnapshotTarget peer_snapshot = {
+        .peer = &run->gsm_live_peer,
+        .script = &run->gsm_live_peer_script,
+        .worker_actions = &run->lp_gui_queue,
+        .console = &g_gui_cosim,
+        .registration = &saved_registration,
+    };
     {
         const char* sin = run->snapshot_in_path;
         if (sin && *sin) {
             char snapshot_busy_reason[128];
-            /* F4b: peer state is worker-owned; park the worker before
-             * reading it at this lifecycle boundary. */
-            if (run->gsm_live_peer_domain_owned)
-                (void)dsp_domain_sync_reason(&run->h.mach, DSP_SYNC_SNAPSHOT);
-            if (cosim_console_snapshot_busy(&g_gui_cosim,
+            if (dsp_domain_sync_reason(&run->h.mach, DSP_SYNC_SNAPSHOT) != 0)
+                { *status = (2); return BT_EXIT; }
+            const bool local_peer = gsm_live_peer_snapshot_local(&run->gsm_live_peer);
+            if (!local_peer && cosim_console_snapshot_busy(&g_gui_cosim,
                                             &run->gsm_live_peer,
                                             snapshot_busy_reason,
                                             sizeof snapshot_busy_reason)) {
@@ -5283,16 +5307,29 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
 #ifndef DCT3_RELEASE
             boot_trace_link_suspend(run);
 #endif
-            long resumed = machsnap_load(sin, run->c, &run->h.mach);
+            int peer_restored;
+            long resumed = gsm_live_peer_snapshot_load(sin, run->c, &run->h.mach,
+                &run->replay_tl, local_peer ? &peer_snapshot : NULL, &peer_restored);
             if (resumed < 0) { *status = (2); return BT_EXIT; }
+            /* The command-line snapshot seeds this run once. A GUI reboot
+             * starts from the flash array carried through the reset. */
+            run->snapshot_in_path = NULL;
             run->steps = resumed;
-            /* Lifecycle boundary, not a sample: restored BTS terminal records
-             * must not synthesize edges. The rebound source re-proves. */
+            /* A completed idle exchange can be retained as history. The
+             * rebound handset source still has to prove current service. */
             registration_run_barrier(&run->reg_run,
                                      GSM_BTS_REGISTRATION_LOAD_BARRIER,
                                      (uint64_t)run->steps);
             boot_trace_reg_bind_source(run);
-            if (run->gsm_live_peer_enabled) {
+            CobbaRfOwner restore_owner = cobba_rf_owner_from_state(&run->h.mach.cobba_rf);
+            GsmBtsRegistrationLedger restored_registration;
+            cobba_rf_registration_ledger(&restore_owner, &restored_registration);
+            registration_run_restore_idle(&run->reg_run, &restored_registration,
+                                          (uint64_t)run->steps);
+            if (peer_restored)
+                registration_run_restore_completion(&run->reg_run,
+                    &saved_registration, &restored_registration, (uint64_t)run->steps);
+            if (run->gsm_live_peer_enabled && !peer_restored) {
                 if (!gsm_live_peer_configure_machine(
                         &run->gsm_live_peer_cfg, &run->gsm_live_peer_ports, &run->h.mach,
                         run->gsm_live_peer_imsi, sizeof run->gsm_live_peer_imsi,
@@ -5310,17 +5347,12 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
 #ifndef DCT3_RELEASE
                 boot_trace_link_init(run);
 #endif
-                cosim_console_bind_live_peer(&g_gui_cosim, &run->gsm_live_peer);
-                /* F4b: domain service owns peer consumption after
-                 * snapshot resume as well. */
-                gsm_live_peer_gui_queue_reset(&run->lp_gui_queue);
-                dsp_domain_set_service(&run->h.mach,
-                                       boot_trace_domain_service, run);
-                run->gsm_live_peer_domain_owned = 1;
             }
-            /* Machine image preserves producer P1 sequence/cursors and queued
-             * completions. Host peer is rebuilt from restored ports; auxiliary
-             * P1 coordinator restarts behind its explicit step/timeline gate. */
+            if (run->gsm_live_peer_enabled) {
+                cosim_console_bind_live_peer(&g_gui_cosim, &run->gsm_live_peer);
+                boot_trace_live_peer_bind_owner(run, peer_restored);
+            }
+            /* The auxiliary P1 coordinator has its own step/timeline gate. */
             gsm_call_p1_init(&run->gsm_p1, NULL, NULL);
             run->gsm_p1_provisioned = 0;
             run->gsm_p1_audio_seen = 0;
@@ -5453,7 +5485,7 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
     uint64_t snaptrace_next = snaptrace_from;
 
     // PERF: single master gate for the per-step diagnostic probes below
-    // (reprovision/incoming/key/mbus/replay/poke/call/ramwatch/
+    // (reprovision/incoming/key/mbus/poke/call/ramwatch/
     // edges/getstr/watch/broker/trace/...). Each is startup-configured; with
     // nothing armed the whole block is one not-taken branch instead of ~40.
     // Behaviour is identical when anything is armed (every inner check runs
@@ -5462,22 +5494,23 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
     // inits inside (ki/mbi/sl) have no readers elsewhere, and state flags
     // (reprov_started, incoming_queued, ...) are only ever set on paths this
     // same master enables.
-    int harness_dbg_probes =
+    const int replay_armed = run->replay_tl.n > 0 || run->replay_tl.down;
+    const int harness_dbg_probes =
         (reprov_at >= 0) ||
         (incoming_page) ||
         (cfg->keyseq != NULL) ||
         (cfg->mbusframe != NULL) ||
-        (cfg->chargerat != NULL) ||
+        (run->power_events.next != UINT64_MAX) ||
         (run->mbus_fd >= 0) ||
         (run->ramdump_path != NULL) ||
         (run->tracefrom != 0) ||
         (run->irq2trace != 0) ||
         (cfg->sendlog != NULL) ||
+        (replay_armed && (cfg->sendlog_pc || cfg->sendlog_bytes)) ||
         (run->key_release != UINT64_MAX) ||
         (run->slide_open_at != UINT64_MAX) ||
         (run->slide_close_at != UINT64_MAX) ||
         (run->key_press != UINT64_MAX) ||
-        (run->replay_tl.n > 0) ||
         (run->poke_n > 0) ||
         (run->call_fn != 0) ||
         (run->ramw != 0) ||
@@ -5485,14 +5518,9 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
         run->getstr_enabled ||
         (run->watch != 0) ||
         (run->trace != 0);
-    /* PERF: second master latch for the scenario servicing region
-     * (native D2M routing, MO/MT call+SMS arms and servicers, SMS loopback,
-     * mixed-chain legs).  Every entry condition is a startup-configured
-     * scenario knob; with none armed the whole region below is one
-     * not-taken branch.  The TCH/FS completion drain and the snaptrace /
-     * snapshot-fidelity probes stay outside the bypass. */
-    const int scenarios_armed =
-        run->gsm_live_peer_enabled ||
+    /* Legacy scenarios are selected at setup. A mixed chain can change
+     * individual legs later, so keep the legacy path armed for the chain. */
+    const int legacy_scenarios_armed =
         run->gsm_p1_enabled || run->gsm_mo_enabled || run->gsm_mo_sms_enabled ||
         run->gsm_mt_sms_enabled || run->gsm_sms_loopback_enabled ||
         run->gsm_mixed_chain_enabled;
@@ -5540,26 +5568,70 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
         provenance_err("[dsp-sync-stats] observer setup failed\n");
         *status = 2; return BT_EXIT;
     }
-    for (; run->steps < run->budget; ++run->steps) {
-        if (run->rf_cell_dbm_pending &&
-            run->h.mach.mad2.rtc_mono >= run->rf_cell_dbm_at_cycle) {
-            uint64_t actual_cycle = run->h.mach.mad2.rtc_mono;
-            CobbaRfOwner owner = cobba_rf_owner_from_state(&run->h.mach.cobba_rf);
-            int accepted = cobba_rf_cell_dbm_set(&owner,
-                    run->rf_cell_dbm_arfcn, run->rf_cell_dbm_value);
-            run->rf_cell_dbm_pending = 0;
-            provenance_out("[rf-cell-dbm] requested_cycle=%llu actual_cycle=%llu arfcn=%u dbm=%d result=%s\n",
-                    (unsigned long long)run->rf_cell_dbm_at_cycle,
-                    (unsigned long long)actual_cycle,
-                    (unsigned)run->rf_cell_dbm_arfcn, run->rf_cell_dbm_value,
-                    accepted ? "applied" : "rejected-unconfigured-cell");
-            if (!accepted) {
+    uint64_t bench_limit = cfg->dsp54_bench_mcu_cycles
+        ? strtoull(cfg->dsp54_bench_mcu_cycles, NULL, 10) : 0;
+    const bool defer_frontend = !harness_dbg_probes && !legacy_scenarios_armed;
+    /* Dormant host services have no work on normal live-peer steps. Recheck
+     * dynamic queue/attachment state at the usual post-tick boundary. */
+    const bool lean_post = !legacy_scenarios_armed && !gsm_heartbeat_every &&
+        !snaptrace_every && !snap_out_path && !cfg->dsp54_snapshot_fidelity &&
+        !run->trace && !run->irqinj_mask;
+
+#if DCT3_HAS_C54X && defined(DCT3_SDL) && !defined(DCT3_RELEASE)
+    const bool idle_wait = run->gui_on && defer_frontend && lean_post &&
+        !cft_on && !g_callring && !intfire && !g_mbus_log_cap && !exec_toggle_count &&
+        !run->replay_ck.enabled &&
+        !observation_wants(&run->obs_req, OBS_FEATURE_REG_CENSUS) &&
+        !harness_step_observers_active() &&
+        run->h.mach.dsp_composition == DSP_COMPOSITION_C54X;
+#endif
+
+    uint64_t next_frontend_rtc = 0;
+    for (; run->steps < run->budget && !run->h.mach.dsp_event_halted &&
+           (!bench_limit || run->h.mach.mad2.rtc_mono < bench_limit); ++run->steps) {
+        struct ARMCore* cpu = &run->c->cpu;
+        uint32_t pc = (uint32_t)cpu->gprs[15] - (cpu->cpsr.t ? 4u : 8u);
+        const GsmMixedLeg gsm_mixed_active_leg = run->gsm_mixed_chain_enabled
+            ? gsm_mixed_chain_leg(&run->gsm_mixed_chain) : GSM_MIXED_LEG_FAILED;
+        bool frontend_deferred = defer_frontend &&
+            run->h.mach.mad2.rtc_mono < next_frontend_rtc;
+#ifdef DCT3_SDL
+        if (frontend_deferred && run->gui_on &&
+            (gui_stop_requested() || ((uint64_t)run->steps & 0xfffu) == 0u))
+            frontend_deferred = false;
+#endif
+#if DCT3_HAS_C54X && defined(DCT3_SDL) && !defined(DCT3_RELEASE)
+        const unsigned idle_phase = idle_wait && frontend_deferred && cpu->cpsr.t
+            ? dct3_thumb_wait_phase(cpu->prefetch[0]) : 8u;
+        if (idle_phase < 8u) {
+            uint64_t stop = next_frontend_rtc;
+            if (bench_limit && stop > bench_limit)
+                stop = bench_limit;
+            WaitBatchOutcome wait = boot_trace_idle_wait(run, idle_phase, stop);
+            if (wait.continue_after_tick)
+                goto idle_wait_after_tick;
+            if (wait.steps) {
+                --run->steps; /* Account for the outer loop increment. */
+                continue;
+            }
+        }
+#endif
+        if (frontend_deferred)
+            goto observe_instruction;
+        if (run->steps >= run->sim_host.next) {
+            if (dsp_domain_sync_reason(&run->h.mach, DSP_SYNC_SNAPSHOT) ||
+                !sim_host_event(&run->sim_host, &run->h.mach, run->steps)) {
                 *status = 2;
                 return BT_EXIT;
             }
         }
+        if (!boot_trace_poll_fbus(run, &serial_pace) || !boot_trace_apply_rf_events(run)) {
+            *status = 2;
+            return BT_EXIT;
+        }
         if (run->rx_conjugate_pending &&
             run->h.mach.mad2.rtc_mono >= run->rx_conjugate_after_cycle) {
+            dsp_domain_materialize(&run->h.mach);
             uint64_t actual_cycle = run->h.mach.mad2.rtc_mono;
             Dsp54RxConjugationRequestStatus result =
                 dsp54_diag_rx_conjugation_request(&run->h.mach.mad2,
@@ -5584,18 +5656,15 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
          * Check only every 4K ARM steps and peek only for SDL_QUIT, preserving
          * the regular frame's keypad/mouse event ordering. */
         if (run->gui_on &&
-            (g_gui_stop_requested ||
+            (gui_stop_requested() ||
              (((uint64_t)run->steps & 0xFFFu) == 0u && gui_quit_pending()))) {
             run->gui_quit_requested = 1;
-            run->reason = g_gui_stop_requested ? "GUI termination requested" :
+            run->reason = gui_stop_requested() ? "GUI termination requested" :
                                            "GUI window closed";
             break;
         }
 #endif
-        struct ARMCore* cpu = &run->c->cpu;
-        uint32_t pc = (uint32_t)cpu->gprs[15] - (cpu->cpsr.t ? 4u : 8u);
-        const GsmMixedLeg gsm_mixed_active_leg = run->gsm_mixed_chain_enabled
-            ? gsm_mixed_chain_leg(&run->gsm_mixed_chain) : GSM_MIXED_LEG_FAILED;
+
 
         /* MMPROV: observe the exact pre-instruction register state.  A receive
         return is recognized at the caller PC (the callee has already restored
@@ -5667,7 +5736,7 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                     if (ks[ksi].st == 0 && now >= ks[ksi].at &&
                         (uint64_t)now >= next_roller_cycle) {
                         int up = ks[ksi].roll > 0;
-                        if (machine_roller_step(&run->h.mach, &run->replay_roller_phase, up)) {
+                        if (machine_roller_step(&run->h.mach, &run->roller_phase, up)) {
                             next_roller_cycle = (uint64_t)now + 216000u;
                             provenance_out("[keyseq] ROLL %s @rtc %lld\n", up ? "UP" : "DOWN", now);
                         }
@@ -5759,20 +5828,7 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
             mbus_poll_next_cyc +=
                 (1u + (run->h.mach.mad2.rtc_mono - mbus_poll_next_cyc) / period) * period;
             mbus_bridge_poll(&run->h.mach.mad2, run->mbus_fd);
-            struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
-            if (!mbus_anchored) { mbus_anchor = now; mbus_anchor_cyc = run->h.mach.mad2.rtc_mono; mbus_anchored = 1; }
-            else {
-                double emu_s  = (double)(run->h.mach.mad2.rtc_mono - mbus_anchor_cyc) / 13.0e6;  // 13 MHz
-                double wall_s = (now.tv_sec - mbus_anchor.tv_sec) + (now.tv_nsec - mbus_anchor.tv_nsec) / 1e9;
-                double ahead  = emu_s - wall_s;
-                if (ahead > 0.001) {                       // ahead of real time -> sleep the surplus
-                    if (ahead > 0.05) ahead = 0.05;        // cap a single sleep (stay responsive to the fd)
-                    struct timespec ts = { (time_t)ahead, (long)((ahead - (double)(time_t)ahead) * 1e9) };
-                    nanosleep(&ts, NULL);
-                } else if (ahead < -0.5) {                 // fell behind (cosim) -> re-anchor, never sprint
-                    mbus_anchor = now; mbus_anchor_cyc = run->h.mach.mad2.rtc_mono;
-                }
-            }
+            boot_trace_pace_uart(&serial_pace, run->h.mach.mad2.rtc_mono);
         }
     probes_bypass_pre:
 #ifdef DCT3_SDL
@@ -5782,7 +5838,8 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
             if (!boot_trace_gui_boundary(run)) { *status = 2; return BT_EXIT; }
             run->gui_next_frame_cyc +=
                 (1u + (run->h.mach.mad2.rtc_mono - run->gui_next_frame_cyc) / 216667u) * 216667u;
-            GuiInput gi = gui_frame(&run->h.mach.mad2, &run->c->cpu, (long long)run->steps, NULL);
+            GuiInput gi = gui_frame(&run->h.mach, &run->c->cpu,
+                                    &run->roller_phase, run->steps, NULL);
             /* SDL only queues value actions.  Apply the monitor/panel queue
              * after gui_frame returns, at the emulation boundary. */
             cosim_console_apply_actions(&g_gui_cosim);
@@ -5809,7 +5866,8 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                 break;
             }
             while (gi.paused && !gi.quit) {
-                gi = gui_frame(&run->h.mach.mad2, &run->c->cpu, (long long)run->steps, NULL);
+                gi = gui_frame(&run->h.mach, &run->c->cpu,
+                               &run->roller_phase, run->steps, NULL);
                 cosim_console_apply_actions(&g_gui_cosim);
             }
             if (gi.quit) {
@@ -5819,6 +5877,7 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
             }
         }
 #endif
+    observe_instruction: ;
         // Shared harness (UNCONDITIONAL — must precede the probes bypass below).
         // harness_observe() owns the per-step safety net: the reboot-entry
         // snapshot, the model-record hooks, the wild-PC / spin / CCONT-reset /
@@ -5843,7 +5902,10 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
             run->reason = run->hc.fault_reason ? run->hc.fault_reason : "powered off";
             break;   // graceful run-end, NO fault dump
         }
-        if (!harness_dbg_probes) goto probes_bypass_post;
+        if (!harness_dbg_probes) {
+            if (replay_armed && !frontend_deferred) goto probes_keypad_replay;
+            goto probes_bypass_post;
+        }
         if (run->ramdump_path && !run->ramdump_done && run->steps >= run->ramdump_after) {
             int trig = 0;
             if (run->ramdump_at >= 0 && run->steps >= run->ramdump_at) trig = 1;
@@ -5930,12 +5992,12 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                    (unsigned long long)run->h.mach.mad2.rtc_mono, run->steps);
         }
         if (run->slide_open_at != UINT64_MAX && !run->slide_opened && run->h.mach.mad2.rtc_mono >= run->slide_open_at) {
-            mad2_slide_set(&run->h.mach.mad2.keypad, &run->h.mach.mad2.irq_pending, 1); run->slide_opened = 1;
+            machine_slide_set(&run->h.mach, 1); run->slide_opened = 1;
             provenance_out("SLIDEOPEN: reed switch -> open + cover IRQ at cycle %llu\n",
                    (unsigned long long)run->h.mach.mad2.rtc_mono);
         }
         if (run->slide_close_at != UINT64_MAX && !run->slide_closed && run->h.mach.mad2.rtc_mono >= run->slide_close_at) {
-            mad2_slide_set(&run->h.mach.mad2.keypad, &run->h.mach.mad2.irq_pending, 0); run->slide_closed = 1;
+            machine_slide_set(&run->h.mach, 0); run->slide_closed = 1;
             provenance_out("SLIDECLOSE: reed switch -> closed + cover IRQ at cycle %llu\n",
                    (unsigned long long)run->h.mach.mad2.rtc_mono);
         }
@@ -5951,36 +6013,34 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
             provenance_out("KEYPRESS: key UP + keypad IRQ0 at cycle %llu\n",
                    (unsigned long long)run->h.mach.mad2.rtc_mono);
         }
-        // Replay input is a pair of asynchronous host edges on rtc_mono.
-        // Driven by the replay runner; a non-NULL stop reason ends the run.
-        {
-            ReplayRunnerCtx replay_ctx = {
-                .tl = &run->replay_tl,
-                .mad2 = &run->h.mach.mad2,
-                .steps = run->steps,
-                .chain = &run->gsm_mixed_chain,
-                .chain_enabled = run->gsm_mixed_chain_enabled,
-                .gates = &run->replay_gates,
-                .core = run->c,
-                .serving_read = gsm_p1_serving_state,
-                .serving_expected = g_mmi_serving_value,
-                .lcd_envelope = gsm_mixed_lcd_envelope_present,
-                .lcd_home_menu = gsm_mixed_lcd_home_menu_present,
-            };
-            const char *tl_stop = replay_runner_step(&replay_ctx);
-            if (tl_stop) { run->reason = tl_stop; break; }
+    probes_keypad_replay: {
+            // A relative event can need its leg anchor before its key edge is due.
+            const ProvenanceTimeline *replay = &run->replay_tl;
+            uint64_t replay_now = run->h.mach.mad2.rtc_mono;
+            if (replay->down ? replay_now >= replay->up_cycle :
+                replay->i < replay->n &&
+                (replay->evts[replay->i].relative ||
+                 replay_now >= replay->evts[replay->i].cycle)) {
+                ReplayRunnerCtx replay_ctx = {
+                    .tl = &run->replay_tl,
+                    .mach = &run->h.mach,
+                    .steps = run->steps,
+                    .chain = &run->gsm_mixed_chain,
+                    .chain_enabled = run->gsm_mixed_chain_enabled,
+                    .gates = &run->replay_gates,
+                    .core = run->c,
+                    .serving_read = gsm_p1_serving_state,
+                    .serving_expected = g_mmi_serving_value,
+                    .lcd_envelope = gsm_mixed_lcd_envelope_present,
+                    .lcd_home_menu = gsm_mixed_lcd_home_menu_present,
+                };
+                const char *tl_stop = replay_runner_step(&replay_ctx);
+                if (tl_stop) { run->reason = tl_stop; break; }
+            }
         }
-        // CHARGERAT=<cycle>: simulate plugging a charger (set charger-voltage ADC ch5)
-        // so the CCONT charger-detect (CContINT3 -> IRQ2) edge fires. Verifies the
-        // firmware's IRQ2 cascade handler responds (reads CCONT 0x0E, runs charge UI).
-        { static uint64_t chg_at = UINT64_MAX; static int chg_init = 0, chg_done = 0;
-          if (!chg_init) { chg_init = 1; if (cfg->chargerat)
-              chg_at = strtoull(cfg->chargerat, 0, 0); }
-          if (chg_at != UINT64_MAX && !chg_done && run->h.mach.mad2.rtc_mono >= chg_at) {
-              mad2_set_charger_adc(&run->h.mach.mad2, 0x2C0); chg_done = 1;
-              provenance_out("CHARGERAT: charger connected (adc5=0x2C0) at cycle %llu\n",
-                     (unsigned long long)run->h.mach.mad2.rtc_mono);
-          } }
+        if (!harness_dbg_probes) goto probes_bypass_post;
+        if (run->h.mach.mad2.rtc_mono >= run->power_events.next)
+            boot_power_service(&run->power_events, &run->h.mach);
         if (run->steps >= run->poke_after)
             for (int pk = 0; pk < run->poke_n; ++pk) run->c->ram[run->poke_addr[pk] & DCT3_RAM_MASK] = run->poke_val[pk];
         // A hijacked call is "active" between fire and its return to the hijack PC; we
@@ -6121,6 +6181,11 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
         // above, before the probes bypass. This region is probe-only from here on.)
         // CFTRACE: classify the instruction about to execute (BL/BLX/BX), pre-step.
     probes_bypass_post:
+        /* A scripted tray edge is scheduled in instruction steps, not RTC
+         * cycles. Keep the normal fast path until a script is supplied. */
+        if (defer_frontend && !frontend_deferred)
+            next_frontend_rtc = run->sim_host.events ? 0 :
+                boot_trace_next_frontend_rtc(run, replay_armed);
         uint32_t cft_site = 0; uint32_t cft_mode = 0;
         int cft_kind = 0, cft_size = 2, cft_print = 0;
         // Gated on cft_on/callring (see the master-guard note above): the opcode
@@ -6171,6 +6236,13 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
             }
         }
         machine_tick(&run->h.mach, (uint32_t)cpu->cycles);
+#if DCT3_HAS_C54X && defined(DCT3_SDL) && !defined(DCT3_RELEASE)
+    idle_wait_after_tick:;
+#endif
+        if (run->h.mach.dsp_event_halted) {
+            ++run->steps;
+            break;
+        }
         if (exec_toggle_waiting >= 0 &&
             !dsp_domain_request_pending(&run->h.mach)) {
             provenance_out("[dsp-domain] exec threaded=%d @step=%llu\n",
@@ -6238,6 +6310,24 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                                       &run->h.mach.mad2.display),
                                   (uint64_t)(run->steps + 1));
         }
+        bool snapshot_due = false;
+        bool snapshot_local_peer = false;
+        /* In the domain-owned peer path main only has work when it has
+         * a host PCM source, a monitor to attach, or a record to deliver.
+         * Keep servewatch at its original per-instruction sample point. */
+        if (!legacy_scenarios_armed && run->gsm_live_peer_enabled &&
+            run->gsm_live_peer_initialized && run->gsm_live_peer_domain_owned &&
+            (!g_pcmin_any_source_active || run->pcm_input_domain_owned) &&
+            !boot_trace_monitor_attach_pending(run) &&
+            !g_gui_cosim.protocol_action_count &&
+            !native_d2m_observer_pending(&run->h.mach)) {
+            boot_trace_servewatch(run);
+            if (lean_post) {
+                harness_post_step(&run->hc, &run->h.mach, run->c);
+                goto step_interrupts;
+            }
+            goto scenarios_heartbeat;
+        }
         /* F4a (now conditional, F4 step 3): in parallel mode, GSM
          * drains that still run on main read and mutate the same
          * cobba_rf/BTS world the worker ticks, so park the worker at
@@ -6261,10 +6351,7 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
         /* Attach as soon as lazy init publishes the backend, while parked.
          * Steady GUI collection happens at the presentation boundary; its
          * ordinary monitor indices must never race the domain producer. */
-        if (((run->gui_on && g_gui_cosim.monitor_enabled) ||
-             cosim_console_preclock_direct_count_enabled(&g_gui_cosim) ||
-             cosim_console_producer_observation_enabled(&g_gui_cosim)) &&
-            !g_gui_cosim.attached) {
+        if (boot_trace_monitor_attach_pending(run)) {
             if (dsp_domain_sync_reason(&run->h.mach, DSP_SYNC_MONITOR_ATTACH) != 0) {
                 *status = 2; return BT_EXIT;
             }
@@ -6277,6 +6364,7 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                 if (run->gsm_live_peer_domain_owned) {
                     /* F4b: main only submits the request; the domain
                      * service applies it at the next tick boundary. */
+                    dsp_domain_materialize(&run->h.mach);
                     if (!gsm_live_peer_gui_queue_push(&run->lp_gui_queue,
                                     &live_action, run->h.mach.mad2.rtc_mono))
                         provenance_err("[gsm-live-peer] GUI action queue full; request dropped\n");
@@ -6298,15 +6386,9 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
          * on its producer thread. Synchronized legacy consumers drain here. */
         if (!run->gsm_live_peer_domain_owned && !boot_trace_scenario_owns_tch(run))
             boot_trace_drain_tch(&run->h.mach);
-        /* Servewatch: always-on MMI serving-cell transition log (see
-         * provenance_servewatch_step in src/harness/provenance/). */
-        provenance_servewatch_step(g_mmi_serving_addr != 0,
-                                   g_mmi_serving_addr ? gsm_p1_serving_state(run->c) : 0,
-                                   run->steps,
-                                   (unsigned long long)run->h.mach.mad2.rtc_mono,
-                                   gsm_mo_call_p1_state_name(&run->gsm_mo), run->gsm_mo_cycle,
-                                   run->gsm_p1.call.stage, run->gsm_p1_cycle);
-        if (!scenarios_armed) goto scenarios_bypass_post;
+        boot_trace_servewatch(run);
+        if (!legacy_scenarios_armed && !run->gsm_live_peer_enabled)
+            goto scenarios_bypass_post;
         /* Native D2M is a handset-side MCU-consumed observation.  Drain the
          * neutral observer before polling the BTS-owned COBBA ledger; a
          * COBBA d2m=0 completion marker is never used as native completion.
@@ -6390,6 +6472,7 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
 #endif
             gsm_live_peer_script_report(&run->gsm_live_peer_script, &run->gsm_live_peer, run->h.mach.mad2.rtc_mono);
         }
+        if (!legacy_scenarios_armed) goto scenarios_heartbeat;
         /* MO-SMS begins only when the stock UI causes a real access attempt.
          * Arming establishes the shared-stream baseline; it does not inject a
          * page, RACH, assignment, protocol byte, UI result, or SIM write. */
@@ -6397,20 +6480,9 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
             (!run->gsm_mixed_chain_enabled || gsm_mixed_leg_is_mo_sms(gsm_mixed_active_leg)) &&
             !run->gsm_mo_sms_arm_failed && !run->gsm_mo_sms_retired &&
             (uint64_t)run->steps + 1u >= run->gsm_mo_sms_after) {
-            CobbaRfContractState cs;
             const uint8_t serving = gsm_p1_serving_state(run->c);
-            int wait_mask;
-            CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&run->h.mach.cobba_rf);
-            cobba_rf_contract_state(&cobba_owner, &cs);
-            /* Bit 8 is BTS-visible registration (LU accept on the current
-             * cell epoch); the MMI serving byte above is provenance only. */
-            const int mo_sms_bts_registered = gsm_bts_registration_known(&cobba_owner);
-            wait_mask = (!cs.bts_timeline ? 1 : 0) |
-                /* BTS readiness: DSP SCH lock never sets on ROM6;
-                 * BTS-side registration is the readiness. */
-                (!(cs.bts_locked || mo_sms_bts_registered) ? 2 : 0) |
-                (!cs.bts_cfg_frozen ? 4 : 0) |
-                (!mo_sms_bts_registered ? 8 : 0);
+            const SubscriberRegistration cs = subscriber_registration(&run->h.mach.cobba_rf);
+            const int wait_mask = cs.wait_mask;
             if (wait_mask != 0 && wait_mask != run->gsm_mo_sms_last_wait_mask) {
                 provenance_out("[gsm-mo-sms] wait after-lower-bound=%llu step=%llu "
                        "timeline=%u locked=%u frozen=%u serving=%02X "
@@ -6421,7 +6493,7 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                        !cs.bts_timeline ? "timeline " : "",
                        !cs.bts_locked ? "locked " : "",
                        !cs.bts_cfg_frozen ? "frozen " : "",
-                       !mo_sms_bts_registered ? "serving" : "");
+                       (wait_mask & 8) ? "serving" : "");
             }
             run->gsm_mo_sms_last_wait_mask = wait_mask;
             /* Auto mode arms (and re-arms: should_arm covers the first
@@ -7371,6 +7443,7 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
             run->reason = "mixed chain failed";
             break;
         }
+    scenarios_heartbeat:
         /* TEMP-DIAG stress leg-10 hang heartbeat (stderr: unbuffered, so it
          * survives SIGTERM; stdout buffering otherwise loses the tail).
          * step=completed ARM steps wall_ms=monotonic ms leg=chain leg
@@ -7437,6 +7510,7 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
         }
     scenarios_bypass_post:
         if (snaptrace_every && (uint64_t)run->steps >= snaptrace_next) {
+            dsp_domain_materialize(&run->h.mach);
             uint64_t trace_completed = (uint64_t)run->steps + 1u;
             uint32_t post_pc = (uint32_t)cpu->gprs[15] -
                 (cpu->cpsr.t ? 4u : 8u);
@@ -7472,9 +7546,15 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                               snprintf(fd_path, sizeof fd_path, "%s", c2 + 1);
                               fd_armed = 1; } }
             }
-            const DspOps* sd = machine_active_dsp(&run->h.mach);
-            if (fd_armed && !fd_done && run->h.mach.mad2.dsp_steps >= fd_at && sd &&
-                sd->snapshot_save) {
+            if (fd_armed && !fd_done)
+                dsp_domain_materialize(&run->h.mach);
+            const DspOps *sd = fd_armed && !fd_done && run->h.mach.mad2.dsp_steps >= fd_at
+                ? machine_active_dsp(&run->h.mach) : NULL;
+            if (sd && sd->snapshot_save) {
+                if (dsp_domain_sync_reason(&run->h.mach, DSP_SYNC_SNAPSHOT) != 0) {
+                    *status = 2;
+                    return BT_EXIT;
+                }
                 void *fctx = machine_dsp_ctx(&run->h.mach.mad2, sd);
                 size_t n = sd->snapshot_size(fctx);
                 void* b1 = n ? malloc(n) : 0;
@@ -7489,20 +7569,25 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                 free(b1); fd_done = 1;
             }
         }
-        // Whole-machine snapshot OUT (SNAPSHOT_OUT/SNAPSHOT_AT, see loop head).
-        uint64_t completed_steps = (uint64_t)run->steps + 1u;
-        if (snap_out_path && !snap_out_done && completed_steps >= snap_out_at) {
-            /* F4b: park the worker before reading worker-owned peer
-             * state (the snapshot write below syncs again regardless). */
-            if (run->gsm_live_peer_domain_owned)
-                (void)dsp_domain_sync_reason(&run->h.mach, DSP_SYNC_SNAPSHOT);
-            if (gsm_live_peer_script_busy(&run->gsm_live_peer_script)) {
+        // Synchronize the snapshot boundary before deciding this step's IRQ/FIQ.
+        snapshot_due = snap_out_path && !snap_out_done &&
+                       (uint64_t)run->steps + 1u >= snap_out_at;
+        if (snapshot_due) {
+            if (dsp_domain_sync_reason(&run->h.mach, DSP_SYNC_SNAPSHOT) != 0)
+                { *status = (2); return BT_EXIT; }
+            snapshot_local_peer = gsm_live_peer_snapshot_local(&run->gsm_live_peer);
+            if (run->csd_generation) {
+                provenance_err("[gsm-live-peer] SNAPSHOT OUT rejected: active CSD host session\n");
+                { *status = (2); return BT_EXIT; }
+            }
+            if (!snapshot_local_peer &&
+                gsm_live_peer_script_busy(&run->gsm_live_peer_script)) {
                 provenance_err("[gsm-live-script] SNAPSHOT OUT rejected: pending "
                         "headless action schedule is host-owned\n");
                 { *status = (2); return BT_EXIT; }
             }
             char snapshot_busy_reason[128];
-            if (cosim_console_snapshot_busy(&g_gui_cosim,
+            if (!snapshot_local_peer && cosim_console_snapshot_busy(&g_gui_cosim,
                                             &run->gsm_live_peer,
                                             snapshot_busy_reason,
                                             sizeof snapshot_busy_reason)) {
@@ -7529,17 +7614,6 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                     { *status = (2); return BT_EXIT; }
                 }
             }
-            /* T5d-2: snapshot captures only worker-committed state. */
-            if (dsp_domain_sync_reason(&run->h.mach, DSP_SYNC_SNAPSHOT) != 0)
-                { *status = (2); return BT_EXIT; }
-            if (machsnap_write(snap_out_path, run->c, &run->h.mach, (long)completed_steps) != 0)
-                { *status = (2); return BT_EXIT; }
-            snap_out_done = 1;
-            if (!snap_out_cont)
-                provenance_out("[mach] SNAPSHOT OUT complete — exiting at step %ld "
-                       "(budget was %ld; SNAPSHOT_CONT=1 to keep running)\n",
-                       (long)completed_steps, run->budget);
-            if (!snap_out_cont) { gui_shutdown(); { *status = (0); return BT_EXIT; } }
         }
         // Post-step telemetry (shared): mad2_timers_tick already ran above; the harness
         // records observers BEFORE the FIQ/IRQ raise, converging on canonical web ordering.
@@ -7578,9 +7652,11 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
         }
         if (run->irqinj_mask && run->steps >= run->irqinj_after && (run->steps % run->irqinj_period) == 0)
             run->h.mach.mad2.irq_pending |= (uint8_t)run->irqinj_mask;
+    step_interrupts:;
         int raised = 0;
         int step_fiq = -1, step_irq = -1;
-        mad2_preempt_poll(&run->h.mach.mad2, &step_fiq, &step_irq);   // one scan, both fabrics
+        dsp_domain_preempt_poll(&run->h.mach, !cpu->cpsr.f, !cpu->cpsr.i,
+                                &step_fiq, &step_irq);
         if (!cpu->cpsr.f && step_fiq >= 0) {                      // FIQs enabled? (higher priority)
             int fiq = step_fiq;
             if (fiq >= 0) {
@@ -7628,6 +7704,23 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                 run->hc.spin_count = 0; run->hc.spin_anchor = 0xFFFFFFFFu;   // interrupt = fresh block
             }
         }
+        // A completed step includes its interrupt entry. Persist the
+        // vector and prefetch so restore begins at the next instruction.
+        if (snapshot_due) {
+            const uint64_t completed_steps = (uint64_t)run->steps + 1u;
+            if (run->reg_run.have_completion && !run->reg_run.reset_ledger.count)
+                saved_registration = run->reg_run.completion;
+            if (gsm_live_peer_snapshot_write(snap_out_path, run->c, &run->h.mach,
+                    (long)completed_steps, &run->replay_tl,
+                    snapshot_local_peer ? &peer_snapshot : NULL) != 0)
+                { *status = (2); return BT_EXIT; }
+            snap_out_done = 1;
+            if (!snap_out_cont)
+                provenance_out("[mach] SNAPSHOT OUT complete — exiting at step %ld "
+                       "(budget was %ld; SNAPSHOT_CONT=1 to keep running)\n",
+                       (long)completed_steps, run->budget);
+            if (!snap_out_cont) { gui_shutdown(); { *status = (0); return BT_EXIT; } }
+        }
         if (run->replay_ck.enabled && run->replay_ck.at && run->steps + 1 == run->replay_ck.at) {
             provenance_checkpoint_run(&run->replay_ck, run->c, &run->h.mach,
                                       boot_trace_checkpoint_child);
@@ -7636,6 +7729,12 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
             break;
         }
     }
+    if (bench_limit && run->h.mach.mad2.rtc_mono >= bench_limit) {
+        run->reason = "budget reached";
+        run->gui_quit_requested = 1;
+    }
+    if (run->h.mach.dsp_event_halted)
+        run->reason = "HLE v2 halted on an unmodeled DSP request";
     return BT_CONTINUE;
 }
 
@@ -7644,10 +7743,8 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
  * function-local. Returns BT_CONTINUE / BT_EXIT(*status) / BT_REBOOT. */
 static int boot_trace_phase_verdict(const BootTraceConfig *cfg, BootTraceRun *run, int *status) {
     if (run->replay_ck.done) {
-        if (run->swsim_out_path && *run->swsim_out_path && !swsim_write_card_image(run->swsim_out_path))
+        if (!sim_host_finish(&run->sim_host, &run->h.mach))
             { *status = (2); return BT_EXIT; }
-        cosim_console_detach(&g_gui_cosim);
-        dct3_core_destroy(run->c);
         free(run->h.rd); free(run->h.wr); free(run->h.last);
         { *status = (0); return BT_EXIT; }
     }
@@ -7870,7 +7967,7 @@ static int boot_trace_phase_verdict(const BootTraceConfig *cfg, BootTraceRun *ru
         provenance_out("\n[pcmin-file] input=%zu source_rate=%u target_rate=%u "
                "output=%llu nonzero=%llu peak=%u hash=%08X "
                "underflow=%llu overflow_drop=%llu latency_drop=%llu "
-               "gate_denials=%llu\n",
+               "gate_denials=%llu first_rtc=%llu last_rtc=%llu\n",
                g_pcmin_file.input_samples, g_pcmin_file.source_rate_hz,
                DCT3_CODEC_HZ,
                (unsigned long long)metrics.output_samples,
@@ -7879,7 +7976,9 @@ static int boot_trace_phase_verdict(const BootTraceConfig *cfg, BootTraceRun *ru
                (unsigned long long)metrics.underflows,
                (unsigned long long)metrics.overflow_drops,
                (unsigned long long)metrics.latency_drops,
-               (unsigned long long)g_pcmin_file.gate_denials);
+               (unsigned long long)g_pcmin_file.gate_denials,
+               (unsigned long long)g_pcmin_file.first_rtc,
+               (unsigned long long)g_pcmin_file.last_rtc);
     }
 
     // hexdump a RAM region at exit (16 bytes/line). For task
@@ -7912,12 +8011,9 @@ static int boot_trace_phase_verdict(const BootTraceConfig *cfg, BootTraceRun *ru
     // 30s PWR hold here (gi.reboot) hard-resets a powered-off / wild-PC'd phone.
     if (run->gui_on) {
         if (!run->gui_quit_requested && !(run->ramdump_done && run->ramdump_stop)) {
-            GuiInput gi = {0, 0, 0};
-            while (!gi.quit && !gi.reboot && !g_gui_stop_requested) {
-                gi = gui_frame(&run->h.mach.mad2, &run->c->cpu, (long long)run->steps, run->reason);
-                cosim_console_apply_actions(&g_gui_cosim);
-            }
-            if (gi.reboot) return BT_REBOOT;
+            if (boot_power_wait(&run->power_events, &run->h.mach, &run->c->cpu,
+                                &run->roller_phase, run->steps, run->reason))
+                return BT_REBOOT;
         }
         gui_shutdown();
     }
@@ -7926,11 +8022,8 @@ static int boot_trace_phase_verdict(const BootTraceConfig *cfg, BootTraceRun *ru
     // EE5110SAVE=<file>: persist the serial-bus external 24C16 EEPROM (5110/6110/3210 have no in-flash
     // EEPROM partition) — captures any runtime write (e.g. a SETFAID bake) for re-load via EE5110=.
     if (cfg->ee5110save) ext_eeprom_save(&run->h.mach.mad2, cfg->ee5110save);
-    if (run->swsim_out_path && *run->swsim_out_path && !swsim_write_card_image(run->swsim_out_path)) {
-        provenance_err("[swsim] SWSIM_OUT requested but save failed\n");
+    if (!sim_host_finish(&run->sim_host, &run->h.mach)) {
         if (run->mbus_fd >= 0) mbus_bridge_close(run->mbus_fd);
-        cosim_console_detach(&g_gui_cosim);
-        dct3_core_destroy(run->c);
         free(run->h.rd); free(run->h.wr); free(run->h.last);
         free(run->replay_tl.evts);
         free(g_pcmin_file.storage);
@@ -7985,11 +8078,11 @@ static int boot_trace_phase_verdict(const BootTraceConfig *cfg, BootTraceRun *ru
         };
         gsm_mixed_exit_status = provenance_emit_final_verdicts(&vargs);
     }
+    if (run->h.mach.dsp_event_halted)
+        gsm_mixed_exit_status = 2;
     gui_pcm_activity(0);
     cosim_console_report(&g_gui_cosim);
     if (run->mbus_fd >= 0) mbus_bridge_close(run->mbus_fd);
-    cosim_console_detach(&g_gui_cosim);
-    dct3_core_destroy(run->c);
     free(run->h.rd); free(run->h.wr); free(run->h.last);
     free(run->replay_tl.evts);
     free(g_pcmin_file.storage);
@@ -8015,6 +8108,11 @@ static int boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, BootTraceRun
                          run->h.mach.mad2.rtc_mono, 1) != 0) { *status = 2; return BT_EXIT; }
     flash = run->h.mach.mad2.flash;
     if (flash_rebase_time(&flash, 0) != 0) { *status = 2; return BT_EXIT; }
+    MachineExternalEepromState eeprom;
+    machine_save_external_eeprom(&run->h.mach, &eeprom);
+    SimState tray;
+    machine_save_sim_tray(&run->h.mach, &tray);
+    const MachinePowerInputs power_inputs = machine_save_power_inputs(&run->h.mach);
     provenance_out("\n=== GUI: warm reboot (PWR / R) — core+mad2 reset, flash persists ===\n");
     fflush(stdout);
     /* Frontend restart policy clears SRAM and the mailbox for a fresh DSP
@@ -8028,19 +8126,28 @@ static int boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, BootTraceRun
     cosim_console_clear_protocol_actions(&g_gui_cosim);
     gui_pcm_activity(0);
     mad2_dsp_backend_destroy(&run->h.mach.mad2, machine_active_dsp(&run->h.mach));
+    if (!mu4_native_reset(run->mu4)) {
+        provenance_err("[mu4] music board reset failed\n");
+        *status = 2;
+        return BT_EXIT;
+    }
     {
-        Dsp54ImageRequest image_request;
-        dsp54_image_request_from_env(run->prof, &image_request);
-        const Dsp54ImageResolveError image_error =
-            machine_init_with_image_request(&run->h.mach, run->prof,
-                                            &image_request);
+        int modeled;
+        const Dsp54ImageResolveError image_error = boot_trace_init_machine(cfg, run, &modeled);
         if (image_error != DSP54_IMAGE_RESOLVE_OK) {
             provenance_err("[dspb] DSP54_IMAGE rejected during warm reboot: %s\n",
                     dsp54_image_resolve_error_name(image_error));
             *status = 2;
             return BT_EXIT;
         }
+        if (boot_trace_configure_native_dsp(cfg, run, modeled) != 0) {
+            *status = 2;
+            return BT_EXIT;
+        }
         machine_restore_flash_after_reset(&run->h.mach, &flash);
+        machine_restore_external_eeprom(&run->h.mach, &eeprom);
+        machine_restore_sim_tray(&run->h.mach, &tray);
+        boot_trace_bind_runtime_identity(run);
         /* W3: same run, same subscription — re-assert after the rebuild. */
         run->h.mach.native_d2m.poll_enabled =
             observation_wants(&run->obs_req, OBS_FEATURE_NATIVE_JOIN);
@@ -8063,14 +8170,12 @@ static int boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, BootTraceRun
     // mad2_init memset the whole struct, so REBIND everything the initial boot set up
     // after it (lines ~498-517) — most critically m->mem (the core RAM pointer): without
     // it the next guest access NULL-derefs. Mirror the original env overrides + resolve.
-    if (run->vbatt_env)      mad2_set_battery_adc(&run->h.mach.mad2, (uint16_t)strtoul(run->vbatt_env, NULL, 0));
-    if (run->bsi_env)        run->h.mach.mad2.ccont.adc[3]        = (uint16_t)strtoul(run->bsi_env, NULL, 0);
-    if (run->btemp_env)      run->h.mach.mad2.ccont.adc[4]        = (uint16_t)strtoul(run->btemp_env, NULL, 0);
-    if (run->charger_env)    mad2_set_charger_adc(&run->h.mach.mad2, (uint16_t)strtoul(run->charger_env, NULL, 0));
     run->h.mach.mad2.verbose  = run->ccverbose_env ? (int)atol(run->ccverbose_env) : (run->verbose_env ? 60 : 0);
     run->h.mach.mad2.mem      = run->c->ram;                  // <- the fix: rebind core RAM (memset nulled it)
     run->h.mach.mad2.mem_mask = DCT3_RAM_MASK;
-    machine_roller_reset(&run->h.mach, &run->replay_roller_phase);
+    machine_restore_power_inputs(&run->h.mach, power_inputs);
+    boot_power_resume(&run->power_events, &run->h.mach);
+    machine_roller_reset(&run->h.mach, &run->roller_phase);
     model_resolve(run->prof, run->c->ram, DCT3_RAM_MASK, &run->h.mach.mad2.fw);
     gsm_p1_serving_state_bind(run->prof->name, run->h.mach.mad2.fw.mmi_serving_state,
                               run->h.mach.mad2.fw.mmi_serving_value);
@@ -8097,11 +8202,7 @@ static int boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, BootTraceRun
         boot_trace_link_init(run);
 #endif
         cosim_console_bind_live_peer(&g_gui_cosim, &run->gsm_live_peer);
-        /* F4b: re-register domain ownership for the rebuilt peer. */
-        gsm_live_peer_gui_queue_reset(&run->lp_gui_queue);
-        dsp_domain_set_service(&run->h.mach, boot_trace_domain_service,
-                               run);
-        run->gsm_live_peer_domain_owned = 1;
+        boot_trace_live_peer_bind_owner(run, false);
     }
     gsm_live_peer_script_reset(&run->gsm_live_peer_script);
     /* A GUI warm reboot starts a new host harness over the retained flash.
@@ -8151,7 +8252,7 @@ static int boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, BootTraceRun
     run->gsm_mo_last_state = GSM_MO_CALL_READY;
     gsm_mo_auto_arm_init(&run->gsm_mo_auto_policy, run->gsm_mo_knobs_present,
                          run->gsm_mo_other_harness, run->gsm_mo_auto_disabled);
-    run->gsm_mixed_update_floor = swsim_backend_update_serial();
+    run->gsm_mixed_update_floor = run->h.mach.mad2.sim.card.update.serial;
     run->gsm_mixed_mt_ef_sms_seen = 0;
     run->gsm_mixed_mt_ef_sms_unread = 0;
     run->gsm_mixed_mt_ef_sms_payload = 0;
@@ -8161,7 +8262,7 @@ static int boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, BootTraceRun
     run->gsm_mixed_mo2_c_exit_count = 0;
     run->gsm_mixed_mo2_home_seen = 0;
     run->gsm_mixed_mo_editor_seen = 0;
-    run->gsm_mixed_update_seen = swsim_backend_update_serial();
+    run->gsm_mixed_update_seen = run->h.mach.mad2.sim.card.update.serial;
     run->gsm_mixed_runtime_fault = 0;
     provenance_timeline_warm_reset(&run->replay_tl);
     run->key_down = 0;
@@ -8255,12 +8356,22 @@ static int boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, BootTraceRun
 #endif
 }
 
-int main(int argc, char** argv) {
-    boot_trace_config_populate();  // one lookup per knob; use sites read cfg
+static int boot_trace_main(int argc, char **argv)
+{
+    const BootTraceConfig *cfg = &g_boot_trace_config;
+#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
+    mad2_dsp_c54x_collect_grant_stats(cfg->dsp54_bench_mcu_cycles != NULL);
+#endif
+
+    /* The event DSP always acquires the cell from the native RF backend.
+     * Configure it before constructing any COBBA state. */
+    if (cfg->hle_cold_boot && strcmp(cfg->hle_cold_boot, "1") == 0 &&
+        (setenv("DSP54_RFMODEL", "1", 1) || setenv("DSP54_RF_BTS", "1", 1))) {
+        provenance_err("[dspb] could not configure native RF for HLE v2\n");
+        return 2;
+    }
     BootTraceRun run;
     boot_trace_run_init(&run);
-    const BootTraceConfig *cfg = &g_boot_trace_config;
-    pchistfile_maybe_init(cfg->dsp54_pchistfile);  // provisional ROM6-decomp oracle; no-op when unset
     int status = 0;
     int rc;
     rc = boot_trace_phase_args(argc, argv, cfg, &run, &status);
@@ -8269,6 +8380,26 @@ int main(int argc, char** argv) {
     if (rc != BT_CONTINUE) goto done;
     rc = boot_trace_phase_setup(cfg, &run, &status);
     if (rc != BT_CONTINUE) goto done;
+    if (cfg->audio_accessory) {
+        const char *name = cfg->audio_accessory;
+        Dct3AudioAccessory accessory;
+        if (strcmp(name, "none") == 0)
+            accessory = DCT3_ACCESSORY_NONE;
+        else if (strcmp(name, "headset") == 0)
+            accessory = DCT3_ACCESSORY_HEADSET;
+        else if (strcmp(name, "handsfree") == 0)
+            accessory = DCT3_ACCESSORY_HANDSFREE;
+        else {
+            provenance_err("[accessory] AUDIO_ACCESSORY must be none, headset or handsfree\n");
+            status = 2;
+            goto done;
+        }
+        if (!machine_attach_audio_accessory(&run.h.mach, accessory)) {
+            provenance_err("[accessory] the selected model has no configured analog connector\n");
+            status = 2;
+            goto done;
+        }
+    }
     if (run.ramdump_path && atexit(ramdump_on_process_exit) != 0) {
         provenance_err("[ramdump] warning: could not register fault-exit fallback\n");
     }
@@ -8279,8 +8410,7 @@ int main(int argc, char** argv) {
         dsp54_a5_p0f_contract_capture_begin();
         g_active_run_for_fault_dump = &run;
         rc = boot_trace_phase_run(cfg, &run, &status);
-        /* Summaries, post-halt inspection and reset orchestration read the
-         * whole machine. Complete its last issued boundary before them. */
+        /* Complete the final DSP grant before inspecting or resetting the machine. */
         if (dsp_domain_sync_reason(&run.h.mach, DSP_SYNC_SHUTDOWN) != 0) { status = 2; rc = BT_EXIT; }
         g_active_run_for_fault_dump = NULL;
         if (rc == BT_EXIT) {
@@ -8295,6 +8425,20 @@ int main(int argc, char** argv) {
             if (rc != BT_CONTINUE) goto done;
             continue;
         }
+#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
+        if (cfg->dsp54_bench_mcu_cycles) {
+            Dsp54GrantStats stats = mad2_dsp_c54x_grant_stats();
+            provenance_out("[dsp-grants] mcu_cycles=%llu grants=%llu clocks_granted=%llu "
+                           "clocks_elapsed=%llu retired=%llu hpi_stall_clocks=%llu\n",
+                           (unsigned long long)run.h.mach.mad2.rtc_mono,
+                           (unsigned long long)stats.grants,
+                           (unsigned long long)stats.clocks_granted,
+                           (unsigned long long)stats.clocks_elapsed,
+                           (unsigned long long)stats.instructions_retired,
+                           (unsigned long long)stats.hpi_stall_clocks);
+        }
+#endif
+
         rc = boot_trace_phase_verdict(cfg, &run, &status);
         {
             const int capture_complete =
@@ -8308,10 +8452,39 @@ int main(int argc, char** argv) {
     }
 done:
     if (dsp_domain_sync_reason(&run.h.mach, DSP_SYNC_SHUTDOWN) != 0) status = 2;
+    cosim_console_detach(&g_gui_cosim);
     dsp_domain_detach(&run.h.mach);
+    /* Event HLE owns a separate worker that can still reference the MU4 board.
+     * Join it while both the board and the handset's RAM are live. */
+    const DspOps *dsp = machine_active_dsp(&run.h.mach);
+    if (dsp && dsp->inspect_event && run.h.mach.mad2.dsp_backend)
+        mad2_dsp_backend_destroy(&run.h.mach.mad2, dsp);
+    fbus_bridge_close(run.fbus);
+    if (!mu4_native_close(run.mu4)) {
+        provenance_err("[mu4] could not save NAND state\n");
+        status = 2;
+    }
 #ifndef DCT3_RELEASE
     if (run.gsm_live_peer_initialized) boot_link_sms_report(&run.gsm_live_peer);
 #endif
     boot_trace_sync_stats_finish(&run.sync_stats, run.h.mach.mad2.rtc_mono);
+    simi_close(&run.h.mach.mad2.sim);
+    dct3_core_destroy(run.c);
     return status;
+}
+
+int main(int argc, char **argv)
+{
+    boot_trace_config_populate();  // one lookup per knob; use sites read cfg
+#ifdef DCT3_SDL
+    const char *worker = g_boot_trace_config.gui_mcu_worker;
+    if (worker && !strcmp(worker, "1")) {
+        bool gui = g_boot_trace_config.gui && atoi(g_boot_trace_config.gui);
+        for (int i = 1; !gui && i < argc; ++i)
+            gui = !strcmp(argv[i], "--gui");
+        if (gui)
+            return gui_run_on_worker(boot_trace_main, argc, argv);
+    }
+#endif
+    return boot_trace_main(argc, argv);
 }

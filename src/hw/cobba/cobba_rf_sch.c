@@ -2,6 +2,7 @@
 
 #include "hw/cobba/cobba.h"
 #include "gsm/l1/gsm_gmsk.h"
+#include "gsm/l1/gsm_dl.h"
 
 #include <string.h>
 
@@ -29,31 +30,28 @@ static double sch_sqrt_unit(double value)
     return (low + high) * 0.5;
 }
 
-/* Build the actual production Laurent waveform from the fixed ETS only.
- * Unknown coded bits outside the ETS are zero placeholders, but the compared
- * interior excludes the finite pulse memory at both ETS boundaries. */
-static void sch_make_template(unsigned phase, int16_t out[336][2])
+/* Build the production Laurent waveform around the known training sequence.
+ * The compared interior excludes pulse memory from unknown coded bits. */
+static void laurent_template(const uint8_t bits[SCH_BITS], unsigned phase,
+                             int16_t out[336][2])
 {
     static CobbaRadio radio = { .acquisition.sch_capture_armed = 1u };
     static CobbaHandset handset;
-    uint8_t bits[SCH_BITS] = { 0 };
-    memcpy(bits + 42u, sch_ets, sizeof sch_ets);
     rf_gmsk_laurent_2sps_at_qs(&radio, &handset, bits, phase, out);
 }
 
 /* Normalized complex correlation ignores constant carrier phase and gain.
  * The ETS interior is long enough to reject unrelated bursts/noise while
  * keeping all unknown surrounding coded fields outside the score support. */
-static unsigned sch_score_candidate(const int16_t *serialized, size_t start,
-                                    const int16_t template[336][2],
-                                    unsigned conjugate)
+static unsigned laurent_score(const int16_t *serialized, size_t start,
+                               const int16_t template[336][2],
+                               unsigned conjugate, unsigned first, unsigned past)
 {
-    enum { FIRST_BIT = 46u, LAST_BIT = 101u };
     double corr_i = 0.0, corr_q = 0.0;
     double input_power = 0.0, template_power = 0.0;
     unsigned used = 0u;
 
-    for (unsigned bit = FIRST_BIT; bit <= LAST_BIT; ++bit) {
+    for (unsigned bit = first; bit < past; ++bit) {
         for (unsigned half = 0u; half < 2u; ++half) {
             unsigned n = bit * 2u + half;
             size_t at = start + (size_t)n * 2u;
@@ -70,7 +68,7 @@ static unsigned sch_score_candidate(const int16_t *serialized, size_t start,
             ++used;
         }
     }
-    if (used < 100u || input_power <= 0.0 || template_power <= 0.0)
+    if (used + 12u < 2u * (past - first) || input_power <= 0.0 || template_power <= 0.0)
         return 0u;
     {
         double score2 = (corr_i * corr_i + corr_q * corr_q) /
@@ -83,9 +81,9 @@ static unsigned sch_score_candidate(const int16_t *serialized, size_t start,
     }
 }
 
-CobbaRfSchResult cobba_rf_sch_classify_qs(
-    const int16_t *serialized_iq_qs, size_t qs_count,
-    CobbaRfSchMatch *match)
+static CobbaRfSchResult laurent_classify(
+    const int16_t *serialized_iq_qs, size_t qs_count, const uint8_t bits[SCH_BITS],
+    unsigned first, unsigned past, CobbaRfSchMatch *match)
 {
     const size_t max_start = qs_count >= COBBA_RF_SCH_BURST_QS
         ? qs_count - COBBA_RF_SCH_BURST_QS : 0u;
@@ -102,15 +100,15 @@ CobbaRfSchResult cobba_rf_sch_classify_qs(
     if (qs_count < COBBA_RF_SCH_BURST_QS || qs_count > SCH_MAX_WINDOW_QS)
         return COBBA_RF_SCH_NO_MATCH;
     memset(scores, 0, sizeof scores);
-    sch_make_template(0u, templates[0]);
-    sch_make_template(1u, templates[1]);
+    laurent_template(bits, 0u, templates[0]);
+    laurent_template(bits, 1u, templates[1]);
 
     for (size_t start = 0u; start <= max_start; ++start) {
         unsigned local_score = 0u, local_orientation = 0u;
         for (unsigned phase = 0u; phase < 2u; ++phase) {
             for (unsigned orientation = 0u; orientation < 2u; ++orientation) {
-                unsigned score = sch_score_candidate(serialized_iq_qs, start,
-                    templates[phase], orientation);
+                unsigned score = laurent_score(serialized_iq_qs, start,
+                    templates[phase], orientation, first, past);
                 if (score > local_score) {
                     local_score = score;
                     local_orientation = orientation | (phase << 1);
@@ -146,4 +144,97 @@ CobbaRfSchResult cobba_rf_sch_classify_qs(
         (have_second && best_score < second_score + 2048u))
         return COBBA_RF_SCH_NO_MATCH;
     return COBBA_RF_SCH_MATCH;
+}
+
+CobbaRfSchResult cobba_rf_sch_classify_qs(
+    const int16_t *serialized_iq_qs, size_t qs_count, CobbaRfSchMatch *match)
+{
+    uint8_t bits[SCH_BITS] = {0};
+    memcpy(bits + 42u, sch_ets, sizeof sch_ets);
+    return laurent_classify(serialized_iq_qs, qs_count, bits, 46u, 102u, match);
+}
+
+static void laurent_symbol(const int16_t *burst, unsigned bit, unsigned conjugate,
+                           int32_t *re, int32_t *im)
+{
+    /* The Laurent C0 pulse peaks eight qS after its coefficient. At
+     * the center, adjacent symbols mainly occupy the orthogonal axis. */
+    const int16_t *sample = burst + 4u * (bit + 3u);
+    const int32_t i = sample[0];
+    const int32_t q = conjugate ? -(int32_t)sample[1] : sample[1];
+    switch ((bit + 1u) & 3u) {
+    case 0: *re = i;  *im = q;  break;
+    case 1: *re = q;  *im = -i; break;
+    case 2: *re = -i; *im = -q; break;
+    case 3: *re = -q; *im = i;  break;
+    }
+}
+
+static void laurent_carrier(const int16_t *burst, unsigned orientation,
+                            const uint8_t *training, unsigned start, unsigned count,
+                            int32_t *carrier_re, int32_t *carrier_im)
+{
+    *carrier_re = 0;
+    *carrier_im = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        int32_t re = 0, im = 0;
+        laurent_symbol(burst, start + i, orientation, &re, &im);
+        const int sign = training[i] ? 1 : -1;
+        *carrier_re += re * sign;
+        *carrier_im += im * sign;
+    }
+}
+
+static unsigned laurent_bit(const int16_t *burst, unsigned bit, unsigned orientation,
+                            int32_t carrier_re, int32_t carrier_im)
+{
+    int32_t re = 0, im = 0;
+    laurent_symbol(burst, bit, orientation, &re, &im);
+    return (int64_t)re * carrier_re + (int64_t)im * carrier_im > 0;
+}
+
+void cobba_rf_sch_slice(const int16_t burst[592], const CobbaRfSchMatch *match,
+                        uint8_t bits[148])
+{
+    int32_t carrier_re, carrier_im;
+    laurent_carrier(burst, match->orientation, sch_ets, 42u, sizeof sch_ets,
+                    &carrier_re, &carrier_im);
+    /* Only the coded fields are needed. The final tail extends beyond
+     * the available C0 symbol centers and is checked by the trellis. */
+    memset(bits, 0, SCH_BITS);
+    memcpy(bits + 42u, sch_ets, sizeof sch_ets);
+    for (unsigned bit = 3; bit < 145; ++bit) {
+        if (bit >= 42 && bit < 106)
+            continue;
+        bits[bit] = (uint8_t)laurent_bit(burst, bit, match->orientation, carrier_re, carrier_im);
+    }
+}
+
+int cobba_rf_normal_read_stealing_qs(const int16_t *samples, size_t count,
+                                     unsigned tsc, int8_t soft[114], uint8_t *steal)
+{
+    const uint8_t zeros[114] = {0};
+    uint8_t bits[SCH_BITS];
+    CobbaRfSchMatch match;
+    gsm_normal_burst(zeros, tsc, bits);
+    if (laurent_classify(samples, count, bits, 65u, 83u, &match) != COBBA_RF_SCH_MATCH)
+        return 0;
+    const int16_t *burst = samples + match.burst_offset_qs;
+    int32_t carrier_re, carrier_im;
+    laurent_carrier(burst, match.orientation, bits + 61u, 61u, 26u,
+                    &carrier_re, &carrier_im);
+    for (unsigned i = 0; i < 114u; ++i) {
+        const unsigned bit = i < 57u ? i + 3u : i + 31u;
+        soft[i] = laurent_bit(burst, bit, match.orientation, carrier_re, carrier_im) ? -127 : 127;
+    }
+    if (steal)
+        *steal = (uint8_t)(laurent_bit(burst, 60u, match.orientation, carrier_re, carrier_im) |
+                           laurent_bit(burst, 87u, match.orientation, carrier_re, carrier_im) << 1);
+    return 1;
+}
+
+int cobba_rf_normal_read_qs(const int16_t *samples, size_t count, unsigned tsc,
+                            int8_t soft[114])
+{
+    return cobba_rf_normal_read_stealing_qs(samples, count, tsc, soft, NULL);
 }

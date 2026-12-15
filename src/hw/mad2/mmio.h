@@ -24,8 +24,17 @@ static inline uint16_t mad2_t1_value(const Mad2 *m) {
     return (uint16_t)((m->rtc_mono * (uint64_t)m->t1_hz) / DCT3_ARM_HZ);
 }
 static inline uint16_t mad2_t0_value(const Mad2 *m) {
-    uint64_t d = (uint64_t)m->t0_div + 1u;
-    return (uint16_t)((m->rtc_mono * DCT3_T0_HZ) / (DCT3_ARM_HZ * d) + m->t0_offset);
+    uint64_t clocks = m->rtc_mono * DCT3_T0_HZ;
+    uint64_t count;
+    /* Stock firmware uses both the reset divider and the 8-bit maximum.
+     * Constant divisors avoid a hardware divide on every scheduler tick. */
+    if (m->t0_div == UINT8_MAX)
+        count = clocks / (DCT3_ARM_HZ * 256u);
+    else if (m->t0_div == 0)
+        count = clocks / DCT3_ARM_HZ;
+    else
+        count = clocks / (DCT3_ARM_HZ * ((uint64_t)m->t0_div + 1u));
+    return (uint16_t)(count + m->t0_offset);
 }
 
 /* MAD2 I/O window (the 0x20000 MMIO page) + register offsets within it. The
@@ -42,9 +51,22 @@ static inline uint16_t mad2_t0_value(const Mad2 *m) {
 #define IO_FIQ_MASK  0x0A
 #define IO_IRQ_MASK  0x0B
 #define IO_INT_CTRL  0x0C
+#define IO_ACCESSORY 0x0E
 #define IO_T0_DIV    0x0F
 #define IO_T0_VAL    0x10   /* 16-bit Timer0 value (0x10/0x11) */
 #define IO_T0_DEST   0x12   /* 16-bit Timer0 destination (0x12/0x13) */
+
+/* Dedicated MCU output latch on early MAD2 boards. */
+#define IO_PUP_GENOUT 0x22
+
+#define IO_PUP_PCMIO 0x31
+#define PUP_PCMIO_MASK 0x02u
+
+/* On the NPE-3/NHM-3, the MCU drives the former RxPwr line as PD2. */
+static inline bool mad2wd1_pd2_high(const uint8_t *mem, unsigned mask)
+{
+    return mem && (mem[(MMIO_BASE + 0x33u) & mask] & 1u);
+}
 
 /* GENSIO-attached register offsets within the I/O window. */
 #define IO_GENSIO_CCONT_W   0x2C   /* CCONT: write reg# then value */

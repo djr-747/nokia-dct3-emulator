@@ -92,6 +92,7 @@ int gsm_call_p1_retry_page(GsmCallP1Adapter *adapter)
 
 static unsigned g_network_clear_seen;
 static unsigned g_network_clear_fail;
+static unsigned g_call_service_seen;
 
 int gsm_call_p1_start_network_clear(GsmCallP1Adapter *adapter)
 {
@@ -109,6 +110,7 @@ int gsm_call_p1_start_network_clear(GsmCallP1Adapter *adapter)
 int gsm_call_p1_service(GsmCallP1Adapter *adapter, unsigned budget)
 {
     (void)budget;
+    g_call_service_seen++;
     return adapter != NULL ? 0 : -1;
 }
 
@@ -626,8 +628,12 @@ static void test_page_busy_out_retained_on_backpressure(void)
     for (i = 0u; i < 32u; i++)
         assert(gsm_link_ctrl_send(&peer.link_endpoint, &rec));
     assert(!gsm_link_ctrl_send(&peer.link_endpoint, &rec));
+    assert(!gsm_live_peer_link_drain_pending(&peer));
     inject_page(&peer, 1u);
+    assert(gsm_live_peer_link_drain_pending(&peer));
+    assert(gsm_live_peer_link_drain_pending(&peer)); /* probing never consumes a page */
     drain(&peer);
+    assert(gsm_live_peer_link_drain_pending(&peer)); /* CLEAR still owed */
     assert(peer.link_mt_busy_out_wanted == 1u);
     assert(gsm_live_peer_poll(&peer, 1u) >= 0);
     /* No room: still retained, still in the call. */
@@ -638,6 +644,7 @@ static void test_page_busy_out_retained_on_backpressure(void)
     assert(gsm_link_ctrl_take(&peer.link_endpoint, &rec));
     assert(gsm_live_peer_poll(&peer, 1u) >= 0);
     assert(peer.link_mt_busy_out_wanted == 0u);
+    assert(!gsm_live_peer_link_drain_pending(&peer));
     for (i = 0u; i < 31u; i++)
         assert(gsm_link_ctrl_take(&peer.link_endpoint, &rec));
     assert(gsm_link_ctrl_take(&peer.link_endpoint, &rec));
@@ -1112,8 +1119,361 @@ static void test_network_clear_observer_is_distinct(void)
     puts("link-mt: network clear and completed radio release have distinct observers");
 }
 
+/* Exercise the same poll boundary as the linked cases, with a local
+ * assigned TCH/F and one already published SACCH block. */
+static void make_local_ring(GsmLivePeer *peer)
+{
+    make_peer(peer);
+    assert(gsm_live_peer_link_unbind(peer));
+    gsm_link_endpoint_set_enabled(&peer->link_endpoint, 0);
+    peer->ports.bts = &g_rf.bts;
+    peer->ports.radio = &g_rf.radio;
+    peer->state = GSM_LIVE_PEER_MT_CALL;
+    peer->link_was_in_call = 1u;
+    peer->link_notify_mask = GSM_LINK_NOTIFY_ALERTING;
+    peer->audio_bound = 1u;
+    peer->audio_bound_mode = peer->audio_mode;
+    GsmCallP1Adapter *a = &peer->mt_call;
+    a->rf = &g_rf;
+    a->call.stage = GSM_CALL_ALERTING;
+    a->mt_call.state = GSM_MT_CALL_WAIT_CONNECT;
+    a->provisioned = a->assigned = a->setup_queued = 1u;
+    a->channel_type = 1u;
+    a->t301_deadline_cycle = 100u;
+    a->sacch_owner.state = a->rf;
+    a->sacch_stream_on = 1u;
+    a->sacch_anchor_source_seq = 1u;
+    g_rf.bts.sacch_dl.pub.pending = 1u;
+    g_rf.bts.clock.cycle = 99u;
+    g_call_service_seen = 0u;
+}
+
+static void test_local_alerting_poll(void)
+{
+    GsmLivePeer peer;
+    make_local_ring(&peer);
+    /* The current tick is quiet, but an offer touching T301 is not. */
+    assert(!gsm_live_peer_mt_wait_until(NULL, 99u));
+    assert(!gsm_live_peer_mt_wait_until(&peer, 98u));
+    assert(gsm_live_peer_mt_wait_until(&peer, 99u));
+    assert(!gsm_live_peer_mt_wait_until(&peer, 100u));
+    assert(!gsm_live_peer_mt_wait_until(&peer, UINT64_MAX));
+    assert(gsm_live_peer_poll(&peer, 1u) == 0);
+    assert(g_call_service_seen == 0u);
+    g_rf.bts.sacch_dl.pub.pending = 0u;
+    g_rf.bts.sacch_dl.pub.air_pending = 1u;
+    g_rf.bts.clock.cycle = 30u;
+    assert(gsm_live_peer_mt_wait_until(&peer, 99u));
+    assert(!gsm_live_peer_mt_wait_until(&peer, 100u));
+    g_rf.bts.clock.cycle = 99u;
+    assert(gsm_live_peer_poll(&peer, 1u) == 0);
+    assert(g_call_service_seen == 0u);
+    /* The exact timeout and a retry of an expired timeout both run. */
+    g_rf.bts.clock.cycle++;
+    assert(gsm_live_peer_poll(&peer, 1u) == 0);
+    assert(g_call_service_seen == 1u);
+    g_rf.bts.clock.cycle++;
+    assert(gsm_live_peer_poll(&peer, 1u) == 0);
+    assert(g_call_service_seen == 2u);
+
+#define MUST_SERVICE(change) do {                           \
+        make_local_ring(&peer);                             \
+        change;                                             \
+        assert(!gsm_live_peer_mt_wait_until(&peer, 99u)); \
+        (void)gsm_live_peer_poll(&peer, 1u);                \
+        assert(g_call_service_seen == 1u);                  \
+    } while (0)
+    MUST_SERVICE(peer.mt_call.t301_deadline_cycle = 0u);
+    MUST_SERVICE(peer.mt_call.repage_deadline_cycle = 101u);
+    MUST_SERVICE(peer.mt_call.cc_guard_phase = 2u);
+    MUST_SERVICE(peer.mt_call.release_guard_phase = 1u);
+    MUST_SERVICE(peer.mt_call.assigned = 0u);
+    MUST_SERVICE(peer.mt_call.sacch_owner.state = NULL);
+    MUST_SERVICE(g_rf.bts.sacch_dl.pub.pending = 0u);
+    MUST_SERVICE(peer.call_evidence_pending = 1u);
+    MUST_SERVICE(peer.link_mt_release_wanted = 1u);
+    MUST_SERVICE(peer.link_notify_mask = 0u);
+    MUST_SERVICE(peer.link_mt_link_owned = 1u);
+    MUST_SERVICE(g_rf.bts.link_port = &peer.link_endpoint);
+    MUST_SERVICE(peer.sms_link.mo.routed = 1u);
+    MUST_SERVICE(peer.audio_bound = 0u);
+    MUST_SERVICE(peer.mt_call.mt_call.state = GSM_MT_CALL_COMPLETE);
+    MUST_SERVICE(peer.mt_call.call.stage = GSM_CALL_CONNECT);
+#undef MUST_SERVICE
+}
+
+static void test_local_setup_waits(void)
+{
+    GsmLivePeer peer;
+    make_local_ring(&peer);
+    GsmCallP1Adapter *a = &peer.mt_call;
+    *a = (GsmCallP1Adapter){ .rf = &g_rf, .provisioned = 1u };
+    peer.link_notify_mask = 0u;
+    g_rf.bts.sacch_dl.pub.pending = 0u;
+    a->call.stage = GSM_CALL_ARM_PAGE;
+    a->mt_call.state = GSM_MT_CALL_READY;
+    assert(gsm_live_peer_mt_wait_until(&peer, 99u) == UINT64_MAX);
+    a->call.stage = GSM_CALL_RACH_IA;
+    assert(!gsm_live_peer_mt_wait_until(&peer, 99u)); /* arm the repeat timer */
+    a->repage_deadline_cycle = 200u;
+    assert(gsm_live_peer_mt_wait_until(&peer, 199u) == 200u);
+    assert(!gsm_live_peer_mt_wait_until(&peer, 200u));
+    assert(!gsm_live_peer_mt_wait_until(&peer, 98u));
+    peer.mt_call_retry_armed = 1u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, 99u));
+    peer.mt_call_retry_armed = 0u;
+    peer.call_evidence_pending = 1u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, 99u));
+    peer.call_evidence_pending = 0u;
+    a->call.stage = GSM_CALL_PAGING_RESPONSE;
+    assert(!gsm_live_peer_mt_wait_until(&peer, 99u)); /* disarm the repeat timer */
+    a->repage_deadline_cycle = 0u;
+    assert(gsm_live_peer_mt_wait_until(&peer, 99u));
+    a->call.stage = GSM_CALL_SETUP;
+    a->got_agch = a->assigned = 1u;
+    a->channel_type = 8u;
+    a->sabm_seen = 1u;
+    assert(gsm_live_peer_mt_wait_until(&peer, 99u));
+    a->bts_ua_seen = 1u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, 99u)); /* queue or retry initial downlink */
+    a->mt_call.state = GSM_MT_CALL_WAIT_INITIAL_CIPHER;
+    assert(gsm_live_peer_mt_wait_until(&peer, 99u));
+    a->setup_queue_attempted = a->setup_queued = 1u;
+    a->call.stage = GSM_CALL_ALERTING;
+    a->mt_call.state = GSM_MT_CALL_WAIT_CONFIRMED;
+    assert(gsm_live_peer_mt_wait_until(&peer, 99u));
+    a->mt_call.state = GSM_MT_CALL_WAIT_ALERTING;
+    assert(gsm_live_peer_mt_wait_until(&peer, 99u));
+    a->mt_call.state = GSM_MT_CALL_WAIT_ASSIGNMENT;
+    a->link_alerting_observed = 1u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, 99u)); /* notification still pending */
+    peer.link_notify_mask = GSM_LINK_NOTIFY_ALERTING;
+    assert(gsm_live_peer_mt_wait_until(&peer, 99u));
+    a->channel_type = 1u;
+    a->sacch_stream_on = 1u;
+    a->sacch_owner.state = a->rf;
+    a->sacch_anchor_source_seq = 1u;
+    a->bts_ua_seen = 0u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, 99u)); /* SACCH refill */
+    g_rf.bts.sacch_dl.pub.pending = 1u;
+    assert(gsm_live_peer_mt_wait_until(&peer, 99u));
+    a->bts_ua_seen = 1u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, 99u)); /* admit the traffic link */
+}
+
+static void test_local_control_waits(void)
+{
+    GsmLivePeer peer;
+    make_local_ring(&peer);
+    GsmCallP1Adapter *a = &peer.mt_call;
+    assert(!gsm_live_peer_mt_wait_until(NULL, 0u));
+    assert(gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle) == 100u);
+    a->t301_deadline_cycle = 0;
+    a->call.stage = GSM_CALL_ACCEPT_WAIT;
+    a->mt_call.state = GSM_MT_CALL_COMPLETE;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle));
+    a->connect_ack.pending = 1u;
+    assert(gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle) == UINT64_MAX);
+    assert(!gsm_live_peer_mt_wait_until(&peer, UINT64_MAX));
+    peer.call_evidence_pending = 1u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle));
+    peer.call_evidence_pending = 0u;
+    g_rf.bts.sacch_dl.pub.pending = 0u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle));
+    g_rf.bts.sacch_dl.pub.air_pending = 1u;
+    peer.link_mt_release_wanted = 1u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle));
+    peer.link_mt_release_wanted = 0u;
+    a->connect_ack.pending = 0u;
+    a->call.stage = GSM_CALL_TCH; /* The codec ledger can advance here. */
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle));
+
+    a->call.stage = GSM_CALL_RELEASE;
+    a->mt_call.state = GSM_MT_CALL_WAIT_RELEASE_COMPLETE;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle));
+    a->cc_guard_phase = 3u;
+    a->cc_guard_since_cycle = 100u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle)); /* rewound */
+    const uint64_t cc = 100u + 30u * 13000000u;
+    g_rf.bts.clock.cycle = cc - 1u;
+    assert(gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle) == cc);
+    g_rf.bts.clock.cycle = cc;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle));
+    g_rf.bts.clock.cycle++;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle)); /* retry */
+
+    a->call.stage = GSM_CALL_IDLE;
+    a->cc_guard_phase = 0u;
+    a->mt_call.state = GSM_MT_CALL_WAIT_NETWORK_CHANNEL_RELEASE;
+    a->release_guard_phase = GSM_MT_RELEASE_GUARD_ADMISSION;
+    a->release_guard_since_cycle = cc;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle)); /* RR queue backpressure */
+    a->mt_call.state = GSM_MT_CALL_WAIT_CHANNEL_RELEASE;
+    a->channel_release.pending = 1u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle));
+    a->release_guard_phase = GSM_MT_RELEASE_GUARD_TRANSMIT;
+    const uint64_t end = cc + 5u * 13000000u;
+    assert(gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle) == end);
+    a->channel_release.pending = 0u;
+    a->sacch_stream_on = 0u;
+    g_rf.bts.sacch_dl.pub.air_pending = 0u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle));
+    a->release_guard_phase = GSM_MT_RELEASE_GUARD_QUIET;
+    assert(gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle) == end);
+    a->mt_call.state = GSM_MT_CALL_WAIT_UA_DELIVERY;
+    g_rf.bts.clock.cycle = end - 1u;
+    assert(gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle) == end);
+    g_rf.bts.clock.cycle = end;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle));
+    g_rf.bts.clock.cycle = a->release_guard_since_cycle = UINT64_MAX - 1u;
+    assert(!gsm_live_peer_mt_wait_until(&peer, g_rf.bts.clock.cycle));
+}
+
+static void test_local_sms_waits(void)
+{
+    GsmLivePeer peer;
+    make_local_ring(&peer);
+    peer.state = GSM_LIVE_PEER_MT_SMS;
+    peer.link_was_in_call = peer.link_notify_mask = 0;
+    GsmBtsState *bts = &g_rf.bts;
+    bts->epoch = 3;
+    bts->assignment_generation = 7;
+    bts->clock.cycle = 12;
+    bts->page = (GsmBtsPage){ .pending = 1, .seq = 42, .cfg_epoch = 3 };
+    GsmMtSmsAdapter *mt = &peer.mt_sms;
+    *mt = (GsmMtSmsAdapter){ .rf = &g_rf, .started = 1, .page_epoch = 3,
+        .page_sequence = 42, .state = GSM_MT_SMS_ADAPTER_WAIT_PAGE };
+    assert(!gsm_live_peer_sms_poll_quiet(NULL, 24));
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 11));
+    assert(gsm_live_peer_sms_poll_quiet(&peer, 24));
+    peer.link_mt_adapter_wanted = 1;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 24));
+    peer.link_mt_adapter_wanted = 0;
+    peer.sms_link.mt.active = 1;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 24));
+    peer.sms_link.mt.active = 0;
+    peer.state = GSM_LIVE_PEER_MO_SMS_LOOPBACK;
+    mt->state = GSM_MT_SMS_ADAPTER_WAIT_RACH;
+    mt->page_retry_armed = mt->page_seen = 1;
+    assert(gsm_live_peer_sms_poll_quiet(&peer, 24));
+    ++bts->page.seq;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 24));
+    --bts->page.seq;
+    bts->page.pending = 0;
+    bts->page.air_pending = 1;
+    assert(gsm_live_peer_sms_poll_quiet(&peer, 24));
+    bts->page.air_pending = 0;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 24)); /* re-page */
+    mt->assigned = 1;
+    mt->assignment_generation = 7;
+    mt->config_epoch = 3;
+    mt->state = GSM_MT_SMS_ADAPTER_WAIT_UA;
+    mt->paging_response_seen = 1;
+    assert(gsm_live_peer_sms_poll_quiet(&peer, 24));
+    mt->contention_ua_delivered = 1;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 24)); /* retry admission */
+    mt->state = GSM_MT_SMS_ADAPTER_SMS_WAIT_I_ACK;
+    mt->sms_i_retry_qs = 20;
+    assert(gsm_live_peer_sms_poll_quiet(&peer, 239));
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 240));
+    mt->aborting = 1;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 239));
+    mt->aborting = 0;
+    mt->state = GSM_MT_SMS_ADAPTER_SMS_WAIT_DISC;
+    mt->release_deadline_cycle = 100;
+    assert(gsm_live_peer_sms_poll_quiet(&peer, 99));
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 100));
+
+    peer.state = GSM_LIVE_PEER_MO_SMS;
+    GsmMoSmsAdapter *mo = &peer.mo_sms;
+    *mo = (GsmMoSmsAdapter){ .rf = &g_rf, .armed = 1, .assigned = 1,
+        .assignment_generation = 7, .config_epoch = 3,
+        .state = GSM_MO_SMS_ADAPTER_WAIT_UL, .transaction_deadline_cycle = 120 };
+    assert(gsm_live_peer_sms_poll_quiet(&peer, 119));
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 120));
+    mo->rp_deadline_cycle = 60;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 60));
+    mo->tx_ready = 1;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 59));
+    mo->tx_ready = 0;
+    mo->cancelled = 1;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 59));
+    mo->cancelled = 0;
+    mo->state = GSM_MO_SMS_ADAPTER_WAIT_TX_DELIVERY;
+    GsmBtsSdcchDl *dl = &bts->sdcch_dl.pub;
+    bts->sdcch_dl.valid = 1;
+    *dl = (GsmBtsSdcchDl){ .pending = 1, .cfg_epoch = 3, .assignment_generation = 7,
+        .source_seq = 21, .block_fn = 119, .provenance = 8, .delivered = 3 };
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 59));
+    mo->pending = (GsmMoSmsAdapterPending){ .pending = 1, .source_seq = 21,
+        .kind = GSM_MO_SMS_ADAPTER_PENDING_SMS, .block_fn = 119,
+        .provenance = 8, .delivered_floor = 3 };
+    assert(gsm_live_peer_sms_poll_quiet(&peer, 59));
+    ++dl->invalidated;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 59));
+    --dl->invalidated;
+    ++dl->l2[1];
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 59));
+    --dl->l2[1];
+    ++dl->source_seq;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 59));
+    --dl->source_seq;
+    ++dl->delivered;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 59));
+    --dl->delivered;
+    ++bts->assignment_generation;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 59));
+    --bts->assignment_generation;
+    dl->pending = 0;
+    assert(!gsm_live_peer_sms_poll_quiet(&peer, 59));
+}
+
+static void test_local_access_wait(void)
+{
+    GsmLivePeer peer;
+    make_peer(&peer);
+    peer.ports.bts = &g_rf.bts;
+    peer.ports.radio = &g_rf.radio;
+    g_rf.bts.frozen = 1;
+    g_rf.bts.epoch = 3u;
+    g_rf.bts.assignment_generation = 7u;
+    g_rf.radio.rx_assignment = (GsmBtsRxAssignment){
+        .valid = 1, .locked = 1, .config_frozen = 1, .config_epoch = 3u,
+        .generation = 7u, .source_seq = 2u, .transaction_seq = 1u, .channel_type = 8u };
+    peer.mo_prelude[0] = (CobbaRfP1Event){ .type = COBBA_RF_P1_RACH,
+        .valid = 1, .decoded = 1, .sequence = 1 };
+    peer.mo_prelude[1] = (CobbaRfP1Event){ .type = COBBA_RF_P1_AGCH,
+        .valid = 1, .sequence = 2 };
+    peer.mo_prelude[2] = (CobbaRfP1Event){ .type = COBBA_RF_P1_ASSIGNMENT,
+        .valid = 1, .sequence = 3, .assignment_generation = 7u, .config_epoch = 3u,
+        .assignment_valid = 1, .config_valid = 1, .channel_type_valid = 1,
+        .channel_type = 8u, .bsic_valid = 1, .arfcn_valid = 1, .tn_valid = 1,
+        .subslot_valid = 1, .tsc_valid = 1 };
+    peer.p1_sequence = 3;
+    peer.mo_prelude_count = 2;
+    assert(!gsm_live_peer_waiting_for_sabm(&peer));
+    peer.mo_prelude_count = 3;
+    assert(gsm_live_peer_waiting_for_sabm(&peer));
+    ++peer.p1_sequence;
+    assert(!gsm_live_peer_waiting_for_sabm(&peer));
+    --peer.p1_sequence;
+    peer.mo_owner = GSM_LIVE_PEER_MO_SMS_OWNER;
+    assert(!gsm_live_peer_waiting_for_sabm(&peer));
+    peer.mo_owner = GSM_LIVE_PEER_MO_NONE;
+    ++g_rf.radio.rx_assignment.tn;
+    assert(!gsm_live_peer_waiting_for_sabm(&peer));
+    --g_rf.radio.rx_assignment.tn;
+    ++g_rf.bts.epoch;
+    assert(!gsm_live_peer_waiting_for_sabm(&peer));
+}
+
 int main(void)
 {
+    test_local_sms_waits();
+    test_local_access_wait();
+    test_local_alerting_poll();
+    test_local_control_waits();
+    test_local_setup_waits();
     test_page_starts_adapter();
     test_radio_number_installs_cli();
     test_page_busy_out();

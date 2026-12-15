@@ -382,8 +382,49 @@ static void test_selected_image_loader(const ModelProfile *profile)
     unsetenv("DSP54_NODROM");
 }
 
+static void test_hle_profile_selection(void)
+{
+    Dsp54ImageRequest request = {0};
+    CHECK("no profile cannot authorize HLE", !dsp54_image_request_profile_only(&request));
+    if (!temp_template(request.program_path, sizeof request.program_path) ||
+        !temp_template(request.drom_path, sizeof request.drom_path)) {
+        CHECK("HLE fixture paths fit", 0);
+        return;
+    }
+    int fd = mkstemp(request.program_path);
+    int data = mkstemp(request.drom_path);
+    CHECK("temporary HLE paths", fd >= 0 && data >= 0);
+    if (fd >= 0) {
+        close(fd);
+        CHECK("unrecognized program cannot select modeled DSP",
+              !dsp54_image_request_profile_only(&request));
+        unlink(request.program_path);
+    }
+    if (data >= 0) {
+        close(data);
+        CHECK("partial DROM-only install cannot select modeled DSP",
+              !dsp54_image_request_profile_only(&request));
+        unlink(request.drom_path);
+    }
+    CHECK("absent program and DROM allow modeled DSP",
+          dsp54_image_request_profile_only(&request));
+    uint8_t *const disallow[] = {
+        &request.has_program_override, &request.has_drom_override,
+        &request.has_protocol_override, &request.disable_drom, &request.has_drom_geometry,
+        &request.program_available, &request.drom_available, &request.program_path_too_long,
+        &request.drom_path_too_long, &request.has_program_identity, &request.has_drom_identity
+    };
+    for (size_t i = 0; i < sizeof disallow / sizeof disallow[0]; ++i) {
+        *disallow[i] = 1;
+        CHECK("respect explicit choices and supplied images",
+              !dsp54_image_request_profile_only(&request));
+        *disallow[i] = 0;
+    }
+}
+
 int main(void)
 {
+    test_hle_profile_selection();
     const ModelProfile *p5110 = model_by_name("5110");
     const ModelProfile *p6110 = model_by_name("6110");
     const ModelProfile *p3310 = model_by_name("3310");

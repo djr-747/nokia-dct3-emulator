@@ -194,7 +194,7 @@ def main(argv=None):
     storage_inputs = relay_worker_inputs(args.relay, args.relay_worker)
     args.relay_worker = storage_inputs[0]
     artifacts = [args.binary, args.relay, args.voice_peer, FIRMWARE, IMAGE, DROM, REPLAY,
-                 ROOT / "third_party/swsim/gsm.json", *storage_inputs]
+                 *storage_inputs]
     for path in artifacts:
         if not path.is_file():
             parser.error("missing input: " + str(path))

@@ -35,6 +35,10 @@ void registration_bts_trace_init(RegistrationBtsTrace *trace,
                                  RegistrationBtsTraceSink sink,
                                  void *sink_ctx);
 
+/* Restore the terminal baseline without emitting new protocol edges. */
+int registration_bts_trace_restore_idle(RegistrationBtsTrace *trace,
+                                        const GsmBtsRegistrationLedger *ledger);
+
 /* Consume one BTS snapshot. Returns 1 when a new delta was emitted, 0 when
  * the observer state did not advance, and -1 for a NULL trace. */
 int registration_bts_trace_step(RegistrationBtsTrace *trace,

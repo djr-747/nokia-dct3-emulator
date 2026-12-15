@@ -56,14 +56,20 @@ class NetworkedGuiTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 speech_span([rows[0], tail], lambda *_: 0.6, diagnostic=True)
 
-    def test_native_runtime_proof_rejects_hle_disabled_sms_reset_and_c16_fallback(self):
+    def test_native_runtime_proof_rejects_hle_disabled_sms_reset_and_missing_cipher(self):
         text = ("[dspb] DSP backend = C54x; bound\n[gsm-link] enabled to local as fixture sms=1\n"
-                "[gsm-link] leg connected\nREG-RESULT final reset_count=0 reset_reason=0\n"
-                "[dual] chunks=200 experiment=1\n")
-        self.assertEqual(native_facts(text)["backend"], "C54x")
+                "[gsm-cipher] A5/1 registration enabled\n"
+                "[rf] AUTH-TRACE DROP reason=CIPHER-COMPLETE-DECODED\n"
+                "[rf] AUTH-TRACE DROP reason=SERVICE-DOWNLINK-CIPHER-ENABLED\n"
+                "[gsm-link] leg connected\nREG-RESULT final reset_count=0 reset_reason=0\n")
+        self.assertEqual(native_facts(text)["cipher"], "A5/1")
+        self.assertEqual(native_facts(text.replace("REG-RESULT final", "##..#...REG-RESULT final"))["backend"], "C54x")
+        with self.assertRaises(ValueError):
+            native_facts(text + "##..REG-RESULT final reset_count=0 reset_reason=0\n")
         for old, new in (("C54x", "HLE"), ("sms=1", "sms=0"), ("reset_count=0", "reset_count=1"),
-                         ("reset_reason=0", "reset_reason=16"), ("chunks=200", "chunks=0"),
-                         ("experiment=1", "experiment=0"), ("[gsm-link] leg connected", "")):
+                         ("reset_reason=0", "reset_reason=16"), ("[gsm-link] leg connected", ""),
+                         ("A5/1 registration enabled", "A5/0"), ("CIPHER-COMPLETE-DECODED", ""),
+                         ("SERVICE-DOWNLINK-CIPHER-ENABLED", "")):
             with self.assertRaises(ValueError):
                 native_facts(text.replace(old, new))
 
@@ -91,6 +97,19 @@ class NetworkedGuiTest(unittest.TestCase):
         c.remote(["link-peer: registered", "link-peer: MO leg connected", "handset-private alerting"])
         self.assertEqual(actions, ["start"])
         c.remote(["link-peer: MO leg alerting"] * 2)
+        c.remote(["link-peer: MO leg alerting"])
+        self.assertEqual(actions, ["start", b"A"])
+
+    def test_mt_training_waits_until_the_registration_channel_retires(self):
+        actions = []
+        c = Coordinator("mt", lambda: actions.append("start"), actions.append, wait_for_idle=True)
+        c.native(["[gsm-link] registration ready (BTS-observed)"])
+        c.bts([json.dumps(dict(phase="idle", phase_source="bts_protocol",
+                               facts=dict(assignment=dict(valid=1))))])
+        self.assertEqual(actions, [])
+        idle = json.dumps(dict(phase="idle", phase_source="bts_protocol",
+                               facts=dict(assignment=dict(valid=0))))
+        c.bts([idle, idle])
         c.remote(["link-peer: MO leg alerting"])
         self.assertEqual(actions, ["start", b"A"])
 

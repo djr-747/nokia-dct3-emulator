@@ -47,6 +47,7 @@ const ModelProfile model_6110 = {
         // 6110 panel/controller differs, the boot logic is unaffected — fix rendering post-standby.
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = LCD_GD40_PIXEL_ASPECT,
         .io_data = 0x2B, .io_cmd = 0x2C,
     },
     .keypad = {
@@ -71,11 +72,16 @@ const ModelProfile model_6110 = {
         .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        .vbatt = 0x260, .bsi = 0x208, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENOUT,
+        .pack = DCT3_BATTERY_PACK_BLS2_900,
     },
+    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
     .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
     .bus = &mad2_bus_serial,
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
     .asic = {
+        .hookdet_mask = 0x02,
         .irq_sources = 8,
     },
     .fw = {
@@ -105,7 +111,7 @@ const ModelProfile model_6110 = {
         .task14_state = 0, .task14_status = 0,
         // MMI serving byte: 0x10AAD0 (base 0x10AAB4 +28, sig-located @0x218A1E;
         // RAM-confirmed 02->80 at MCU PC 0x218A50, step 43,434,032 — see
-        // docs/research/rom4-. State cell
+        // docs/research/rom4-provisioning-handoff-2026-09-14.md. State cell
         // unlocated (0) — the NSE-3 struct drifts by one vs NSE-1, no entry yet.
         .mmi_serving_state = 0x0010AAD0u, .mmi_state = 0, .mmi_serving_value = 0x80u,
     },

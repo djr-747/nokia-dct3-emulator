@@ -1,0 +1,119 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="229" height="678" viewBox="0 0 229 678" data-design-width="352" data-light="#bde394"><defs>
+    <linearGradient id="chrome" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#696969" />
+      <stop offset="0.019" stop-color="#bdc0bf" />
+      <stop offset="0.045" stop-color="#dededb" />
+      <stop offset="0.058" stop-color="#f1efe9" />
+      <stop offset="0.08" stop-color="#8c8b8a" />
+      <stop offset="0.096" stop-color="#414344" />
+      <stop offset="0.12" stop-color="#c4c2bf" />
+      <stop offset="0.2" stop-color="#bebdbb" />
+      <stop offset="0.45" stop-color="#d2d1ce" />
+      <stop offset="0.72" stop-color="#cacac8" />
+      <stop offset="0.89" stop-color="#a8a8a7" />
+      <stop offset="0.925" stop-color="#eeede9" />
+      <stop offset="0.941" stop-color="#8f8d88" />
+      <stop offset="0.952" stop-color="#d6d5d1" />
+      <stop offset="0.972" stop-color="#f1f0ed" />
+      <stop offset="1" stop-color="#868681" />
+    </linearGradient>
+    <linearGradient id="cover" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#969696" />
+      <stop offset="0.022" stop-color="#d7d6d4" />
+      <stop offset="0.048" stop-color="#d8d7d5" />
+      <stop offset="0.087" stop-color="#c5c4c2" />
+      <stop offset="0.15" stop-color="#cbcac8" />
+      <stop offset="0.34" stop-color="#ccc9c6" />
+      <stop offset="0.56" stop-color="#d0cdca" />
+      <stop offset="0.78" stop-color="#d4d2cf" />
+      <stop offset="0.91" stop-color="#cdcbc9" />
+      <stop offset="0.94" stop-color="#c1bfbc" />
+      <stop offset="0.962" stop-color="#efedeb" />
+      <stop offset="0.979" stop-color="#e1dfdd" />
+      <stop offset="1" stop-color="#979794" />
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0.1" y2="1">
+      <stop offset="0" stop-color="#696968" />
+      <stop offset="0.2" stop-color="#e0ded9" />
+      <stop offset="0.35" stop-color="#b7b6b1" />
+      <stop offset="0.52" stop-color="#5a5959" />
+      <stop offset="0.74" stop-color="#e5e4dc" />
+      <stop offset="1" stop-color="#969690" />
+    </linearGradient>
+    <linearGradient id="upper" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#19191a" />
+      <stop offset="0.035" stop-color="#545353" />
+      <stop offset="0.075" stop-color="#272728" />
+      <stop offset="0.66" stop-color="#292829" />
+      <stop offset="0.875" stop-color="#333232" />
+      <stop offset="0.945" stop-color="#232323" />
+      <stop offset="0.985" stop-color="#444443" />
+      <stop offset="1" stop-color="#161617" />
+    </linearGradient>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0.7" y2="0.8">
+      <stop offset="0" stop-color="#383637" />
+      <stop offset="0.15" stop-color="#393638" />
+      <stop offset="0.65" stop-color="#2d2b2c" />
+      <stop offset="0.88" stop-color="#262425" />
+      <stop offset="1" stop-color="#1a181a" />
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#585b39" />
+      <stop offset="0.05" stop-color="#73794f" />
+      <stop offset="0.75" stop-color="#798052" />
+      <stop offset="0.94" stop-color="#5e6343" />
+      <stop offset="1" stop-color="#303322" />
+    </linearGradient>
+    <linearGradient id="blackkey" x1="0" y1="0" x2="0.1" y2="1">
+      <stop offset="0" stop-color="#4b4849" />
+      <stop offset="0.12" stop-color="#252425" />
+      <stop offset="0.55" stop-color="#171719" />
+      <stop offset="0.8" stop-color="#141416" />
+      <stop offset="0.95" stop-color="#242224" />
+      <stop offset="1" stop-color="#353335" />
+    </linearGradient>
+    <linearGradient id="tray" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#686967" />
+      <stop offset="0.059" stop-color="#deded7" />
+      <stop offset="0.098" stop-color="#e0dcd8" />
+      <stop offset="0.17" stop-color="#bab8b4" />
+      <stop offset="0.57" stop-color="#c5c1bc" />
+      <stop offset="0.875" stop-color="#b9b5b1" />
+      <stop offset="0.96" stop-color="#ece8df" />
+      <stop offset="1" stop-color="#8f8e89" />
+    </linearGradient>
+    <pattern id="fine-grain" patternUnits="userSpaceOnUse" width="5" height="6">
+      <ellipse cx="1" cy="0.8" rx="0.29" ry="0.29" fill="#8d8a83" />
+      <ellipse cx="4.1" cy="2.8" rx="0.24" ry="0.24" fill="#72706e" />
+      <ellipse cx="2.5" cy="5.1" rx="0.3" ry="0.3" fill="#101012" />
+      <ellipse cx="0.35" cy="3.9" rx="0.28" ry="0.28" fill="#75716e" />
+      <ellipse cx="2.7" cy="1.8" rx="0.23" ry="0.23" fill="#777371" />
+    </pattern>
+    <radialGradient id="chrome-shadow">
+      <stop offset="0" stop-color="#635f65" stop-opacity="0.18" />
+      <stop offset="0.52" stop-color="#777479" stop-opacity="0.1" />
+      <stop offset="1" stop-color="#898889" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="chrome-flare">
+      <stop offset="0" stop-color="#f7f3ef" stop-opacity="0.11" />
+      <stop offset="0.68" stop-color="#e8e3df" stop-opacity="0.045" />
+      <stop offset="1" stop-color="#e2dedb" stop-opacity="0" />
+    </radialGradient>
+  <linearGradient id="key-socket-silver" x1="0" y1="0" x2=".20" y2="1"><stop offset="0" stop-color="#d9d6cd" /><stop offset="0.28" stop-color="#a09c91" /><stop offset="0.6" stop-color="#62605a" /><stop offset="1" stop-color="#443f36" /></linearGradient></defs>
+  <g id="slide-cover" data-slide-travel="154" data-closed-height="524">
+    <path d="M6 252 C7.47 243.74 18.23 252.82 20 254 C21.77 255.18 23.21 260.95 24 264 C24.79 267.05 26.92 281.07 28 285 C29.08 288.93 33.43 300.85 35 304 C36.57 307.15 41.84 315.03 44 317 C46.16 318.97 53.26 322.72 57 324 C60.74 325.28 76.59 329.21 82 330 C87.41 330.79 105.81 332 112 332 C118.19 332 139.2 330.59 145 330 C150.8 329.41 167.07 326.98 171 326 C174.93 325.02 182.74 321.67 185 320 C187.26 318.33 192.53 311.75 194 309 C195.47 306.25 199.02 295.74 200 292 C200.98 288.26 203.41 274.44 204 271 C204.59 267.56 204.43 258.87 206 257 C207.57 255.13 218.62 250.72 220 252 C221.38 253.28 220.1 258 220 270 C219.9 282 219.2 353.35 219 374 C218.8 394.65 218.29 468 218 480 C217.71 492 217.08 493.74 216 496 C214.92 498.26 210.44 501.43 207 503 C203.56 504.57 186.7 510.52 181 512 C175.3 513.48 155.29 517.12 149 518 C142.71 518.88 123.19 520.9 117 521 C110.81 521.1 92.29 519.69 86 519 C79.71 518.31 59 515.28 53 514 C47 512.72 29.23 507.48 25 506 C20.77 504.52 11.87 500.57 10 499 C8.13 497.43 6.49 496.29 6 490 C5.51 483.71 5.1 449.95 5 435 C4.9 420.05 4.9 356 5 338 C5.1 320 4.53 260.26 6 252 Z" fill="url(#cover)" id="slide-handle" stroke="#babbb7" stroke-width="1.25" />
+    <ellipse cx="110" cy="482" rx="97" ry="28" fill="url(#chrome-shadow)" />
+    <ellipse cx="134" cy="391" rx="85" ry="104" fill="url(#chrome-flare)" />
+    <path d="M7 253 L20 255 Q25 298 39 313 Q50 329 79 331 Q112 336 146 331 Q175 330 190 315 Q202 300 206 258 L220 253" fill="none" stroke="#494745" stroke-width="1.4" />
+    <path d="M23 257 Q29 310 48 320 Q66 332 111 333 Q171 335 188 318 Q201 304 207 269" fill="none" stroke="#f0efea" stroke-width="1.6" />
+    <path d="M92.5 342 Q95.5 337 114 338 Q133.5 338 135.5 342.6" fill="none" stroke="#73716e" stroke-width="1.25" />
+    <path d="M94.5 342.4 Q114 340 132.5 342.4" fill="none" stroke="#eae7e1" stroke-width="1.65" />
+    <path d="M98.5 356 Q101.5 351 114 352 Q127.5 352 129.5 356.6" fill="none" stroke="#73716e" stroke-width="1.25" />
+    <path d="M100.5 356.4 Q114 354 126.5 356.4" fill="none" stroke="#eae7e1" stroke-width="1.65" />
+    <path d="M209 265 Q211 312 210 365 Q207 449 212 484" fill="none" stroke="#a2a09d" stroke-width="1.65" />
+    <path d="M214 262 Q215 335 214 412 Q213 456 215 480" fill="none" stroke="#e7e5e2" stroke-width="2.0" />
+    <path d="M112 517.8 q3 -.9 5 -.3" fill="none" stroke="#918d89" stroke-width="0.75" />
+    <path d="M11 494 Q26 509 82 516 Q121 524 166 515 Q198 509 213 497" fill="none" stroke="#c1bfbb" stroke-width="1.45" />
+  </g>
+</svg>

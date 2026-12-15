@@ -1,104 +1,43 @@
 /* Included by the bridge contracts: focused cross-domain ownership checks. */
-#include "dsp54_cosim_idle_hb.h"
 #include <pthread.h>
 
-static void heartbeat_test_fiq(void *opaque, unsigned line)
+static void count_mdi_fiq(void *opaque, unsigned line)
 {
-    unsigned *counts = opaque;
-    ++counts[0];
-    counts[1] = line;
+    if (line == 0u) ++*(unsigned *)opaque;
 }
 
-static void test_heartbeat_interrupt_service(void)
+/* An empty receive ring belongs to the DSP. Even several seconds of
+ * scheduler time cannot produce an MDI record while reset is asserted. */
+static void test_native_mdi_ownership(void)
 {
     Dct3Machine mach;
-    Dsp54BridgeCtx *bridge;
-    DspTickServices svc;
-    unsigned counts[2] = {0u, 99u};
-    uint16_t head, tail;
-    const uint64_t period = 25000000u;
-    const ModelProfile *original_model;
-    ModelProfile other_model = model_3310;
-
+    unsigned fiq0 = 0;
     setenv("DSP54_COSIM", "1", 1);
-    setenv("DSPKA_CYC", "25000000", 1);
     machine_init(&mach, &model_3310);
     mad2_dsp_c54x_ensure_init(&mach.mad2);
-    bridge = mach.mad2.dsp_backend;
+    Dsp54BridgeCtx *bridge = mach.mad2.dsp_backend;
     CHECK(bridge && bridge->dsp);
     if (!bridge || !bridge->dsp) return;
-    mach.mad2.dsp_selftest_off = 1;
-    mach.mad2.fiq_pending = 0x80u;
-    svc = machine_dsp_tick_services_captured(&mach, 1000u,
-                                             DSP54_IDLE_HB_START_STEPS);
-    svc.irq.ctx = counts;
-    svc.irq.raise_fiq = heartbeat_test_fiq;
-    dsp54_install_tick_services(bridge, &svc);
-    head = tail = DSP54_IDLE_HB_RING_FIRST;
-    dsp54_hpi_write(bridge->dsp, mach.mad2.fw.mdircv_head, head);
-    dsp54_hpi_write(bridge->dsp, mach.mad2.fw.mdircv_tail, tail);
-    bridge->drv.hb_next_cyc = 0u;
+    CHECK(mach.mad2.dsp_hle_quiet && !bridge->dsp_run);
 
-    c54x_hub_mdi_idle_heartbeat(bridge);
-    CHECK(bridge->drv.hb_next_cyc == 0u && counts[0] == 0u);
-    svc.clock.dsp_steps++;
-    dsp54_install_tick_services(bridge, &svc);
-    mach.mad2.dsp_selftest_off = 0;
-    c54x_hub_mdi_idle_heartbeat(bridge);
-    CHECK(bridge->drv.hb_next_cyc == 0u && counts[0] == 0u);
-    mach.mad2.dsp_selftest_off = 1;
-    original_model = mach.mad2.model;
-    other_model.name = "unsupported-heartbeat-profile";
-    mach.mad2.model = &other_model;
-    c54x_hub_mdi_idle_heartbeat(bridge);
-    CHECK(bridge->drv.hb_next_cyc == 0u && counts[0] == 0u);
-    mach.mad2.model = original_model;
-    c54x_hub_mdi_idle_heartbeat(bridge);
-    CHECK(bridge->drv.hb_next_cyc == 1000u + period && counts[0] == 0u);
-
-    svc.clock.rtc_mono = 1000u + period - 1u;
-    dsp54_install_tick_services(bridge, &svc);
-    c54x_hub_mdi_idle_heartbeat(bridge);
-    CHECK(bridge->drv.hb_next_cyc == 1000u + period && counts[0] == 0u);
-    /* Due with insufficient room: retain the overdue deadline so every
-     * subsequent tick retries; no cursor or interrupt may be published. */
-    svc.clock.rtc_mono++;
-    dsp54_install_tick_services(bridge, &svc);
-    dsp54_hpi_write(bridge->dsp, mach.mad2.fw.mdircv_head,
-                    dsp54_idle_hb_next_tail(tail));
-    c54x_hub_mdi_idle_heartbeat(bridge);
-    CHECK(bridge->drv.hb_next_cyc == 1000u + period && counts[0] == 0u);
-    CHECK(dsp54_hpi_read(bridge->dsp, mach.mad2.fw.mdircv_tail) == tail);
-
-    dsp54_hpi_write(bridge->dsp, mach.mad2.fw.mdircv_head, head);
-    svc.clock.rtc_mono++;
-    dsp54_install_tick_services(bridge, &svc);
-    c54x_hub_mdi_idle_heartbeat(bridge);
-    CHECK(counts[0] == 1u && counts[1] == 0u);
-    CHECK(mach.mad2.fiq_pending == 0x80u);
-    CHECK(bridge->drv.hb_pulses == 1u);
-    CHECK(bridge->drv.hb_next_cyc == svc.clock.rtc_mono + period);
-    CHECK(dsp54_hpi_read(bridge->dsp, mach.mad2.fw.mdircv_q) ==
-          DSP54_IDLE_HB_WORD);
-    for (unsigned i = 0; i < DSP54_IDLE_HB_WORDS; ++i)
-        tail = dsp54_idle_hb_next_tail(tail);
-    CHECK(dsp54_hpi_read(bridge->dsp, mach.mad2.fw.mdircv_tail) == tail);
-    c54x_hub_mdi_idle_heartbeat(bridge);
-    CHECK(counts[0] == 1u);   /* No duplicate before the next deadline. */
-    /* An invalid due ring also retains its deadline, including a retry
-     * at the same captured timestamp after pointers become valid. */
-    svc.clock.rtc_mono = bridge->drv.hb_next_cyc;
-    dsp54_install_tick_services(bridge, &svc);
-    dsp54_hpi_write(bridge->dsp, mach.mad2.fw.mdircv_head, 0u);
-    dsp54_hpi_write(bridge->dsp, mach.mad2.fw.mdircv_tail, 0u);
-    c54x_hub_mdi_idle_heartbeat(bridge);
-    CHECK(counts[0] == 1u && bridge->drv.hb_next_cyc == svc.clock.rtc_mono);
-    dsp54_hpi_write(bridge->dsp, mach.mad2.fw.mdircv_head, head);
-    dsp54_hpi_write(bridge->dsp, mach.mad2.fw.mdircv_tail, head);
-    c54x_hub_mdi_idle_heartbeat(bridge);
-    CHECK(counts[0] == 2u && bridge->drv.hb_pulses == 2u);
-    CHECK(bridge->drv.hb_next_cyc == svc.clock.rtc_mono + period);
-    CHECK(mach.mad2.fiq_pending == 0x80u);
+    const uint32_t q = mach.mad2.fw.mdircv_q;
+    const uint32_t head = mach.mad2.fw.mdircv_head;
+    const uint32_t tail = mach.mad2.fw.mdircv_tail;
+    dsp54_hpi_write(bridge->dsp, head, 0x80u);
+    dsp54_hpi_write(bridge->dsp, tail, 0x80u);
+    dsp54_hpi_write(bridge->dsp, q, 0xa55au);
+    for (unsigned sec = 2; sec <= 8; sec += 2) {
+        DspTickServices svc = machine_dsp_tick_services_captured(
+            &mach, sec * 13000000u, sec * 4000000u);
+        svc.irq.ctx = &fiq0;
+        svc.irq.raise_fiq = count_mdi_fiq;
+        dsp54_install_tick_services(bridge, &svc);
+        c54x_tick(bridge, &svc);
+    }
+    CHECK(!bridge->dsp_run && fiq0 == 0u);
+    CHECK(dsp54_hpi_read(bridge->dsp, head) == 0x80u);
+    CHECK(dsp54_hpi_read(bridge->dsp, tail) == 0x80u);
+    CHECK(dsp54_hpi_read(bridge->dsp, q) == 0xa55au);
 }
 
 typedef struct LocalSyncProbe {

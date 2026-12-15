@@ -276,3 +276,21 @@ int mad2_intercept_panic_early(Dct3Machine* mach, uint32_t reason, uint32_t resu
     (void)source;
     return 0;
 }
+
+// Print the audit counters recorded by the MMIO router.
+void mad2_mmio_audit_dump(const Dct3Machine* mach) {
+    if (!getenv("MMIOAUDIT")) return;
+    const MachineDiag *dg = &mach->diag;
+    printf("\n=== MMIO_AUDIT — fall-through (unhandled) MMIO accesses ===\n");
+    printf("  offset   reads first_pc   writes first_pc  first_val\n");
+    for (int i = 0; i < 0x100; i++) {
+        if (dg->mmio_audit_r[i] || dg->mmio_audit_w[i]) {
+            printf("  0x%02X   %6u   0x%06X   %6u   0x%06X   0x%02X\n",
+                   i,
+                   dg->mmio_audit_r[i], dg->mmio_audit_first_pc[i],
+                   dg->mmio_audit_w[i], dg->mmio_audit_first_pc_w[i],
+                   dg->mmio_audit_first_val_w[i]);
+        }
+    }
+    printf("===\n");
+}

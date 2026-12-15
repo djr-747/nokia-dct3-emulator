@@ -7,6 +7,8 @@
 #include "machine/machine.h"
 #include "dsp/c54x/dsp54_bridge_internal.h"
 #include "dsp/c54x/dct3_dsp54.h"
+#include "hw/cobba/cobba_audio.h"
+#include "host/audio.h"
 
 static void copy_status_text(char *dst, size_t dst_size, const char *src)
 {
@@ -142,16 +144,47 @@ static void console_snapshot_rx_gaps(CosimConsole *console,
 /* Frontend inspection only: do not unlock the bridge's private-observation
  * seams. A stale/reset binding is unavailable rather than a zero-register DSP. */
 static void console_dsp_snapshot(const CosimConsole *console,
-                                 GuiCosimDspStatus *out)
+                                 GuiCosimSnapshot *snapshot)
 {
     const Dsp54BridgeCtx *bridge;
     Dsp54Status status;
     if (!console->monitor_enabled || !console->attached)
         return;
+    const DspOps *dsp = machine_active_dsp(console->machine);
+    if (dsp && dsp->inspect_event && console->machine->mad2.dsp_backend) {
+        DspEventStatus event = {0};
+        dsp->inspect_event(console->machine->mad2.dsp_backend, &event);
+        snapshot->event_dsp = (GuiCosimEventDspStatus){
+            .rom_version = event.rom_version, .next_wake = event.next_wake,
+            .mdi_consumer = event.mdi_consumer, .mdi_producer = event.mdi_producer,
+            .short_event = event.short_event, .mdi_posted = event.mdi_posted,
+            .halted = event.halted, .halt_rtc = event.halt_rtc,
+            .halt_opcode = (uint8_t)event.halt_header, .halt_length = event.halt_header >> 8,
+            .halt_short_word = event.halt_short_word,
+            .rom4_traffic_tx_power = event.rom4_traffic_tx_power,
+            .rom4_traffic_tx_power_staged = event.rom4_traffic_tx_power_staged,
+            .rom4_traffic_audio_enabled = event.rom4_traffic_audio_enabled,
+        };
+        snapshot->codec_mic_open = event.codec_mic_open && !event.halted;
+        copy_status_text(snapshot->event_dsp.phase, sizeof snapshot->event_dsp.phase, event.phase);
+        return;
+    }
+    if (console->machine->dsp_composition != DSP_COMPOSITION_C54X)
+        return;
+    GuiCosimDspStatus *out = &snapshot->dsp;
     bridge = (const Dsp54BridgeCtx *)console->machine->mad2.dsp_backend;
     if (!bridge || console->binding.bridge != bridge || !bridge->dsp ||
         console->binding.dsp != bridge->dsp)
         return;
+    if (bridge->dsp_run) {
+        const bool rom6 = bridge->selected_image_protocol == DSP54_RF_PROTOCOL_ROM6;
+        if (rom6 && machine_audio_connector(console->machine) != DCT3_AUDIO_CONNECTOR_NHM5_JANETTE)
+            snapshot->codec_mic_open = cobba_audio_rom6_mic_enabled(bridge->cobba_regs.reg[8]);
+        else
+            snapshot->codec_mic_open = (rom6 || dsp54_serial_rx_enabled(bridge->dsp, 0u)) &&
+                emu_audio_cobba_mic_connected(&console->machine->mad2,
+                    bridge->cobba_regs.reg[8], bridge->cobba_regs.reg[9], bridge->cobba_regs.reg[7]);
+    }
     dsp54_status(bridge->dsp, &status);
     out->pc = status.pc; out->xpc = status.xpc; out->sp = status.sp;
     out->imr = status.imr; out->ifr = status.ifr;
@@ -194,7 +227,7 @@ int cosim_console_snapshot(void *opaque, GuiCosimSnapshot *out)
     out->tx_iq = tx_iq_destination;
     out->tx_iq_capacity = tx_iq_capacity;
     out->abi_version = GUI_COSIM_ABI_VERSION;
-    console_dsp_snapshot(console, &out->dsp);
+    console_dsp_snapshot(console, out);
     if (console->live_peer) {
         memset(&peer_status, 0, sizeof peer_status);
         gsm_live_peer_status(console->live_peer, &peer_status);
@@ -315,7 +348,7 @@ int cosim_console_snapshot(void *opaque, GuiCosimSnapshot *out)
             ++console->snapshot_tx_nonzero;
         if (out->tx_iq_received)
             ++console->snapshot_tx_iq_nonzero;
-        if (out->dsp.valid)
+        if (out->dsp.valid || out->event_dsp.rom_version)
             ++console->snapshot_dsp_valid;
         if (out->rx_received > console->snapshot_max_rx_received)
             console->snapshot_max_rx_received = out->rx_received;

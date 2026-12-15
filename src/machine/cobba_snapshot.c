@@ -3,9 +3,8 @@
  * Const tables and the env-derived rf_lazy function pointer are excluded:
  * they are re-derived identically in a fresh process with the same firmware
  * and environment. Bump COBBA_RF_SNAPSHOT_VERSION whenever this table or any
- * field's type changes. Single current schema: only the exact live size
- * loads; there are no legacy prefixes, migration tables, or conversion
- * paths. */
+ * field's type changes. The prior single-cell schema omits the aligned
+ * scan-cell slot at the end of the BTS state. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -14,10 +13,10 @@
 #include "mad2/cobba.h"
 
 /* ---- Whole-RF-state snapshot (whole-machine resume support) ---- */
-#define COBBA_RF_SNAPSHOT_VERSION 35u
+#define COBBA_RF_SNAPSHOT_VERSION 38u
+#define COBBA_RF_SNAPSHOT_SINGLE_CELL 37u
 
 #define COBBA_RF_SNAPSHOT_FIELDS(X) \
-    X((*st)) \
     X((*st).radio.sacch_wave) X((*st).radio.sacch_wave_valid) X((*st).radio.sacch_wave_fn) \
     X((*st).radio.sacch_wave_epoch) X((*st).radio.sacch_wave_kind) \
     X((*st).radio.sacch_wave_generation) \
@@ -99,22 +98,35 @@ uint32_t cobba_rf_snapshot_version(void)
 size_t cobba_rf_snapshot_size(void)
 {
 
-    /* Field lists name (*st); sizes are type-level (unevaluated sizeof),
-     * so a null token suffices — no instance is read. */
+    /* The raw prefix is followed by the original field-ordered sections. */
     const CobbaRfState *st = 0;
     (void)st;
-    size_t n = 0;
+    size_t n = sizeof *st;
 #define COBBA_SNAP_SZ(f) n += sizeof(f);
     COBBA_RF_SNAPSHOT_FIELDS(COBBA_SNAP_SZ)
 #undef COBBA_SNAP_SZ
     return n;
 }
 
+size_t cobba_rf_snapshot_scan_cell_bytes(void)
+{
+    return sizeof(GsmBtsState) - offsetof(GsmBtsState, scan_cell);
+}
+
+int cobba_rf_snapshot_accepts(uint32_t version, size_t len)
+{
+    const size_t current = cobba_rf_snapshot_size();
+    return (version == COBBA_RF_SNAPSHOT_VERSION && len == current) ||
+           (version == COBBA_RF_SNAPSHOT_SINGLE_CELL &&
+            len == current - cobba_rf_snapshot_scan_cell_bytes());
+}
+
 int cobba_rf_snapshot_save(CobbaRfState *st, void *buf, size_t len)
 {
-    size_t off = 0;
     if (!st || !buf || len < cobba_rf_snapshot_size())
         return -1;
+    memcpy(buf, st, sizeof *st);
+    size_t off = sizeof *st;
 #define COBBA_SNAP_WR(f) \
     memcpy((uint8_t *)buf + off, &(f), sizeof(f)); off += sizeof(f);
     COBBA_RF_SNAPSHOT_FIELDS(COBBA_SNAP_WR)
@@ -128,32 +140,64 @@ int cobba_rf_snapshot_save(CobbaRfState *st, void *buf, size_t len)
     memset((uint8_t *)buf + (size_t)((const uint8_t *)&st->bts.link_port -
                                      (const uint8_t *)st),
            0, sizeof st->bts.link_port);
+    memset((uint8_t *)buf + (size_t)((const uint8_t *)&st->radio.tch_audio.fish_frames -
+                                     (const uint8_t *)st),
+           0, sizeof st->radio.tch_audio.fish_frames);
     return (int)off;
 }
 
-int cobba_rf_snapshot_load(CobbaRfState *st, const void *buf, size_t len)
+bool cobba_rf_snapshot_peer_audio_matches(const CobbaRfOwner *owner,
+                                           const void *buf, size_t len,
+                                           unsigned frame_count)
 {
-    size_t off = 0;
-    if (!st || !buf || len != cobba_rf_snapshot_size())
+    if (!owner || !owner->state || !owner->radio ||
+        !buf || len != cobba_rf_snapshot_size() || !frame_count)
+        return false;
+    const GsmRadioTchAudioState *audio = &owner->radio->tch_audio;
+    const size_t offset = (const uint8_t *)audio - (const uint8_t *)owner->state;
+    GsmRadioTchAudioState saved;
+    memcpy(&saved, (const uint8_t *)buf + offset, sizeof saved);
+    return saved.bound == 1u && saved.fish_frame_count == frame_count;
+}
+
+int cobba_rf_snapshot_load(CobbaRfState *st, const void *buf, size_t len,
+                         bool have_local_peer)
+{
+    const size_t current = cobba_rf_snapshot_size();
+    const size_t gap = cobba_rf_snapshot_scan_cell_bytes();
+    if (!st || !buf || (len != current && len != current - gap))
         return -1;
+    size_t off = sizeof *st;
+    if (len == current) {
+        memcpy(st, buf, sizeof *st);
+    } else {
+        uint8_t *dst = (uint8_t *)st;
+        const size_t start = (uint8_t *)&st->bts.scan_cell - dst;
+        memcpy(dst, buf, start);
+        memset(dst + start, 0, gap);
+        memcpy(dst + start + gap, (const uint8_t *)buf + start,
+               sizeof *st - start - gap);
+        off -= gap;
+    }
 #define COBBA_SNAP_RD(f) \
     memcpy(&(f), (const uint8_t *)buf + off, sizeof(f)); off += sizeof(f);
     COBBA_RF_SNAPSHOT_FIELDS(COBBA_SNAP_RD)
 #undef COBBA_SNAP_RD
     if (off != len)
         return -1;
-    /* The staged successor is host-scenario state by design.  A restored
-     * active transaction may finish normally, but no pre-restore successor
-     * may be inferred or retimed after that boundary. */
     /* Production link port: transport endpoints live outside serialized
      * state, so a restore detaches the port (queue contents never entered
      * the snapshot).  The composition owner rebinds explicitly; stale
      * media is fenced by the endpoint's media sync generation. */
     st->bts.link_port = NULL;
-    memset(&st->bts.facch_dl_staged, 0, sizeof st->bts.facch_dl_staged);
-    st->bts.facch_dl_staged_promoted = 0u;
+    st->radio.tch_audio.fish_frames = NULL;
+    if (!have_local_peer) {
+        /* These radio queues belong to the native protocol coordinator. */
+        memset(&st->bts.facch_dl_staged, 0, sizeof st->bts.facch_dl_staged);
+        st->bts.facch_dl_staged_promoted = 0u;
+        rf_tx_speech_transient_reset(&st->bts, &st->radio);
+    }
     st->observer.tx_trace_init = 0;
-    rf_tx_speech_transient_reset(&st->bts, &st->radio);
     /* UNFAITHFULL: admitted offline input does not require receiver initialization;
      * restoring it must preserve the same radio/RX flags as direct use. */
     CobbaRfOwner owner = cobba_rf_owner_from_state(st);
@@ -163,6 +207,7 @@ int cobba_rf_snapshot_load(CobbaRfState *st, const void *buf, size_t len)
     /* The quarter-symbol cursor is execution-only and not serialized.  A
      * successful restore must service once before allowing same-qs skips. */
     rf_master_service_invalidate(&st->rf_master_service_dirty, &st->rf_master_service_qs, &st->rf_master_service_valid);
-    rf_p1_generation_bump(&st->radio);
+    if (!have_local_peer)
+        rf_p1_generation_bump(&st->radio);
     return 0;
 }

@@ -133,7 +133,6 @@ def require_early_answer(proof):
     native=mapping(row.get('native_runtime'),'early-answer native runtime')
     if (row.get('phase_source')!='bts_protocol' or row.get('sms_runtime') is not True or
             native.get('backend')!='C54x' or native.get('sms') is not True or
-            native.get('c16') is not True or
             any(type(native.get(key)) is not int or native[key]!=0
                 for key in ('reset_count','reset_reason'))):
         raise ValueError('genuine native early-answer speech required')

@@ -27,6 +27,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 // Narrow memory: RAM backing + address mask. Backends read and write record
@@ -168,6 +169,33 @@ typedef struct DspHostServices {
 
 // Backend hooks consume only the backend instance and the host-service
 // boundary. Model profiles select this contract; they do not define it.
+struct CobbaRfSampleObserverContext;
+struct GsmRadioTxIqObserver;
+struct TxEventMonitor;
+struct Mu4Board;
+struct DspFbus;
+typedef struct DspRfObservers {
+    struct CobbaRfSampleObserverContext *rx;
+    const struct GsmRadioTxIqObserver *tx_iq;
+    struct TxEventMonitor *tx_events;
+} DspRfObservers;
+
+typedef struct DspEventStatus {
+    const char *phase; /* Static backend label. */
+    uint64_t next_wake;
+    uint64_t halt_rtc;
+    uint16_t mdi_consumer, mdi_producer, short_event;
+    uint16_t halt_header, halt_short_word;
+    uint8_t rom_version;
+    uint8_t host_payload_status;
+    uint8_t rom4_traffic_tx_power;
+    bool rom4_traffic_audio_enabled;
+    bool codec_mic_open;
+    bool rom4_traffic_tx_power_staged;
+    bool mdi_posted;
+    bool halted;
+} DspEventStatus;
+
 typedef struct DspOps {
     const char* name;
     // Every hook takes the backend instance as an opaque ctx plus the
@@ -190,14 +218,22 @@ typedef struct DspOps {
     void (*sync_cycle)(void* ctx, const DspHostServices* svc, uint64_t cycles);
     uint64_t (*next_wake)(void* ctx, const DspHostServices* svc);
     void (*advance_to)(void* ctx, const DspHostServices* svc, uint64_t cycles);
+    /* Optional passive D2M word read on the MCU owner. Read the committed
+     * ring or cursor at addr without advancing the backend or joining its
+     * worker. Return false for addresses outside the owned D2M aperture. */
+    bool (*observe_d2m_word)(const void *ctx, uint32_t addr, uint16_t *out);
     // Optional HLE tone report. NULL for the cosim backend, whose real C54x
     // plays commanded tones through the codec.
     int  (*hle_tone)(const DspHostServices* svc, int* f1_hz, int* f2_hz);
+    uint8_t (*cobba_pdata)(const void *ctx);  // Committed COBBA output pins.
+    uint16_t (*cobba_audio_control)(const void *ctx);  // Committed COBBA reg 8.
     // Owned-backend lifecycle and snapshot hooks. NULL means no-op.
     int  (*init)(void** ctx_out);
     void (*reset)(void* ctx, const DspHostServices* svc);
     void (*destroy)(void* ctx);
     size_t (*snapshot_size)(void* ctx);
+    /* Optional backwards-compatible payload sizes. */
+    bool (*snapshot_accepts_size)(void *ctx, size_t size);
     int  (*snapshot_save)(void* ctx, void* buf, size_t len);
     int  (*snapshot_load)(void* ctx, const void* buf, size_t len,
                           const DspHostServices* svc);
@@ -213,6 +249,21 @@ typedef struct DspOps {
     // init, no service projection, no diagnostics with side effects).
     // NULL means every access may cross (conservative default).
     int  (*crossing)(void* ctx, uint32_t addr, int is_write);
+    /* Borrowed host observers. Bind or clear at a joined machine boundary. */
+    void (*observe_rf)(void *ctx, DspRfObservers observers);
+    const struct GsmRadioTxIqObserver *(*rf_tx_iq_observer)(const void *ctx);
+    /* Read the worker state after joining all submitted events. */
+    void (*inspect_event)(const void *ctx, DspEventStatus *status);
+    /* Borrow the board at a joined machine boundary. The native shell owns it. */
+    bool (*mu4_attach)(void *ctx, struct Mu4Board *board);
+    bool (*fbus_attach)(void *ctx, struct DspFbus *bus);
+    /* Queue an edge from the MU4 keyboard controller at the current RTC. */
+    bool (*mu4_key)(void *ctx, const DspHostServices *svc, uint8_t raw, bool down);
+    /* Read or drive the MU4 controller's physical ST_DET input. */
+    bool (*mu4_stereo)(const void *ctx, bool *inserted);
+    bool (*mu4_set_stereo)(void *ctx, bool inserted);
+    /* Drive U301's HDC5_INT from the same plug that loads the MA4 jack. */
+    void (*mu4_set_mono)(void *ctx, bool inserted);
 } DspOps;
 
 /* Per-step C54x execution needs only this hot subset.  Keeping it distinct

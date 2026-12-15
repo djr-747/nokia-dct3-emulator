@@ -1,3 +1,43 @@
+/* A held network CONNECT can already be in the air when the handset reposts
+ * ASSIGNMENT COMPLETE. Its physical delivery must unblock the queued RR. */
+static void test_mo_assignment_rr_during_connect(const GsmMoCallP1Adapter *waiting)
+{
+    GsmMoCallP1Adapter a = *waiting;
+    const CobbaRfFacchDlRequest saved_request = last_facch;
+    const GsmBtsFacchDl saved_ledger = facch_ledger;
+    const unsigned saved_queued = queue_count, saved_attempts = facch_queue_attempts;
+    const GsmMoPendingDl connect = a.pending;
+    unsigned seq = (unsigned)a.last_sequence + 1u;
+    uint8_t l2[GSM_MO_CALL_FRAME_BYTES];
+
+    assignment_complete(l2);
+    CobbaRfP1Event event = ul_event(seq++, 8, 11, 14, 1, connect.block_fn,
+                                    GSM_UL_LAPDM_I, l2);
+    assert(!gsm_mo_call_p1_service_event(&a, &event));
+    assert(a.retry_valid && !memcmp(&a.pending, &connect, sizeof connect) &&
+           queue_count == saved_queued && facch_queue_attempts == saved_attempts);
+
+    event = facch_delivery(seq++, 8, 11, 14, connect.delivery_fn, 0);
+    ++event.ul.meta.source_seq;
+    assert(!gsm_mo_call_p1_service_event(&a, &event) && a.pending.pending);
+    event = facch_delivery(seq++, 8, 11, 14, connect.delivery_fn, 0);
+    assert(gsm_mo_call_p1_service_event(&a, &event));
+    assert(a.connect_delivered && !a.pending.pending && a.retry_valid && !a.active);
+
+    assert(gsm_mo_call_p1_service_tick(&a) > 0);
+    assert(!a.retry_valid && a.pending.pending && a.rr_result_pending &&
+           last_facch.l2[0] == 0x01u && last_facch.l2[1] == 0x21u);
+    event = facch_delivery(seq++, 8, 11, 14, a.pending.delivery_fn, 0);
+    assert(gsm_mo_call_p1_service_event(&a, &event));
+    assert(a.connect_delivered && !a.pending.pending && !a.rr_result_pending &&
+           a.call.state == GSM_MO_CALL_WAIT_CONNECT_ACK && !a.active);
+
+    last_facch = saved_request;
+    facch_ledger = saved_ledger;
+    queue_count = saved_queued;
+    facch_queue_attempts = saved_attempts;
+}
+
 /* Continue the promoted-bearer fixture after CONNECT was delivered. */
 static void test_mo_connect_assignment_reposts(GsmMoCallP1Adapter *a,
                                               unsigned *sequence,
@@ -46,6 +86,57 @@ static void test_mo_connect_assignment_reposts(GsmMoCallP1Adapter *a,
                a->call.tx_ns == 1u && !a->connect_ack_seen && !a->active);
     }
     *previous = e;
+}
+
+/* The handset's CONNECT ACK can arrive before a retransmitted ASSIGNMENT
+ * COMPLETE's already queued RR finishes on air. Preserve both replies. */
+static void test_mo_connect_ack_during_assignment_rr(const GsmMoCallP1Adapter *waiting,
+                                                     const CobbaRfP1Event *previous)
+{
+    GsmMoCallP1Adapter a = *waiting;
+    CobbaRfFacchDlRequest saved_request = last_facch;
+    GsmBtsFacchDl saved_ledger = facch_ledger;
+    unsigned saved_queued = queue_count, saved_attempts = facch_queue_attempts;
+    unsigned seq = (unsigned)a.last_sequence + 1u;
+    uint8_t l2[GSM_MO_CALL_FRAME_BYTES];
+
+    assignment_complete(l2);
+    CobbaRfP1Event e = ul_event(seq++, 8, 11, 14, 1, previous->block_fn + 13u,
+                                 GSM_UL_LAPDM_I, l2);
+    assert(gsm_mo_call_p1_service_event(&a, &e));
+    assert(a.pending.pending && a.rr_result_pending && !a.active);
+    const uint64_t rr_source = a.pending.source_sequence;
+    const uint32_t rr_delivery = a.pending.delivery_fn;
+    const unsigned rr_result = a.rr_result.source_sequence;
+
+    connect_ack(l2);
+    l2[1] = 0x22u; /* The real handset sent N(S)=1, N(R)=1, P=0. */
+    e = ul_event(seq++, 8, 11, 14, 1, e.block_fn + 9u, GSM_UL_LAPDM_I, l2);
+    assert(gsm_mo_call_p1_service_event(&a, &e));
+    assert(a.retry_valid && a.pending.source_sequence == rr_source &&
+           a.rr_result_pending && !a.connect_rr_result_pending && !a.active);
+
+    e = facch_delivery(seq++, 8, 11, 14, rr_delivery, 0);
+    ++e.ul.meta.source_seq;
+    assert(!gsm_mo_call_p1_service_event(&a, &e));
+    assert(a.retry_valid && a.pending.source_sequence == rr_source &&
+           a.rr_result_pending);
+    e = facch_delivery(seq++, 8, 11, 14, rr_delivery, 0);
+    assert(gsm_mo_call_p1_service_event(&a, &e));
+    assert(!a.pending.pending && !a.rr_result_pending && a.retry_valid &&
+           a.call.source_sequence == rr_result && !a.active);
+
+    assert(gsm_mo_call_p1_service_tick(&a) > 0);
+    assert(!a.retry_valid && a.pending.pending && a.connect_rr_result_pending &&
+           a.connect_ack_nr == 1u && !a.active);
+    assert(last_facch.l2[0] == 0x01u && last_facch.l2[1] == 0x41u);
+    e = facch_delivery(seq++, 8, 11, 14, a.pending.delivery_fn, 0);
+    assert(gsm_mo_call_p1_service_event(&a, &e));
+    assert(a.active && a.connect_rr_delivered &&
+           a.call.state == GSM_MO_CALL_ACTIVE && a.call.tx_ns == 1u && a.call.rx_ns == 2u);
+
+    last_facch = saved_request; facch_ledger = saved_ledger;
+    queue_count = saved_queued; facch_queue_attempts = saved_attempts;
 }
 
 /* The same admitted bearer can clear before CONNECT ACK.  Use a copy of

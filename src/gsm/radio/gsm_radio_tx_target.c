@@ -85,7 +85,6 @@ int rf_tx_target_receiver_state(
         serving_receiver->tn != serving->tn ||
         serving_receiver->subslot != serving->subslot ||
         serving_receiver->tsc != serving->tsc ||
-        serving_receiver->bts_phase_qs >= 5000u ||
         record->config_epoch != stamp->serving_generation ||
         stamp->serving_generation != serving->generation ||
         stamp->serving_config_epoch != serving->config_epoch ||
@@ -392,7 +391,7 @@ static void rf_tx_target_p39_stamp(GsmBtsState *bts, CobbaRadio *radio,
     cursor_qs = (uint64_t)radio->fn * GSM_QS_PER_FRAME +
                 radio->last_sched_pos;
     if (cursor_qs >= p39->stamp.local_qs &&
-        cursor_qs - p39->stamp.local_qs < GSM_QS_PER_FRAME) {
+        cursor_qs - p39->stamp.local_qs <= UINT32_MAX) {
         p39->stamp.air_origin_qs =
             (uint32_t)(cursor_qs - p39->stamp.local_qs);
         p39->stamp.air_origin_valid = 1u;

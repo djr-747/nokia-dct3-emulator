@@ -121,12 +121,11 @@ void gsm_live_peer_i_sms_poll(GsmLivePeer *peer)
     }
 }
 
-int gsm_live_peer_i_sms_mo_finish(GsmLivePeer *peer)
+static int finish_mo_sms(GsmLivePeer *peer)
 {
     GsmLivePeerSmsState *s=&peer->sms_link;
     GsmLivePeerSmsMo *m=&s->mo;
-    if ((!m->routed && !peer->mo_sms.cancelled && peer->mo_sms.sms.payload_kind!=GSM_MO_SMS_MEMORY_AVAILABLE) ||
-        (!peer->mo_sms.cancelled && !gsm_mo_sms_adapter_protocol_complete(&peer->mo_sms)) ||
+    if ((!peer->mo_sms.cancelled && !gsm_mo_sms_adapter_protocol_complete(&peer->mo_sms)) ||
         !gsm_mo_sms_adapter_physical_complete(&peer->mo_sms)) return 0;
     if (m->submitted && s->terminal_count==2u) return 0;
     if (!gsm_live_peer_i_commit_adapter_tuple(peer,peer->mo_sms.assignment_generation,
@@ -143,4 +142,34 @@ int gsm_live_peer_i_sms_mo_finish(GsmLivePeer *peer)
     gsm_live_peer_i_sms_flush(peer);
     peer->progress=GSM_LIVE_PEER_PROGRESS_COMPLETE; peer->state=GSM_LIVE_PEER_READY;
     return gsm_live_peer_i_reset_mo_detectors(peer);
+}
+
+
+int gsm_live_peer_i_sms_mo_service(GsmLivePeer *peer)
+{
+    GsmMoSmsAdapter *adapter = &peer->mo_sms;
+    int work = gsm_mo_sms_adapter_poll(adapter);
+    const GsmMoSms *sms = &adapter->sms;
+    const int local_text_echo = sms->payload_kind == GSM_MO_SMS_SUBMIT &&
+        sms->submit.dcs == 0u && !sms->submit.udh_len;
+
+    /* The local echo constructor builds a GSM-7 DELIVER without a UDH.
+     * Complete other submissions at the physical SMSC release boundary
+     * so another segment can request its own connection. */
+    if (peer->sms_link.mo.routed || adapter->cancelled ||
+        (sms->payload_valid && !local_text_echo))
+        return work + finish_mo_sms(peer);
+
+    if (gsm_mo_sms_adapter_protocol_complete(adapter) &&
+        gsm_mo_sms_adapter_physical_complete(adapter) &&
+        gsm_live_peer_i_loopback_safe_idle(peer)) {
+        if (!gsm_live_peer_i_snapshot_mo_sms_loopback(peer) ||
+            !gsm_live_peer_i_start_mt_sms(peer, 1)) {
+            peer->state = GSM_LIVE_PEER_FAILED;
+            gsm_live_peer_i_peer_reason(peer, GSM_LIVE_PEER_REASON_PROTOCOL_FAILED);
+        } else {
+            ++work;
+        }
+    }
+    return work;
 }

@@ -55,13 +55,14 @@ int main(void)
     assert(count_occurrences(BOOT_TRACE_CONFIG_C, "getenv(", 0) == 1);
 
     /* One row per knob; bump BOOT_TRACE_CONFIG_KNOB_COUNT with any new row. */
-    assert(BOOT_TRACE_CONFIG_KNOB_COUNT == 184);
+    assert(BOOT_TRACE_CONFIG_KNOB_COUNT == 216);
 
     /* Every known knob resolves through the table, set and unset. */
     for (i = 0; i < BOOT_TRACE_CONFIG_KNOB_COUNT; i++) {
         const BootTraceConfigEntry *e = &table[i];
         assert(e->name != NULL && e->name[0] != '\0');
-        assert(e->type == BOOT_TRACE_CONFIG_STR);
+        assert(e->type == BOOT_TRACE_CONFIG_STR ||
+               e->type == BOOT_TRACE_CONFIG_DSP_ADMISSION);
         assert(e->offset < sizeof(BootTraceConfig));
         assert(e->dflt == NULL);
         assert(boot_trace_config_find(e->name) == e);
@@ -70,10 +71,17 @@ int main(void)
         assert(boot_trace_config_field(e) != NULL);
         assert(strcmp(boot_trace_config_field(e), "J1") == 0);
         assert(getenv(e->name) == boot_trace_config_field(e));
+        if (e->type == BOOT_TRACE_CONFIG_DSP_ADMISSION) {
+            assert(boot_trace_config_tick_diagnostics_requested());
+            assert(setenv(e->name, "", 1) == 0);
+            boot_trace_config_populate();
+            assert(boot_trace_config_tick_diagnostics_requested());
+        }
         assert(unsetenv(e->name) == 0);
         boot_trace_config_populate();
         assert(boot_trace_config_field(e) == NULL);
     }
+    assert(!boot_trace_config_tick_diagnostics_requested());
     /* Unknown names resolve to no row. */
     assert(boot_trace_config_find("NO_SUCH_J_KNOB") == NULL);
     assert(boot_trace_config_find(NULL) == NULL);
@@ -127,24 +135,49 @@ int main(void)
         assert(!boot_trace_config_parse_sendlog_bytes("1", NULL));
     }
     {
-        uint64_t cycle = 0u;
-        uint16_t arfcn = 0u;
-        int dbm = 0;
+        BootTraceRfCellDbmChange changes[2];
         char long_cycle_tuple[64];
         assert(boot_trace_config_parse_rf_cell_dbm_at(
-            "119347000:1:-50", &cycle, &arfcn, &dbm));
-        assert(cycle == 119347000u && arfcn == 1u && dbm == -50);
+            "119347000:1:-50", changes, 2) == 1);
+        assert(changes[0].cycle == 119347000u && changes[0].arfcn == 1u &&
+               changes[0].dbm == -50);
         memset(long_cycle_tuple, '0', 40u);
         strcpy(long_cycle_tuple + 40u, "119347000:1:-50");
         assert(boot_trace_config_parse_rf_cell_dbm_at(
-            long_cycle_tuple, &cycle, &arfcn, &dbm));
-        assert(cycle == 119347000u && arfcn == 1u && dbm == -50);
+            long_cycle_tuple, changes, 2) == 1);
+        assert(changes[0].cycle == 119347000u && changes[0].arfcn == 1u &&
+               changes[0].dbm == -50);
         assert(!boot_trace_config_parse_rf_cell_dbm_at(
-            "119347000:1:-50:extra", &cycle, &arfcn, &dbm));
+            "119347000:1:-50:extra", changes, 2));
         assert(!boot_trace_config_parse_rf_cell_dbm_at(
-            "119347000:1024:-50", &cycle, &arfcn, &dbm));
+            "119347000:1024:-50", changes, 2));
         assert(!boot_trace_config_parse_rf_cell_dbm_at(
-            "119347000:1:-121", &cycle, &arfcn, &dbm));
+            "119347000:1:-121", changes, 2));
+        assert(boot_trace_config_parse_rf_cell_dbm_at(
+            "220000000:1:-120,600000000:1:-60", changes, 2) == 2);
+        assert(changes[0].cycle == 220000000u && changes[0].dbm == -120);
+        assert(changes[1].cycle == 600000000u && changes[1].arfcn == 1u &&
+               changes[1].dbm == -60);
+        assert(!boot_trace_config_parse_rf_cell_dbm_at(
+            "600000000:1:-60,220000000:1:-120", changes, 2));
+        assert(!boot_trace_config_parse_rf_cell_dbm_at(
+            "220000000:1:-120,220000000:1:-60", changes, 2));
+        assert(!boot_trace_config_parse_rf_cell_dbm_at(
+            "220000000:1:-120,600000000:1:-60", changes, 1));
+        assert(!boot_trace_config_parse_rf_cell_dbm_at(
+            "220000000:1:-120,", changes, 2));
+    }
+    {
+        uint64_t cycle;
+        uint32_t phase;
+        assert(boot_trace_config_parse_rf_bts_phase_at("350000000:201250", &cycle, &phase));
+        assert(cycle == 350000000u && phase == 201250u);
+        assert(boot_trace_config_parse_rf_bts_phase_at("0:0", &cycle, &phase));
+        assert(cycle == 0u && phase == 0u);
+        assert(!boot_trace_config_parse_rf_bts_phase_at("+1:5", &cycle, &phase));
+        assert(!boot_trace_config_parse_rf_bts_phase_at("1:-5", &cycle, &phase));
+        assert(!boot_trace_config_parse_rf_bts_phase_at("1:4294967296", &cycle, &phase));
+        assert(!boot_trace_config_parse_rf_bts_phase_at("1:2:3", &cycle, &phase));
     }
     {
         BootTraceExecToggle toggles[BOOT_TRACE_EXEC_TOGGLE_MAX];

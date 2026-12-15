@@ -32,6 +32,7 @@
 
 /* One raw string slot per knob. Field name is the lowercased knob name. */
 typedef struct BootTraceConfig {
+    const char *audio_accessory; /* AUDIO_ACCESSORY */
     const char *bsi; /* BSI */
     const char *btemp; /* BTEMP */
     const char *call; /* CALL */
@@ -53,10 +54,17 @@ typedef struct BootTraceConfig {
     const char *cftrace_cap; /* CFTRACE_CAP */
     const char *cftrace_until; /* CFTRACE_UNTIL */
     const char *charger; /* CHARGER */
+    const char *charger_boot; /* CHARGER_BOOT */
     const char *chargerat; /* CHARGERAT */
+    const char *unchargerat; /* UNCHARGERAT */
+    const char *rechargerat; /* RECHARGERAT */
+    const char *battery_remove_at; /* BATTERY_REMOVE_AT */
     const char *dsp54_cobba_reg5; /* DSP54_COBBA_REG5 */
     const char *dsp54_cobba_reg6; /* DSP54_COBBA_REG6 */
     const char *dsp54_cosim; /* DSP54_COSIM */
+    const char *mu4_dir; /* MU4_DIR */
+    const char *mu4_state; /* MU4_STATE */
+    const char *hle_cold_boot; /* HLE_COLD_BOOT */
     const char *dsp54_exec_toggle_at; /* DSP54_EXEC_TOGGLE_AT */
     const char *dsp54_lu_timeout_dump; /* DSP54_LU_TIMEOUT_DUMP */
     const char *dsp54_pcmcap; /* DSP54_PCMCAP */
@@ -64,13 +72,27 @@ typedef struct BootTraceConfig {
     const char *dsp54_pcmin_local; /* DSP54_PCMIN_LOCAL */
     const char *dsp54_pcmin_fixture; /* DSP54_PCMIN_FIXTURE */
     const char *dsp54_pcmin_rate; /* DSP54_PCMIN_RATE */
+    const char *dsp54_pcmin_start_rtc; /* DSP54_PCMIN_START_RTC */
+    const char *dsp54_pcmin_timeline; /* DSP54_PCMIN_TIMELINE */
     const char *dsp54_pcmin_return; /* DSP54_PCMIN_RETURN */
-    const char *dsp54_pchistfile; /* DSP54_PCHISTFILE (provisional ROM6-decomp oracle) */
     const char *dsp54_rom6_rx_conjugate_after; /* DSP54_ROM6_RX_CONJUGATE_AFTER */
     const char *dsp54_rom6_rx_conjugate_until; /* DSP54_ROM6_RX_CONJUGATE_UNTIL */
     const char *dsp54_snapshot_fidelity; /* DSP54_SNAPSHOT_FIDELITY */
+    const char *dsp54_bench_mcu_cycles;
     const char *dsp54_sync_stats; /* DSP54_SYNC_STATS */
+    const char *dsp54_cmdpoll;
+    const char *dsp54_frameper;
+    const char *dsp54_bts_xcch_delay;
+    const char *dsp54_pcwhen;
+    const char *dsp54_pchist;
+    const char *dsp54_snapshot;
+    const char *dsp54_waittrace;
+    const char *dsp54_pctrace;
+    const char *dsp54_hslog;
+    const char *dsp54_hshalt;
+    const char *dsp54_hsstop;
     const char *rf_cell_dbm_at; /* RF_CELL_DBM_AT */
+    const char *rf_bts_phase_at; /* RF_BTS_PHASE_AT */
     const char *dump; /* DUMP */
     const char *edges; /* EDGES */
     const char *edge_from; /* EDGE_FROM */
@@ -109,6 +131,7 @@ typedef struct BootTraceConfig {
     const char *gsm_mo_sms_after; /* GSM_MO_SMS_AFTER */
     const char *gsm_mo_sms_result; /* GSM_MO_SMS_RESULT */
     const char *gsm_mo_sms_rp_cause; /* GSM_MO_SMS_RP_CAUSE */
+    const char *gsm_mo_sms_entry; /* GSM_MO_SMS_ENTRY */
     const char *gsm_mo_sms_rp_error; /* GSM_MO_SMS_RP_ERROR */
     const char *gsm_mt_sms; /* GSM_MT_SMS */
     const char *gsm_mt_sms_after; /* GSM_MT_SMS_AFTER */
@@ -123,6 +146,7 @@ typedef struct BootTraceConfig {
     const char *gsm_sms_loopback; /* GSM_SMS_LOOPBACK */
     const char *gsm_sms_loopback_delay_frames; /* GSM_SMS_LOOPBACK_DELAY_FRAMES */
     const char *gui; /* GUI */
+    const char *gui_mcu_worker; /* DCT3_GUI_MCU_WORKER */
     const char *gui_speaker_gain_db; /* GUI_SPEAKER_GAIN_DB */
     const char *guipwroff; /* GUIPWROFF */
     const char *guiquitat; /* GUIQUITAT */
@@ -140,6 +164,9 @@ typedef struct BootTraceConfig {
     const char *keypressrc; /* KEYPRESSRC */
     const char *keyrelease; /* KEYRELEASE */
     const char *lcdout; /* LCDOUT */
+    const char *fbusport; /* FBUSPORT */
+    const char *fbuspty; /* FBUSPTY */
+    const char *fbusbridge; /* FBUSBRIDGE */
     const char *mbusat; /* MBUSAT */
     const char *mbusbridge; /* MBUSBRIDGE */
     const char *mbusecho; /* MBUSECHO */
@@ -187,6 +214,10 @@ typedef struct BootTraceConfig {
     const char *sendlog_max; /* SENDLOG_MAX */
     const char *sendlog_pc; /* SENDLOG_PC */
     const char *simlog; /* SIMLOG */
+    const char *sim_events; /* SIM_EVENTS */
+    const char *sim_in; /* SIM_IN */
+    const char *sim_out; /* SIM_OUT */
+    const char *sim_profile; /* SIM_PROFILE */
     const char *slideclose; /* SLIDECLOSE */
     const char *slideopen; /* SLIDEOPEN */
     const char *snapshot_at; /* SNAPSHOT_AT */
@@ -198,10 +229,11 @@ typedef struct BootTraceConfig {
     const char *spinlimit; /* SPINLIMIT */
     const char *sread; /* SREAD */
     const char *sreadlen; /* SREADLEN */
-    const char *swsim_in; /* SWSIM_IN */
+    const char *bts_second_arfcn; /* BTS_SECOND_ARFCN */
+    const char *bts_second_plmn; /* BTS_SECOND_PLMN */
     const char *gsm_bts_cipher; /* GSM_BTS_CIPHER */
+    const char *replay_bts_rand; /* REPLAY_BTS_RAND */
     const char *gsm_bts_time; /* GSM_BTS_TIME */
-    const char *swsim_out; /* SWSIM_OUT */
     const char *trace; /* TRACE */
     const char *traceafter; /* TRACEAFTER */
     const char *tracefrom; /* TRACEFROM */
@@ -220,6 +252,7 @@ typedef struct BootTraceConfig {
 
 typedef enum BootTraceConfigType {
     BOOT_TRACE_CONFIG_STR = 0, /* raw string; parsing stays at the use site */
+    BOOT_TRACE_CONFIG_DSP_ADMISSION, /* presence disables quiet grants */
 } BootTraceConfigType;
 
 typedef struct BootTraceConfigEntry {
@@ -229,7 +262,7 @@ typedef struct BootTraceConfigEntry {
     const char *dflt;      /* NULL for every knob (absent == NULL) */
 } BootTraceConfigEntry;
 
-#define BOOT_TRACE_CONFIG_KNOB_COUNT 184
+#define BOOT_TRACE_CONFIG_KNOB_COUNT 216
 
 #define BOOT_TRACE_EXEC_TOGGLE_MAX 16u
 
@@ -238,17 +271,27 @@ typedef struct BootTraceExecToggle {
     int threaded;
 } BootTraceExecToggle;
 
+#define BOOT_TRACE_RF_CELL_DBM_MAX 16u
+typedef struct BootTraceRfCellDbmChange {
+    uint64_t cycle;
+    uint16_t arfcn;
+    int dbm;
+} BootTraceRfCellDbmChange;
+
 extern BootTraceConfig g_boot_trace_config;
+
+/* Legacy diagnostics and timing overrides that require every tick. */
+int boot_trace_config_tick_diagnostics_requested(void);
 
 /* Populate every field from the environment (one lookup per knob). Call
  * once at startup; forked children inherit the populated struct. */
 void boot_trace_config_populate(void);
 /* Read-only access to the table (tests + future pieces). */
 const BootTraceConfigEntry *boot_trace_config_table(void);
-int boot_trace_config_parse_rf_cell_dbm_at(const char *text,
-                                            uint64_t *cycle_out,
-                                            uint16_t *arfcn_out,
-                                            int *dbm_out);
+size_t boot_trace_config_parse_rf_cell_dbm_at(
+    const char *text, BootTraceRfCellDbmChange *changes, size_t capacity);
+int boot_trace_config_parse_rf_bts_phase_at(
+    const char *text, uint64_t *cycle_out, uint32_t *phase_qs_out);
 int boot_trace_config_parse_sendlog_pcs(const char *text, uint32_t pcs[3]);
 int boot_trace_config_parse_u64_decimal(const char *text, uint64_t *value_out);
 int boot_trace_config_parse_exec_toggles(const char *text,

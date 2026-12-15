@@ -684,6 +684,39 @@ static void test_coherent_mo_sms_prelude(void)
     assert(peer.mo_sms.sapi0_sabm_seen);
 }
 
+static void test_local_nonplain_submissions_release_for_next_mo(void)
+{
+    static const struct {
+        uint8_t dcs;
+        uint8_t udh_len;
+    } payloads[] = {{0x00u, 6u}, {0x04u, 7u}, {0x08u, 0u}};
+    for (unsigned index = 0; index < sizeof payloads / sizeof payloads[0]; ++index) {
+        GsmLivePeer peer;
+        make_peer(&peer);
+        peer.state = GSM_LIVE_PEER_MO_SMS;
+        peer.mo_owner = GSM_LIVE_PEER_MO_SMS_OWNER;
+        peer.mo_sms.armed = 1u;
+        peer.mo_sms.state = GSM_MO_SMS_ADAPTER_COMPLETE;
+        peer.mo_sms.sms.payload_valid = 1u;
+        peer.mo_sms.sms.payload_kind = GSM_MO_SMS_SUBMIT;
+        peer.mo_sms.sms.submit.dcs = payloads[index].dcs;
+        peer.mo_sms.sms.submit.udh_len = payloads[index].udh_len;
+        peer.mo_sms.assignment_generation = 7u;
+        peer.mo_sms.config_epoch = 11u;
+        peer.mo_sms.last_tx_source_sequence = 104u;
+        peer.mo_sms.protocol_complete = 1u;
+
+        assert(gsm_live_peer_poll(&peer, 1u) >= 0);
+        assert(peer.state == GSM_LIVE_PEER_MO_SMS);
+        peer.mo_sms.physical_complete = 1u;
+        assert(gsm_live_peer_poll(&peer, 1u) > 0);
+        assert(peer.state == GSM_LIVE_PEER_READY);
+        assert(peer.mo_owner == GSM_LIVE_PEER_MO_NONE);
+        assert(peer.assignment_floor == 7u && peer.config_epoch_floor == 11u);
+        assert(peer.mo_sms.state == GSM_MO_SMS_ADAPTER_WAIT_RACH);
+    }
+}
+
 static void test_fresh_mo_sms_after_stale_prelude(void)
 {
     GsmLivePeer peer;
@@ -1217,6 +1250,7 @@ int main(void)
     test_raw_mt_sms_request();
     test_second_mo_call_after_finish();
     test_coherent_mo_sms_prelude();
+    test_local_nonplain_submissions_release_for_next_mo();
     test_fresh_mo_sms_after_stale_prelude();
     test_same_tuple_sabm_before_assignment_delivery();
     test_p1_cursor_after_producer_reset_boundary();

@@ -15,7 +15,26 @@ enum {
     GSM_RADIO_TX_WAVE_LAST_DATA_END = 145u,
 };
 
-void gsm_radio_tx_p27_unpack(const uint16_t words[15],
+void gsm_radio_tx_p27_pack(const uint8_t bits[GSM_RADIO_TX_P27_STREAM_BITS],
+                          uint16_t words[GSM_RADIO_TX_P27_WORDS])
+{
+    uint16_t packed[10] = {0};
+    for (unsigned bit = 0; bit < GSM_RADIO_TX_P27_STREAM_BITS; ++bit)
+        packed[bit >> 4] |= (uint16_t)((bits[bit] & 1u) << (bit & 15u));
+    memset(words, 0, GSM_RADIO_TX_P27_WORDS * sizeof *words);
+    for (unsigned group = 0; group < 3u; ++group) {
+        const unsigned word = group * 4u;
+        const unsigned chunk = group * 3u;
+        words[word] |= (uint16_t)((packed[chunk] & 0xfu) << 8);
+        words[word + 1u] = packed[chunk] >> 4;
+        words[word + 2u] = packed[chunk + 1u];
+        words[word + 3u] = (uint16_t)((packed[chunk + 2u] & 0xffu) << 4);
+        words[word + 4u] = packed[chunk + 2u] >> 8;
+    }
+    words[12] |= (uint16_t)(packed[9] << 8);
+}
+
+void gsm_radio_tx_p27_unpack(const uint16_t words[GSM_RADIO_TX_P27_WORDS],
                             uint8_t bits[GSM_RADIO_TX_P27_STREAM_BITS])
 {
     uint16_t packed[10];
@@ -105,8 +124,7 @@ int gsm_radio_tx_wave_build(const CobbaRfTxLaneRecord *record, unsigned tsc,
      * typed coded-xCCH source published by the DSP lane producer. */
     native_p39 = record && record->p39_words == 12u;
     diagnostic_xcch = record && record->p39_words == 0u &&
-                      record->reserved ==
-                          COBBA_RF_TX_SOURCE_CODED_XCCH;
+                      cobba_rf_tx_source_is_coded(record->reserved);
     if (!record || (!native_p39 && !diagnostic_xcch) ||
         record->lane >= GSM_RADIO_TX_WAVE_LANE_COUNT || tsc >= 8u ||
         record->steal_mask > 3u)

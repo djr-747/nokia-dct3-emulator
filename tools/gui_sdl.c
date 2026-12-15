@@ -30,6 +30,7 @@
 #include <stdlib.h>
 
 #include "gui.h"
+#include "gui_accessory.h"
 #include "hw/mad2/mad2.h"        // struct Mad2: fb, kbd_norm_cols, irq_pending, counters
 #include "hw/extui/extui.h"      // 5510 daughterboard key bridge (extui_key_event)
 #include "host/audio.h"    // EmuHost — shared HAL accessors (LED colour, pixel, ...)
@@ -43,13 +44,17 @@
 #include "gui_key_record.h"
 #include "gui_audio_meter.h"
 #include "gui_audio_playback.h"
+#include "dsp/c54x/mu4/board.h"
 #include "boot_trace_config.h"
 #include "gui_mic.h"
 #include "gui_buzzer_playback.h"
+#include "machine/machine.h"
 #ifndef DCT3_RELEASE
 #include "gui_audio_timeline.h"
-#include "machine/machine.h"
 #endif
+
+#include "gui_sdl_worker.h"
+#include "gui_pacing.h"
 
 // Window title. The release build (make gui-release) passes -DDCT3_ATTRIB="..."
 // (author attribution). The dev build keeps the plain title.
@@ -88,33 +93,23 @@ static int            g_lcd_tex_w = 0, g_lcd_tex_h = 0;
 static int            g_lcd_dw = 0, g_lcd_dh = 0;
 static int            g_lcd_tex_valid = 0;
 
-// The framebuffer is sampled at most once per LCD generation.  gui_frame() is
-// normally called at the presentation rate (about 60 Hz), while the firmware
-// can leave the LCD untouched for millions of MCU/DSP steps.  Keep the full
-// source identity here so an unchanged frame can go straight to RenderCopy:
-// no 84x48 mad2_lcd_px() walk, scale expansion, or SDL_UpdateTexture call.
-// `lcd_data_writes` is the producer generation; mode/geometry/colour are the
-// other inputs which affect the rendered pixels.  The model/framebuffer pointer
-// checks also make a warm reboot or backend rebind conservative.
-static int                   g_lcd_cache_valid = 0;
-static const struct Mad2*    g_lcd_cache_m = NULL;
-static const struct ModelProfile* g_lcd_cache_model = NULL;
-static const uint8_t*        g_lcd_cache_fb = NULL;
-static uint64_t              g_lcd_cache_data_writes = 0;
-static uint8_t               g_lcd_cache_mode = 0;
-static int                   g_lcd_cache_w = 0, g_lcd_cache_h = 0,
-                             g_lcd_cache_banks = 0;
-static int                   g_lcd_cache_global_w = 0, g_lcd_cache_global_h = 0,
-                             g_lcd_cache_global_banks = 0;
-static int                   g_lcd_cache_dw = 0, g_lcd_cache_dh = 0;
-static uint32_t              g_lcd_cache_off_rgb = 0;
-static uint32_t              g_lcd_cache_on_rgb = 0;
-static uint64_t              g_lcd_cache_rtc_mono = 0;
+// Cache the rendered source contents so the drawing side can consume
+// copied frames without relying on addresses in the live machine.
+static int g_lcd_cache_valid;
+static DisplayState g_lcd_cache_display;
+static int g_lcd_cache_global_w, g_lcd_cache_global_h;
+static int g_lcd_cache_dw, g_lcd_cache_dh;
+static uint32_t g_lcd_cache_off_rgb, g_lcd_cache_on_rgb;
+static uint64_t g_lcd_cache_rtc_mono;
 
 // Optional diagnostics are configured once at startup.  In particular, do not
 // call getenv() from gui_frame() or the SDL audio callback: both are hot paths
 // and the latter runs on a realtime-priority thread on some SDL backends.
-static int g_gui_perf = 0;
+#if C54X_DIAGNOSTIC_BUILD && !defined(DCT3_RELEASE)
+static int g_gui_perf;
+#else
+enum { g_gui_perf = 0 };
+#endif
 static int g_gui_audio_stats = 0;
 static int g_gui_realtime = -1;
 static int g_gui_vsync = 1;
@@ -122,9 +117,9 @@ static int g_gui_render_hz = 0;       // 0 = render every emulation frame
 static int g_gui_renderer = 0;        // 0=auto, 1=accelerated, 2=software
 static int g_gui_lcd_cache = 1;       // GUILCDCACHE=0 restores the per-frame scan
 static uint64_t g_gui_next_render = 0;
-static Uint32 g_rt_t0 = 0;
-static uint64_t g_rt_cyc0 = 0;
-static int g_rt_anchored = 0;
+static bool g_key_waiting_for_lcd;
+static uint64_t g_key_lcd_writes;
+static GuiPacer g_pacer;
 // Real-time factor readout (diag panel "rtf"): emulated seconds per wall second
 // over a ~0.5 s window, exponentially smoothed. Sampled per rendered frame while
 // running; frozen while paused/halted/rebooting so those read as-is instead of
@@ -134,9 +129,8 @@ static uint64_t g_rtf_cyc_last = 0;
 static double g_rtf_smooth = 1.0;
 static int g_rtf_init = 0; static GuiRfMonitor g_rf_monitor;
 
-static void rtf_sample(struct Mad2* m) {
+static void rtf_sample(uint64_t cyc) {
     Uint32 now = SDL_GetTicks();
-    uint64_t cyc = m->rtc_mono;
     if (!g_rtf_init || cyc < g_rtf_cyc_last) {
         g_rtf_init = 1; g_rtf_wall_last = now; g_rtf_cyc_last = cyc;
         return;
@@ -167,7 +161,6 @@ static int env_enabled(const char *name, int default_value)
 }
 
 typedef struct {
-    uint64_t freq;
     uint64_t started;
     uint64_t next_report;
     uint64_t frames;
@@ -201,10 +194,7 @@ static void lcd_texture_destroy(void) {
     g_lcd_tex_w = g_lcd_tex_h = 0;
     g_lcd_tex_valid = 0;
     g_lcd_cache_valid = 0;
-    g_lcd_cache_m = NULL;
-    g_lcd_cache_model = NULL;
-    g_lcd_cache_fb = NULL;
-    g_lcd_cache_global_w = g_lcd_cache_global_h = g_lcd_cache_global_banks = 0;
+    g_lcd_cache_global_w = g_lcd_cache_global_h = 0;
     g_lcd_cache_rtc_mono = 0;
 }
 
@@ -236,7 +226,7 @@ static void lcd_texture_invalidate(void)
     // post-reset frame to rebuild it from the restored framebuffer.
     g_lcd_tex_valid = 0;
     g_lcd_cache_valid = 0;
-    g_lcd_cache_global_w = g_lcd_cache_global_h = g_lcd_cache_global_banks = 0;
+    g_lcd_cache_global_w = g_lcd_cache_global_h = 0;
     g_lcd_cache_rtc_mono = 0;
 }
 
@@ -245,7 +235,8 @@ static void lcd_texture_invalidate(void)
 // fill plus lit-pixel rectangles without relying on renderer scaling or blend
 // state.  Return false on any SDL failure so gui_frame can use the exact old
 // drawing path for this frame.
-static int lcd_texture_frame(const struct Mad2* m, Uint8 off_r, Uint8 off_g,
+static int lcd_texture_frame(const DisplayState *display, uint64_t rtc_mono,
+                             Uint8 off_r, Uint8 off_g,
                              Uint8 off_b, Uint8 on_r, Uint8 on_g, Uint8 on_b,
                              int lx, int ly) {
     if (!g_lcd_tex || !g_lcd_tex_px || !g_lcd_tex_fmt ||
@@ -254,28 +245,17 @@ static int lcd_texture_frame(const struct Mad2* m, Uint8 off_r, Uint8 off_g,
 
     uint32_t off_rgb = ((uint32_t)off_r << 16) | ((uint32_t)off_g << 8) | off_b;
     uint32_t on_rgb  = ((uint32_t)on_r << 16) | ((uint32_t)on_g << 8) | on_b;
-    int src_w = m->model ? m->model->lcd.width : g_lcd_w;
-    int src_h = m->model ? m->model->lcd.height : g_lcd_h;
-    int src_banks = m->model ? m->model->lcd.banks : g_lcd_banks;
-    // A machine snapshot can replace Mad2 in-place without going through the
-    // GUI warm-reboot hook.  Its monotonic clock normally moves backwards;
-    // invalidate conservatively before considering the fast path.  (The first
-    // frame after SNAPSHOT_IN is already uncached, so this costs only a compare.)
-    if (g_lcd_cache_valid && m->rtc_mono < g_lcd_cache_rtc_mono)
+    if (g_lcd_cache_valid && rtc_mono < g_lcd_cache_rtc_mono)
         lcd_texture_invalidate();
     if (g_gui_lcd_cache && g_lcd_cache_valid && g_lcd_tex_valid &&
-        g_lcd_cache_m == m && g_lcd_cache_model == m->model &&
-        g_lcd_cache_fb == m->display.fb &&
-        g_lcd_cache_data_writes == m->display.data_writes &&
-        g_lcd_cache_mode == m->display.mode &&
-        g_lcd_cache_w == src_w && g_lcd_cache_h == src_h &&
-        g_lcd_cache_banks == src_banks &&
+        g_lcd_cache_display.geo.width == display->geo.width &&
+        g_lcd_cache_display.mode == display->mode &&
         g_lcd_cache_global_w == g_lcd_w && g_lcd_cache_global_h == g_lcd_h &&
-        g_lcd_cache_global_banks == g_lcd_banks &&
         g_lcd_cache_dw == g_lcd_dw && g_lcd_cache_dh == g_lcd_dh &&
-        g_lcd_cache_off_rgb == off_rgb && g_lcd_cache_on_rgb == on_rgb) {
+        g_lcd_cache_off_rgb == off_rgb && g_lcd_cache_on_rgb == on_rgb &&
+        memcmp(g_lcd_cache_display.fb, display->fb, sizeof(display->fb)) == 0) {
         if (g_gui_perf) ++g_perf.lcd_unchanged_frames;
-        g_lcd_cache_rtc_mono = m->rtc_mono;
+        g_lcd_cache_rtc_mono = rtc_mono;
         SDL_Rect dst = { lx, ly, g_lcd_dw, g_lcd_dh };
         return SDL_RenderCopy(g_ren, g_lcd_tex, NULL, &dst) == 0;
     }
@@ -291,7 +271,7 @@ static int lcd_texture_frame(const struct Mad2* m, Uint8 off_r, Uint8 off_g,
         for (int x = 0; x < g_lcd_w; ++x) {
             int dx0 = (x * g_lcd_dw) / g_lcd_w;
             int dx1 = ((x + 1) * g_lcd_dw) / g_lcd_w;
-            uint32_t px = mad2_lcd_px(&m->display, x, y) ? on : off;
+            uint32_t px = mad2_lcd_px(display, x, y) ? on : off;
             for (int dy = dy0; dy < dy1; ++dy) {
                 for (int dx = dx0; dx < dx1; ++dx) {
                     size_t at = (size_t)dy * (size_t)g_lcd_tex_w + (size_t)dx;
@@ -340,22 +320,14 @@ static int lcd_texture_frame(const struct Mad2* m, Uint8 off_r, Uint8 off_g,
     // value happened to equal the freshly allocated buffer.
     g_lcd_tex_valid = 1;
     g_lcd_cache_valid = 1;
-    g_lcd_cache_m = m;
-    g_lcd_cache_model = m->model;
-    g_lcd_cache_fb = m->display.fb;
-    g_lcd_cache_data_writes = m->display.data_writes;
-    g_lcd_cache_mode = m->display.mode;
-    g_lcd_cache_w = src_w;
-    g_lcd_cache_h = src_h;
-    g_lcd_cache_banks = src_banks;
+    g_lcd_cache_display = *display;
     g_lcd_cache_global_w = g_lcd_w;
     g_lcd_cache_global_h = g_lcd_h;
-    g_lcd_cache_global_banks = g_lcd_banks;
     g_lcd_cache_dw = g_lcd_dw;
     g_lcd_cache_dh = g_lcd_dh;
     g_lcd_cache_off_rgb = off_rgb;
     g_lcd_cache_on_rgb = on_rgb;
-    g_lcd_cache_rtc_mono = m->rtc_mono;
+    g_lcd_cache_rtc_mono = rtc_mono;
     SDL_Rect dst = { lx, ly, g_lcd_dw, g_lcd_dh };
     return SDL_RenderCopy(g_ren, g_lcd_tex, NULL, &dst) == 0;
 }
@@ -372,12 +344,14 @@ static int lcd_texture_frame(const struct Mad2* m, Uint8 off_r, Uint8 off_g,
 #define PCMRING_SZ   32768u           // ~4.1 s at 8 kHz; power of two
 #define PCMRING_MASK (PCMRING_SZ - 1u)
 static int16_t g_pcm_ring[PCMRING_SZ];
+static GuiStereoQueue g_mu4_pcm;
 // SPSC ring publication: the emulator thread is the producer, SDL's callback
 // thread is the consumer.  Release/acquire makes the sample write visible before
 // head advances and makes tail reclamation visible before the producer reuses a
 // slot.  (The old volatile indices did not provide that C memory-order guarantee.)
 static _Atomic unsigned g_pcm_head, g_pcm_tail;   // head=producer, tail=consumer
-static SDL_AudioDeviceID g_audio_dev = 0;
+/* The independent 5510 producer may finish its last grant during shutdown. */
+static _Atomic SDL_AudioDeviceID g_audio_dev = 0;
 static unsigned g_audio_queue_samples = 0; // requested/negotiated callback quantum (queue observable)
 // SDL's default Linux driver order can select the PulseAudio compatibility
 // client even when the server is PipeWire.  On this host that path can leave
@@ -459,7 +433,7 @@ typedef struct {
 } PcmAudioStats;
 
 static PcmAudioStats g_pcm_stats;
-static uint64_t g_pcm_stats_freq = 0;
+static uint64_t g_gui_counter_freq;
 static uint64_t g_pcm_stats_next_report = 0;
 // Host-observer activity is an explicit classification supplied by the call
 // adapter.  Do not infer it from pcm_codec_seen, sample values, or silence.
@@ -614,13 +588,13 @@ static void pcm_stats_report(const char *where)
                                                memory_order_relaxed);
     active_transition_discards = atomic_load_explicit(
         &g_pcm_stats.active_source_transition_discards, memory_order_relaxed);
-    if (g_pcm_stats_freq) {
+    if (g_gui_counter_freq) {
         avg_ms = callbacks ? (1000.0 * (double)ticks /
-                              ((double)g_pcm_stats_freq * (double)callbacks)) : 0.0;
-        max_ms = 1000.0 * (double)max_ticks / (double)g_pcm_stats_freq;
+                              ((double)g_gui_counter_freq * (double)callbacks)) : 0.0;
+        max_ms = 1000.0 * (double)max_ticks / (double)g_gui_counter_freq;
         active_avg_ms = active_callbacks ? (1000.0 * (double)active_ticks /
-                                             ((double)g_pcm_stats_freq * (double)active_callbacks)) : 0.0;
-        active_max_ms = 1000.0 * (double)active_max_ticks / (double)g_pcm_stats_freq;
+                                             ((double)g_gui_counter_freq * (double)active_callbacks)) : 0.0;
+        active_max_ms = 1000.0 * (double)active_max_ticks / (double)g_gui_counter_freq;
     }
     if (fill_obs) avg_fill = (double)fill_sum / (double)fill_obs;
     // SDL's callback API does not expose the host's internal device queue
@@ -677,20 +651,20 @@ static void pcm_stats_preprime(unsigned samples)
 static void pcm_stats_maybe_report(void)
 {
     uint64_t now;
-    if (!g_gui_audio_stats || !g_pcm_stats_freq) return;
+    if (!g_gui_audio_stats || !g_gui_counter_freq) return;
     now = SDL_GetPerformanceCounter();
-    if (!g_pcm_stats_next_report) g_pcm_stats_next_report = now + g_pcm_stats_freq * 5u;
+    if (!g_pcm_stats_next_report) g_pcm_stats_next_report = now + g_gui_counter_freq * 5u;
     if (now < g_pcm_stats_next_report) return;
     pcm_stats_report("interval");
-    do { g_pcm_stats_next_report += g_pcm_stats_freq * 5u; }
+    do { g_pcm_stats_next_report += g_gui_counter_freq * 5u; }
     while (g_pcm_stats_next_report <= now);
 }
 
 /* Host callback meters are opt-in with the co-simulation panel. */
 static int g_gui_audio_meters;
 static double g_gui_speaker_gain = 1.0;
-static GuiAudioMeter g_speaker_meter;
-static GuiInternetStatus g_internet_status;
+static GuiAudioMeter g_speaker_meter, g_external_meter, g_buzzer_meter, g_headphone_meter[2];
+static _Atomic GuiInternetStatus g_internet_status;
 static char g_internet_extension[33];
 
 // Audio callback configuration is published as immutable atomic snapshots. The
@@ -712,6 +686,16 @@ static uint32_t g_timed_mix_rate;
 static void gui_timed_buzzer(uint64_t cycle, uint16_t divider, uint8_t enabled);
 #endif
 
+/* Observe both output pins on the producer thread. A headset can be
+ * plugged in while only EAR is driven, or both outputs can be live. */
+static void gui_codec_output(int16_t earpiece, int16_t external)
+{
+    if (earpiece)
+        gui_audio_meter_publish(&g_speaker_meter, (unsigned)abs(earpiece), g_gui_speaker_gain);
+    if (external)
+        gui_audio_meter_publish(&g_external_meter, (unsigned)abs(external), g_gui_speaker_gain);
+}
+
 static void gui_buzzer_control(uint64_t cycle, uint16_t divider, uint8_t enabled)
 {
     if (!gui_buzzer_playback_push(&g_buzzer_playback,
@@ -728,6 +712,7 @@ void gui_buzzer_playback_attach(Mad2 *m)
     if (!m || !g_audio_dev) return;
     SDL_LockAudioDevice(g_audio_dev);
     gui_buzzer_playback_reset(&g_buzzer_playback, m->rtc_mono);
+    emu_set_codec_output_sink(m, g_gui_audio_meters ? gui_codec_output : NULL);
     emu_set_buzzer_sink(m, gui_buzzer_control);
     (void)gui_buzzer_playback_push(&g_buzzer_playback,
         (BuzzerControl){m->rtc_mono, emu_buzzer_div(m), (uint8_t)emu_buzzer_on(m)});
@@ -843,6 +828,7 @@ void gui_timed_playback_attach(struct Dct3Machine *mach)
     g_timed_playback.external_buzzer = 1;
     g_pcm_mixer_bound = m;
     g_timed_mix_rate = 0;
+    emu_set_codec_output_sink(m, g_gui_audio_meters ? gui_codec_output : NULL);
     emu_set_buzzer_sink(m, gui_buzzer_control);
     gui_timed_buzzer(m->rtc_mono, m->buzz_div, m->buzz_on);
     g_timed_playback_active = 1;
@@ -906,6 +892,7 @@ static void audio_cb(void* ud, Uint8* stream, int len) {
     (void)ud;
     int16_t* out = (int16_t*)stream;
     int n = len / (int)sizeof(int16_t);
+    const unsigned frames = (unsigned)(n > 0 ? n : 0);
     uint64_t cb_started = g_gui_audio_stats ? SDL_GetPerformanceCounter() : 0;
     int active = g_gui_audio_stats ? pcm_activity_load() : 0;
 #ifndef DCT3_RELEASE
@@ -997,11 +984,14 @@ static void audio_cb(void* ud, Uint8* stream, int len) {
                 metrics.underrun_samples, memory_order_relaxed);
     }
 
-audio_stats_done: rf_sideband_queue_mix(out, (unsigned)(n > 0 ? n : 0));
-    gui_buzzer_playback_mix(&g_buzzer_playback, out, (unsigned)(n > 0 ? n : 0));
-    gui_audio_playback_gain(out, (unsigned)(n > 0 ? n : 0), g_gui_speaker_gain);
+audio_stats_done:
+    /* The sounder reports its own peak before summation. Neither RF
+     * pickup nor the host mix contributes to a codec output meter. */
+    rf_sideband_queue_mix(out, frames);
+    unsigned buzz = gui_buzzer_playback_mix(&g_buzzer_playback, out, frames);
+    gui_audio_playback_gain(out, frames, g_gui_speaker_gain);
     if (g_gui_audio_meters)
-        gui_audio_meter_push(&g_speaker_meter, out, (size_t)(n > 0 ? n : 0));
+        gui_audio_meter_publish(&g_buzzer_meter, buzz, g_gui_speaker_gain);
     if (g_gui_audio_stats) {
         atomic_fetch_add_explicit(&g_pcm_stats.consumer_samples,
                                   (uint64_t)(tail - tail_start), memory_order_relaxed);
@@ -1024,7 +1014,46 @@ audio_stats_done: rf_sideband_queue_mix(out, (unsigned)(n > 0 ? n : 0));
     }
 }
 
-static void audio_open(void) {
+void gui_mu4_headphone_sample(void *opaque, uint64_t cycle, int16_t left, int16_t right)
+{
+    (void)opaque;
+    if (!atomic_load_explicit(&g_audio_dev, memory_order_relaxed))
+        return;
+    gui_stereo_queue_push(&g_mu4_pcm, cycle, left, right);
+}
+
+static void audio_stereo_cb(void *opaque, Uint8 *stream, int bytes)
+{
+    const unsigned count = (unsigned)bytes / (2u * sizeof(int16_t));
+    int16_t *out = (int16_t *)stream;
+    /* Play the physical sounder against the same guest time as the
+     * headphones. The sounder keeps its own 48 kHz oscillator. */
+    gui_buzzer_playback_align(&g_buzzer_playback,
+                              gui_stereo_queue_cycle(&g_mu4_pcm, MU4_AUDIO_SAMPLE_HZ));
+    audio_cb(opaque, stream, (int)(count * sizeof(int16_t)));
+    for (unsigned i = count; i > 0; --i) {
+        const int16_t handset = out[i - 1u];
+        out[2u * i - 2u] = out[2u * i - 1u] = handset;
+    }
+
+    gui_stereo_queue_mix(&g_mu4_pcm, MU4_AUDIO_SAMPLE_HZ, AUDIO_DEV_HZ, out, count);
+    if (g_gui_audio_meters) {
+        for (unsigned ch = 0; ch < 2; ++ch)
+            gui_audio_meter_publish(&g_headphone_meter[ch], g_mu4_pcm.playback.peak[ch], 1.0);
+    }
+}
+
+static void stereo_unplugged(void)
+{
+    /* The board has synchronized its worker and opened the jack. Drop
+     * pre-unplug samples without disturbing the earpiece or the guest. */
+    const SDL_AudioDeviceID dev = g_audio_dev;
+    if (dev) SDL_LockAudioDevice(dev);
+    gui_stereo_queue_discard(&g_mu4_pcm);
+    if (dev) SDL_UnlockAudioDevice(dev);
+}
+
+static void audio_open(int music_board) {
     const char* e = getenv("GUIAUDIO");
     int pipewire_hint;
     if (e && atoi(e) == 0) return;                   // explicitly disabled
@@ -1038,14 +1067,14 @@ static void audio_open(void) {
         fprintf(stderr, "GUI: audio init failed (%s) — silent\n", SDL_GetError());
         return;
     }
-audio_subsystem_ready:
+audio_subsystem_ready: ;
     SDL_AudioSpec want, have;
     SDL_zero(want);
     want.freq = (int)AUDIO_DEV_HZ;   // native 48 kHz; resample codec->device in audio_cb
     want.format = AUDIO_S16SYS;
-    want.channels = 1;
+    want.channels = music_board ? 2 : 1;
     want.samples = 1024;
-    want.callback = audio_cb;
+    want.callback = music_board ? audio_stereo_cb : audio_cb;
     g_audio_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (!g_audio_dev && pipewire_hint) {
         // A compiled PipeWire backend may still have no runtime sink.  Retry
@@ -1061,10 +1090,20 @@ audio_subsystem_ready:
     }
     g_audio_queue_samples = (unsigned)(have.samples > 0 ? have.samples : want.samples);
     SDL_PauseAudioDevice(g_audio_dev, 0);             // start pulling
-    fprintf(stderr, "GUI: audio %d Hz mono S16 (PCM earpiece)\n", have.freq);
+    fprintf(stderr, "GUI: audio %d Hz %s S16 (%s)\n", have.freq,
+            music_board ? "stereo" : "mono", music_board ? "MU4 and earpiece" : "PCM earpiece");
+}
+
+static void (*g_gui_audio_observe)(struct Mad2*, int, int16_t);
+
+void gui_audio_set_observer(void (*observe)(struct Mad2*, int, int16_t))
+{
+    g_gui_audio_observe = observe;
 }
 
 void gui_pcm_sink(struct Mad2* m, int ch, int16_t sample) {
+    if (g_gui_audio_observe)
+        g_gui_audio_observe(m, ch, sample);
     if (!g_audio_dev) return;
     if (ch == 2) { rf_sideband_queue_push(sample); return; } if (ch != 1) return; // earpiece (ch1)
     if (m && m->pcm_codec_seen && !g_audio_codec_published) {
@@ -1099,11 +1138,6 @@ static void audio_ring_push(int16_t sample)
 
 uint16_t gui_speaker_interference_strength(void) { static int v = -1; if (v < 0) v = env_enabled("GSM_SPEAKER_INTERFERENCE", 0); return v ? 2600u : 0u; }
 
-void gui_internet_status(GuiInternetStatus status)
-{
-    g_internet_status = status; /* frontend presentation thread only */
-}
-
 static void gui_window_title_update(void)
 {
     char title[sizeof DCT3_WIN_TITLE + sizeof g_internet_extension + 16u];
@@ -1113,24 +1147,29 @@ static void gui_window_title_update(void)
     if (g_win) SDL_SetWindowTitle(g_win, title);
 }
 
-void gui_internet_extension(const char *extension)
+static void gui_internet_extension_owner(void *arg)
 {
-    char clean[sizeof g_internet_extension] = {0};
-    if (extension) for (unsigned i = 0; i + 1u < sizeof clean && extension[i]; ++i)
-        clean[i] = (unsigned char)extension[i] >= 32u &&
-                   (unsigned char)extension[i] < 127u ? extension[i] : '?';
-    if (!strcmp(clean, g_internet_extension)) return;
-    memcpy(g_internet_extension, clean, sizeof clean);
+    memcpy(g_internet_extension, arg, sizeof g_internet_extension);
     gui_window_title_update();
 }
 
-static void gui_host_status_update(void)
+static void gui_host_status_update(int visible, int handset_running, GuiAudioOutput output)
 {
     GuiHostStatus *host = &g_rf_monitor.host;
-    gui_mic_status(host);
-    host->speaker_peak = gui_audio_meter_take(&g_speaker_meter);
+    const uint32_t now = SDL_GetTicks();
+    gui_mic_status(host, visible && handset_running && g_rf_monitor.snapshot_valid &&
+        !g_rf_monitor.monitor_paused && g_rf_monitor.snapshot.codec_mic_open, now);
     host->speaker_enabled = g_audio_dev != 0;
-    host->internet = g_internet_status;
+    host->audio_output = output;
+    const bool active = visible && host->speaker_enabled;
+    const bool mono = active && output != GUI_AUDIO_STEREO;
+    host->speaker_peak = gui_audio_meter_level(&g_speaker_meter, now, mono);
+    host->external_peak = gui_audio_meter_level(&g_external_meter, now, mono && output != GUI_AUDIO_HANDSET);
+    host->buzzer_peak = gui_audio_meter_level(&g_buzzer_meter, now, active);
+    for (unsigned ch = 0; ch < 2; ++ch)
+        host->headphone_peak[ch] = gui_audio_meter_level(&g_headphone_meter[ch], now,
+                                                        active && output == GUI_AUDIO_STEREO);
+    host->internet = atomic_load_explicit(&g_internet_status, memory_order_relaxed);
     memcpy(host->internet_extension, g_internet_extension, sizeof host->internet_extension);
     g_rf_monitor.panel_dirty = 1;
 }
@@ -1144,7 +1183,7 @@ static void gui_host_status_update(void)
 //   GUI_PCMTEST_BURST=1     — push a ~16 ms chunk then idle 16 ms: mimics the GUI run-loop
 //                             stepping ~a frame then blocking on vsync (the suspected starver).
 // Returns 1 if the test ran (caller should exit without booting), 0 if GUI_PCMTEST is unset.
-int gui_pcm_selftest(void) {
+static int gui_pcm_selftest_owner(void) {
     const char* path = getenv("GUI_PCMTEST");
     if (!path || !*path) return 0;
     if (!g_audio_dev) { fprintf(stderr, "PCMTEST: no audio device — cannot run\n"); return 1; }
@@ -1321,7 +1360,7 @@ typedef struct {
     int          row, col;               // mad2 keypad matrix position (normal scan)
     SDL_Keycode  keys[MAX_KEYS_PER_BTN]; // physical-keyboard bindings (0 = unused)
     SDL_Rect     rect;                   // on-screen hitbox (init-filled)
-    int          held;                   // 1 while pressed (mouse or keyboard)
+    unsigned     held;                   // One bit per host binding, plus the mouse.
     uint8_t      special;                // if !=0: drive kbd_special_cols w/ this mask
                                          // (the power key, special scan) not the matrix
 } KeyBtn;
@@ -1345,6 +1384,9 @@ static const KeyMeta KEYMETA[KK_COUNT] = {
     [KK_STAR]={"*",{SDLK_ASTERISK,SDLK_KP_MULTIPLY,0}},
     [KK_HASH]={"#",{SDLK_HASH,SDLK_KP_HASH,0}},
     [KK_UP]={"UP",{SDLK_UP,0,0}},        [KK_DOWN]={"DN",{SDLK_DOWN,0,0}},
+    [KK_WHEEL_UP]={"UP",{SDLK_UP,0,0}},
+    [KK_WHEEL_DOWN]={"DN",{SDLK_DOWN,0,0}},
+    [KK_WHEEL_PRESS]={"SEL",{SDLK_KP_ENTER,SDLK_F5,0}},
     [KK_SOFT1]={"SL",{SDLK_RETURN,SDLK_F1,0}},     // left soft / 3310 Menu
     [KK_SOFT2]={"SR",{SDLK_BACKSPACE,SDLK_F2,0}},  // right soft / 3310 Names-C
     [KK_SEND]={"SND",{SDLK_F3,SDLK_HOME,0}},       // green / call
@@ -1423,6 +1465,13 @@ static const uint8_t PAD_AC[][GRID_COLS] = {     // Family A & C nav band + digi
     {KK_1, KK_2, KK_3}, {KK_4, KK_5, KK_6},
     {KK_7, KK_8, KK_9}, {KK_STAR, KK_0, KK_HASH},
 };
+static const uint8_t PAD_7110[][GRID_COLS] = {
+    {KK_SOFT1, KK_WHEEL_UP,    KK_SOFT2},
+    {KK_SEND,  KK_WHEEL_PRESS, KK_END},
+    {KK_NONE,  KK_WHEEL_DOWN,  KK_NONE},
+    {KK_1, KK_2, KK_3}, {KK_4, KK_5, KK_6},
+    {KK_7, KK_8, KK_9}, {KK_STAR, KK_0, KK_HASH},
+};
 static const uint8_t PAD_5510[][PAD_COLS_5510] = { // 5510 wide QWERTY board: 5 + 3 + 5
     //  1 2 3 4 5 | NAMES MENU UP | 6 7 8 9 0
     {KK_1, KK_2, KK_3, KK_4, KK_5,
@@ -1461,6 +1510,10 @@ static FamilyLayout family_layout(KeypadFamily fam) {
             L.pad = &PAD_AC[0][0]; L.pad_cols = GRID_COLS;
             L.pad_rows = (int)(sizeof(PAD_AC)/sizeof(PAD_AC[0]));
             break;
+        case KP_FAMILY_7110:
+            L.pad = &PAD_7110[0][0]; L.pad_cols = GRID_COLS;
+            L.pad_rows = (int)(sizeof(PAD_7110)/sizeof(PAD_7110[0]));
+            break;
         case KP_FAMILY_5510:   // 5510: wide QWERTY grid + bottom-edge strip
             L.pad = &PAD_5510[0][0]; L.pad_cols = PAD_COLS_5510;
             L.pad_rows = (int)(sizeof(PAD_5510)/sizeof(PAD_5510[0]));
@@ -1494,12 +1547,8 @@ static int    g_lcd_x0 = MARGIN, g_lcd_y0 = MARGIN, g_panel_x0 = 0;
 // g_lcd_dw/g_lcd_dh are declared with the renderer state above because the
 // texture helpers need the final destination geometry.
 
-// --- Device shell (photo body, same assets as the web: web/shells/<model>/) ---------
-// The shell definitions mirror web/shells/<model>/shell.js (design-space coordinates);
-// zone rects are the bounding boxes of the editor-exported click paths. The PNG photo is
-// decoded with the vendored stb_image (no SDL2_image dependency) and the LCD framebuffer
-// is blitted into the photo's screen cutout. GUISHELL=0 opts back into the classic grid;
-// a missing/unreadable PNG degrades to the classic grid with one stderr note.
+// SDL uses cached textures and hit contours compiled from the handset SVGs.
+// GUISHELL=0 selects the classic grid.
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG                 // the shells are PNG; trim every other decoder
 #define STBI_NO_FAILURE_STRINGS
@@ -1508,59 +1557,104 @@ static int    g_lcd_x0 = MARGIN, g_lcd_y0 = MARGIN, g_panel_x0 = 0;
 #include "../third_party/stb/stb_image.h"
 #pragma GCC diagnostic pop
 
-typedef struct { KeyId id; SDL_Rect r; } ShellZone;
+#include "gui_shell_assets.h"
+#include "gui_shell_slide.h"
+static GuiShellSlide g_slide;
+static int g_slide_restore;
 typedef struct {
-    const char* model;          // ModelProfile.name this shell applies to
-    const char* png;            // photo path (repo-relative, shared with the web)
-    int         dw, dh;         // design-space size (zone/lcd coords live in this space)
-    SDL_Rect    lcd;            // LCD content rect in design space (canvasW/H of shell.js)
-    ShellZone   zones[20];
-    int         n_zones;
+    KeyId id;
+    SDL_Rect r;
+    const ShellSpan *spans;
+    int n_spans;
+} ShellZone;
+
+typedef struct {
+    const char *model, *png, *legends, *glass_png;
+    int dw, dh;
+    SDL_Rect glass, lcd;
+    const ShellZone *zones;
+    int n_zones;
+    uint32_t key_light, lcd_unlit, lcd_lit, lcd_ink;
+    const ShellSlideDef *slide;
 } ShellDef;
 
-static const ShellDef SHELLS[] = {
-    { "3310", "web/shells/3310/nokia-3310.png", 384, 875,
-      { 70, 242, 252, 166 },     // lcd box (69,235,254,181) inset to the 252x166 canvas
-      {
-        { KK_PWR,   {104,   0, 153, 20} },
-        { KK_SOFT1, {121, 452, 151, 43} },   // Menu (bbox of the editor path anchors)
-        { KK_SOFT2, { 61, 472,  72, 70} },   // C
-        { KK_UP,    {270, 470,  58, 58} },
-        { KK_DOWN,  {213, 506,  63, 55} },
-        { KK_1,     { 52, 573,  65, 39} }, { KK_2, {157, 588, 71, 35} }, { KK_3, {268, 571, 65, 39} },
-        { KK_4,     { 59, 632,  65, 40} }, { KK_5, {157, 649, 71, 35} }, { KK_6, {265, 632, 68, 41} },
-        { KK_7,     { 58, 693,  69, 41} }, { KK_8, {157, 711, 71, 35} }, { KK_9, {258, 694, 68, 40} },
-        { KK_STAR,  { 64, 753,  70, 44} }, { KK_0, {157, 773, 71, 35} }, { KK_HASH, {256, 755, 67, 45} },
-      }, 17 },
-};
+#include "handset_shells.h"
 
+static const ShellDef *shell_lookup(const ShellDef *shells, size_t count, const char *model) {
+    for (size_t i = 0; i < count; ++i)
+        if (strcmp(shells[i].model, model) == 0) return &shells[i];
+    return NULL;
+}
+
+static const ShellZone *shell_key[MAX_KEYS];
+static SDL_Texture *g_shell_legends, *g_shell_glass;
 static const ShellDef* g_shell = NULL;        // active shell def (NULL = classic grid)
 static SDL_Texture*    g_shell_tex = NULL;    // photo texture (created after the renderer)
 static unsigned char*  g_shell_px = NULL;     // decoded RGBA pixels (freed post-texture)
 static int             g_shell_pw = 0, g_shell_ph = 0;
 
-// Shell display scale (percent). The ShellDef tables stay in canonical design coords
-// (matching web/shells/*.js verbatim); every on-screen use goes through shpx(). 75% puts
-// the 3310 at 288x656 — life-size-ish on a typical desktop instead of towering.
+// Scale endpoints with one transform for layout, picking and pressed feedback.
 #define SHELL_PCT 75
 static int shpx(int v) { return (v * SHELL_PCT) / 100; }
 
-// Decode the shell photo for this model (before window creation — layout needs the dims).
+static SDL_Rect shell_rect(SDL_Rect r) {
+    int x = shpx(r.x), y = shpx(r.y);
+    return (SDL_Rect){x, y, shpx(r.x + r.w) - x, shpx(r.y + r.h) - y};
+}
+
+static int key_contains(int index, const SDL_Point *point) {
+    if (!SDL_PointInRect(point, &KEYPAD[index].rect)) return 0;
+    if (!g_shell) return 1;
+    const ShellZone *zone = shell_key[index];
+    return shell_spans_contain(zone->spans, zone->n_spans, SHELL_PCT, point->x, point->y);
+}
+
+static SDL_Texture *shell_texture(const unsigned char *pixels, int w, int h) {
+    SDL_Texture *texture = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGBA32,
+                                             SDL_TEXTUREACCESS_STATIC, w, h);
+    if (!texture) return NULL;
+    if (SDL_UpdateTexture(texture, NULL, pixels, w * 4) < 0) {
+        SDL_DestroyTexture(texture);
+        return NULL;
+    }
+    SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+    return texture;
+}
+
+static SDL_Texture *shell_load_texture(const char *path) {
+    int w, h;
+    unsigned char *pixels = shell_load_pixels(path, &w, &h);
+    if (!pixels) return NULL;
+    SDL_Texture *texture = shell_texture(pixels, w, h);
+    stbi_image_free(pixels);
+    return texture;
+}
+
+// Load the optional photo or the standard shell before sizing the window.
 static void shell_try_load(const struct ModelProfile* prof) {
     g_shell = NULL;
     const char* e = getenv("GUISHELL");
-    if ((e && atoi(e) == 0) || !prof || !prof->name) return;
-    for (size_t i = 0; i < sizeof(SHELLS)/sizeof(SHELLS[0]); ++i) {
-        if (strcmp(SHELLS[i].model, prof->name) != 0) continue;
-        int n = 0;
-        g_shell_px = stbi_load(SHELLS[i].png, &g_shell_pw, &g_shell_ph, &n, 4);
-        if (!g_shell_px) {
-            fprintf(stderr, "GUI: shell photo %s not found — classic grid\n", SHELLS[i].png);
-            return;
+    int photo = e && strcmp(e, "photo") == 0;
+    if ((e && !photo && atoi(e) == 0) || !prof || !prof->name) return;
+    const ShellDef *def = NULL;
+    if (photo) def = shell_lookup(SHELL_PHOTOS, sizeof(SHELL_PHOTOS) / sizeof(SHELL_PHOTOS[0]), prof->name);
+    if (def) {
+        int w, h;
+        unsigned char *mask = shell_load_pixels(def->legends, &w, &h);
+        if (mask) {
+            stbi_image_free(mask);
+            g_shell_px = shell_load_pixels(def->png, &g_shell_pw, &g_shell_ph);
+            if (g_shell_px) {
+                g_shell = def;
+                return;
+            }
         }
-        g_shell = &SHELLS[i];
-        return;
     }
+    def = shell_lookup(SHELLS, sizeof(SHELLS) / sizeof(SHELLS[0]), prof->name);
+    if (!def) return;
+    g_shell_px = shell_load_pixels(def->png, &g_shell_pw, &g_shell_ph);
+    if (g_shell_px) g_shell = def;
+    else fprintf(stderr, "GUI: shell asset %s not found — classic grid\n", def->png);
 }
 
 // Family-aware glyph: Family B relabels the soft keys to the 3310's Menu / C;
@@ -1587,15 +1681,21 @@ static const KeyLine* line_for(const KeyLine* lines, int n, KeyId id) {
     return NULL;
 }
 
+static int roller_rotation(KeyId id) {
+    return id == KK_WHEEL_UP || id == KK_WHEEL_DOWN;
+}
+
 // Place one logical key at (x,y) with its model matrix line. Returns 1 if added.
 static int place_key(const KeyLine* lines, int n, KeypadFamily fam, KeyId id, int x, int y) {
     if (id == KK_NONE || KEYPAD_N >= MAX_KEYS) return 0;
     const KeyLine* kl = line_for(lines, n, id);
-    if (!kl) return 0;                       // model lacks this key -> skip
+    if (!kl && !(fam == KP_FAMILY_7110 && roller_rotation(id))) return 0;
     KeyBtn* b = &KEYPAD[KEYPAD_N++];
     b->label = glyph_for(fam, id);
     b->id = id;
-    b->row = kl->row; b->col = kl->col; b->special = kl->special;
+    b->row = kl ? kl->row : 0;
+    b->col = kl ? kl->col : 0;
+    b->special = kl ? kl->special : 0;
     for (int j = 0; j < MAX_KEYS_PER_BTN; ++j) b->keys[j] = KEYMETA[id].keys[j];
     b->held = 0;
     b->rect = (SDL_Rect){ x, y, KEY_W, KEY_H };
@@ -1616,12 +1716,17 @@ static void build_layout(const struct ModelProfile* prof) {
         KEYPAD_N = 0;
         for (int i = 0; i < g_shell->n_zones; ++i) {
             const ShellZone* z = &g_shell->zones[i];
-            if (place_key(lines, n_lines, fam, z->id, z->r.x, z->r.y))
-                KEYPAD[KEYPAD_N - 1].rect = (SDL_Rect){ shpx(z->r.x), shpx(z->r.y),
-                                                        shpx(z->r.w), shpx(z->r.h) };
+            if (place_key(lines, n_lines, fam, z->id, z->r.x, z->r.y)) {
+                KEYPAD[KEYPAD_N - 1].rect = shell_mask_rect(z->r, SHELL_PCT);
+                shell_key[KEYPAD_N - 1] = z;
+            }
         }
-        g_lcd_x0 = shpx(g_shell->lcd.x);  g_lcd_y0 = shpx(g_shell->lcd.y);
-        g_lcd_dw = shpx(g_shell->lcd.w);  g_lcd_dh = shpx(g_shell->lcd.h);
+        SDL_Rect lcd = shell_rect(g_shell->lcd);
+        int physical_h = lcd_render_height(prof, lcd.w, lcd.h);
+        lcd.y += (lcd.h - physical_h) / 2;
+        lcd.h = physical_h;
+        g_lcd_x0 = lcd.x; g_lcd_y0 = lcd.y;
+        g_lcd_dw = lcd.w; g_lcd_dh = lcd.h;
         g_panel_x0 = shpx(g_shell->dw) + MARGIN;
         g_win_w = g_panel_x0 + PANEL_W + MARGIN;
         g_win_h = shpx(g_shell->dh);
@@ -1638,7 +1743,8 @@ static void build_layout(const struct ModelProfile* prof) {
     int top_h  = L.n_top  ? (KEY_H + KEYPAD_TOP) : 0; // header for the power key
     g_lcd_x0 = MARGIN + side_w;
     g_lcd_y0 = MARGIN + top_h;
-    int lcd_w = g_lcd_w * SCALE, lcd_h = g_lcd_h * SCALE;
+    int lcd_w = g_lcd_w * SCALE;
+    int lcd_h = lcd_render_height(prof, lcd_w, g_lcd_h * SCALE);
     g_lcd_dw = lcd_w; g_lcd_dh = lcd_h;
     int pad_w = L.pad_cols * KEY_W + (L.pad_cols - 1) * KEY_GAP;
 
@@ -1698,7 +1804,8 @@ static void build_layout(const struct ModelProfile* prof) {
                 prof && prof->name ? prof->name : "?", (int)fam, KEYPAD_N);
         for (int i = 0; i < KEYPAD_N; ++i) {
             KeyBtn* b = &KEYPAD[i];
-            if (b->special) fprintf(stderr, "  %-4s special=0x%02X  @%d,%d\n", b->label, b->special, b->rect.x, b->rect.y);
+            if (roller_rotation(b->id)) fprintf(stderr, "  %-4s roller     @%d,%d\n", b->label, b->rect.x, b->rect.y);
+            else if (b->special) fprintf(stderr, "  %-4s special=0x%02X  @%d,%d\n", b->label, b->special, b->rect.x, b->rect.y);
             else            fprintf(stderr, "  %-4s (r%d,c%d)  @%d,%d\n", b->label, b->row, b->col, b->rect.x, b->rect.y);
         }
     }
@@ -1733,10 +1840,87 @@ static int gui_shift_held(void) {
 // matching UP reuses it even if SHF was released mid-press (a 36-down/37-up
 // split would strand the MMI key state).
 static int g_star_down_raw = -1;
-static void key_apply(struct Mad2* m, KeyBtn* b, int down) {
-    if (b->held == down)
+typedef enum {
+    GUI_KEY_EDGE,
+    GUI_KEY_SLIDE,
+    GUI_KEY_RELEASE_HOOK,
+} GuiKeyCommandType;
+
+typedef struct {
+    GuiKeyCommandType type;
+    uint8_t row, col, special;
+    int bridge_raw;
+    bool down;
+    const char *label;                  // Static label in the GUI key layout.
+    long long step;
+    char held[64];                      // Used only for GUIKEYLOG.
+} GuiKeyCommand;
+
+typedef struct {
+    // One event per frame can release all held keys, then update the slide
+    // or headset hook. The host stops polling when that event is handled.
+    GuiKeyCommand commands[MAX_KEYS + 1];
+    unsigned count;
+} GuiKeyBatch;
+
+static void gui_apply_key_command(Dct3Machine *mach, const GuiKeyCommand *key)
+{
+    struct Mad2 *m = &mach->mad2;
+    if (key->type == GUI_KEY_SLIDE) {
+        machine_slide_set(mach, key->down);
         return;
-    b->held = down; // no edge -> no mutation, no IRQ
+    }
+    if (key->type == GUI_KEY_RELEASE_HOOK) {
+        machine_set_headset_hook(mach, false);
+        return;
+    }
+
+    if (key->bridge_raw >= 0) {
+        machine_extui_key_event(mach, (uint8_t)key->bridge_raw, key->down);
+    } else {
+        uint8_t *cols = key->special ? &m->keypad.special_cols : &m->keypad.norm_cols[key->row];
+        const uint8_t bit = key->special ? key->special : (uint8_t)(1u << key->col);
+        if (key->down) *cols |= bit;
+        else           *cols &= (uint8_t)~bit;
+
+        // Special and matrix interrupts differ across UIF and MAD models.
+        if (key->special && !m->keypad.uif_irq) m->irq_pending |= 0x01;
+        else mad2_keypad_irq(&m->keypad, m->mem, m->mem_mask,
+                             m->model ? m->model->mem.mmio_base : 0, &m->irq_pending);
+    }
+    if (!g_keylog)
+        return;
+    const char *edge = key->down ? "DOWN" : "UP";
+    if (key->bridge_raw >= 0)
+        fprintf(stderr, "[gui-key] %-4s %-4s  (r%d c%d) bridge raw=%d  held={%s}  @step %lld\n",
+                key->label, edge, key->row, key->col, key->bridge_raw, key->held, key->step);
+    else if (key->special)
+        fprintf(stderr, "[gui-key] %-4s %-4s  (special) spec=%02X  held={%s}  @step %lld\n",
+                key->label, edge, m->keypad.special_cols, key->held, key->step);
+    else
+        fprintf(stderr, "[gui-key] %-4s %-4s  (r%d c%d) cols[%d]=%02X  held={%s}  @step %lld\n",
+                key->label, edge, key->row, key->col, key->row,
+                m->keypad.norm_cols[key->row], key->held, key->step);
+}
+
+static void gui_submit_key(Dct3Machine *mach, GuiKeyBatch *batch, const GuiKeyCommand *key)
+{
+    if (batch) {
+        if (batch->count >= sizeof batch->commands / sizeof batch->commands[0])
+            abort();
+        batch->commands[batch->count++] = *key;
+    } else {
+        gui_apply_key_command(mach, key);
+    }
+}
+
+static void key_apply(Dct3Machine *mach, GuiKeyBatch *batch, KeyBtn *b, int down, unsigned source)
+{
+    struct Mad2 *m = &mach->mad2;
+    if (down && slide_covers_key(&g_slide,b->id)) return;
+    unsigned previous = b->held;
+    b->held = down ? previous | source : previous & ~source;
+    if ((previous != 0) == (b->held != 0)) return;
     int row = b->row & 7, col = b->col & 7;
     int bridge_raw = (m->model && m->model->bus == &extui_bus_ops && !b->special)
         ? extui_5510_rawkey_by_line(row, col) : -1;
@@ -1747,16 +1931,13 @@ static void key_apply(struct Mad2* m, KeyBtn* b, int down) {
         if (down) bridge_raw = g_star_down_raw = keymap_5510_star_raw(gui_shift_held());
         else if (g_star_down_raw >= 0) bridge_raw = g_star_down_raw;
     }
-    if (bridge_raw >= 0) {
-        extui_key_event(m, (uint8_t)bridge_raw, down);
-    } else if (b->special) {              // power key: special scan, not the matrix
+    // The host power gesture applies to both special-scan and normal-matrix PWR.
+    if (b->id == KK_PWR) {
         if (down) {
-            m->keypad.special_cols |=  b->special;
             g_pwr_down_ms = SDL_GetTicks(); if (!g_pwr_down_ms) g_pwr_down_ms = 1;
             g_reboot_fired = 0;           // arm the 30s-hold reboot timer for this press
             g_pwr_edge_down = 1;          // power-on-from-off edge (consumed in gui_frame)
         } else {
-            m->keypad.special_cols &= (uint8_t)~b->special;
             // Single (tap) vs held classification — purely informational; the firmware
             // itself distinguishes a momentary power edge from a sustained power-off hold.
             uint32_t held_ms = g_pwr_down_ms ? (SDL_GetTicks() - g_pwr_down_ms) : 0;
@@ -1764,37 +1945,32 @@ static void key_apply(struct Mad2* m, KeyBtn* b, int down) {
             if (g_keylog) fprintf(stderr, "[gui-key] PWR %s press (held %ums)\n",
                                   held_ms < 600 ? "single" : "held", held_ms);
         }
-    } else {
-        if (down) m->keypad.norm_cols[row] |=  (uint8_t)(1u << col);
-        else      m->keypad.norm_cols[row] &= (uint8_t)~(1u << col);
     }
-    // Keypad wake (any edge). For a NORMAL matrix key, route through mad2_keypad_irq so
-    // 8850-class models also get the matrix interrupt-source bit; the power/special edge
-    // stays a plain IRQ0 (it isn't a matrix-source event). Bridge-routed 5510 keys
-    // skip this: no matrix edge happened, so there is nothing to wake on.
-    if (bridge_raw < 0) {
-        if (b->special) m->irq_pending |= 0x01;
-        else            mad2_keypad_irq(&m->keypad, m->mem, m->mem_mask, m->model ? m->model->mem.mmio_base : 0, &m->irq_pending);
-    }
-    gui_key_record_edge(&g_keyrecord, (int)(b - KEYPAD), b->label, down, m->rtc_mono, row, col, b->special ? 0 : 1);
+    GuiKeyCommand key = {
+        .type = GUI_KEY_EDGE,
+        .row = (uint8_t)row, .col = (uint8_t)col, .special = b->special,
+        .bridge_raw = bridge_raw, .down = down != 0, .label = b->label,
+        .step = g_gui_step,
+    };
     if (g_keylog) {
-        // List every key still held after this edge, so a stuck key (DOWN with no
-        // matching UP before a power-off) is visible in the post-run log.
-        char held[64]; int n = 0; held[0] = 0;
-        for (int i = 0; i < KEYPAD_N; ++i)
-            if (KEYPAD[i].held) n += snprintf(held + n, sizeof held - n, "%s%s",
-                                              n ? "," : "", KEYPAD[i].label);
-        if (bridge_raw >= 0)
-            fprintf(stderr, "[gui-key] %-4s %-4s  (r%d c%d) bridge raw=%d  held={%s}  @step %lld\n",
-                    b->label, down ? "DOWN" : "UP", row, col, bridge_raw, held, g_gui_step);
-        else if (b->special)
-            fprintf(stderr, "[gui-key] %-4s %-4s  (special) spec=%02X  held={%s}  @step %lld\n",
-                    b->label, down ? "DOWN" : "UP", m->keypad.special_cols, held, g_gui_step);
-        else
-            fprintf(stderr, "[gui-key] %-4s %-4s  (r%d c%d) cols[%d]=%02X  held={%s}  @step %lld\n",
-                    b->label, down ? "DOWN" : "UP", row, col, row,
-                    m->keypad.norm_cols[row], held, g_gui_step);
+        size_t n = 0;
+        for (int i = 0; i < KEYPAD_N && n + 1 < sizeof key.held; ++i) {
+            if (!KEYPAD[i].held)
+                continue;
+            int printed = snprintf(key.held + n, sizeof key.held - n, "%s%s",
+                                   n ? "," : "", KEYPAD[i].label);
+            if (printed < 0 || (size_t)printed >= sizeof key.held - n)
+                break;
+            n += (size_t)printed;
+        }
     }
+    gui_submit_key(mach, batch, &key);
+    if (down && g_gui_render_hz > 0) {
+        g_key_waiting_for_lcd = true;
+        g_key_lcd_writes = m->display.data_writes;
+    }
+    gui_key_record_edge(&g_keyrecord, (int)(b - KEYPAD), b->label,
+                        down, m->rtc_mono, row, col, !b->special);
 }
 
 // Release the boot-time virtual power hold: clear the PWR special-col bit.
@@ -1826,6 +2002,15 @@ static void gui_boot_hold_before_key(struct Mad2* m, long long step) {
 // caveat — dump at idle/standby).
 static char g_dump_status[96] = "";
 static SDL_Rect g_dump_btn = { 0, 0, 0, 0 };
+static SDL_Rect g_charger_btn;
+
+#include "gui_controls.h"
+
+static void gui_toggle_charger(Dct3Machine *mach)
+{
+    gui_controls_manual(GUI_HOST_POWER);
+    gui_change_supply(mach, !mach->mad2.ccont.charger_present);
+}
 static void gui_dump_flash(struct Mad2* m, long long step) {
     const char* pre = getenv("GUIDUMP");
     char fls[256], nvm[256];
@@ -1895,16 +2080,18 @@ static void gui_dump_keys(struct Mad2* m, long long step) {
 // Force-release every held key (called on focus loss / window leave so a KEYUP
 // that SDL never delivers can't leave a phantom key pressed -> a stuck matrix bit
 // would perturb the firmware, the exact non-faithful behaviour we must avoid).
-static void keys_release_all(struct Mad2* m) {
+static void keys_release_all(Dct3Machine *mach, GuiKeyBatch *batch) {
     for (int i = 0; i < KEYPAD_N; ++i)
-        if (KEYPAD[i].held) key_apply(m, &KEYPAD[i], 0);
+        if (KEYPAD[i].held) key_apply(mach, batch, &KEYPAD[i], 0, ~0u);
 }
 
 // Reset per-boot overlay state for an in-process warm reboot. mad2 is re-initialised
 // by boot_trace (it re-asserts the boot power-hold), so here we only clear the GUI's
 // own latches: held-key flags, the power one-shot, and the PWR hold/reboot timers. The
 // GUIPWRHOLD config (g_pwr_release_step) and GUIKEYLOG flag persist across reboots.
-void gui_reset(void) {
+static void gui_reset_owner(void *arg) {
+    (void)arg;
+    g_slide_restore = g_slide.def && g_slide.open;
     if (g_audio_dev)
         SDL_LockAudioDevice(g_audio_dev);
 #ifndef DCT3_RELEASE
@@ -1912,6 +2099,7 @@ void gui_reset(void) {
 #endif
     gui_key_record_flush(&g_keyrecord, g_keyrecord.last_cycle);
     pcm_stats_reset_counters(); rf_sideband_queue_reset();
+    gui_stereo_queue_discard(&g_mu4_pcm);
     gui_buzzer_playback_reset(&g_buzzer_playback, 0);
     for (int i = 0; i < KEYPAD_N; ++i) KEYPAD[i].held = 0;
     g_mouse_btn = -1; g_pwr_released = 0;
@@ -1932,28 +2120,49 @@ void gui_reset(void) {
     audio_cfg_publish((double)DCT3_CODEC_HZ, 0);
     g_audio_codec_published = 0;
     g_gui_next_render = 0;
-    g_rt_anchored = 0;
+    g_key_waiting_for_lcd = false;
+    g_pacer.started = false;
     lcd_texture_invalidate(); gui_rf_monitor_reset(&g_rf_monitor);
     if (g_audio_dev) SDL_UnlockAudioDevice(g_audio_dev);
 }
 
 // --- text helpers ----------------------------------------------------------
-static void draw_glyph(SDL_Renderer* r, int x, int y, char ch, int scale) {
-    if (ch < 0x20 || ch > 0x7F) ch = '?';
-    const unsigned char* g = FONT8X8[(int)ch - 0x20];
-    for (int row = 0; row < 8; ++row) {
-        unsigned char bits = g[row];
-        for (int col = 0; col < 8; ++col) {
-            if (bits & (1u << col)) {
-                SDL_Rect px = { x + col * scale, y + row * scale, scale, scale };
-                SDL_RenderFillRect(r, &px);
+static void draw_text(SDL_Renderer* r, int x, int y, const char* s, int scale)
+{
+    SDL_Rect rects[256];
+    const int capacity = (int)(sizeof(rects) / sizeof(rects[0]));
+    int count = 0;
+
+    /* Coalesce adjacent on-pixels within each row and submit several
+     * glyphs at once. Same font, spacing, color and blend state. */
+    for (; *s; ++s, x += 9 * scale) {
+        unsigned char ch = (unsigned char)*s;
+        if (ch < 0x20 || ch > 0x7f)
+            ch = '?';
+        const unsigned char *glyph = FONT8X8[ch - 0x20];
+        for (int row = 0; row < 8; ++row) {
+            unsigned bits = glyph[row];
+            while (bits) {
+                const unsigned col = (unsigned)__builtin_ctz(bits);
+                const unsigned width = (unsigned)__builtin_ctz(~(bits >> col));
+                rects[count++] = (SDL_Rect){
+                    x + (int)col * scale, y + row * scale, (int)width * scale, scale
+                };
+                if (count == capacity) {
+                    SDL_RenderFillRects(r, rects, count);
+                    count = 0;
+                }
+                bits &= ~(((1u << width) - 1u) << col);
             }
         }
     }
+    if (count)
+        SDL_RenderFillRects(r, rects, count);
 }
-static void draw_text(SDL_Renderer* r, int x, int y, const char* s, int scale) {
-    for (; *s; ++s) { draw_glyph(r, x, y, *s, scale); x += 8 * scale + scale; }
-} void gui_cosim_set_provider(const GuiCosimProvider *provider) { gui_rf_monitor_set_provider(&g_rf_monitor, provider); }
+
+static void gui_cosim_set_provider_owner(void *arg) {
+    gui_rf_monitor_set_provider(&g_rf_monitor, arg);
+}
 
 static const char* hnum(double v, char* buf, size_t n) {
     if      (v >= 1e9) snprintf(buf, n, "%.2fB", v / 1e9);
@@ -1967,16 +2176,16 @@ static void gui_perf_report(const char *where, uint64_t now)
 {
     double wall_s, emu_s, avg_ms, max_ms, ratio;
     double render_ms = 0.0, upload_ms = 0.0, present_ms = 0.0;
+    if (!g_gui_perf || !g_gui_counter_freq || !g_perf.started || !g_perf.frames) return;
     double rendered = g_perf.rendered_frames ? (double)g_perf.rendered_frames : 1.0;
-    if (!g_gui_perf || !g_perf.freq || !g_perf.started || !g_perf.frames) return;
-    wall_s = (double)(now - g_perf.started) / (double)g_perf.freq;
+    wall_s = (double)(now - g_perf.started) / (double)g_gui_counter_freq;
     emu_s = (double)g_perf.emu_cycles / 13000000.0;
     avg_ms = 1000.0 * (double)g_perf.frame_ticks /
-             ((double)g_perf.freq * (double)g_perf.frames);
-    max_ms = 1000.0 * (double)g_perf.max_frame_ticks / (double)g_perf.freq;
-    render_ms = 1000.0 * (double)g_perf.render_ticks / ((double)g_perf.freq * rendered);
-    upload_ms = 1000.0 * (double)g_perf.upload_ticks / ((double)g_perf.freq * rendered);
-    present_ms = 1000.0 * (double)g_perf.present_ticks / ((double)g_perf.freq * rendered);
+             ((double)g_gui_counter_freq * (double)g_perf.frames);
+    max_ms = 1000.0 * (double)g_perf.max_frame_ticks / (double)g_gui_counter_freq;
+    render_ms = 1000.0 * (double)g_perf.render_ticks / ((double)g_gui_counter_freq * rendered);
+    upload_ms = 1000.0 * (double)g_perf.upload_ticks / ((double)g_gui_counter_freq * rendered);
+    present_ms = 1000.0 * (double)g_perf.present_ticks / ((double)g_gui_counter_freq * rendered);
     ratio = wall_s > 0.0 ? emu_s / wall_s : 0.0;
     fprintf(stderr,
             "GUI_PERF[%s]: frames=%llu wall=%.2fs emu=%.2fs "
@@ -1996,7 +2205,7 @@ static void gui_perf_report(const char *where, uint64_t now)
 static void gui_perf_frame(const struct Mad2 *m, uint64_t started)
 {
     uint64_t now, elapsed;
-    if (!g_gui_perf || !g_perf.freq || !started) return;
+    if (!g_gui_perf || !g_gui_counter_freq || !started) return;
     now = SDL_GetPerformanceCounter();
     elapsed = now - started;
     g_perf.frames++;
@@ -2008,10 +2217,10 @@ static void gui_perf_frame(const struct Mad2 *m, uint64_t started)
         g_perf.last_emu = m ? m->rtc_mono : 0;
         g_perf.have_emu = 1;
     }
-    if (!g_perf.next_report) g_perf.next_report = now + g_perf.freq * 5u;
+    if (!g_perf.next_report) g_perf.next_report = now + g_gui_counter_freq * 5u;
     if (now >= g_perf.next_report) {
         gui_perf_report("interval", now);
-        do { g_perf.next_report += g_perf.freq * 5u; }
+        do { g_perf.next_report += g_gui_counter_freq * 5u; }
         while (g_perf.next_report <= now);
     }
 }
@@ -2021,7 +2230,7 @@ static int gui_render_due(void)
     uint64_t now, interval;
     if (g_gui_render_hz <= 0 || g_paused) return 1;
     now = SDL_GetPerformanceCounter();
-    interval = g_perf.freq / (uint64_t)g_gui_render_hz;
+    interval = g_gui_counter_freq / (uint64_t)g_gui_render_hz;
     if (interval == 0) interval = 1;
     if (!g_gui_next_render) {
         g_gui_next_render = now + interval;
@@ -2034,10 +2243,19 @@ static int gui_render_due(void)
 }
 
 // --- public API ------------------------------------------------------------
-void gui_init(const struct ModelProfile* prof) {
+typedef struct GuiInitRequest {
+    const struct ModelProfile *profile;
+    int music_board;
+} GuiInitRequest;
+
+static void gui_init_owner(void *arg) {
+    const GuiInitRequest *request = arg;
+    const struct ModelProfile *prof = request->profile;
     // Snapshot all GUI knobs used by the frame/audio paths before opening SDL.
     // Environment strings are process configuration, not per-frame state.
+#if C54X_DIAGNOSTIC_BUILD && !defined(DCT3_RELEASE)
     g_gui_perf = env_enabled("GUI_PERF", 0);
+#endif
     g_gui_audio_stats = env_enabled("GUIAUDIO_STATS", 0);
     g_gui_audio_meters = env_enabled("GUICOSIM", 0);
     g_gui_speaker_gain = gui_audio_playback_gain_parse(g_boot_trace_config.gui_speaker_gain_db);
@@ -2086,12 +2304,13 @@ void gui_init(const struct ModelProfile* prof) {
         if (g_guishot_at == 1) g_guishot_at = 6000000;
         g_guishot_out = getenv("GUISHOT_OUT");
     }
-    memset(&g_perf, 0, sizeof g_perf);
+    if (g_gui_perf) memset(&g_perf, 0, sizeof g_perf);
     g_gui_next_render = 0;
     // A second init is unusual, but if an audio device is still alive make the
     // diagnostics/ring reset atomic with respect to its callback.
     if (g_audio_dev) SDL_LockAudioDevice(g_audio_dev);
     pcm_stats_reset_counters(); rf_sideband_queue_reset();
+    gui_stereo_queue_discard(&g_mu4_pcm);
     atomic_store_explicit(&g_pcm_head, 0u, memory_order_relaxed);
     atomic_store_explicit(&g_pcm_tail, 0u, memory_order_relaxed);
     atomic_store_explicit(&g_audio_cfg_seq, 0u, memory_order_relaxed);
@@ -2115,15 +2334,14 @@ void gui_init(const struct ModelProfile* prof) {
         fprintf(stderr, "GUI: SDL_Init failed: %s\n", SDL_GetError());
         return;
     }
-    g_perf.freq = SDL_GetPerformanceFrequency();
-    g_pcm_stats_freq = g_perf.freq;
+    g_gui_counter_freq = SDL_GetPerformanceFrequency();
     if (g_gui_perf) {
         fprintf(stderr, "GUI_PERF: enabled (frame/render/upload/present timing + LCD dirty stats)\n");
     }
     if (g_gui_audio_stats) {
         fprintf(stderr, "GUIAUDIO_STATS: enabled (SPSC PCM ring diagnostics)\n");
     }
-    audio_open();   // best-effort PCM earpiece output (graceful if no device)
+    audio_open(request->music_board);
     gui_mic_open(g_audio_dev != 0, g_gui_audio_meters, DCT3_CODEC_HZ);     // opt-in PC microphone input (GUIMIC=1)
     g_win = SDL_CreateWindow(DCT3_WIN_TITLE,
                              SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -2144,17 +2362,28 @@ void gui_init(const struct ModelProfile* prof) {
     if (!g_ren) { fprintf(stderr, "GUI: CreateRenderer failed: %s\n", SDL_GetError()); return; }
     if (GUI_WINDOW_SCALE_PERCENT != 100)
         SDL_RenderSetLogicalSize(g_ren, g_win_w, g_win_h);
+    g_rf_monitor.qwerty_keys = prof && prof->keypad.family == KP_FAMILY_5510;
     gui_rf_monitor_bind(&g_rf_monitor, g_win, g_ren, g_win_w, g_win_h, &g_paused, draw_text);
     if (g_shell && g_shell_px) {
         // Photo -> texture (stb gives tightly-packed RGBA = ABGR8888 little-endian).
         // Linear filtering: the photo renders below native size (SHELL_PCT), and
         // nearest-neighbour downscaling shimmers on the body's edges and print.
         SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
-        g_shell_tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ABGR8888,
-                                        SDL_TEXTUREACCESS_STATIC, g_shell_pw, g_shell_ph);
+        g_shell_tex = shell_texture(g_shell_px, g_shell_pw, g_shell_ph);
         if (g_shell_tex) {
-            SDL_UpdateTexture(g_shell_tex, NULL, g_shell_px, g_shell_pw * 4);
-            SDL_SetTextureBlendMode(g_shell_tex, SDL_BLENDMODE_BLEND);
+            g_shell_legends = shell_load_texture(g_shell->legends);
+            g_shell_glass = shell_load_texture(g_shell->glass_png);
+            if (g_shell->slide) {
+                g_slide.texture = shell_load_texture(g_shell->slide->image);
+                if (g_slide.texture) {
+                    g_slide.def = g_shell->slide;
+                    g_slide.scale_percent = SHELL_PCT;
+                } else fprintf(stderr, "[gui] cannot load slide cover %s\n",g_shell->slide->image);
+            }
+            if (g_shell_legends) {
+                uint32_t rgb = g_shell->key_light;
+                SDL_SetTextureColorMod(g_shell_legends, rgb >> 16, rgb >> 8, rgb);
+            }
         } else {
             fprintf(stderr, "GUI: shell texture failed (%s) — classic grid\n", SDL_GetError());
             g_shell = NULL;
@@ -2184,25 +2413,30 @@ void gui_init(const struct ModelProfile* prof) {
 void gui_pace_frame(uint64_t guest_cycles)
 {
     if (!g_gui_realtime || !g_ren) return;
-    Uint32 now = SDL_GetTicks();
-    if (g_rt_anchored && guest_cycles >= g_rt_cyc0) {
-        double guest_ms = (double)(guest_cycles - g_rt_cyc0) / 13000.0;
-        double ahead = guest_ms - (double)(Uint32)(now - g_rt_t0);
-        if (ahead >= -500.0) {
-            if (ahead > 1.0) SDL_Delay((Uint32)(ahead > 250.0 ? 250.0 : ahead));
-            return;
-        }
-    }
-    g_rt_t0 = now;
-    g_rt_cyc0 = guest_cycles;
-    g_rt_anchored = 1;
+    uint32_t delay_ms = gui_pacer_delay(&g_pacer, guest_cycles, SDL_GetTicks());
+    if (delay_ms) SDL_Delay(delay_ms);
 }
 
-GuiInput gui_frame(struct Mad2* m, struct ARMCore* cpu, long long step,
-                   const char* halt_reason) {
+static int gui_turn_roller(Dct3Machine* mach, uint8_t* phase, KeyId id,
+                           long long step, const char* halt_reason) {
+    if (g_paused || halt_reason || !mach->mad2.model || mach->mad2.model->keypad.family != KP_FAMILY_7110) return 0;
+    gui_boot_hold_before_key(&mach->mad2, step);
+    int up = id == KK_WHEEL_UP;
+    if (!machine_roller_step(mach, phase, up)) return 0;
+    if (g_keylog)
+        fprintf(stderr, "[gui-key] roller %s @step %lld\n", up ? "up" : "down", step);
+    return 1;
+}
+
+#include "gui_handset_render.h"
+
+static GuiInput gui_frame_owner(struct Dct3Machine* mach, struct ARMCore* cpu,
+                   uint8_t* roller_phase, long long step, const char* halt_reason,
+                   GuiKeyBatch *keys, GuiInput *handoff, bool *released) {
+    struct Mad2* m = &mach->mad2;
     GuiInput gi = {0, 0, 0};
     uint64_t perf_started = 0;
-    if (!g_ren || !m) { gi.quit = 1; return gi; }
+    if (!g_ren) { gi.quit = 1; return gi; }
     if (g_gui_perf) {
         perf_started = SDL_GetPerformanceCounter();
         if (!g_perf.started) g_perf.started = perf_started;
@@ -2220,7 +2454,12 @@ GuiInput gui_frame(struct Mad2* m, struct ARMCore* cpu, long long step,
         audio_cfg_publish(rate, m->pcm_codec_seen ? 1 : 0);
         emu_audio_render(m, mad2_active_dsp(m)); // flush held tones through this guest cycle
     }
+    if (g_slide_restore) {
+        machine_slide_set(mach, g_slide.open);
+        g_slide_restore = 0;
+    }
     g_gui_step = step; g_keyrecord.last_cycle = m->rtc_mono;
+    gui_controls_poll(mach);
 
     // FAITHFUL POWER BUTTON: a real user powers the phone on with a MOMENTARY press —
     // held through the power-on-reason gate (~2M steps) then RELEASED. The boot model
@@ -2270,28 +2509,45 @@ GuiInput gui_frame(struct Mad2* m, struct ARMCore* cpu, long long step,
         gi.reboot = 1;
     }
 
-    // --- events: keypad + mouse + control keys ---
-    // FAITHFULNESS RULE (Task 4): when no key is pressed the overlay must NOT
-    // mutate mad2 state. Keypad bits + irq_pending are touched ONLY on a tracked
-    // press/release edge (key_apply), and ALL held keys are force-released on
-    // focus loss so a dropped KEYUP can't leave a phantom matrix bit set.
+    // Drive the matrix on physical input edges. Release held keys on focus loss.
     // Return to MCU execution after each keypad edge. A queued release must
     // not cancel a press in the same emulated instant; SDL retains ordering.
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) { if (gui_rf_monitor_handle_event(&g_rf_monitor, &ev)) continue;
+        if (gui_controls_event(mach, &ev)) continue;
+        int was_open = g_slide.open;
+        if (slide_event(&g_slide,&ev)) {
+            if (was_open != g_slide.open) {
+                gui_boot_hold_before_key(m,step);
+                for (int i = 0; i < KEYPAD_N; ++i)
+                    if (KEYPAD[i].held && slide_covers_key(&g_slide,KEYPAD[i].id))
+                        key_apply(mach, keys, &KEYPAD[i], 0, ~0u);
+                gui_submit_key(mach, keys, &(GuiKeyCommand){
+                    .type = GUI_KEY_SLIDE, .down = g_slide.open
+                });
+                if (g_keylog) fprintf(stderr,"[gui-slide] %s @step %lld\n",g_slide.open ? "open" : "closed",step);
+                goto key_edge_delivered;
+            }
+            continue;
+        }
         if (ev.type == SDL_QUIT) { gi.quit = 1; }
         else if (ev.type == SDL_WINDOWEVENT) {
-            // Lost keyboard focus or pointer left: release everything held so the
-            // matrix returns to idle (0x1F) and the run stays unperturbed.
+            // Return the matrix to idle when the window loses input.
             if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
                 ev.window.event == SDL_WINDOWEVENT_LEAVE ||
                 ev.window.event == SDL_WINDOWEVENT_MINIMIZED ||
                 ev.window.event == SDL_WINDOWEVENT_HIDDEN) {
                 if (g_keylog) fprintf(stderr, "[gui-key] window event %d -> force-release @step %lld\n",
                                       ev.window.event, g_gui_step);
-                keys_release_all(m);
+                keys_release_all(mach, keys);
+                gui_submit_key(mach, keys, &(GuiKeyCommand){.type = GUI_KEY_RELEASE_HOOK});
                 goto key_edge_delivered;
             }
+        }
+        else if (ev.type == SDL_MOUSEWHEEL && ev.wheel.y) {
+            int up = (ev.wheel.y > 0) != (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED);
+            if (gui_turn_roller(mach, roller_phase, up ? KK_WHEEL_UP : KK_WHEEL_DOWN, step, halt_reason))
+                goto key_edge_delivered;
         }
         else if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
             int down = (ev.type == SDL_KEYDOWN);
@@ -2301,27 +2557,44 @@ GuiInput gui_frame(struct Mad2* m, struct ARMCore* cpu, long long step,
             // 5510 QWERTY owns SPACE (phone spacebar) and R (letter): on that
             // family the host keys type instead of pausing/rebooting. F8/F12
             // are the family-agnostic alternates (free on every board).
-            // (Console branch drops the SPACE binding; kept here since the
-            // branch binds SPACE to nothing and RF-monitor pause still works
-            // via its own UI binding.)
             { int qwerty = m && m->model && m->model->keypad.family == KP_FAMILY_5510;
             if (down && k == SDLK_SPACE && !qwerty) { g_paused = !g_paused; continue; }
             if (down && k == SDLK_r && !qwerty)     { gi.reboot = 1; continue; } }
             if (down && k == SDLK_F8)     { g_paused = !g_paused; continue; }
             if (down && k == SDLK_F12)    { gi.reboot = 1; continue; }
             if (down && k == SDLK_F9)     { gui_dump_flash(m, step); continue; }
-            // keypad matrix edge (mirror src/web/main.c dct3_web_key_raw idiom)
+            if (down && k == SDLK_F10 && (ev.key.keysym.mod & KMOD_SHIFT)) {
+                gui_controls_manual(GUI_HOST_POWER);
+                if ((ev.key.keysym.mod & KMOD_CTRL) && !m->ccont.charger_present)
+                    machine_connect_acp9(mach);
+                else
+                    gui_toggle_charger(mach);
+                continue;
+            }
+            if (gui_accessory_key(mach, k, down != 0, ev.key.keysym.mod, stereo_unplugged)) continue;
+            // Route the optical roller and matrix keys through their own inputs.
             for (int i = 0; i < KEYPAD_N; ++i) {
                 for (int j = 0; j < MAX_KEYS_PER_BTN && KEYPAD[i].keys[j]; ++j)
                     if (KEYPAD[i].keys[j] == k) {
+                        if (down && slide_covers_key(&g_slide,KEYPAD[i].id)) break;
+                        if (roller_rotation(KEYPAD[i].id)) {
+                            if (down && gui_turn_roller(mach, roller_phase, KEYPAD[i].id,
+                                                        step, halt_reason))
+                                goto key_edge_delivered;
+                            break;
+                        }
                         if (down) gui_boot_hold_before_key(m, step);
-                        key_apply(m, &KEYPAD[i], down);
+                        key_apply(mach, keys, &KEYPAD[i], down, 1u << j);
                         goto key_edge_delivered;
                     }
             }
         }
         else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
             SDL_Point p = { ev.button.x, ev.button.y };
+            if (SDL_PointInRect(&p, &g_charger_btn)) {
+                gui_toggle_charger(mach);
+                continue;
+            }
             if (p.x >= g_dump_btn.x && p.x < g_dump_btn.x + g_dump_btn.w &&
                 p.y >= g_dump_btn.y && p.y < g_dump_btn.y + g_dump_btn.h &&
                 g_dump_btn.w > 0) {
@@ -2334,15 +2607,25 @@ GuiInput gui_frame(struct Mad2* m, struct ARMCore* cpu, long long step,
                 gui_dump_keys(m, step);
                 continue;
             }
-            for (int i = 0; i < KEYPAD_N; ++i)
-                if (SDL_PointInRect(&p, &KEYPAD[i].rect)) {
-                    gui_boot_hold_before_key(m, step); key_apply(m, &KEYPAD[i], 1); g_mouse_btn = i;
+            // A shell can paint one key over its neighbour. Hit the foremost
+            // zone first, in the same order as the browser's stacked buttons.
+            for (int n = 0; n < KEYPAD_N; ++n) {
+                int i = g_shell ? KEYPAD_N - 1 - n : n;
+                if (key_contains(i, &p)) {
+                    if (roller_rotation(KEYPAD[i].id)) {
+                        if (gui_turn_roller(mach, roller_phase, KEYPAD[i].id,
+                                            step, halt_reason))
+                            goto key_edge_delivered;
+                        break;
+                    }
+                    gui_boot_hold_before_key(m, step); key_apply(mach, keys, &KEYPAD[i], 1, 1u << MAX_KEYS_PER_BTN); g_mouse_btn = i;
                     goto key_edge_delivered;
                 }
+            }
         }
         else if (ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT) {
             if (g_mouse_btn >= 0) {
-                key_apply(m, &KEYPAD[g_mouse_btn], 0); g_mouse_btn = -1;
+                key_apply(mach, keys, &KEYPAD[g_mouse_btn], 0, 1u << MAX_KEYS_PER_BTN); g_mouse_btn = -1;
                 goto key_edge_delivered;
             }
         }
@@ -2352,7 +2635,7 @@ key_edge_delivered:
         gui_buzzer_playback_attach(m);
     gui_buzzer_playback_commit(&g_buzzer_playback, m->rtc_mono,
                               g_paused || (halt_reason && *halt_reason));
-    if (g_paused || (halt_reason && *halt_reason)) g_rt_anchored = 0;
+    if (g_paused || (halt_reason && *halt_reason)) g_pacer.started = false;
     gi.paused = g_paused; gui_rf_monitor_poll(&g_rf_monitor);
 
     // POWER ON FROM OFF: when the phone is halted/powered-off (boot_trace passes the
@@ -2362,9 +2645,14 @@ key_edge_delivered:
     if (halt_reason && *halt_reason && g_pwr_edge_down) gi.reboot = 1;
     g_pwr_edge_down = 0;   // consume the edge each frame
 
-    // Presentation rate is a host-only policy. Skipping a frame here does not
-    // skip emulation, input, or audio production; it only avoids drawing and
-    // presenting until the cached GUI_RENDER_HZ deadline.
+    // Bring the next presentation forward once when the handset changes
+    // the LCD after a press. Keep the normal cadence for unchanged redraws.
+    if (g_key_waiting_for_lcd && m->display.data_writes != g_key_lcd_writes &&
+        (!g_lcd_cache_valid || memcmp(g_lcd_cache_display.fb, m->display.fb,
+                                      sizeof m->display.fb))) {
+        g_key_waiting_for_lcd = false;
+        g_gui_next_render = 0;
+    }
     if (!gui_render_due() && !(g_guishot_at >= 0 && !g_guishot_done && step >= g_guishot_at)) {
         if (g_paused || (halt_reason && *halt_reason)) SDL_Delay(16);
         gui_perf_frame(m, perf_started);
@@ -2372,295 +2660,20 @@ key_edge_delivered:
         return gi;
     }
 
-    // --- render ---
-    uint64_t render_started = g_gui_perf ? SDL_GetPerformanceCounter() : 0;
-    if (g_gui_perf) ++g_perf.rendered_frames;
-    // Background (panel) charcoal.
-    SDL_SetRenderDrawColor(g_ren, 18, 20, 24, 255);
-    SDL_RenderClear(g_ren);
-
-    // LCD panel. ON = dark, OFF = light; when the backlight LED is on, the glow
-    // colour comes from the EmuHost facade (period-correct per profile: 5210
-    // orange, 8250 blue, ...). 0 = no profile colour -> classic yellow-green.
-    int lit = emu_led_lcd(m);
-    uint32_t glow = emu_led_rgb(m, 0);
-    if (!glow) glow = 0x96C878;
-    Uint8 off_r = lit ? (Uint8)(glow >> 16)        : 120,
-          off_g = lit ? (Uint8)(glow >> 8)         : 130,
-          off_b = lit ? (Uint8)glow                : 110;
-    Uint8 on_r = 20, on_g = lit ? 40 : 25, on_b = 25;
-    // Shell mode: the photo body first — the LCD + key highlights render on top of it.
-    if (g_shell && g_shell_tex) {
-        SDL_Rect dst = { 0, 0, shpx(g_shell->dw), shpx(g_shell->dh) };
-        SDL_RenderCopy(g_ren, g_shell_tex, NULL, &dst);
+    GuiHandsetFrame frame;
+    gui_capture_handset(&frame, mach);
+    if (handoff && !halt_reason && !gi.paused && !gi.quit && !gi.reboot && !g_gui_perf) {
+        /* Input, audio and RF snapshots have been serviced at the guest
+         * boundary. SDL now needs just the captured presentation values. */
+        pcm_stats_maybe_report();
+        *handoff = gi;
+        *released = true;
+        gui_complete_owner_call();
+        gui_draw_frame(&frame, step, NULL);
+        return gi;
     }
+    gui_draw_frame(&frame, step, halt_reason);
 
-    int lx = g_lcd_x0, ly = g_lcd_y0;
-    if (!lcd_texture_frame(m, off_r, off_g, off_b, on_r, on_g, on_b, lx, ly)) {
-        // Fallback is intentionally the original draw path: it preserves the
-        // renderer's old behavior if texture allocation, upload, or copy fails.
-        SDL_SetRenderDrawColor(g_ren, off_r, off_g, off_b, 255);
-        SDL_Rect lcd_bg = { lx, ly, g_lcd_dw, g_lcd_dh };
-        SDL_RenderFillRect(g_ren, &lcd_bg);
-        SDL_SetRenderDrawColor(g_ren, on_r, on_g, on_b, 255);
-        // Shared unpack (mad2_lcd_px): DDRAM bit + the display-control transform —
-        // the old inline unpack skipped blank/all-on/inverse, rendering stale DDRAM
-        // during screen transitions (web/main.js applied it; the GUI didn't).
-        // Dest mapping by integer division: exact in classic mode (dw = w*SCALE) and
-        // handles the shell cutout's non-integer scale (the 3310's tall LCD pixels).
-        for (int y = 0; y < g_lcd_h; ++y) {
-            int dy0 = (y * g_lcd_dh) / g_lcd_h, dy1 = ((y + 1) * g_lcd_dh) / g_lcd_h;
-            for (int x = 0; x < g_lcd_w; ++x) {
-                if (mad2_lcd_px(&m->display, x, y)) {
-                    int dx0 = (x * g_lcd_dw) / g_lcd_w, dx1 = ((x + 1) * g_lcd_dw) / g_lcd_w;
-                    SDL_Rect px = { lx + dx0, ly + dy0, dx1 - dx0, dy1 - dy0 };
-                    SDL_RenderFillRect(g_ren, &px);
-                }
-            }
-        }
-    }
-
-    // --- on-screen keypad (clickable; same matrix as the keyboard) ---
-    if (g_shell) {
-        // Shell mode: the photo already shows the keys — only mark a HELD key, with a
-        // soft translucent highlight over its zone.
-        SDL_SetRenderDrawBlendMode(g_ren, SDL_BLENDMODE_BLEND);
-        for (int i = 0; i < KEYPAD_N; ++i) {
-            if (!KEYPAD[i].held) continue;
-            SDL_SetRenderDrawColor(g_ren, 255, 235, 130, 90);
-            SDL_RenderFillRect(g_ren, &KEYPAD[i].rect);
-        }
-        SDL_SetRenderDrawBlendMode(g_ren, SDL_BLENDMODE_NONE);
-    } else
-    for (int i = 0; i < KEYPAD_N; ++i) {
-        SDL_Rect* rc = &KEYPAD[i].rect;
-        // button face: brighter when held
-        if (KEYPAD[i].held) SDL_SetRenderDrawColor(g_ren, 90, 130, 90, 255);
-        else                SDL_SetRenderDrawColor(g_ren, 46, 50, 58, 255);
-        SDL_RenderFillRect(g_ren, rc);
-        SDL_SetRenderDrawColor(g_ren, 90, 96, 104, 255);   // border
-        SDL_RenderDrawRect(g_ren, rc);
-        // centered label (8x8 font, scale 2)
-        const int kfs = 2;
-        int lw = (int)strlen(KEYPAD[i].label) * (8 * kfs + kfs) - kfs;
-        int tx = rc->x + (rc->w - lw) / 2;
-        int ty = rc->y + (rc->h - 8 * kfs) / 2;
-        SDL_SetRenderDrawColor(g_ren, 220, 228, 236, 255);
-        draw_text(g_ren, tx, ty, KEYPAD[i].label, kfs);
-    }
-
-    // Diag panel: right of the LCD/keypad content (origin computed in build_layout).
-    int px0 = g_panel_x0;
-    int py = MARGIN; if (gui_rf_monitor_has_provider(&g_rf_monitor)) { gui_rf_monitor_draw_toggle(&g_rf_monitor, px0, py, 1); py += 8 + 8 + 4; }
-    const int fs = 2;                 // font scale
-    const int lh = 8 * fs + 4;        // line height
-    char line[128], hb[24];
-    // True cycle total is mad2.rtc_mono (cpu->cycles is rebased/wrapped to dodge 32-bit
-    // overflow, so it is NOT the running total). Derive emulated time from it.
-    unsigned long long cyc = (unsigned long long)m->rtc_mono;
-    double secs = (double)m->rtc_mono / 13.0e6;
-    double heap_used = heap_shadow_used_d(m);
-
-    SDL_SetRenderDrawColor(g_ren, 210, 220, 230, 255);
-    draw_text(g_ren, px0, py, "DCT3 BOOT-TRACE GUI", fs); py += lh + 4;
-
-    if (!g_paused && (!halt_reason || !*halt_reason)) rtf_sample(m);
-    if (g_rtf_smooth >= 0.95)      SDL_SetRenderDrawColor(g_ren, 120, 220, 120, 255);
-    else if (g_rtf_smooth >= 0.70) SDL_SetRenderDrawColor(g_ren, 220, 200, 120, 255);
-    else                           SDL_SetRenderDrawColor(g_ren, 220, 120, 120, 255);
-    snprintf(line, sizeof line, "rtf %.2fx", g_rtf_smooth);
-    draw_text(g_ren, px0, py, line, fs); py += lh;
-
-    snprintf(line, sizeof line, "step %s", hnum((double)step, hb, sizeof hb));
-    draw_text(g_ren, px0, py, line, fs); py += lh;
-    snprintf(line, sizeof line, "cyc  %s", hnum((double)cyc, hb, sizeof hb));
-    draw_text(g_ren, px0, py, line, fs); py += lh;
-    snprintf(line, sizeof line, secs >= 60.0 ? "time %.1fm" : "time %.1fs",
-             secs >= 60.0 ? secs / 60.0 : secs);
-    draw_text(g_ren, px0, py, line, fs); py += lh;
-    snprintf(line, sizeof line, "fiqs %s", hnum((double)m->fiqs_raised, hb, sizeof hb));
-    draw_text(g_ren, px0, py, line, fs); py += lh;
-    snprintf(line, sizeof line, "irqs %s", hnum((double)m->irqs_raised, hb, sizeof hb));
-    draw_text(g_ren, px0, py, line, fs); py += lh;
-    snprintf(line, sizeof line, "heap %s", hnum(heap_used, hb, sizeof hb));
-    draw_text(g_ren, px0, py, line, fs); py += lh;
-    snprintf(line, sizeof line, "lcd  %s", hnum((double)m->display.data_writes, hb, sizeof hb));
-    draw_text(g_ren, px0, py, line, fs); py += lh + 4;
-
-    // Output-device state row: backlight / keypad-LED / buzzer / vibra. Each glyph lights
-    // green when its HAL line is asserted (emu_host facade), so every modelled output is
-    // visible at a glance (the LCD panel itself also tints for the backlight). The buzzer
-    // adds its divider-derived tone Hz; vibra shows when the ringer motor line is driven.
-    { int has_kl = !(m->model && m->model->led.no_kbd_led);   // model has a keypad LED?
-      int has_vb = !(m->model && m->model->led.no_vibra);     // model has a vibra motor?
-      struct { const char* l; int on; int show; } outs[] = {
-        { "BL", emu_led_lcd(m),   1      },   // LCD/EL backlight
-        { "KL", emu_led_kbd(m),   has_kl },   // keypad LED (absent on the serial-keypad 5110)
-        { "BZ", emu_buzzer_on(m), 1      },   // PWM buzzer/ringer
-        { "VB", emu_vibra_on(m),  has_vb },   // vibra motor (absent on the 5110 NSE-1)
-      };
-      int ox = px0;
-      for (int i = 0; i < 4; ++i) {
-          if (!outs[i].show) continue;        // omit a glyph the model physically lacks
-          if (outs[i].on) SDL_SetRenderDrawColor(g_ren, 120, 220, 120, 255);
-          else            SDL_SetRenderDrawColor(g_ren,  70,  76,  84, 255);
-          draw_text(g_ren, ox, py, outs[i].l, fs);
-          ox += 3 * (8 * fs + fs);
-      }
-      py += lh;
-      if (emu_buzzer_on(m) && emu_buzzer_div(m)) {
-          SDL_SetRenderDrawColor(g_ren, 150, 200, 150, 255);
-          snprintf(line, sizeof line, "buzz %uHz", 13000000u / emu_buzzer_div(m));
-          draw_text(g_ren, px0, py, line, fs);
-      }
-      py += lh + 4;
-    }
-
-    if (g_paused) {
-        SDL_SetRenderDrawColor(g_ren, 255, 220, 80, 255);
-        draw_text(g_ren, px0, py, "** PAUSED **", fs);
-    } else {
-        SDL_SetRenderDrawColor(g_ren, 120, 200, 120, 255);
-        draw_text(g_ren, px0, py, "running", fs);
-    }
-    py += lh + 4;
-
-    SDL_SetRenderDrawColor(g_ren, 150, 160, 170, 255);
-    draw_text(g_ren, px0, py, "click keypad", fs); py += lh;
-    draw_text(g_ren, px0, py, "or kbd keys", fs);  py += lh;
-    // 5510 QWERTY owns SPACE/R (phone spacebar/letter): pause/reboot are F8/F12 there.
-    { int qw = m && m->model && m->model->keypad.family == KP_FAMILY_5510;
-    draw_text(g_ren, px0, py, qw ? "F8 pause" : "SPACE pause", fs); py += lh;
-    draw_text(g_ren, px0, py, qw ? "F12 reboot" : "R reboot", fs);  py += lh; }
-    draw_text(g_ren, px0, py, "F9 dump flash", fs);py += lh;
-    draw_text(g_ren, px0, py, "ESC quit", fs);     py += lh + 6;
-
-    // Dump-flash button: clickable panel row (hit-tested in the mouse handler)
-    // + last-dump status underneath.
-    {
-        const char* bl = "[DUMP FLASH]";
-        int bw = (int)strlen(bl) * (8 * fs + fs) - fs + 16;
-        int bh = lh + 6;
-        g_dump_btn.x = px0; g_dump_btn.y = py; g_dump_btn.w = bw; g_dump_btn.h = bh;
-        SDL_SetRenderDrawColor(g_ren, 46, 50, 58, 255);
-        SDL_RenderFillRect(g_ren, &g_dump_btn);
-        SDL_SetRenderDrawColor(g_ren, 90, 96, 104, 255);
-        SDL_RenderDrawRect(g_ren, &g_dump_btn);
-        SDL_SetRenderDrawColor(g_ren, 220, 228, 236, 255);
-        draw_text(g_ren, px0 + 8, py + 3, bl, fs);
-        py += bh + 2;
-        if (g_dump_status[0]) {
-            SDL_SetRenderDrawColor(g_ren, 150, 200, 150, 255);
-            char ds[32];
-            snprintf(ds, sizeof ds, "%.31s", g_dump_status);
-            // wrap the status at panel width (~13 chars at fs=2)
-            for (size_t i = 0; i < strlen(ds); i += 13) {
-                char ln2[14]; size_t l2 = strlen(ds + i) < 13 ? strlen(ds + i) : 13;
-                memcpy(ln2, ds + i, l2); ln2[l2] = 0;
-                draw_text(g_ren, px0, py, ln2, fs); py += lh;
-            }
-        }
-    }
-
-    // Dump-keys button: clickable panel row (hit-tested in the mouse handler)
-    // + last-dump status underneath. Dumps the always-on key ring, GSM
-    // milestone notes and still-held keys to a timestamped JSON file whose
-    // key objects stay REPLAY-compatible (net objects are skipped).
-    {
-        const char* bl = "[DUMP KEYS]";
-        int bw = (int)strlen(bl) * (8 * fs + fs) - fs + 16;
-        int bh = lh + 6;
-        g_keydump_btn.x = px0; g_keydump_btn.y = py; g_keydump_btn.w = bw; g_keydump_btn.h = bh;
-        SDL_SetRenderDrawColor(g_ren, 46, 50, 58, 255);
-        SDL_RenderFillRect(g_ren, &g_keydump_btn);
-        SDL_SetRenderDrawColor(g_ren, 90, 96, 104, 255);
-        SDL_RenderDrawRect(g_ren, &g_keydump_btn);
-        SDL_SetRenderDrawColor(g_ren, 220, 228, 236, 255);
-        draw_text(g_ren, px0 + 8, py + 3, bl, fs);
-        py += bh + 2;
-        if (g_keydump_status[0]) {
-            SDL_SetRenderDrawColor(g_ren, 150, 200, 150, 255);
-            char ds[32];
-            snprintf(ds, sizeof ds, "%.31s", g_keydump_status);
-            for (size_t i = 0; i < strlen(ds); i += 13) {
-                char ln2[14]; size_t l2 = strlen(ds + i) < 13 ? strlen(ds + i) : 13;
-                memcpy(ln2, ds + i, l2); ln2[l2] = 0;
-                draw_text(g_ren, px0, py, ln2, fs); py += lh;
-            }
-        }
-    }
-
-    if (halt_reason && *halt_reason) {
-        // Task 3: show boot_trace's ACTUAL reason string (no heuristic), and
-        // colour-code by severity. A clean power-off (CCONT WDT=0) is a normal
-        // run-end, NOT a fault — render it neutral; everything else (wild-PC,
-        // CCONT-reset, spin, harness fault) is a red fault. We classify purely
-        // from the reason text the harness produced (see src/harness/fault.c),
-        // never re-deriving it from emulator state.
-        int clean = (strstr(halt_reason, "POWER-OFF") != NULL) ||
-                    (strstr(halt_reason, "powered off") != NULL) ||
-                    (strstr(halt_reason, "budget") != NULL) ||
-                    (strstr(halt_reason, "window closed") != NULL);
-        if (clean) {
-            SDL_SetRenderDrawColor(g_ren, 150, 200, 150, 255);   // neutral/green
-            draw_text(g_ren, px0, py, "STOPPED:", fs);
-        } else {
-            SDL_SetRenderDrawColor(g_ren, 255, 70, 70, 255);     // red fault
-            draw_text(g_ren, px0, py, "FAULT:", fs);
-        }
-        py += lh;
-        // wrap the reason at ~16 chars per line
-        char buf[64]; size_t n = strlen(halt_reason);
-        for (size_t i = 0; i < n; i += 16) {
-            size_t len = n - i < 16 ? n - i : 16;
-            memcpy(buf, halt_reason + i, len); buf[len] = 0;
-            draw_text(g_ren, px0, py, buf, fs); py += lh;
-        }
-        // step + cyc, so the halt context is fully readable on-screen.
-        SDL_SetRenderDrawColor(g_ren, 200, 205, 215, 255);
-        snprintf(line, sizeof line, "@step %s", hnum((double)step, hb, sizeof hb));
-        draw_text(g_ren, px0, py, line, fs); py += lh;
-        snprintf(line, sizeof line, "@%s (%.1fs)", hnum((double)cyc, hb, sizeof hb), secs);
-        draw_text(g_ren, px0, py, line, fs); py += lh;
-    }
-
-    if (gui_rf_monitor_panel_visible(&g_rf_monitor)) {
-        gui_host_status_update();
-        gui_rf_monitor_draw(&g_rf_monitor, g_panel_x0 + PANEL_W + GUI_RF_PANEL_GAP, MARGIN);
-    }
-
-    // GUISHOT=<step>: capture the rendered window to a BMP once at that step (default
-    // 6M when set to "1"). Lets the GUI be screenshotted headlessly / when the display
-    // is locked (SDL_RenderReadPixels grabs the backbuffer regardless of visibility),
-    // then converted to PNG and viewed. GUISHOT_OUT overrides the path.
-    {
-        if (g_guishot_at >= 0 && !g_guishot_done && step >= g_guishot_at) {
-            int w = 0, h = 0; SDL_GetRendererOutputSize(g_ren, &w, &h);
-            SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
-            if (s && SDL_RenderReadPixels(g_ren, NULL, SDL_PIXELFORMAT_ARGB8888, s->pixels, s->pitch) == 0) {
-                const char* out = g_guishot_out; if (!out || !*out) out = "/tmp/gui_shot.bmp";
-                SDL_SaveBMP(s, out);
-                fprintf(stderr, "GUI: screenshot @step %lld -> %s\n", step, out);
-            }
-            if (s) SDL_FreeSurface(s);
-            g_guishot_done = 1;
-        }
-    }
-
-    if (g_gui_perf && render_started) {
-        uint64_t elapsed = SDL_GetPerformanceCounter() - render_started;
-        g_perf.render_ticks += elapsed;
-        if (elapsed > g_perf.render_max_ticks) g_perf.render_max_ticks = elapsed;
-    }
-    {
-        uint64_t present_started = g_gui_perf ? SDL_GetPerformanceCounter() : 0;
-        SDL_RenderPresent(g_ren);
-        if (g_gui_perf) {
-            uint64_t elapsed = SDL_GetPerformanceCounter() - present_started;
-            g_perf.present_ticks += elapsed;
-            if (elapsed > g_perf.present_max_ticks) g_perf.present_max_ticks = elapsed;
-        }
-    }
     // When paused/halt-wait, don't spin the CPU at 100% — a small delay is fine
     // (boot_trace calls us in a tight wait-loop in those states).
     if (g_paused || (halt_reason && *halt_reason)) SDL_Delay(16);
@@ -2669,7 +2682,7 @@ key_edge_delivered:
     return gi;
 }
 
-int gui_quit_pending(void)
+static int gui_quit_pending_owner(void)
 {
     SDL_Event event;
 
@@ -2684,7 +2697,10 @@ int gui_quit_pending(void)
                           SDL_QUIT, SDL_QUIT) > 0;
 }
 
-void gui_shutdown(void) { gui_key_record_close(&g_keyrecord, g_keyrecord.last_cycle);
+static void gui_shutdown_owner(void *arg) {
+    (void)arg;
+    gui_host_monitor_set(&g_controls.monitor, 0);
+    gui_key_record_close(&g_keyrecord, g_keyrecord.last_cycle);
     gui_key_record_publish(NULL);
     gui_mic_close();
     if (g_audio_dev) { SDL_CloseAudioDevice(g_audio_dev); g_audio_dev = 0; }
@@ -2692,9 +2708,108 @@ void gui_shutdown(void) { gui_key_record_close(&g_keyrecord, g_keyrecord.last_cy
     if (g_gui_perf && g_perf.started)
         gui_perf_report("final", SDL_GetPerformanceCounter());
     lcd_texture_destroy(); gui_rf_monitor_shutdown(&g_rf_monitor);
+    SDL_DestroyTexture(g_slide.texture); g_slide = (GuiShellSlide){0};
+    SDL_DestroyTexture(g_shell_glass); g_shell_glass = NULL;
+    SDL_DestroyTexture(g_shell_legends); g_shell_legends = NULL;
+    SDL_DestroyTexture(g_shell_tex); g_shell_tex = NULL;
     if (g_ren) { SDL_DestroyRenderer(g_ren); g_ren = NULL; }
     if (g_win) { SDL_DestroyWindow(g_win); g_win = NULL; }
     SDL_Quit();
+}
+
+void gui_init(const struct ModelProfile *prof, int music_board)
+{
+    GuiInitRequest request = {prof, music_board};
+    gui_call_owner(gui_init_owner, &request);
+}
+
+void gui_reset(void)
+{
+    gui_call_owner(gui_reset_owner, NULL);
+}
+
+void gui_shutdown(void)
+{
+    gui_call_owner(gui_shutdown_owner, NULL);
+}
+
+void gui_cosim_set_provider(const GuiCosimProvider *provider)
+{
+    gui_call_owner(gui_cosim_set_provider_owner, (void *)provider);
+}
+
+void gui_internet_status(GuiInternetStatus status)
+{
+    atomic_store_explicit(&g_internet_status, status, memory_order_relaxed);
+}
+
+void gui_internet_extension(const char *extension)
+{
+    static char submitted[sizeof g_internet_extension];  // MCU caller only.
+    char clean[sizeof submitted] = {0};
+    if (extension) for (unsigned i = 0; i + 1u < sizeof clean && extension[i]; ++i)
+        clean[i] = (unsigned char)extension[i] >= 32u &&
+                   (unsigned char)extension[i] < 127u ? extension[i] : '?';
+    if (!strcmp(clean, submitted))
+        return;
+    memcpy(submitted, clean, sizeof submitted);
+    gui_call_owner(gui_internet_extension_owner, clean);
+}
+
+static void gui_pcm_selftest_call(void *arg)
+{
+    *(int *)arg = gui_pcm_selftest_owner();
+}
+
+int gui_pcm_selftest(void)
+{
+    int result;
+    gui_call_owner(gui_pcm_selftest_call, &result);
+    return result;
+}
+
+typedef struct {
+    struct Dct3Machine *mach;
+    struct ARMCore *cpu;
+    uint8_t *roller_phase;
+    long long step;
+    const char *halt_reason;
+    GuiInput input;
+    GuiKeyBatch *keys;
+} GuiFrameRequest;
+
+static void gui_frame_call(void *arg)
+{
+    GuiFrameRequest *req = arg;
+    bool released = false;
+    GuiInput input = gui_frame_owner(req->mach, req->cpu, req->roller_phase,
+                                    req->step, req->halt_reason, req->keys, &req->input, &released);
+    if (!released)
+        req->input = input;
+}
+
+GuiInput gui_frame(struct Dct3Machine *mach, struct ARMCore *cpu,
+                   uint8_t *roller_phase, long long step, const char *halt_reason)
+{
+    if (!gui_owner.lock)
+        return gui_frame_owner(mach, cpu, roller_phase, step, halt_reason, NULL, NULL, NULL);
+    GuiKeyBatch keys;
+    keys.count = 0;
+    GuiFrameRequest req = {
+        .keys = &keys,
+        .mach = mach, .cpu = cpu, .roller_phase = roller_phase,
+        .step = step, .halt_reason = halt_reason
+    };
+    gui_call_owner(gui_frame_call, &req);
+    for (unsigned i = 0; i < keys.count; ++i)
+        gui_apply_key_command(mach, &keys.commands[i]);
+    return req.input;
+}
+
+int gui_quit_pending(void)
+{
+    return gui_owner.lock ? atomic_load_explicit(&gui_owner.quit, memory_order_relaxed)
+                          : gui_quit_pending_owner();
 }
 
 #endif // DCT3_SDL

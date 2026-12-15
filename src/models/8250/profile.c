@@ -12,6 +12,7 @@
 
 const ModelProfile model_8250 = {
     .name = "8250",
+    .audio_connector = DCT3_AUDIO_CONNECTOR_GENIO_JANETTE, // RM7LD sheets 4 and 6
     .description = "Nokia 8250 (NSM-3D, MAD2, PCD8544 84x48) — boots to standby",
     .mem = {
         .flash_base  = 0x00200000u,
@@ -27,6 +28,7 @@ const ModelProfile model_8250 = {
     .lcd = {
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = 0.774f,  // Horizontal/vertical dot pitch measured in two working 8250 photos.
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
     .keypad = {
@@ -45,13 +47,20 @@ const ModelProfile model_8250 = {
         .imei14 = "49015420825001",
     },
     .rom6_identity = 1,
+    .origimei_journal = 1,
+    // NSM-3D v6.02, directory 0754..0756 followed by six 0755 defaults.
+    // The MCU defaults exactly match a stock FBUS UI settings restore.
+    .ringing_profiles_fnv1a = 0x9710c125u,
     // Period-correct backlight: the blue glow. 0xRRGGBB,
     // consumed by the harness tints (web palette / gui_sdl LCD bg).
     .led = { .lcd_rgb = 0x6FA8FF, .kbd_rgb = 0x6FA8FF },
     .battery = {
-        // Shared NSM Li-ion (BLB-2) battery-type window (== 8850/5210).
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        // BLB-2, nominal 68 kΩ BSI. ADC codes include the board calibration.
+        .vbatt = 0x244, .bsi = 0x310, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
+        .pack = DCT3_BATTERY_PACK_BLB2_650,
     },
+    .ccont_poweron_int = 0x02, // RM7LD power key S330 signals CCONT PWRONX.
     .asic = {
         .irq_sources = 16,
     },

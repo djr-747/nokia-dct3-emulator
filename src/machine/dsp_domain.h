@@ -15,6 +15,7 @@
  * makes it instance-owned. Constructing one is free and side-effectless.
  */
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "machine/dsp_sync_observer.h"
 
@@ -62,6 +63,24 @@ uint64_t dsp_domain_frontier(struct Dct3Machine *mach);
  * a per-class proof (T5d design), never timing evidence. Inline mode
  * returns the owner's current emulated time. */
 uint64_t dsp_domain_causal_horizon(struct Dct3Machine *mach);
+
+/* Sample the MCU interrupt inputs after admitting any due DSP edge
+ * that could change the exception selected at this boundary. */
+void dsp_domain_preempt_poll(struct Dct3Machine *mach, int allow_fiq, int allow_irq,
+                            int *fiq, int *irq);
+
+/* Split a native C54x wait-loop grant around the handset serving-state sample,
+ * matching the ordinary tick and interrupt order. A false issue result has
+ * already run the ordinary tick and requires dsp_domain_preempt_poll. A
+ * true result requires dsp_domain_wait_poll on the same instruction. */
+bool dsp_domain_wait_issue(struct Dct3Machine *mach, bool allow_fiq);
+bool dsp_domain_wait_poll(struct Dct3Machine *mach, int *fiq, int *irq);
+/* Record original instruction stamps within an existing quiet window
+ * while the MCU issuer owns the DSP. Increasing offsets describe one
+ * iteration, with the last offset its period. Return the number of
+ * admitted iterations. Zero leaves the DSP grant state untouched. */
+unsigned dsp_domain_wait_quiet_span(struct Dct3Machine *mach, bool allow_fiq, bool allow_irq,
+                                    const uint8_t *offsets, unsigned count, unsigned limit);
 
 /* T7a live execution-mode transfer. Records a frontend request for a
  * native-composition machine; this does not itself move execution.
@@ -126,6 +145,18 @@ void dsp_domain_set_input_replay(struct Dct3Machine *mach,
 int dsp_domain_defer_input(struct Dct3Machine *mach, uint32_t addr,
                            int size, uint32_t value);
 
+/* Queue an MCU-owned cold upload store after the currently issued
+ * DSP grant. Returns zero for unsupported access or full queue so the
+ * bus takes its synchronous path. */
+int dsp_domain_try_queue_upload(struct Dct3Machine *mach, void *backend,
+                                uint32_t address, int size, uint32_t value);
+
+/* Read an already published payload with no pending interrupt visibility
+ * dependency. All other accesses keep the normal bus join. */
+int dsp_domain_read_owned_hpi(struct Dct3Machine *mach, void *backend,
+                             uint32_t address, int size, int interrupts_blocked,
+                             uint32_t *out);
+
 /* F4b domain service hook. A registered service runs once per domain
  * tick at the admission point — after deferred inputs are applied,
  * before the native tick — on whichever thread executes the tick
@@ -135,6 +166,7 @@ int dsp_domain_defer_input(struct Dct3Machine *mach, uint32_t addr,
  * services registered here must be domain-state-only (no host UI, no
  * owner-thread state) and must not block. Registration is
  * lifecycle-time; passing NULL clears the service. */
+typedef bool (*DspDomainQuietServiceFn)(void *opaque, uint64_t through);
 typedef void (*DspDomainServiceFn)(void *opaque,
                                    struct Dct3Machine *mach,
                                    uint64_t rtc_mono,
@@ -142,6 +174,21 @@ typedef void (*DspDomainServiceFn)(void *opaque,
 void dsp_domain_set_service(struct Dct3Machine *mach,
                             DspDomainServiceFn fn,
                             void *opaque);
+
+/* Optional promises from the bound tick service. The service owns ready and
+ * external changes to it require materialization. offer certifies that there
+ * is no service work through the proposed clock, and still_quiet checks new
+ * inputs. Changing the service binding clears these promises. */
+int dsp_domain_set_quiet_service(struct Dct3Machine *mach, DspDomainServiceFn service,
+                                 const bool *ready,
+                                 DspDomainQuietServiceFn offer,
+                                 DspDomainQuietServiceFn still_quiet);
+/* Resolve a deferred issuer-owned prefix before changing an external input.
+ * Cross-thread observations still use the ordinary domain sync boundary. */
+void dsp_domain_materialize(struct Dct3Machine *mach);
+/* Park the old execution timeline before replacing guest state. The next
+ * grant starts a fresh worker generation with the restored clocks. */
+int dsp_domain_prepare_restore(struct Dct3Machine *mach, uint64_t restored_rtc);
 
 /* Executing-thread completion service: after the native tick, before its
  * causal horizon/frontier are published. Receives captured time and the

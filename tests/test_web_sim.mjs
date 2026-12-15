@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+// Exercise the shared browser card controller against the built emulator.
+// Run with make web-sim-test under tools/safe_run.sh after a web build.
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import '../web/sim-cards.js';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const fw = join(root, 'firmware/3310/NHM-5/v5.79/Factory Reset 3310 NR1 v5.79.fls');
+const cli = join(root, 'build/sim_card');
+const require = createRequire(import.meta.url);
+if (!existsSync(fw)) {
+  console.log('SKIP WebAssembly SIM test requires pinned 3310 v5.79');
+  process.exit(0);
+}
+const work = mkdtempSync(join(tmpdir(), 'dct3-sim-test-'));
+try {
+  process.chdir(join(root, 'web'));
+  const mod = await require('../web/dct3.js')();
+  mod.FS.writeFile('/fw.fls', readFileSync(fw));
+  const sim = globalThis.DCT3SimCards.engine(mod);
+  function boot() {
+    assert.equal(mod._dct3_web_boot_for_overlay(), 0);
+    assert.equal(mod._dct3_web_step(), 0);
+  }
+  boot();
+  const profileImages = {};
+  for (const name of ['Default', 'Optus', 'Telstra']) {
+    const path = join(work, name + '.d3sim');
+    execFileSync(cli, ['new', name, path]);
+    const image = new Uint8Array(readFileSync(path));
+    profileImages[name] = image;
+    sim.create(name);
+    assert.equal(sim.profile(), name);
+    assert.deepEqual(sim.save(), image, 'Native and WASM profiles differ for ' + name);
+    sim.load(image);
+    assert.equal(sim.writes(), 0);
+    assert.equal(sim.pending(), false);
+    assert.equal(sim.present(), true);
+  }
+  for (const base of ['legacy-raw', 'legacy-boot']) {
+    const src = join(root, 'tests/fixtures/sim', base + '.fixture');
+    const dst = join(work, base + '.d3sim');
+    const old = readFileSync(src);
+    sim.load(old);
+    execFileSync(cli, ['migrate', src, dst]);
+    assert.deepEqual(sim.save(), new Uint8Array(readFileSync(dst)));
+    assert.deepEqual(old, readFileSync(src));
+    const before = sim.save();
+    const corrupt = before.slice();
+    corrupt[corrupt.length - 1] ^= 1;
+    for (const bad of [old.subarray(0, 25), corrupt, new Uint8Array(65537)]) {
+      assert.throws(() => sim.load(bad));
+      assert.deepEqual(sim.save(), before);
+    }
+  }
+  sim.load(profileImages.Optus);
+  sim.setProvider('Test Optus');
+  assert.ok(sim.writes());
+  const edited = sim.save();
+  assert.notDeepEqual(edited, profileImages.Optus);
+  const changed = join(work, 'edited.d3sim');
+  writeFileSync(changed, edited);
+  assert.match(execFileSync(cli, ['info', changed], {encoding:'utf8'}), /toolkit=Optus/);
+  const generation = sim.writes();
+  boot();
+  assert.equal(sim.writes(), generation, 'Reboot forgot unsaved writes');
+  assert.deepEqual(sim.save(), edited, 'Reboot replaced the card');
+  mod._dct3_web_run_cycles(216667);
+  const step = mod._dct3_web_step();
+  assert.ok(step > 0);
+  sim.create('Telstra');
+  assert.ok(sim.pending() && !sim.present());
+  assert.equal(mod._dct3_web_step(), step);
+  for (let frame = 0; frame < 20; ++frame) mod._dct3_web_run_cycles(216667);
+  assert.ok(!sim.pending() && sim.present());
+  assert.equal(sim.profile(), 'Telstra');
+  assert.ok(mod._dct3_web_step() > step);
+  sim.insert(false);
+  assert.ok(!sim.present() && !sim.pending());
+  sim.load(edited);
+  assert.ok(sim.present() && !sim.pending());
+  assert.deepEqual(sim.save(), edited);
+  sim.insert(false);
+  boot();
+  assert.ok(!sim.present());
+  sim.insert(true);
+  assert.ok(sim.present());
+  assert.deepEqual(sim.save(), edited);
+  console.log('PASS WASM/native profiles, migration, invalid loads, carrier edits, restart and live tray');
+} finally {
+  rmSync(work, {recursive: true, force: true});
+}

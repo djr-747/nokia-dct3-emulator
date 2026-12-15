@@ -246,7 +246,11 @@ static void test_deliver(void)
     assert(gsm_sms_deliver_decode(wire, n, &out) == GSM_SMS_OK &&
            out.dcs == 0x04 && out.ud_len == 5 &&
            !memcmp(out.ud, in.ud, 5));
-    in.dcs = 0xf0; /* message-waiting group stays unsupported. */
+    in.dcs = 0xf1; /* Class-1 GSM-7 keeps the septet layout. */
+    assert(gsm_sms_deliver_encode(&in, wire, sizeof wire, &n) == GSM_SMS_OK);
+    assert(gsm_sms_deliver_decode(wire, n, &out) == GSM_SMS_OK &&
+           out.dcs == 0xf1 && out.ud_len == 5 && !memcmp(out.ud, in.ud, 5));
+    in.dcs = 0xd0; /* Message waiting stays unsupported. */
     assert(gsm_sms_deliver_encode(&in, wire, sizeof wire, &n) ==
            GSM_SMS_UNSUPPORTED);
     in.dcs = 0;
@@ -375,7 +379,7 @@ static void test_submit(void)
     assert(gsm_sms_submit_decode(wire, n, &out) == GSM_SMS_OK);
     assert(out.dcs == 0x08 && out.ud_len == 5 &&
            !memcmp(out.ud, fixture + 10, 5));
-    wire[8] = 0xf0; /* message-waiting group stays unsupported. */
+    wire[8] = 0xd0; /* message-waiting group stays unsupported. */
     assert(gsm_sms_submit_decode(wire, n, &out) == GSM_SMS_UNSUPPORTED);
     wire[8] = fixture[8];
     wire[4] = 0x2a; /* invalid semi-octet */
@@ -407,6 +411,36 @@ static void test_submit(void)
     in.da_toa = 0xd5; /* alphanumeric TON, not semi-octet digits */
     assert(gsm_sms_submit_encode(&in, wire, sizeof wire, &n) ==
            GSM_SMS_UNSUPPORTED);
+}
+
+static void test_submit_class1_picture(void)
+{
+    /* First TPDU of the stock 3310 multipart Picture SMS replay. */
+    static const uint8_t fixture[] = {
+        0x51, 0x05, 0x05, 0x81, 0x21, 0x43, 0xf5, 0x00, 0xf5, 0xa7, 0x8c, 0x0b,
+        0x05, 0x04, 0x15, 0x8a, 0x00, 0x00, 0x00, 0x03, 0x01, 0x03, 0x01, 0x30,
+        0x01, 0x00, 0x02, 0x00, 0x41, 0x02, 0x01, 0x00, 0x00, 0x48, 0x1c, 0x01,
+        0x00, 0x00, 0x00, 0x01, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x1e, 0xbe, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x37, 0x57, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x75, 0xf7, 0x80, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x5b, 0x7b, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x9d, 0x1e, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xb6, 0x77, 0x61,
+        0xf8, 0x00, 0x00, 0x00, 0x00, 0x01, 0x4f, 0xfd, 0xe2, 0x86, 0x00, 0x00,
+        0x00, 0x00, 0x3d, 0x3e, 0x18, 0xe5, 0x01, 0x00, 0x00, 0x00, 0x00, 0x6b,
+        0x74, 0x02, 0xea, 0xf8, 0xc0, 0x00, 0x00, 0x00, 0xd5, 0x70, 0x41, 0xf5,
+        0xfc, 0x20, 0x00, 0x00, 0x01, 0x09, 0xa1, 0x83, 0xe3, 0xee, 0x18, 0x00,
+        0x00, 0x01, 0x1d, 0xe0, 0x01, 0xcf, 0x55,
+    };
+    GsmSmsSubmit sms;
+    uint8_t wire[sizeof fixture];
+    size_t wire_len;
+
+    assert(gsm_sms_submit_decode(fixture, sizeof fixture, &sms) == GSM_SMS_OK);
+    assert(sms.dcs == 0xf5 && sms.validity_period == 0xa7);
+    assert(sms.udh_len == 12 && !memcmp(sms.udh, fixture + 11, sms.udh_len));
+    assert(sms.ud_len == 128 && !memcmp(sms.ud, fixture + 23, sms.ud_len));
+    assert(gsm_sms_submit_encode(&sms, wire, sizeof wire, &wire_len) == GSM_SMS_OK);
+    assert(wire_len == sizeof fixture && !memcmp(wire, fixture, wire_len));
 }
 
 static void test_lapdm_segments(void)
@@ -657,6 +691,7 @@ int main(void)
     test_rp_result_options();
     test_submit();
     test_udh_pdu();
+    test_submit_class1_picture();
     test_lapdm_segments();
     puts("gsm_sms: CP/RP/RP-ERROR/SMS-DELIVER/SMS-SUBMIT/LAPDm helpers PASS");
     return 0;

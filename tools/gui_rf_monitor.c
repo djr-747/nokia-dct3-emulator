@@ -930,7 +930,7 @@ int gui_rf_monitor_handle_event(GuiRfMonitor *rf, const SDL_Event *event)
             }
             return 0;
         }
-        if (down && key == SDLK_F6) {
+        if (down && key == SDLK_F6 && (!rf->qwerty_keys || (event->key.keysym.mod & KMOD_SHIFT))) {
             /* F6 is a panel command, so it must remain reachable while a
              * call/SMS field owns text input.  Hiding the panel also ends
              * that field's focus instead of swallowing later handset keys. */
@@ -951,7 +951,7 @@ int gui_rf_monitor_handle_event(GuiRfMonitor *rf, const SDL_Event *event)
             }
             return 1;
         }
-        if (down && key == SDLK_SPACE) {
+        if (down && key == SDLK_SPACE && !rf->qwerty_keys) {
             cosim_toggle_emulator_pause(rf);
             return 1;
         }

@@ -215,7 +215,7 @@ body.shell-mode.lcd-off .lcd { filter: none; }   /* shell drives backlight via t
   -webkit-mask-size: 100% 100%; mask-size: 100% 100%;
 }
 .shell-light.bloom { opacity: calc(var(--light-on, 0) * 0.85); filter: blur(2.4px); }
-.shell-light.sharp { opacity: var(--light-on, 0); }
+.shell-light.sharp { opacity: var(--light-on, 0); mix-blend-mode: var(--glyph-blend, screen); }
 .shell-lcd {                                      /* glass plate hiding the photo's screen */
   position: absolute; overflow: hidden; z-index: 2;
   display: flex; align-items: center; justify-content: center;
@@ -224,6 +224,7 @@ body.shell-mode.lcd-off .lcd { filter: none; }   /* shell drives backlight via t
 /* the shared #lcd canvas, reseated on the shell: drop the grid-mode chrome,
    keep crisp pixel scaling */
 body.shell-mode .shell-lcd #lcd {
+  position: relative; top: var(--lcd-offset-y, 0px);
   border: 0; border-radius: 0; margin: 0; background: transparent;
   box-shadow: none; image-rendering: pixelated;
 }

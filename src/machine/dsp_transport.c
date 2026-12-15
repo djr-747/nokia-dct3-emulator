@@ -27,17 +27,25 @@ int dsp_transport_try_push(DspTransport *q, const DspTransportMsg *msg)
     return 1;
 }
 
-int dsp_transport_try_pop(DspTransport *q, DspTransportMsg *out)
+int dsp_transport_try_pop_through(DspTransport *q, uint64_t completed_grant,
+                                  DspTransportMsg *out)
 {
     uint64_t head, tail;
     if (!q || !out) return 0;
     head = __atomic_load_n(&q->head, __ATOMIC_RELAXED);
     tail = __atomic_load_n(&q->tail, __ATOMIC_ACQUIRE);
     if (tail == head) return 0;                       /* empty */
-    *out = q->slots[head & (DSP_TRANSPORT_CAP - 1u)];
+    const DspTransportMsg *slot = &q->slots[head & (DSP_TRANSPORT_CAP - 1u)];
+    if (slot->after_grant > completed_grant) return 0;
+    *out = *slot;
     /* Release the slot only after the payload copy is complete. */
     __atomic_store_n(&q->head, head + 1u, __ATOMIC_RELEASE);
     return 1;
+}
+
+int dsp_transport_try_pop(DspTransport *q, DspTransportMsg *out)
+{
+    return dsp_transport_try_pop_through(q, UINT64_MAX, out);
 }
 
 int dsp_transport_peek_head_stamp(const DspTransport *q, uint64_t *rtc_out)

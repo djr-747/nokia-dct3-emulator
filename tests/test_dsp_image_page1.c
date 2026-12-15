@@ -11,7 +11,6 @@
 
 static Dsp54ImageSpec fixture;
 static unsigned passed, failed;
-static uint16_t observed;
 #define CHECK(label, condition) do { if (condition) ++passed; else { \
     ++failed; printf("FAIL %s\n", label); } } while (0)
 
@@ -31,11 +30,6 @@ void dsp54_lifecycle_trace_emit(const Dsp54LifecycleTraceEvent *event)
 {
     (void)event;
 }
-static void observe(void *opaque, uint16_t address, uint16_t old, uint16_t value)
-{
-    (void)opaque; (void)old;
-    if (address == 0x4000) observed = value;
-}
 static void word(uint8_t *image, uint32_t address, uint16_t value)
 {
     image[2u*address] = (uint8_t)(value >> 8);
@@ -46,7 +40,12 @@ int main(void)
 {
     const size_t bytes = 0x40000;
     uint8_t *image = calloc(bytes, 1);
-    char path[] = "/tmp/dct3-image-page1-XXXXXX";
+    const char *base = getenv("TMPDIR");
+    char path[DSP54_IMAGE_PATH_MAX];
+    int n = snprintf(path, sizeof path, "%s/dct3-image-page1-XXXXXX",
+                     base && *base ? base : ".");
+    if (n < 0 || (size_t)n >= sizeof path)
+        return 2;
     Dsp54ImageSelection selection = {0};
     Dsp54BridgeImageLoadResult result;
     Dsp54 *dsp = NULL;
@@ -58,6 +57,7 @@ int main(void)
     word(image, 0x3002, 0xF495); word(image, 0x3003, 0xF495);
     word(image, 0x1A100, 0x76F8); /* ST #BEEF,*(4000) */
     word(image, 0x1A101, 0x4000); word(image, 0x1A102, 0xBEEF);
+    word(image, 0x1A103, 0xF4E1); /* IDLE 1 */
     selection.id = DSP54_IMAGE_ROM6_PROGRAM;
     selection.protocol = DSP54_RF_PROTOCOL_ROM6;
     selection.has_program_identity = 1;
@@ -77,10 +77,14 @@ int main(void)
           dsp54_bridge_load_selected_image(&selection, 0, &dsp, &result) == 0);
     CHECK("loader reports complete bytes", dsp && result.program_bytes == bytes);
     if (dsp) {
-        dsp54_set_data_write_cb(dsp, observe, NULL);
-        dsp54_set_pc(dsp, 0x3000);
-        dsp54_step(dsp, 4);
-        CHECK("geometry enables page-one fetch in loaded core", observed == 0xBEEF);
+        Dsp54Status status;
+        dsp54_cold_release(dsp, 0x3000);
+        dsp54_step_cycles(dsp, 32);
+        dsp54_status(dsp, &status);
+        CHECK("delayed far call reaches page one and stops in IDLE",
+              status.idle == 1 && status.xpc == 1 && status.pc == 0xA104);
+        CHECK("page-one store is visible in data RAM",
+              dsp54_data_peek(dsp, 0x4000) == 0xBEEF);
         dsp54_destroy(dsp); dsp = NULL;
     }
     file = fopen(path, "ab");

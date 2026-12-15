@@ -15,11 +15,7 @@
 #define COBBA_RF_TX_RECORDS     16u
 #define COBBA_RF_TX_AIR_EVENTS  16u
 #define COBBA_RF_TX_EMISSIONS   16u
-#define COBBA_RF_TX_SOURCE_CODED_XCCH 0xD1u
-#define COBBA_RF_TX_SOURCE_CSD_PHYSICAL 0xD2u
-/* Compatibility spelling for older observer fixtures.  Coded xCCH is now a
- * normal typed producer, not a diagnostic scheduler source. */
-#define COBBA_RF_TX_SOURCE_DIAGNOSTIC_CODED_XCCH COBBA_RF_TX_SOURCE_CODED_XCCH
+#include "gsm/radio/radio_tx_source.h"
 
 /* Immutable BTS-owned target identity copied into each parallel FACCH
  * publication.  It is populated only after the exact SDCCH Assignment
@@ -54,8 +50,8 @@ typedef struct CobbaRfTxLaneRecord {
     uint64_t local_qs;
     uint32_t local_frame;
     uint32_t local_pos;
-    /* Immutable local-to-air origin captured at native P39 first write or
-     * coded xCCH publication. */
+    /* Full local-to-air offset captured at native P39 first write or
+     * coded xCCH publication, including whole frames of the air epoch. */
     uint32_t air_origin_qs;
     uint8_t  air_origin_valid;
     uint8_t  source_channel_type;
@@ -67,8 +63,7 @@ typedef struct CobbaRfTxLaneRecord {
     /* Zero is the legacy active-assignment stream; one is the parallel
      * pending-TCH candidate stream. */
     uint8_t  stream;
-    /* Source tag for a coded xCCH record or a native data burst whose
-     * stealing edge lacks a complete FACCH block identity. */
+    /* Source tag for coded records and native data bursts lacking a FACCH identity. */
     uint8_t  reserved;
     CobbaRfTxTargetStamp target;
     uint16_t words[COBBA_RF_TX_LANE_WORDS];

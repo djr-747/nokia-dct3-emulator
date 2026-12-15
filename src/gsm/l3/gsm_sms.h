@@ -4,8 +4,8 @@
 // about RF scheduling, LAPDm state, the SIM, or firmware-owned buffers.
 // SMS TPDU user data is represented unpacked: GSM-7 as septet values,
 // 8-bit and UCS2 as raw octets (`ud_len` counts data units excluding any
-// header).  Supported DCS values are 0x00 (GSM-7), 0x04 (8-bit) and 0x08
-// (UCS2); a present user-data header is retained verbatim in `udh`
+// header).  Supported DCS values include 0x00 (GSM-7), 0x04 (8-bit) and 0x08
+// (UCS2) and 0xf0–0xf7 (message class); a present user-data header is retained verbatim in `udh`
 // (UDHL octet included) and `udh_len` counts its octets (0 when UDHI is
 // clear).  Concatenation and other UDH information elements ride through
 // opaquely: structure is validated, semantics belong to the handset.
@@ -171,7 +171,7 @@ int gsm_sms_mt_tpdu_validate(const uint8_t *, size_t length);
  * present header verbatim (UDHL octet included).  MTI=01 with either
  * no validity period (VPF=00) or the one-octet relative validity
  * period (VPF=10); enhanced and absolute validity periods are
- * unsupported.  DCS is restricted to 0x00, 0x04 and 0x08. */
+ * unsupported. Supports 0x00, 0x04, 0x08 and the 0xf0–0xf7 class group. */
 typedef struct GsmSmsSubmit {
     uint8_t first_octet;
     uint8_t message_ref;

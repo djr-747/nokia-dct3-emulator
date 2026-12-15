@@ -7,6 +7,16 @@
 
 BootTraceConfig g_boot_trace_config; /* zero-init: every knob NULL until populate */
 
+int boot_trace_config_tick_diagnostics_requested(void)
+{
+    const BootTraceConfig *cfg = &g_boot_trace_config;
+    return cfg->dsp54_cmdpoll || cfg->dsp54_frameper ||
+           cfg->dsp54_bts_xcch_delay || cfg->dsp54_pcwhen ||
+           cfg->dsp54_pchist || cfg->dsp54_snapshot ||
+           cfg->dsp54_waittrace || cfg->dsp54_pctrace ||
+           cfg->dsp54_hslog || cfg->dsp54_hshalt || cfg->dsp54_hsstop;
+}
+
 static int boot_trace_config_parse_u64_decimal_span(
         const char *text, size_t length, uint64_t *value_out)
 {
@@ -91,42 +101,51 @@ int boot_trace_config_parse_sendlog_bytes(const char *text, unsigned *bytes_out)
     return 1;
 }
 
-int boot_trace_config_parse_rf_cell_dbm_at(const char *text,
-                                            uint64_t *cycle_out,
-                                            uint16_t *arfcn_out,
-                                            int *dbm_out)
+size_t boot_trace_config_parse_rf_cell_dbm_at(
+    const char *text, BootTraceRfCellDbmChange *changes, size_t capacity)
 {
-    char *end = NULL;
-    uint64_t cycle;
-    long arfcn, dbm;
-    if (!text || !*text || !cycle_out || !arfcn_out || !dbm_out ||
-        *text == '-' || *text == '+')
+    if (!text || !*text || !changes)
         return 0;
     for (const char *p = text; *p; ++p)
         if (isspace((unsigned char)*p))
             return 0;
-    /* Parse the prefix separately: only the colon is allowed after the
-     * decimal cycle, and the shared parser rejects signs/space/overflow. */
-    const char *colon = strchr(text, ':');
-    if (!colon)
+    for (size_t i = 0; i < capacity; ++i) {
+        const char *colon = strchr(text, ':');
+        uint64_t cycle;
+        if (!colon || !boot_trace_config_parse_u64_decimal_span(
+                text, (size_t)(colon - text), &cycle) ||
+            (i && cycle <= changes[i - 1].cycle))
+            return 0;
+        const char *number = colon + 1;
+        char *end;
+        errno = 0;
+        long arfcn = strtol(number, &end, 10);
+        if (errno || end == number || *end != ':' || arfcn < 1 || arfcn > 1023)
+            return 0;
+        number = end + 1;
+        errno = 0;
+        long dbm = strtol(number, &end, 10);
+        if (errno || end == number || (*end && *end != ',') || dbm < -120 || dbm > 0)
+            return 0;
+        changes[i] = (BootTraceRfCellDbmChange){cycle, (uint16_t)arfcn, (int)dbm};
+        if (!*end)
+            return i + 1;
+        text = end + 1;
+    }
+    return 0;
+}
+
+int boot_trace_config_parse_rf_bts_phase_at(
+    const char *text, uint64_t *cycle_out, uint32_t *phase_qs_out)
+{
+    const char *colon = text ? strchr(text, ':') : NULL;
+    uint64_t cycle, phase;
+    if (!colon || !cycle_out || !phase_qs_out ||
+        !boot_trace_config_parse_u64_decimal_span(text, (size_t)(colon - text), &cycle) ||
+        !boot_trace_config_parse_u64_decimal(colon + 1, &phase) || phase > UINT32_MAX)
         return 0;
-    size_t cycle_len = (size_t)(colon - text);
-    if (!boot_trace_config_parse_u64_decimal_span(text, cycle_len, &cycle))
-        return 0;
-    const char *number = colon + 1;
-    errno = 0;
-    arfcn = strtol(number, &end, 10);
-    if (errno || end == number || *end != ':')
-        return 0;
-    number = end + 1;
-    errno = 0;
-    dbm = strtol(number, &end, 10);
-    if (errno || end == number || *end != '\0' || arfcn < 1 ||
-        arfcn > 1023 || dbm < -120 || dbm > 0)
-        return 0;
-    *cycle_out = (uint64_t)cycle;
-    *arfcn_out = (uint16_t)arfcn;
-    *dbm_out = (int)dbm;
+    *cycle_out = cycle;
+    *phase_qs_out = (uint32_t)phase;
     return 1;
 }
 
@@ -183,7 +202,8 @@ int boot_trace_config_parse_exec_toggles(const char *text,
 /* Release allowlist, moved verbatim from boot_trace.c: only these knobs are
  * honoured in the release binary; every other name resolves to NULL. */
 static const char *const dct3_release_allow[] = {
-    "GUI", "GUIPWROFF", "GUIQUITAT",
+    "GUI", "GUIPWROFF", "GUIQUITAT", "AUDIO_ACCESSORY",
+    "BTS_SECOND_ARFCN", "BTS_SECOND_PLMN",
     "GSM_BTS_CIPHER", "GSM_BTS_TIME",
     /* Pre-boot ROM6 identity runs in release too (it always has: the service
      * used to read these names directly); without them the release binary
@@ -193,25 +213,30 @@ static const char *const dct3_release_allow[] = {
 };
 #endif
 
-/* The single environment read point for the boot_trace frontend: release
- * builds resolve non-allowlisted names to NULL without consulting the
- * environment (the historical boot_trace.c filter, same semantics). */
-static const char *boot_trace_config_lookup(const char *name)
+/* Release builds apply the allowlist to frontend settings. Admission-only
+ * rows also observe flags read independently by the DSP backend, so they
+ * can make quiet grants ineligible in either build. */
+static const char *boot_trace_config_lookup(const BootTraceConfigEntry *entry)
 {
 #ifdef DCT3_RELEASE
-    int i;
-    for (i = 0; dct3_release_allow[i]; i++)
-        if (strcmp(name, dct3_release_allow[i]) == 0)
-            break;
-    if (!dct3_release_allow[i])
-        return 0;
+    if (entry->type == BOOT_TRACE_CONFIG_STR) {
+        int i;
+        for (i = 0; dct3_release_allow[i]; i++)
+            if (strcmp(entry->name, dct3_release_allow[i]) == 0)
+                break;
+        if (!dct3_release_allow[i])
+            return 0;
+    }
 #endif
-    return getenv(name);
+    return getenv(entry->name);
 }
 
 #define CFG_ROW(nm, fld) \
     { nm, offsetof(BootTraceConfig, fld), BOOT_TRACE_CONFIG_STR, 0 }
+#define DSP_ADMISSION_ROW(nm, fld) \
+    { nm, offsetof(BootTraceConfig, fld), BOOT_TRACE_CONFIG_DSP_ADMISSION, 0 }
 static const BootTraceConfigEntry boot_trace_config_entries[] = {
+    CFG_ROW("AUDIO_ACCESSORY", audio_accessory),
     CFG_ROW("BSI", bsi),
     CFG_ROW("BTEMP", btemp),
     CFG_ROW("CALL", call),
@@ -233,10 +258,15 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("CFTRACE_CAP", cftrace_cap),
     CFG_ROW("CFTRACE_UNTIL", cftrace_until),
     CFG_ROW("CHARGER", charger),
+    CFG_ROW("CHARGER_BOOT", charger_boot),
     CFG_ROW("CHARGERAT", chargerat),
+    CFG_ROW("UNCHARGERAT", unchargerat),
+    CFG_ROW("RECHARGERAT", rechargerat),
+    CFG_ROW("BATTERY_REMOVE_AT", battery_remove_at),
     CFG_ROW("DSP54_COBBA_REG5", dsp54_cobba_reg5),
     CFG_ROW("DSP54_COBBA_REG6", dsp54_cobba_reg6),
     CFG_ROW("DSP54_COSIM", dsp54_cosim),
+    CFG_ROW("HLE_COLD_BOOT", hle_cold_boot),
     CFG_ROW("DSP54_EXEC_TOGGLE_AT", dsp54_exec_toggle_at),
     CFG_ROW("DSP54_LU_TIMEOUT_DUMP", dsp54_lu_timeout_dump),
     CFG_ROW("DSP54_PCMCAP", dsp54_pcmcap),
@@ -244,12 +274,25 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("DSP54_PCMIN_LOCAL", dsp54_pcmin_local),
     CFG_ROW("DSP54_PCMIN_FIXTURE", dsp54_pcmin_fixture),
     CFG_ROW("DSP54_PCMIN_RATE", dsp54_pcmin_rate),
+    CFG_ROW("DSP54_PCMIN_START_RTC", dsp54_pcmin_start_rtc),
+    CFG_ROW("DSP54_PCMIN_TIMELINE", dsp54_pcmin_timeline),
     CFG_ROW("DSP54_PCMIN_RETURN", dsp54_pcmin_return),
-    CFG_ROW("DSP54_PCHISTFILE", dsp54_pchistfile),
     CFG_ROW("DSP54_ROM6_RX_CONJUGATE_AFTER", dsp54_rom6_rx_conjugate_after),
     CFG_ROW("DSP54_ROM6_RX_CONJUGATE_UNTIL", dsp54_rom6_rx_conjugate_until),
     CFG_ROW("DSP54_SNAPSHOT_FIDELITY", dsp54_snapshot_fidelity),
+    CFG_ROW("DSP54_BENCH_MCU_CYCLES", dsp54_bench_mcu_cycles),
     CFG_ROW("DSP54_SYNC_STATS", dsp54_sync_stats),
+    DSP_ADMISSION_ROW("DSP54_CMDPOLL", dsp54_cmdpoll),
+    DSP_ADMISSION_ROW("DSP54_FRAMEPER", dsp54_frameper),
+    DSP_ADMISSION_ROW("DSP54_BTS_XCCH_DELAY", dsp54_bts_xcch_delay),
+    DSP_ADMISSION_ROW("DSP54_PCWHEN", dsp54_pcwhen),
+    DSP_ADMISSION_ROW("DSP54_PCHIST", dsp54_pchist),
+    DSP_ADMISSION_ROW("DSP54_SNAPSHOT", dsp54_snapshot),
+    DSP_ADMISSION_ROW("DSP54_WAITTRACE", dsp54_waittrace),
+    DSP_ADMISSION_ROW("DSP54_PCTRACE", dsp54_pctrace),
+    DSP_ADMISSION_ROW("DSP54_HSLOG", dsp54_hslog),
+    DSP_ADMISSION_ROW("DSP54_HSHALT", dsp54_hshalt),
+    DSP_ADMISSION_ROW("DSP54_HSSTOP", dsp54_hsstop),
     CFG_ROW("DUMP", dump),
     CFG_ROW("EDGES", edges),
     CFG_ROW("EDGE_FROM", edge_from),
@@ -260,7 +303,10 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("FLASHLOG", flashlog),
     CFG_ROW("GETSTR", getstr),
     CFG_ROW("GETSTRN", getstrn),
+    CFG_ROW("BTS_SECOND_ARFCN", bts_second_arfcn),
+    CFG_ROW("BTS_SECOND_PLMN", bts_second_plmn),
     CFG_ROW("GSM_BTS_CIPHER", gsm_bts_cipher),
+    CFG_ROW("REPLAY_BTS_RAND", replay_bts_rand),
     CFG_ROW("GSM_BTS_TIME", gsm_bts_time),
     CFG_ROW("GSM_CALL_IMSI", gsm_call_imsi),
     CFG_ROW("GSM_CALL_MO", gsm_call_mo),
@@ -290,6 +336,7 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("GSM_MO_SMS_AFTER", gsm_mo_sms_after),
     CFG_ROW("GSM_MO_SMS_RESULT", gsm_mo_sms_result),
     CFG_ROW("GSM_MO_SMS_RP_CAUSE", gsm_mo_sms_rp_cause),
+    CFG_ROW("GSM_MO_SMS_ENTRY", gsm_mo_sms_entry),
     CFG_ROW("GSM_MO_SMS_RP_ERROR", gsm_mo_sms_rp_error),
     CFG_ROW("GSM_MT_SMS", gsm_mt_sms),
     CFG_ROW("GSM_MT_SMS_AFTER", gsm_mt_sms_after),
@@ -304,6 +351,7 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("GSM_SMS_LOOPBACK", gsm_sms_loopback),
     CFG_ROW("GSM_SMS_LOOPBACK_DELAY_FRAMES", gsm_sms_loopback_delay_frames),
     CFG_ROW("GUI", gui),
+    CFG_ROW("DCT3_GUI_MCU_WORKER", gui_mcu_worker),
     CFG_ROW("GUI_SPEAKER_GAIN_DB", gui_speaker_gain_db),
     CFG_ROW("GUIPWROFF", guipwroff),
     CFG_ROW("GUIQUITAT", guiquitat),
@@ -321,6 +369,9 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("KEYPRESSRC", keypressrc),
     CFG_ROW("KEYRELEASE", keyrelease),
     CFG_ROW("LCDOUT", lcdout),
+    CFG_ROW("FBUSPORT", fbusport),
+    CFG_ROW("FBUSPTY", fbuspty),
+    CFG_ROW("FBUSBRIDGE", fbusbridge),
     CFG_ROW("MBUSAT", mbusat),
     CFG_ROW("MBUSBRIDGE", mbusbridge),
     CFG_ROW("MBUSECHO", mbusecho),
@@ -335,6 +386,8 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("MEMLOGN", memlogn),
     CFG_ROW("MEMLOGRD", memlogrd),
     CFG_ROW("MODEL", model),
+    CFG_ROW("MU4_DIR", mu4_dir),
+    CFG_ROW("MU4_STATE", mu4_state),
     CFG_ROW("PCMSINK", pcmsink),
     CFG_ROW("POKE", poke),
     CFG_ROW("POKEAFTER", pokeafter),
@@ -359,6 +412,7 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("REPROVISION", reprovision),
     CFG_ROW("REPROVISION_AT", reprovision_at),
     CFG_ROW("RF_CELL_DBM_AT", rf_cell_dbm_at),
+    CFG_ROW("RF_BTS_PHASE_AT", rf_bts_phase_at),
     CFG_ROW("ROM6_IDENTITY", rom6_identity),
     CFG_ROW("ROM6_KEY_HI", rom6_key_hi),
     CFG_ROW("ROM6_KEY_LO", rom6_key_lo),
@@ -369,6 +423,10 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("SENDLOG_MAX", sendlog_max),
     CFG_ROW("SENDLOG_PC", sendlog_pc),
     CFG_ROW("SIMLOG", simlog),
+    CFG_ROW("SIM_EVENTS", sim_events),
+    CFG_ROW("SIM_IN", sim_in),
+    CFG_ROW("SIM_OUT", sim_out),
+    CFG_ROW("SIM_PROFILE", sim_profile),
     CFG_ROW("SLIDECLOSE", slideclose),
     CFG_ROW("SLIDEOPEN", slideopen),
     CFG_ROW("SNAPSHOT_AT", snapshot_at),
@@ -380,8 +438,6 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("SPINLIMIT", spinlimit),
     CFG_ROW("SREAD", sread),
     CFG_ROW("SREADLEN", sreadlen),
-    CFG_ROW("SWSIM_IN", swsim_in),
-    CFG_ROW("SWSIM_OUT", swsim_out),
     CFG_ROW("TRACE", trace),
     CFG_ROW("TRACEAFTER", traceafter),
     CFG_ROW("TRACEFROM", tracefrom),
@@ -398,6 +454,7 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("WRWATCH_MAX", wrwatch_max),
 };
 #undef CFG_ROW
+#undef DSP_ADMISSION_ROW
 
 /* Compile-time pin: one table row per knob. Bump
  * BOOT_TRACE_CONFIG_KNOB_COUNT (and the seam test) with any new row. */
@@ -436,7 +493,7 @@ void boot_trace_config_populate(void)
     char *base = (char *)&g_boot_trace_config;
     for (i = 0; i < BOOT_TRACE_CONFIG_KNOB_COUNT; i++) {
         const BootTraceConfigEntry *e = &boot_trace_config_entries[i];
-        const char *v = boot_trace_config_lookup(e->name);
+        const char *v = boot_trace_config_lookup(e);
         *(const char **)(base + e->offset) = v ? v : e->dflt;
     }
 }

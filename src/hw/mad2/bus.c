@@ -4,6 +4,7 @@
 #include "hw/mad2/mad2.h"
 #include "machine/machine.h" // Dct3Machine / MachineDiag ownership (10A)
 #include "machine/dsp_domain.h" // gated-frontier sync for DSP transactions
+#include "dsp/host/dsp_hpi.h"
 #include "dsp/mdi/mdi_trace.h" // origin tags for the unified doorbell lines
 #include "hw/mad2/mmio.h"
 #include "hw/sim/sim.h"
@@ -97,6 +98,11 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
       if (d && d->read) { void *ctx = machine_dsp_ctx(m, d);
         int parallel = dsp_domain_sched_mode() == 1;
         int blocked = m->intctrl_gate && (m->int_ctrl & 0x0Au) == 0x0Au;
+        uint32_t published;
+        if (parallel && dsp_domain_read_owned_hpi(mach, ctx,
+                dsp_hpi_host_address(addr, m->model->dsp_hpi_alias_base),
+                size, blocked, &published))
+            return published;
         if (!parallel || !controller_blocked_local_access(mach, d, ctx, m->model,
                                                 addr, 0, 0u, blocked)) {
             if (parallel) (void)dsp_domain_sync_access(mach, DSP_SYNC_BUS_READ, addr, (unsigned)size);
@@ -163,13 +169,21 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
                     return v;
                 }
                 break;  // other models: RAM-backed (unchanged)
-            case 0x28:  // KPD_R; on a slide phone bit0 is the reed-switch cover line (0x30175E)
-                if (m->keypad.has_slide)
+            case KEYPAD_SERIAL_SLIDE_SOURCE: case KEYPAD_SERIAL_SLIDE_LEVEL:
+                if (m->keypad.has_slide == KEYPAD_SLIDE_SERIAL_IRQ0)
+                    return keypad_serial_slide_read(&m->keypad, addr - MMIO_BASE, ram_value);
+                break;
+            case 0x28:  // KPD_R; 8850-family reed-switch input on bit 0.
+                if (m->keypad.has_slide == KEYPAD_SLIDE_IRQ0)
                     return (uint8_t)((ram_value & ~0x01u) | (m->keypad.slide_open & 0x01u));
                 break;  // non-slide: RAM-backed (unchanged)
             case 0x29:  // 8850 cover (reed-switch) interrupt source: bit0 = slide-edge pending
-                if (m->keypad.has_slide)
+                if (m->keypad.has_slide == KEYPAD_SLIDE_IRQ0)
                     return (uint8_t)((ram_value & ~0x01u) | (m->keypad.cover_int_pending & 0x01u));
+                break;
+            case 0xF1:  // GenIO. The 7110 reed line shares the byte with roller phase A.
+                if (m->keypad.has_slide == KEYPAD_SLIDE_IRQ7)
+                    return (uint8_t)((ram_value & ~0x80u) | (m->keypad.slide_open ? 0u : 0x80u));
                 break;
             case IO_SIM_TXD: case IO_SIM_RXD: case IO_SIM_UART_INT: case IO_SIM_CTRL:
             case IO_SIM_CLK_CTRL: case IO_SIM_TXD_LWM: case IO_SIM_RXD_QUE:
@@ -192,6 +206,9 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
             /* Firmware saves/restores this latch in nested critical sections.
              * Hiding disable bits would reopen the outer section on restore. */
             case IO_INT_CTRL: return m->int_ctrl;
+            case IO_ACCESSORY:
+                if (size == 1) return machine_audio_accessory_input(mach, ram_value);
+                break;
             case IO_T0_DIV:   return m->t0_div & 0xFF;
             case IO_T0_VAL:   return size >= 2 ? m->t0_counter : (m->t0_counter & 0xFF);
             case IO_T0_VAL + 1: return (m->t0_counter >> 8) & 0xFF;
@@ -290,6 +307,10 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
     { const DspOps* d = machine_active_dsp(mach);
       if (d && d->write) { void *ctx = machine_dsp_ctx(m, d);
         int parallel = dsp_domain_sched_mode() == 1;
+        if (parallel && dsp_domain_try_queue_upload(
+                mach, ctx, dsp_hpi_host_address(addr, m->model->dsp_hpi_alias_base),
+                size, value))
+            return;
         /* In particular IO_FIQ_ACT always joins here: its post-write
          * fiq_ack hook is a crossing even if d->write declines it. */
         int blocked = m->intctrl_gate && (m->int_ctrl & 0x0Au) == 0x0Au;
@@ -325,8 +346,7 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
         uint8_t ccont_wp = m->model->gensio.ccont_w ? m->model->gensio.ccont_w : IO_GENSIO_CCONT_W;
         uint8_t start_p  = m->model->gensio.start   ? m->model->gensio.start   : IO_GENSIO_START;
         if (off == ccont_wp) {   // CCONT reg-select / value
-            CcontPorts ccp = { &m->irq_pending, &m->power_off, &m->clk_gates, &m->verbose, m->cur_io_pc, m->dsp_steps };
-            ccont_byte(&m->ccont, &m->rtc, &m->wdt, m->rtc_mono, &ccp, (uint8_t)value);
+            machine_write_ccont_serial(mach, (uint8_t)value);
             return;
         }
         if (off == start_p)  { m->ccont.have_addr = 0; return; }          // begin transaction
@@ -485,21 +505,24 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
                     // service the matrix keypad interrupt -> clear the modeled source bit4.
             if (m->keypad.uif_irq) m->keypad.im_status &= (uint8_t)~0x10u;
             break;  // 3310-class: no-op (it writes 0x6B too but never reads the 0x2B source)
+        case KEYPAD_SERIAL_SLIDE_MASK: // Serial IM_R masks and consumes the slide source.
+            if (m->keypad.has_slide == KEYPAD_SLIDE_SERIAL_IRQ0 &&
+                (value & KEYPAD_SERIAL_SLIDE_BIT))
+                m->keypad.cover_int_pending = 0;
+            break;
         case 0x69:  // IM_R ack: the cover (reed-switch) handler (0x301748) writes 0x69|=1 to
                     // service the slide interrupt -> clear the modeled cover source bit0.
-            if (m->keypad.has_slide) m->keypad.cover_int_pending = 0;
+            if (m->keypad.has_slide == KEYPAD_SLIDE_IRQ0) m->keypad.cover_int_pending = 0;
             break;
         case IO_SIM_TXD: case IO_SIM_RXD: case IO_SIM_UART_INT: case IO_SIM_CTRL:
         case IO_SIM_CLK_CTRL: case IO_SIM_TXD_LWM: case IO_SIM_RXD_QUE:
         case IO_SIM_RXD_FL: case IO_SIM_TXD_FL: case IO_SIM_TXD_QUE:
             sim_write(m, (uint8_t)(addr - MMIO_BASE), (uint8_t)value); break;   // SIM UART block
-        case 0x20: {  // McuGenIO (MAD2) / PUP_GENIO (5110): the LCD-backlight enable bit.
-            // MAD2 = bit3 (0x08). The early-serial 5110 multiplexes this port (I2C SDA/SCL
-            // on bits 0/2) and lights the backlight on bit5 (0x20) — the MAD2 bit3 is never
-            // driven there, so reading it left the 5110 backlight permanently "off". The bit
-            // is profile DATA (led.lcd_mask); 0 keeps the MAD2 default 0x08.
-            if (!(m->model && m->model->led.control_port &&
-                  m->model->led.control_port != 0x20)) {
+        case 0x20: {  // LCD enable on boards wired to McuGenIO.
+            machine_audio_accessory_gpio_changed(mach);
+            if (m->ccont.charger_present) machine_charger_control_changed(mach);
+            if (!(m->model && (m->model->led.cobba_lcd_mask ||
+                  (m->model->led.control_port && m->model->led.control_port != 0x20)))) {
                 uint8_t lmask = (m->model && m->model->led.lcd_mask) ? m->model->led.lcd_mask : 0x08;
                 m->led_lcd = (value & lmask) ? 1 : 0;
                 if (m->model && m->model->led.single_backlight)
@@ -507,6 +530,16 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             }
             break;
         }
+        case 0x24:  // MCUGenIO direction. A driven pin can bias a held hook.
+            machine_audio_accessory_gpio_changed(mach);
+            if (m->ccont.charger_present &&
+                (m->model->battery.charger_circuit == DCT3_CHARGER_CHAPS_GENIO ||
+                 m->model->battery.charger_circuit == DCT3_CHARGER_CHAPS_GENIO2))
+                machine_charger_control_changed(mach);
+            break;
+        case IO_PUP_PCMIO: case 0x32:
+            machine_write_charger_control(mach, addr - MMIO_BASE, value);
+            break;
         case 0x33:  // CTRL-I/O-3 bit1 = keypad LEDs on most models. On the serial keypad
                     // (keypad.reg33_im_c) 0x33 is instead IM_C, the keypad interrupt-MASK
                     // register — the scan ISR masks columns (|=0x1F) while scanning (fw
@@ -514,11 +547,13 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
                     // 0x25AF3A). It is RAM-backed, so the read returns the last write and the
                     // RMW works; don't hijack it as led_kbd there (every scan would flip the
                     // modeled LED state).
+            if (m->ccont.charger_present) machine_charger_control_changed(mach);
             if (m->model && m->model->led.single_backlight &&
                 m->model->led.control_port == 0x33) {
                 uint8_t lmask = m->model->led.lcd_mask ? m->model->led.lcd_mask : 0x20;
                 m->led_lcd = m->led_kbd = (value & lmask) ? 1 : 0;
-            } else if (!(m->model && (m->model->keypad.reg33_im_c ||
+            } else if (!(m->model && (m->model->led.cobba_kbd_mask ||
+                                      m->model->keypad.reg33_im_c ||
                                       m->model->led.single_backlight))) {
                 uint8_t kmask = (m->model && m->model->led.kbd_mask) ?
                                 m->model->led.kbd_mask : 0x02;
@@ -545,8 +580,8 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             }
             // Level-triggered sources are recomputed on the ACK event itself.
             // This replaces the old per-instruction "re-raise" polling.
-            if ((written & (1u << 6)) &&
-                (m->sim.uart_int & 0x70u))                 // RXRDY|WWT|TXEMPTY
+            if (cleared & (1u << 7)) simi_detect_ack(&m->sim, m->rtc_mono);
+            if ((written & (1u << 6)) && (m->sim.uart_int & 0x70u)) // RXRDY|WWT|TXEMPTY
                 mad2_raise_fiq(m, 6);
             if ((written & (1u << 2)) && mbus_fiq2_level(&m->mbus))
                 mad2_raise_fiq(m, 2);
@@ -554,20 +589,7 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
         }
         case IO_IRQ_MASK: m->irq_mask = (uint8_t)value; break;
         case IO_FIQ_MASK:
-            // Unmasking FIQ3 kicks off a frame in the 3310 firmware: assert it once so
-            // the kickoff handler 0x2E35DC sends byte 0. Gate on TX idle (control bit5
-            // clear): the per-byte ISR 0x2EFB1C also re-unmasks FIQ3 after every byte,
-            // and that re-unmask must NOT re-trigger the kickoff (which would resend
-            // byte 0). After byte 0, control bit5 is set, so this is skipped.
-            // NOTE on FIQ3 semantics: in MADos FIQ3 (FIQ_MBUSTIM) is the 423.1 Hz MBUS
-            // bit-timer, masked by default. The 3310 firmware instead repurposes the
-            // FIQ3-unmask edge as a TX kickoff for handler 0x2E35DC (verified against
-            // the 3310 ROM, not MADos). We model the 3310 firmware's actual behaviour
-            // here (the kickoff), keep the bit-timer free of synthetic traffic, and run
-            // MBUS RX over FIQ2 (FIQ_MBUSRX) like MADos — see the 0x19/0x1A read path.
-            if ((m->fiq_mask & 0x08) && !((uint8_t)value & 0x08) && !mbus_tx_enabled(&m->mbus))
-                m->fiq3_deadline_cyc = m->rtc_mono + 64u;
-            m->fiq_mask = (uint8_t)value;
+            machine_write_fiq_mask(mach, (uint8_t)value);
             break;
         case IO_INT_CTRL: m->int_ctrl = (uint8_t)value; break;
         case IO_T0_DIV: {
@@ -602,6 +624,13 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
         case IO_T0_DEST + 1:
             m->t0_dest = (uint16_t)((m->t0_dest & 0x00FF) | ((uint8_t)value << 8));
             break;
+        case IO_PUP_GENOUT:
+            // MCUGenOut4 selects the CHAPS voltage limit on early boards.
+            if (m->model->battery.charger_circuit == DCT3_CHARGER_CHAPS_GENOUT) {
+                if (m->ccont.charger_present) machine_charger_control_changed(mach);
+                break;
+            }
+            /* fall through */
         default:
             // log fall-through MMIO writes (no explicit handler).
             if (getenv("MMIOAUDIT")) {
@@ -614,22 +643,4 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             }
             break;
     }
-}
-
-// dump per-offset access counts; boot_trace calls at end of run (10A-4/5).
-void mad2_mmio_audit_dump(const Dct3Machine* mach) {
-    if (!getenv("MMIOAUDIT")) return;
-    const MachineDiag *dg = &mach->diag;
-    printf("\n=== MMIO_AUDIT — fall-through (unhandled) MMIO accesses ===\n");
-    printf("  offset   reads first_pc   writes first_pc  first_val\n");
-    for (int i = 0; i < 0x100; i++) {
-        if (dg->mmio_audit_r[i] || dg->mmio_audit_w[i]) {
-            printf("  0x%02X   %6u   0x%06X   %6u   0x%06X   0x%02X\n",
-                   i,
-                   dg->mmio_audit_r[i], dg->mmio_audit_first_pc[i],
-                   dg->mmio_audit_w[i], dg->mmio_audit_first_pc_w[i],
-                   dg->mmio_audit_first_val_w[i]);
-        }
-    }
-    printf("===\n");
 }

@@ -4,7 +4,7 @@
 
 const char *replay_runner_step(ReplayRunnerCtx *ctx)
 {
-    return provenance_timeline_step(ctx->tl, ctx->mad2, ctx->steps,
+    return provenance_timeline_step(ctx->tl, ctx->mach, ctx->steps,
                                     ctx->chain, ctx->chain_enabled,
                                     ctx->gates, ctx->core,
                                     ctx->serving_read,

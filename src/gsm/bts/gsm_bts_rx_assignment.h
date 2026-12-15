@@ -16,12 +16,9 @@
 typedef struct GsmBtsRxAssignment {
     uint32_t generation;
     uint32_t config_epoch;
-    /* Native handset op02 configuration epoch for the legacy/HLE receive
-     * seam. Native AGCH delivery initially leaves this zero (the BTS owns
-     * the IA but has not yet observed the handset's matching op02).
-     * Exactly one structurally matching native op02 binds the assignment
-     * to its generation; until then the physical receiver must fail
-     * closed. */
+    /* An air-delivered grant starts unbound. Its first valid uplink
+     * SABM binds the receiver epoch without changing the assignment.
+     * The high-level receiver can also supply a typed channel selection. */
     uint32_t native_config_epoch;
     uint8_t valid;
     uint8_t locked;

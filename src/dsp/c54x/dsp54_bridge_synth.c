@@ -67,9 +67,10 @@ static void synth_reseed_dwell(struct Dsp54BridgeCtx *ctx, uint32_t lock_fn,
  * blanket-decoded as RX ch11 drags the receiver to dead air, and the
  * channel-0 runt N=5050 queuing ahead of the programmed TX channel does the
  * same via ch10.  The RX builder always wins ties (RX and TX decode to the
- * same channel, as on 3210 where both offsets are 5030).  The formula hit
- * stays P0C-gated (dual-band TX classified on the GSM band; NSK/NSB and
- * LEGACY exempt); pairs it misses fall through to a band-agnostic
+ * same channel, as on 3210 where both offsets are 5030). The IF73/193
+ * formatter also emits the verified DCS half-step pair and an initial
+ * GSM channel-zero pair during DCS acquisition. Other dual-band formula
+ * matches use the GSM P0C latch. Remaining pairs can use the band-agnostic
  * camped-cell check (channel word == tuned carrier: 6150 TCH/MO uplink
  * pairs program with P0C bit4 clear).  Any unreadable/insane selector
  * state fails safe to the historical RX decode — so 3210/7110 keep exact
@@ -378,27 +379,30 @@ int dsp54_rf_synth_timed_output_apply(struct Dsp54BridgeCtx *ctx,
         *result = r;
     if (!ctx->tick_svc.radio.rf)
         return -1;
-    if (hi == 0x4680u) {
-        /* Gain is a separate delivered register: never retune the receiver,
-         * reset acquisition, or rewrite a previously captured sample. */
-        if (dsp54_rf_synth_rom6_gain_phase(&ctx->sem.synth.rom6) ==
-                DSP54_ROM6_GAIN_ORDINAL) {
-            CobbaRfOwner owner = cobba_rf_owner_from_state(ctx->tick_svc.radio.rf);
-            cobba_rf_receiver_gain_set(&owner, ctx->sem.synth.rom6.gain_q15);
-        }
-        return 1;
+    const Dsp54Rom6RxEffect effect =
+        dsp54_rf_synth_rom6_rx_effect(&ctx->sem.synth.rom6, hi, &r);
+    switch (effect.kind) {
+    case DSP54_ROM6_RX_EFFECT_GAIN: {
+        CobbaRfOwner owner = cobba_rf_owner_from_state(ctx->tick_svc.radio.rf);
+        cobba_rf_receiver_gain_set(&owner, effect.gain_q15);
+        break;
     }
-    if (r.status == DSP54_ROM6_SYNTH_RESOLVED ||
-        r.status == DSP54_ROM6_SYNTH_NO_MATCH) {
-        uint16_t selection = r.status == DSP54_ROM6_SYNTH_NO_MATCH
-            ? COBBA_RF_ARFCN_NO_MATCH : r.channel;
+    case DSP54_ROM6_RX_EFFECT_TUNE:
+    case DSP54_ROM6_RX_EFFECT_NO_CARRIER: {
+        const uint16_t selection = effect.kind == DSP54_ROM6_RX_EFFECT_NO_CARRIER
+            ? COBBA_RF_ARFCN_NO_MATCH : effect.channel;
         /* Replaying an unchanged PLL/configuration must not restart dwell,
          * acquisition, or FIFO state. Apply only a needed sink selection.
          * A known unmatched count is never an untuned/BTS fallback. */
         if (ctx->tick_svc.radio.rf->handset.synth_arfcn != selection)
             synth_tune(ctx, selection);
-    } else {
+        break;
+    }
+    case DSP54_ROM6_RX_EFFECT_UNTUNE:
         cobba_rf_receiver_untune(&ctx->tick_svc.radio.rf->handset);
+        break;
+    case DSP54_ROM6_RX_EFFECT_NONE:
+        break;
     }
     return 1;
 }

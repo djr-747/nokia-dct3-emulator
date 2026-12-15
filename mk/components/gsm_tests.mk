@@ -212,7 +212,9 @@ COBBA_RF_SCH_TEST := \
     src/hw/cobba/cobba_synth.c \
     src/gsm/l1/gsm_gmsk.h \
     src/gsm/l1/gsm_dl.c \
-    src/gsm/l1/gsm_dl.h
+    src/gsm/l1/gsm_dl.h \
+    src/gsm/l1/gsm_ul.c \
+    src/gsm/l1/gsm_ul.h
 
 COBBA_LAURENT_ROUNDTRIP_TEST := \
     tests/test_cobba_laurent_roundtrip.c \
@@ -313,6 +315,8 @@ GSM_CALL_ADAPTER_TEST := \
     src/gsm/l2/gsm_ua.h \
     src/gsm/l1/gsm_ul.c \
     src/gsm/l1/gsm_ul.h \
+    src/gsm/l1/gsm_dl.c \
+    src/gsm/l1/gsm_dl.h \
     src/mad2/cobba.h \
     src/hw/cobba/cobba_rf_owner.c
 
@@ -334,6 +338,8 @@ GSM_CALL_P1_RETRY_TEST := \
     src/gsm/l2/gsm_ua.h \
     src/gsm/l1/gsm_ul.c \
     src/gsm/l1/gsm_ul.h \
+    src/gsm/l1/gsm_dl.c \
+    src/gsm/l1/gsm_dl.h \
     src/mad2/cobba.h \
     src/hw/cobba/cobba_rf_owner.c
 
@@ -445,9 +451,14 @@ GSM_LINK_WORKER_TEST := \
     third_party/picotls/lib/picotls.c
 
 GSM_LINK_MT_TEST := \
+    src/harness/scenarios/gsm_live_peer_wait.h \
+    src/harness/scenarios/gsm_live_peer_sms_wait.h \
+    src/gsm/bts/gsm_bts_clock.c \
     tests/test_gsm_live_peer_link_mt.c \
     src/gsm/bts/gsm_bts_withdraw.c \
     src/harness/scenarios/gsm_live_peer.c \
+    src/gsm/l3/gsm_mo_call_setup.c \
+    src/gsm/l3/gsm_mo_call_setup.h \
     src/harness/scenarios/gsm_live_peer_sms_requests.c \
     src/harness/scenarios/gsm_live_peer_sms_mo.c \
     src/harness/scenarios/gsm_live_peer_sms_mt.c \
@@ -510,6 +521,8 @@ GSM_MO_CALL_ADAPTER_TEST := \
     src/gsm/l2/gsm_ua.h \
     src/gsm/l1/gsm_ul.c \
     src/gsm/l1/gsm_ul.h \
+    src/gsm/l1/gsm_dl.c \
+    src/gsm/l1/gsm_dl.h \
     src/mad2/cobba.h \
     src/harness/d2m_observe.h \
     src/hw/cobba/cobba_rf_owner.c
@@ -643,12 +656,14 @@ COSIM_RF_MONITOR_TEST := \
     src/dsp/c54x/dsp54_rf_monitor_bridge.h \
     src/dsp/c54x/dct3_dsp54.h \
     src/dsp/c54x/dsp54_bridge_internal.h \
+    src/hw/cobba/cobba_audio.h \
     src/machine/machine.h
 
 # GUI-side RX discontinuity tests use the real snapshot callback boundary and
 # caller-owned records, without opening a window or touching emulator state.
 COSIM_GUI_RF_TEST := \
     tests/test_gui_rf_monitor.c \
+    tools/gui_audio_meter.h \
     tools/gui.h \
     tools/gui_rf_monitor.h \
     tools/gui_rf_fft.h \
@@ -711,11 +726,15 @@ GSM_LINK_PORTS_TEST := \
 # GUI action bridge coverage uses the production live-peer coordinator with
 # protocol/RF seams stubbed in the test, so it remains a small native closure.
 COSIM_LIVE_PEER_ACTIONS_TEST := \
+    src/harness/scenarios/gsm_live_peer_wait.h \
+    src/harness/scenarios/gsm_live_peer_sms_wait.h \
+    src/gsm/bts/gsm_bts_clock.c \
     tests/test_cosim_live_peer_actions.c \
     tools/cosim_console.c \
     tools/cosim_console_report.c \
     tools/cosim_console_action.c \
     tools/gsm_live_peer_script.c \
+    src/gsm/l3/gsm_call.c \
     tools/cosim_console.h \
     tools/gsm_live_peer_script.h \
     tools/gui.h \
@@ -724,6 +743,8 @@ COSIM_LIVE_PEER_ACTIONS_TEST := \
     src/harness/scenarios/gsm_live_peer_sms_mo.c \
     src/harness/scenarios/gsm_live_peer_sms_mt.c \
     src/gsm/l3/gsm_mo_call.c \
+    src/gsm/l3/gsm_mo_call_setup.c \
+    src/gsm/l3/gsm_mo_call_setup.h \
     src/gsm/l3/gsm_sms.c \
     src/gsm/l3/gsm_sms_rp_result.c src/gsm/l3/gsm_sms_status_report.c \
     src/gsm/bts/gsm_link_sms_port.c \
@@ -755,11 +776,16 @@ COSIM_LIVE_PEER_ACTIONS_TEST := \
 # Live-peer MO prelude regression uses the production coordinator and the
 # production MO-SMS adapter, while stubbing unrelated protocol/RF owners.
 COSIM_LIVE_PEER_MO_PRELUDE_TEST := \
+    src/harness/scenarios/gsm_live_peer_wait.h \
+    src/harness/scenarios/gsm_live_peer_sms_wait.h \
+    src/gsm/bts/gsm_bts_clock.c \
     tests/test_cosim_live_peer_mo_prelude.c \
     src/gsm/bts/gsm_bts_withdraw.c \
     tests/test_live_peer_sms_mo.h \
     tests/test_live_peer_sms_mt.h \
     src/harness/scenarios/gsm_live_peer.c \
+    src/gsm/l3/gsm_mo_call_setup.c \
+    src/gsm/l3/gsm_mo_call_setup.h \
     src/harness/scenarios/gsm_live_peer_sms_requests.c \
     src/harness/scenarios/gsm_live_peer_sms_mo.c \
     src/harness/scenarios/gsm_live_peer_sms_mt.c \

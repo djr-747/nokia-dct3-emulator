@@ -30,18 +30,22 @@ void harness_init(HarnessConfig* cfg, Dct3Machine* mach, int recovery,
     cfg->fault_reason  = 0;
 }
 
-HarnessStatus harness_observe(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core,
-                              int64_t step) {
+int harness_step_observers_active(void)
+{
+    static int instr_armed = -1;
+    if (instr_armed < 0)
+        instr_armed = (getenv("HEAPSHADOW") || getenv("HEAPGUARD") || getenv("HEAPSAMPLE") ||
+                       getenv("BRANCHRING") || getenv("INVARIANT")  || getenv("EVENTLOG")  ||
+                       getenv("LASTWRITER")  || getenv("DIFFTRACE") ||
+                       difftrace_armed()) ? 1 : 0;   // web: armed via dct3_web_difftrace cwrap (no env)
+    return instr_armed;
+}
+
+static void __attribute__((noinline,cold))
+harness_record_firmware_pc(Dct3Machine *mach, const struct ARMCore *cpu, uint32_t pc)
+{
     Mad2 *m = &mach->mad2;
     MachineDiag *dg = &mach->diag;
-    struct ARMCore* cpu = &core->cpu;
-    // Stamp the MCU-step clock: both runners call once per executed MCU
-    // instruction with the loop counter, so bus/DSP observers can print the
-    // exact join key onto WATCH/SENDLOG lines (which speak MCU steps).
-    m->mcu_steps = step < 0 ? 0u : (uint64_t)step;
-    // De-pipe by the T bit — every hook starts here (== boot_trace.c:783 == main.c:694).
-    uint32_t pc = (uint32_t)cpu->gprs[15] - (cpu->cpsr.t ? 4u : 8u);
-
     // Capture diagnostics before the firmware panic handler changes LR.
     if (m->fw.reboot_fn && pc == (m->fw.reboot_fn & ~1u)) {
         uint32_t lr       = (uint32_t)cpu->gprs[ARM_LR];
@@ -79,6 +83,27 @@ HarnessStatus harness_observe(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* c
     // Heap allocation-failure ring (m->fw.malloc_fail). LR = the waiting caller.
     if (m->fw.malloc_fail && pc == (m->fw.malloc_fail & ~1u))
         mad2_record_heap_fail(mach, (uint32_t)cpu->gprs[ARM_LR]);
+}
+
+HarnessStatus harness_observe(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core,
+                              int64_t step) {
+    Mad2 *m = &mach->mad2;
+    struct ARMCore* cpu = &core->cpu;
+    // Stamp the MCU-step clock: both runners call once per executed MCU
+    // instruction with the loop counter, so bus/DSP observers can print the
+    // exact join key onto WATCH/SENDLOG lines (which speak MCU steps).
+    m->mcu_steps = step < 0 ? 0u : (uint64_t)step;
+    // De-pipe by the T bit — every hook starts here (== boot_trace.c:783 == main.c:694).
+    uint32_t pc = (uint32_t)cpu->gprs[15] - (cpu->cpsr.t ? 4u : 8u);
+
+    /* Signature hooks are rare. Filter the live addresses together and
+     * keep the register capture outside the ordinary instruction path. */
+    if ((pc == (m->fw.reboot_fn & ~1u)) |
+        (pc == (m->fw.fatal_handler & ~1u)) |
+        (pc == (m->fw.assert_log & ~1u)) |
+        (pc == (m->fw.reason_setter & ~1u)) |
+        (pc == (m->fw.malloc_fail & ~1u)))
+        harness_record_firmware_pc(mach, cpu, pc);
 
     // D-06 instruments (heap_shadow + telemetry + difftrace). Each is env-armed and
     // OFF by default. PERF: probe the arming set ONCE; when nothing is armed, skip all
@@ -87,13 +112,7 @@ HarnessStatus harness_observe(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* c
     // not be inlined away and dominated the per-step cost (~140 ns/step, the single
     // biggest hot-loop item across every model). A HEAPGUARD bad-free or a tripped
     // INVARIANT still raises a FAULT_HALT at corruption ONSET when armed.
-    static int instr_armed = -1;
-    if (instr_armed < 0)
-        instr_armed = (getenv("HEAPSHADOW") || getenv("HEAPGUARD") || getenv("HEAPSAMPLE") ||
-                       getenv("BRANCHRING") || getenv("INVARIANT")  || getenv("EVENTLOG")  ||
-                       getenv("LASTWRITER")  || getenv("DIFFTRACE") ||
-                       difftrace_armed()) ? 1 : 0;   // web: armed via dct3_web_difftrace cwrap (no env)
-    if (instr_armed) {
+    if (harness_step_observers_active()) {
         if (heap_shadow_step(m, cpu, pc, step)) {
             cfg->fault_reason = "HEAPGUARD: bad free";
             return HARNESS_FAULT_HALT;

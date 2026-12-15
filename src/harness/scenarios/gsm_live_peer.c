@@ -1,8 +1,12 @@
 #include "harness/scenarios/gsm_live_peer_internal.h"
 #include "harness/scenarios/gsm_live_peer_link.h"
+#include "harness/scenarios/gsm_call_lifecycle.h"
+#include "harness/scenarios/gsm_live_peer_sms_wait.h"
 
 #include "gsm/bts/gsm_bts_ports.h"
 #include "gsm/l1/gsm_ul.h"
+#include "gsm/l2/gsm_ua.h"
+#include "gsm/l3/gsm_mo_call.h"
 #include "gsm/radio/gsm_radio_tch_audio.h"
 #include "harness/p1_stream.h"
 #include "harness/scenarios/gsm_live_peer_prelude.h"
@@ -17,6 +21,8 @@
  * provide these seams; a weak absence keeps those closures focused while the
  * production source list resolves the strong retry implementations. */
 extern int gsm_mo_call_p1_service_tick(GsmMoCallP1Adapter *)
+    __attribute__((weak));
+extern bool gsm_mo_call_p1_poll_quiet(const GsmMoCallP1Adapter *, uint64_t)
     __attribute__((weak));
 extern int gsm_live_peer_retry_mt_sms_page_if_available(GsmLivePeer *)
     __attribute__((weak));
@@ -229,7 +235,7 @@ static int tuple_event(const CobbaRfP1Event *event)
 
 static int tuple_report(const NativeD2mReport *report)
 {
-    /* W1: no native_config_epoch term. The handset-private op02 epoch must
+    /* W1: no native_config_epoch term. The receiver epoch must
      * not gate normal acceptance; staleness is enforced by BTS-side floors
      * (assignment_generation/config_epoch), the report-sequence check above,
      * and the exact FN + L2 match in the adapters. */
@@ -270,6 +276,20 @@ static int accept_p1_cursor(GsmLivePeer *peer, const CobbaRfP1Event *event)
         if (event->assignment_generation <= peer->assignment_floor) {
             gsm_live_peer_i_peer_reason(peer, GSM_LIVE_PEER_REASON_ASSIGNMENT_FLOOR);
             return 0;
+        }
+        const GsmBtsState *bts = peer->ports.bts;
+        if (event->type == COBBA_RF_P1_ASSIGNMENT &&
+            peer->state == GSM_LIVE_PEER_READY &&
+            peer->mo_owner == GSM_LIVE_PEER_MO_NONE &&
+            bts && bts->frozen && event->config_epoch == bts->epoch &&
+            event->assignment_generation == bts->assignment_generation &&
+            (peer->config_epoch_floor || peer->active_config_epoch) &&
+            event->config_epoch > peer->config_epoch_floor &&
+            event->config_epoch > peer->active_config_epoch) {
+            /* A live assignment from the reconfigured BTS can replace an
+             * idle peer's cell tuple. Delayed events cannot move it back. */
+            peer->config_epoch_floor = event->config_epoch;
+            gsm_live_peer_i_clear_active_tuple(peer);
         }
         if (peer->config_epoch_floor &&
             event->config_epoch != peer->config_epoch_floor) {
@@ -507,7 +527,8 @@ static int start_mt_call(GsmLivePeer *peer,
     return 1;
 }
 
-static int start_mo_owner(GsmLivePeer *peer, GsmLivePeerMoOwner owner)
+static int start_mo_owner(GsmLivePeer *peer, GsmLivePeerMoOwner owner,
+                          int emergency)
 {
     if (!peer || owner == GSM_LIVE_PEER_MO_NONE ||
         peer->mo_owner != GSM_LIVE_PEER_MO_NONE || !peer->mo_prelude_count)
@@ -523,6 +544,7 @@ static int start_mo_owner(GsmLivePeer *peer, GsmLivePeerMoOwner owner)
     if (owner == GSM_LIVE_PEER_MO_CALL_OWNER) {
         if (!peer->mo_call.armed && !gsm_mo_call_p1_arm(&peer->mo_call))
             return 0;
+        peer->mo_call.call.emergency = emergency ? 1u : 0u;
         /* Fresh service attribution for this transaction (mask restarts
          * per call; a retained terminal wait keeps its place in line).
          * Under a MANUAL backend policy the network CONNECT waits for
@@ -582,15 +604,19 @@ static int is_sabm(const CobbaRfP1Event *event)
            event->ul.lapdm.sapi == 0u;
 }
 
-static GsmLivePeerMoOwner classify_mo_sabm(const CobbaRfP1Event *event)
+static GsmLivePeerMoOwner classify_mo_sabm(const GsmLivePeer *peer,
+                                          const CobbaRfP1Event *event)
 {
     if (!is_sabm(event))
         return GSM_LIVE_PEER_MO_NONE;
-    /* Both adapters use a SAPI-0 CM-SERVICE SABM.  The service primitive in
-     * byte 5 is the observed discriminator (0x01 call, 0x04 SMS); no model
-     * or display state is consulted. */
-    if (event->ul.l2[0] == 0x01u && event->ul.l2[1] == 0x3Fu &&
-        event->ul.l2[2] == 0x41u && event->ul.l2[5] == 0x01u)
+    const GsmMoService service = gsm_mo_call_service_request(event->ul.l2);
+    if (service == GSM_MO_SERVICE_ORDINARY)
+        return GSM_LIVE_PEER_MO_CALL_OWNER;
+    if (service == GSM_MO_SERVICE_EMERGENCY &&
+        peer->service_ops.answer_policy == GSM_LINK_ANSWER_AUTO_KEEP &&
+        !gsm_link_endpoint_enabled(&peer->link_endpoint) &&
+        (!peer->ports.bts || !peer->ports.bts->link_port ||
+         !gsm_link_endpoint_enabled(peer->ports.bts->link_port)))
         return GSM_LIVE_PEER_MO_CALL_OWNER;
     if (gsm_mo_sms_adapter_service_sabm_valid(event->ul.l2))
         return GSM_LIVE_PEER_MO_SMS_OWNER;
@@ -840,12 +866,14 @@ static int progress(GsmLivePeer *peer, unsigned budget, int from_poll)
         }
         work++;
     }
+#ifndef __EMSCRIPTEN__
     if (peer->link_mt_busy_out_wanted) {
         /* Same-poll makeup through the shared drain flush (direct
          * endpoint transport, never the milestone notify path). */
         if (gsm_live_peer_link_flush_busy_out(peer))
             work++;
     }
+#endif
     /* Internet-leg MO actions live here — on the execution owner, never
      * in an observation callback. */
     service_mo_link_actions(peer);
@@ -881,21 +909,7 @@ static int progress(GsmLivePeer *peer, unsigned budget, int from_poll)
             work++;
         break;
     case GSM_LIVE_PEER_MO_SMS:
-        work = gsm_mo_sms_adapter_poll(&peer->mo_sms);
-        if (peer->sms_link.mo.routed || peer->mo_sms.cancelled || peer->mo_sms.sms.payload_kind==GSM_MO_SMS_MEMORY_AVAILABLE) {
-            work += gsm_live_peer_i_sms_mo_finish(peer);
-            break;
-        }
-        if (gsm_mo_sms_adapter_protocol_complete(&peer->mo_sms) &&
-            gsm_mo_sms_adapter_physical_complete(&peer->mo_sms) &&
-            gsm_live_peer_i_loopback_safe_idle(peer)) {
-            if (!gsm_live_peer_i_snapshot_mo_sms_loopback(peer) || !gsm_live_peer_i_start_mt_sms(peer, 1)) {
-                peer->state = GSM_LIVE_PEER_FAILED;
-                gsm_live_peer_i_peer_reason(peer, GSM_LIVE_PEER_REASON_PROTOCOL_FAILED);
-            } else {
-                work++;
-            }
-        }
+        work = gsm_live_peer_i_sms_mo_service(peer);
         break;
     case GSM_LIVE_PEER_MO_SMS_LOOPBACK:
         work = gsm_mt_sms_adapter_poll(&peer->mt_sms);
@@ -975,9 +989,11 @@ static void link_notify_progress(GsmLivePeer *peer)
 
     if (!peer)
         return;
-    in_call = peer->state == GSM_LIVE_PEER_MT_CALL ||
-              peer->state == GSM_LIVE_PEER_MO_CALL;
     is_mo = peer->state == GSM_LIVE_PEER_MO_CALL;
+    /* Emergency calls terminate at the local peer. The radio still goes
+     * through the ordinary call and media state machines. */
+    in_call = peer->state == GSM_LIVE_PEER_MT_CALL ||
+              (is_mo && !peer->mo_call.call.emergency);
     if (in_call) {
         peer->link_was_in_call = 1u;
         peer->link_was_mo = is_mo ? 1u : 0u;
@@ -1068,8 +1084,8 @@ static void link_notify_progress(GsmLivePeer *peer)
 
 int gsm_live_peer_init(GsmLivePeer *peer, const GsmLivePeerConfig *config)
 {
-    char imsi[GSM_LIVE_PEER_IMSI_MAX + 1u];
-    char smsc[GSM_LIVE_PEER_NUMBER_MAX + 2u];
+    char imsi[GSM_LIVE_PEER_IMSI_MAX + 1u] = {0};
+    char smsc[GSM_LIVE_PEER_NUMBER_MAX + 2u] = {0};
 
     if (!peer)
         return 0;
@@ -1269,7 +1285,7 @@ static void probe_mt_sms_access(GsmLivePeer *peer, const CobbaRfP1Event *e)
             gsm_live_peer_mo_prelude_has_type(peer,COBBA_RF_P1_AGCH))
             (void)gsm_live_peer_mo_prelude_store_assignment(peer,e);
     } else if (e->valid && e->decoded &&
-        classify_mo_sabm(e)==GSM_LIVE_PEER_MO_SMS_OWNER &&
+        classify_mo_sabm(peer,e)==GSM_LIVE_PEER_MO_SMS_OWNER &&
         gsm_live_peer_mo_prelude_tuple_match(peer,e)) {
         (void)gsm_live_peer_i_sms_mt_yield_access(peer);
     }
@@ -1328,12 +1344,12 @@ int gsm_live_peer_service_p1(GsmLivePeer *peer,
         } else {
             accepted = 1;
         }
-    } else if ((owner = classify_mo_sabm(event)) != GSM_LIVE_PEER_MO_NONE) {
+    } else if ((owner = classify_mo_sabm(peer, event)) != GSM_LIVE_PEER_MO_NONE) {
         if (!gsm_live_peer_mo_prelude_tuple_match(peer, event)) {
             gsm_live_peer_i_peer_reason(peer, GSM_LIVE_PEER_REASON_NOT_ARMED);
             return 0;
         }
-        if (!start_mo_owner(peer, owner)) {
+        if (!start_mo_owner(peer, owner, event->ul.l2[5] == GSM_MO_SERVICE_EMERGENCY)) {
             gsm_live_peer_i_peer_reason(peer, GSM_LIVE_PEER_REASON_NOT_ARMED);
             return 0;
         }
@@ -1406,11 +1422,155 @@ static int speech_poll_quiet(const GsmLivePeer *peer)
     return call_audio_connected(peer) && !peer_census_enabled();
 }
 
+bool gsm_live_peer_voice_poll_stable(const GsmLivePeer *peer, bool link_polled)
+{
+    return peer && peer->initialized && peer->ports.bts &&
+           (link_polled || (!peer->ports.bts->link_port &&
+                            !peer->mt_sms.read_monotonic && !peer->sms_link.read_monotonic)) &&
+           /* A first codec frame can advance an MO adapter without a P1 event. */
+           (peer->state != GSM_LIVE_PEER_MO_CALL || peer->mo_call.codec_valid) &&
+           speech_poll_quiet(peer);
+}
+
+static bool local_control_quiet(const GsmLivePeer *peer)
+{
+    return peer->ports.bts && !peer->ports.bts->link_port &&
+           !peer->mt_sms.read_monotonic && !peer->sms_link.read_monotonic &&
+           !peer->sms_link.mo.routed && !peer->sms_link.mt.active &&
+           !peer->sms_link.terminal_count && !gsm_link_sms_port_enabled(&peer->link_endpoint.sms) &&
+           !peer->link_mt_adapter_wanted && !peer->link_mt_release_wanted &&
+           !peer->link_mt_busy_out_wanted && !peer->link_mo_echo_bits &&
+           !peer->link_terminal_count &&
+           peer->audio_bound && !peer->audio_connected &&
+           peer->audio_bound_mode == gsm_live_peer_effective_audio_mode(peer) &&
+           !peer_census_enabled();
+}
+
+static bool local_setup_quiet(const GsmLivePeer *peer)
+{
+    return peer->link_was_in_call && local_control_quiet(peer);
+}
+
+bool gsm_live_peer_sms_poll_quiet(const GsmLivePeer *peer, uint64_t through)
+{
+    if (!peer || !peer->initialized || !peer->ports.bts ||
+        through < peer->ports.bts->clock.cycle || peer->link_was_in_call ||
+        peer->link_notify_mask || peer->link_was_mo || peer->link_mt_link_owned ||
+        peer->call_evidence_pending ||
+        !local_control_quiet(peer))
+        return false;
+    if (peer->state == GSM_LIVE_PEER_MO_SMS)
+        return mo_sms_wait(&peer->mo_sms, peer->ports.bts, through);
+    return (peer->state == GSM_LIVE_PEER_MT_SMS || peer->state == GSM_LIVE_PEER_MO_SMS_LOOPBACK) &&
+           mt_sms_wait(&peer->mt_sms, peer->ports.bts, through);
+}
+
+/* After the ordinary poll, setup waits only on P1 evidence or a repeat
+ * page. Keep retries for a retiring assignment, queue admission, and
+ * the first poll with both halves of a new LAPDm link on their own grant. */
+static uint64_t mt_setup_wait_until(const GsmLivePeer *peer)
+{
+    const GsmCallP1Adapter *a = &peer->mt_call;
+    const GsmMtCallState state = a->mt_call.state;
+    if (a->t301_deadline_cycle || a->cc_guard_phase || a->release_guard_phase ||
+        a->link_clear_local || a->link_clear_remote || a->release.pending ||
+        a->channel_release.pending || a->release_ua.pending || a->connect_ack.pending ||
+        (gsm_live_peer_mt_alerting_observed(peer) &&
+         !(peer->link_notify_mask & GSM_LINK_NOTIFY_ALERTING)))
+        return 0;
+
+    if (!a->assigned) {
+        if (state != GSM_MT_CALL_READY || a->setup_queue_attempted || a->setup_queued ||
+            a->sabm_seen || a->bts_ua_seen || a->sacch_stream_on)
+            return 0;
+        if (a->call.stage == GSM_CALL_RACH_IA && !a->got_agch && !peer->mt_call_retry_armed)
+            return a->repage_deadline_cycle;
+        if (!a->repage_deadline_cycle && (a->call.stage == GSM_CALL_ARM_PAGE ||
+                                         a->call.stage == GSM_CALL_PAGING_RESPONSE))
+            return UINT64_MAX;
+        return 0;
+    }
+    if (a->repage_deadline_cycle || !a->got_agch)
+        return 0;
+    if (a->channel_type == 8u && !a->sacch_stream_on) {
+        if (a->call.stage == GSM_CALL_SETUP && !a->setup_queued && !a->setup_queue_attempted &&
+            ((state == GSM_MT_CALL_READY && (!a->sabm_seen || !a->bts_ua_seen)) ||
+             state == GSM_MT_CALL_WAIT_INITIAL_CIPHER))
+            return UINT64_MAX;
+        if (a->call.stage == GSM_CALL_ALERTING && a->setup_queued &&
+            (state == GSM_MT_CALL_WAIT_CONFIRMED || state == GSM_MT_CALL_WAIT_ALERTING ||
+             state == GSM_MT_CALL_WAIT_ASSIGNMENT))
+            return UINT64_MAX;
+    }
+    if (a->channel_type == 1u && !a->subslot && a->sacch_stream_on && a->setup_queued &&
+        a->call.stage == GSM_CALL_ALERTING && state == GSM_MT_CALL_WAIT_ASSIGNMENT &&
+        (!a->sabm_seen || !a->bts_ua_seen))
+        return UINT64_MAX;
+    return 0;
+}
+
+/* The caller rechecks P1 input and SACCH refill before every group. An
+ * exclusive deadline always leaves the timer edge to the ordinary poll. */
+uint64_t gsm_live_peer_mt_wait_until(const GsmLivePeer *peer, uint64_t through)
+{
+    if (!peer || !peer->initialized || peer->state != GSM_LIVE_PEER_MT_CALL ||
+        peer->call_evidence_pending || peer->link_mt_link_owned || peer->link_was_mo ||
+        !local_setup_quiet(peer))
+        return 0;
+    const GsmCallP1Adapter *a = &peer->mt_call;
+    if (!a->rf || peer->ports.bts != &a->rf->bts || !a->provisioned)
+        return 0;
+    const GsmBtsSacchDl *sacch = &a->rf->bts.sacch_dl.pub;
+    if (a->sacch_stream_on && (a->sacch_owner.state != a->rf ||
+        !a->sacch_anchor_source_seq || a->sacch_anchor_block_fn >= GSM_UA_FN_MODULUS ||
+        (!sacch->pending && !sacch->air_pending)))
+        return 0;
+    uint64_t now = a->rf->bts.clock.cycle;
+    if (through < now)
+        return 0;
+    uint64_t deadline = mt_setup_wait_until(peer);
+    if (deadline)
+        return through < deadline ? deadline : 0;
+    if (!(peer->link_notify_mask & GSM_LINK_NOTIFY_ALERTING) ||
+        !a->assigned || !a->setup_queued || a->channel_type != 1u || a->subslot ||
+        a->repage_deadline_cycle || (!a->sacch_stream_on && a->call.stage != GSM_CALL_IDLE))
+        return 0;
+    if (a->call.stage == GSM_CALL_ALERTING && a->mt_call.state == GSM_MT_CALL_WAIT_CONNECT) {
+        if (a->sacch_stream_on && !a->cc_guard_phase && !a->release_guard_phase)
+            deadline = a->t301_deadline_cycle;
+    } else if (!a->t301_deadline_cycle) {
+        deadline = gsm_call_facch_wait_until(a, now);
+    }
+    return through < deadline ? deadline : 0;
+}
+
+static bool local_ring_poll_quiet(const GsmLivePeer *peer)
+{
+    return peer->mt_call.call.stage == GSM_CALL_ALERTING && peer->ports.bts &&
+           peer->mt_call.mt_call.state == GSM_MT_CALL_WAIT_CONNECT &&
+           gsm_live_peer_mt_wait_until(peer, peer->ports.bts->clock.cycle);
+}
+
+bool gsm_live_peer_mo_poll_quiet(const GsmLivePeer *peer, uint64_t through)
+{
+    if (!peer || peer->state != GSM_LIVE_PEER_MO_CALL ||
+        peer->mo_owner != GSM_LIVE_PEER_MO_CALL_OWNER || peer->mo_call.call.emergency ||
+        !local_setup_quiet(peer) ||
+        (peer->mo_call.link_clear_remote && !peer->mo_call.link_clear_local &&
+         (peer->mo_call.call.state == GSM_MO_CALL_WAIT_ASSIGNMENT ||
+          peer->mo_call.call.state == GSM_MO_CALL_WAIT_CONNECT_ACK) &&
+         !peer->mo_call.pending.pending && !peer->mo_call.retry_valid) ||
+        !peer->link_was_mo || !(peer->link_notify_mask & GSM_LINK_NOTIFY_ORIGINATE) ||
+        !gsm_mo_call_p1_poll_quiet)
+        return false;
+    return gsm_mo_call_p1_poll_quiet(&peer->mo_call, through);
+}
+
 int gsm_live_peer_poll(GsmLivePeer *peer, unsigned budget)
 {
     if (!peer || !peer->initialized)
         return -1;
-    if (speech_poll_quiet(peer))
+    if (speech_poll_quiet(peer) || local_ring_poll_quiet(peer))
         return 0;
     return progress(peer, budget, 1);
 }

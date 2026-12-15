@@ -3,7 +3,22 @@
 
 #include "dsp/host/dsp_services.h"
 
+#include <stdbool.h>
+
+bool c54x_native_quiet_offer(void *ctx, const DspTickServices *svc, uint64_t through);
+/* Exclusive bound for a clock-only early or established-call window. */
+uint64_t c54x_native_quiet_until(void *ctx, const DspTickServices *svc,
+                                 uint64_t now);
+bool c54x_native_quiet_apply(void *ctx, const DspTickServices *svc);
 void c54x_native_tick_fast(void *ctx, const DspTickServices *svc);
+
+/* Cold-loader uploads only. The main side classifies the bus transaction
+ * and the current DSP owner applies it between native ticks. */
+int c54x_resident_send_payload(void *ctx, uint32_t address, int size);
+int c54x_resident_receive_payload(void *ctx, uint32_t address, int size, uint32_t *out);
+int c54x_cold_upload_payload(void *ctx, uint32_t address, int size);
+void c54x_apply_upload_payload(void *ctx, uint32_t address, int size,
+                               uint32_t value);
 
 /* Caller has completed all issued work. Unknown/no-core state and actual
  * raw MCU-memory port effects require exact instruction grants. */

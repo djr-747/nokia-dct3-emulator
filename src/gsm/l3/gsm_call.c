@@ -117,6 +117,8 @@ GsmCallResult gsm_call_step(GsmCall *call, const GsmCallEvent *event,
         case GSM_CALL_TCH:
             if (event->type == GSM_CALL_EV_VOICE_READY) {
                 after = GSM_CALL_AUDIO_LOOP; intent = GSM_CALL_INTENT_AUDIO_TONE;
+            } else if (event->type == GSM_CALL_EV_RELEASE) {
+                after = GSM_CALL_RELEASE; intent = GSM_CALL_INTENT_RELEASE;
             } else valid = 0;
             break;
         case GSM_CALL_AUDIO_LOOP:

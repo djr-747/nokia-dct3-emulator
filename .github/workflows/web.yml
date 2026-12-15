@@ -24,6 +24,6 @@ jobs:
         shell: bash
         run: |
           source "$RUNNER_TEMP/dct3-emsdk/emsdk_env.sh"
-          make -j2 WEB_FW= WEB_COSIM=0 all
+          make -j2 WEB_FW= WEB_COSIM=1 WEB_HLE=1 all
           node tools/check_web_release.mjs
           test ! -e web/dct3.data

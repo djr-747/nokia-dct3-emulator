@@ -21,6 +21,7 @@ static const KeyLine keylines_3310[] = {
 
 const ModelProfile model_3310 = {
     .name = "3310",
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NHM5_JANETTE,
     .description = "Nokia 3310 (NHM-5, MAD2, PCD8544 84x48)",
     .flash_pins = { .vpp_port = 0x33, .vpp_mask = 0x01 }, // MADos flashvpp=0
     .mem = {
@@ -37,6 +38,8 @@ const ModelProfile model_3310 = {
     .lcd = {
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        // Normalized front photograph: ~2.06 units per column, 2.54 per row.
+        .pixel_aspect = 13.0f / 16.0f,
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
     .keypad = {
@@ -53,24 +56,10 @@ const ModelProfile model_3310 = {
     },
     .rom6_identity = 1,
     .battery = {
-        // Must sit in a narrow wedge-clean window: <=0x210 enters the firmware's
-        // low-battery path which corrupts the soft-timer queue (head [0x11182C])
-        // ~570M steps in and wedges the CPU at a garbage PC; >=0x228 scales (coeff
-        // ~1.008, offset ~0 — vbatt scaler 0x2D727C) above the "battery full"
-        // threshold (>556) where TASK_17_CHARGE asserts 0x5C0A. 0x220 is below
-        // "full" (charger animates the bars) yet clear of the low-battery wedge.
-        // The wide-open root fix is real EEPROM vbatt calibration (Tune 0x0205).
-        //
-        // vbatt stays at the wedge-clean 0x220: A/B'd on a long native run, 0x2C0
-        // scales to ~0x2C5 (>556) and trips the charge/broker-fault assert chain
-        // (BROKER_FAULT_NOTIFIER 0x2D724C → code 0x5B06 → reason-5 reset ~28M cyc),
-        // even with no charger. 0x220 runs clean. BSI restored to the original 0x100
-        // (recognised-pack battery-type path) — the combination that gave the early
-        // emu its healthy full-battery boot without the assert.
-        .vbatt = 0x220,
-        .bsi   = 0x100,   // recognised pack (<=284 passes the battery-type check)
-        .temp  = 0x200,   // room temp (in the charge window)
-        .charger = 0x000, // no charger connected
+        // BMC-3 NiMH. The calibrated BSI selects approximately 900 mAh.
+        .vbatt = 0x244, .bsi = 0x044, .temp = 0x200, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_NHM5,
+        .pack = DCT3_BATTERY_PACK_BMC3,
     },
     .asic = {
         .irq_sources = 8,

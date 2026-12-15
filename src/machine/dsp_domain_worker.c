@@ -25,13 +25,14 @@ struct DspDomainWorker {
     pthread_mutex_t mu;
     pthread_cond_t cv_grant;
     pthread_cond_t cv_done;
-    DspDomainTickFn fn;
+    DspDomainWorkFn fn;
     void *opaque;
+    int event_driven;
     uint64_t target;   /* atomic: issuer-owned */
     /* Keep opposing writers off the same host cache line. Padding
      * rather than over-alignment also works with ordinary calloc. */
     unsigned char target_padding[64];
-    uint64_t done;     /* atomic: worker-owned */
+    uint64_t done;     /* atomic: written by the current executor */
     unsigned char done_padding[64];
     uint64_t parked;   /* atomic: sleep/publication handshake (see below) */
     int stop;          /* atomic */
@@ -82,6 +83,7 @@ static void *domain_worker_main(void *arg)
     uint64_t done = 0;
     for (;;) {
         uint64_t target = w_load(&w->target);
+        done = w_load(&w->done);
         while (done < target) {
             uint64_t n;
             if (__atomic_load_n(&w->stop, __ATOMIC_ACQUIRE)) goto out;
@@ -98,12 +100,12 @@ static void *domain_worker_main(void *arg)
                 pthread_mutex_unlock(&w->mu);
             }
             target = w_load(&w->target);
+            done = w_load(&w->done);
         }
         if (__atomic_load_n(&w->stop, __ATOMIC_ACQUIRE)) break;
-        /* Caught up: spin briefly for the next issue (the issuer is
-         * usually a few hundred ns behind), then sleep with a timed
-         * backstop so a raced kick can never strand work. */
-        {
+        /* Keep the low-latency spin and timed backstop for co-sim tick
+         * grants. Event submissions can park immediately. */
+        if (!w->event_driven) {
             int spin;
             for (spin = 0; spin < 512; ++spin) {
                 if (w_load(&w->target) != done ||
@@ -128,7 +130,10 @@ static void *domain_worker_main(void *arg)
         __atomic_store_n(&w->parked, 1u, __ATOMIC_SEQ_CST);
         if (__atomic_load_n(&w->target, __ATOMIC_SEQ_CST) == done &&
             !__atomic_load_n(&w->stop, __ATOMIC_ACQUIRE)) {
-            wait_with_backstop(&w->cv_grant, &w->mu);
+            if (w->event_driven)
+                pthread_cond_wait(&w->cv_grant, &w->mu);
+            else
+                wait_with_backstop(&w->cv_grant, &w->mu);
         }
         __atomic_store_n(&w->parked, 0u, __ATOMIC_SEQ_CST);
         pthread_mutex_unlock(&w->mu);
@@ -137,7 +142,8 @@ out:
     return NULL;
 }
 
-DspDomainWorker *dsp_domain_worker_create(DspDomainTickFn fn, void *opaque)
+static DspDomainWorker *worker_create(DspDomainWorkFn fn, void *opaque,
+                                     int event_driven)
 {
     DspDomainWorker *w;
     if (!fn) return NULL;
@@ -145,6 +151,7 @@ DspDomainWorker *dsp_domain_worker_create(DspDomainTickFn fn, void *opaque)
     if (!w) return NULL;
     w->fn = fn;
     w->opaque = opaque;
+    w->event_driven = event_driven;
     pthread_mutex_init(&w->mu, NULL);
 #ifdef __APPLE__
     pthread_cond_init(&w->cv_grant, NULL);
@@ -171,6 +178,16 @@ DspDomainWorker *dsp_domain_worker_create(DspDomainTickFn fn, void *opaque)
     return w;
 }
 
+DspDomainWorker *dsp_domain_worker_create(DspDomainWorkFn fn, void *opaque)
+{
+    return worker_create(fn, opaque, 0);
+}
+
+DspDomainWorker *dsp_domain_worker_create_for_events(DspDomainWorkFn fn, void *opaque)
+{
+    return worker_create(fn, opaque, 1);
+}
+
 void dsp_domain_worker_issue(DspDomainWorker *w, uint64_t target)
 {
     if (!w) return;
@@ -180,6 +197,38 @@ void dsp_domain_worker_issue(DspDomainWorker *w, uint64_t target)
      * multiple of 32. The SC sleep handshake makes notification necessary
      * only while parked, without relying on a later wait or backstop. */
     if (__atomic_load_n(&w->parked, __ATOMIC_SEQ_CST)) worker_kick(w);
+}
+
+int dsp_domain_worker_claim_issuer(DspDomainWorker *w, uint64_t seq)
+{
+    return w_load(&w->target) == seq && w_load(&w->done) == seq;
+}
+
+void dsp_domain_worker_end_issuer(DspDomainWorker *w, uint64_t seq)
+{
+    w_store(&w->done, seq);
+    __atomic_store_n(&w->target, seq, __ATOMIC_SEQ_CST);
+}
+
+int dsp_domain_worker_run_unpublished(DspDomainWorker *w, uint64_t seq)
+{
+    uint64_t target = w_load(&w->target);
+    uint64_t done = w_load(&w->done);
+    if (done != target || seq <= done)
+        return 0;
+
+    /* The worker has completed every published callback. The issuer
+     * owns the unpublished suffix and can execute it before advancing
+     * the target. The worker acquires target before reloading done. */
+    do {
+        uint64_t n = w->fn(w->opaque, seq - done);
+        if (!n || n > seq - done)
+            abort();
+        done += n;
+    } while (done < seq);
+    w_store(&w->done, done);
+    __atomic_store_n(&w->target, done, __ATOMIC_SEQ_CST);
+    return 1;
 }
 
 static __attribute__((always_inline)) inline int worker_wait(
@@ -290,13 +339,32 @@ void dsp_domain_worker_destroy(DspDomainWorker *w)
 
 #else  /* __EMSCRIPTEN__: no worker; execution stays inline */
 
-DspDomainWorker *dsp_domain_worker_create(DspDomainTickFn fn, void *opaque)
+DspDomainWorker *dsp_domain_worker_create(DspDomainWorkFn fn, void *opaque)
 {
     (void)fn; (void)opaque;
     return NULL;
 }
+DspDomainWorker *dsp_domain_worker_create_for_events(DspDomainWorkFn fn, void *opaque)
+{
+    return dsp_domain_worker_create(fn, opaque);
+}
 int dsp_domain_worker_grant(DspDomainWorker *w) { (void)w; return -1; }
 void dsp_domain_worker_issue(DspDomainWorker *w, uint64_t target) { (void)w; (void)target; }
+int dsp_domain_worker_run_unpublished(DspDomainWorker *w, uint64_t seq)
+{
+    (void)w;
+    (void)seq;
+    return 0;
+}
+int dsp_domain_worker_claim_issuer(DspDomainWorker *w, uint64_t seq)
+{
+    (void)w; (void)seq;
+    return 0;
+}
+void dsp_domain_worker_end_issuer(DspDomainWorker *w, uint64_t seq)
+{
+    (void)w; (void)seq;
+}
 int dsp_domain_worker_wait(DspDomainWorker *w, uint64_t seq) { (void)w; (void)seq; return -1; }
 int dsp_domain_worker_wait_observed(DspDomainWorker *w, uint64_t seq,
                                     DspDomainWaitObservation *observation)

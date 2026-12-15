@@ -109,7 +109,7 @@ typedef struct {
 // before the move.  Returns NULL to continue the run loop, or a static
 // stop-reason string (the caller assigns it to reason and breaks).
 const char *provenance_timeline_step(ProvenanceTimeline *tl,
-                                     Mad2 *mad2,
+                                     Dct3Machine *mach,
                                      long steps,
                                      GsmMixedChain *chain,
                                      int chain_enabled,
@@ -147,17 +147,15 @@ void provenance_checkpoint_run(const ProvenanceCheckpoint *ck,
                                                  Dct3Machine *mach,
                                                  long max_steps));
 
-// Always-on MMI serving-cell transition log (one compare per step; prints
-// only on change).  mo_state/mo_cycle/mt_stage/p1_cycle are display scalars
-// for correlation.
-void provenance_servewatch_step(int serving_present,
-                                uint8_t serving_now,
-                                long steps,
-                                unsigned long long rtc_mono,
-                                const char *mo_state,
-                                unsigned mo_cycle,
-                                int mt_stage,
-                                unsigned p1_cycle);
+/* Emit an MMI serving-cell transition sampled by the frontend. */
+void provenance_servewatch_transition(uint8_t previous,
+                                      uint8_t current,
+                                      long steps,
+                                      unsigned long long rtc_mono,
+                                      const char *mo_state,
+                                      unsigned mo_cycle,
+                                      int mt_stage,
+                                      unsigned p1_cycle);
 
 // End-of-run verdict emission inputs.  Everything is read-only: adapter and
 // machine pointers for the proof queries, plus the frontend's verdict flags.

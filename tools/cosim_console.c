@@ -399,6 +399,26 @@ int cosim_console_try_attach(CosimConsole *console)
     if (!monitor_active && !console->preclock_direct_count_enabled &&
         !console->producer_observation_enabled)
         return 0;
+    const DspOps *dsp = machine_active_dsp(console->machine);
+    if (dsp && dsp->observe_rf) {
+        void *context = console->machine->mad2.dsp_backend;
+        if (!context || !cosim_console_bind_machine(console, console->machine))
+            return 0;
+        tx_iq_observer = monitor_active
+            ? cobba_rf_monitor_tx_iq_observer(console->rx_monitor) : NULL;
+        if (!cobba_rf_monitor_set_tx_iq_observer_attached(console->rx_monitor,
+                                                         tx_iq_observer != NULL))
+            return 0;
+        dsp->observe_rf(context, (DspRfObservers){
+            .rx = &console->rx_monitor->observer_context,
+            .tx_iq = tx_iq_observer,
+            .tx_events = monitor_active ? console->tx_monitor : NULL,
+        });
+        console->attached = 1u;
+        return 1;
+    }
+    if (console->machine->dsp_composition != DSP_COMPOSITION_C54X)
+        return 0;
     bridge = (Dsp54BridgeCtx *)console->machine->mad2.dsp_backend;
     if (!bridge || !bridge->dsp)
         return 0;
@@ -459,7 +479,11 @@ void cosim_console_detach(CosimConsole *console)
     if (!console)
         return;
     if (console->attached) {
-        dsp54_rf_monitor_detach(&console->binding);
+        const DspOps *dsp = machine_active_dsp(console->machine);
+        if (dsp && dsp->observe_rf && console->machine->mad2.dsp_backend)
+            dsp->observe_rf(console->machine->mad2.dsp_backend, (DspRfObservers){0});
+        else
+            dsp54_rf_monitor_detach(&console->binding);
         if (console->rx_monitor)
             (void)cobba_rf_monitor_set_tx_iq_observer_attached(
                 console->rx_monitor, 0);
@@ -718,7 +742,7 @@ int cosim_console_snapshot_busy(const CosimConsole *console,
     gsm_live_peer_status(peer, &status);
     if (!status.initialized)
         return 0;
-    if (peer->mo_prelude_count) {
+    if (gsm_live_peer_mo_prelude_pending(peer)) {
         if (reason && reason_cap)
             snprintf(reason, reason_cap, "pending MO prelude evidence");
         return 1;

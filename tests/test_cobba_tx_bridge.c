@@ -1,9 +1,10 @@
 #include "gsm/radio/radio_ports.h"
+#include "gsm/radio/clocks.h"
 #include "gsm/bts/gsm_link_endpoint.h"
 #include "mad2/cobba.h"
 #include "gsm/l1/gsm_dl.h"
 #include "gsm/l1/gsm_agch.h"
-#include "gsm/radio/radio_ports.h"
+#include "gsm/radio/gsm_radio_tx.h"
 #include "test_cobba_tx_tchfill.h"
 
 #include <assert.h>
@@ -164,20 +165,12 @@ static void emit_daram_write_callback(uint16_t current[8], uint16_t addr,
     current[index] = value;
 }
 
+static void publish_lane_using(uint16_t current[8], unsigned lane,
+                               void (*emit)(uint16_t[8], uint16_t, uint16_t));
+
 static void publish_lane(uint16_t current[8], unsigned lane)
 {
-    for (unsigned i = 0; i < 8u; ++i)
-        emit_daram_write_callback(current, first_order[i], first_pass[lane][i]);
-    for (unsigned i = 0; i < 8u; ++i) {
-        emit_daram_write_callback(current, second_order[i], lanes[lane][7u - i]);
-    }
-    for (unsigned i = 0; i < 4u; ++i) {
-        unsigned index = (unsigned)(repack_order[i] - 0x0284u);
-        emit_daram_write_callback(current, repack_order[i], repacked[lane][index]);
-    }
-    emit_daram_write_callback(current, 0x0287u, repacked[lane][3]);
-    emit_daram_write_callback(current, 0x0287u,
-                              (uint16_t)(current[3] | 0x0600u));
+    publish_lane_using(current, lane, emit_daram_write_callback);
 }
 
 static void publish_block(void)
@@ -922,120 +915,7 @@ static void test_traffic_nonstolen_burst_is_published_at_next_boundary(void)
     assert(stats.lane_published == 2u && stats.collector_poisoned == 0u);
 }
 
-static void test_traffic_speech_diagonal_reaches_bts_codec_frame(void)
-{
-    CobbaRfTxBridgeStats stats;
-    CobbaRfTxReceiverState receiver = configure_traffic_receiver();
-    GsmBtsRxAssignment assignment;
-    GsmBtsTchFsUlFrame frame;
-    CobbaRfTxTiming timing;
-    uint8_t codec[3][GSM_TCH_FS_CODEC_BYTES];
-    uint8_t encoded[3][GSM_TCH_FS_BURSTS][GSM_TCH_FS_BURST_BITS];
-    uint8_t physical[3][COBBA_RF_TX_LANES][GSM_TCH_FS_BURST_BITS];
-    uint16_t current[8] = { 0 };
-    uint64_t now = 1000000000000ull;
-
-    configure_distinct_tch_identity(&assignment, &receiver);
-
-    memcpy(codec[0], gsm_tch_fs_silence_frame, sizeof codec[0]);
-    memcpy(codec[1], gsm_tch_fs_silence_frame, sizeof codec[1]);
-    memcpy(codec[2], gsm_tch_fs_silence_frame, sizeof codec[2]);
-    codec[1][1] ^= 0x5Au;
-    codec[1][12] ^= 0xC3u;
-    codec[1][31] ^= 0x6Du;
-    codec[2][2] ^= 0xA5u;
-    codec[2][17] ^= 0x3Cu;
-    codec[2][29] ^= 0x96u;
-    for (unsigned i = 0; i < 3u; ++i)
-        assert(gsm_tch_fs_encode(codec[i], encoded[i]));
-
-    mix_tch_fs_physical_group(encoded[0], encoded[1], physical[0]);
-    mix_tch_fs_physical_group(encoded[1], encoded[2], physical[1]);
-    mix_tch_fs_physical_group(encoded[2], encoded[0], physical[2]);
-
-    cobba_rf_tx_lanes_begin_block(&g_test_rf_state.bts, &g_test_rf_state.radio, &g_test_rf_state.observer);
-    for (unsigned group = 0; group < 3u; ++group) {
-        for (unsigned phase = 0; phase < COBBA_RF_TX_LANES; ++phase) {
-            CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-            cobba_rf_master_cycle(&cobba_owner2, now, NULL);
-            publish_speech_bits(current, physical[group][phase]);
-            timing = timing_at(now);
-            CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&g_test_rf_state);
-            cobba_rf_tx_service(&cobba_owner3, &timing);
-            receiver.master_cycle = now;
-            CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&(g_test_rf_state));
-            cobba_rf_tx_bts_receive_service(&cobba_owner4, &timing, &receiver);
-            now += 60000u;
-        }
-    }
-    /* A later native P39 arm is an equally exact boundary for the final
-     * ordinary lane; it classifies the historical burst without retiming. */
-    CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner5, now, NULL);
-    cobba_rf_tx_lanes_begin_block(&g_test_rf_state.bts, &g_test_rf_state.radio, &g_test_rf_state.observer);
-    timing = timing_at(now);
-    CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_tx_service(&cobba_owner6, &timing);
-    receiver.master_cycle = now;
-    CobbaRfOwner cobba_owner7 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_tx_bts_receive_service(&cobba_owner7, &timing, &receiver);
-
-    assert(cobba_rf_tx_ul_take_tch_fs(&g_test_rf_state.bts, &frame) == 1);
-    assert(frame.seq == 1u && frame.source_generation != 0u);
-    assert(frame.config_epoch == assignment.config_epoch &&
-           frame.native_config_epoch == 0u &&
-           frame.assignment_generation == assignment.generation);
-    assert(frame.arfcn == 1u && frame.bsic == 5u && frame.tn == 1u &&
-           frame.subslot == 0u && frame.tsc == 5u);
-    assert(frame.decode.bit_errors == 0u &&
-           frame.decode.tail_errors == 0u &&
-           frame.decode.crc_errors == 0u);
-    assert(!memcmp(frame.codec, codec[1], sizeof frame.codec));
-    assert_tch_frame_echo_delivery(&frame, &assignment, codec[1]);
-    assert(cobba_rf_tx_ul_take_tch_fs(&g_test_rf_state.bts, &frame) == 1);
-    assert(frame.seq == 2u && frame.source_generation != 0u);
-    assert(frame.decode.bit_errors == 0u &&
-           frame.decode.tail_errors == 0u &&
-           frame.decode.crc_errors == 0u);
-    assert(!memcmp(frame.codec, codec[2], sizeof frame.codec));
-    assert(cobba_rf_tx_ul_take_tch_fs(&g_test_rf_state.bts, &frame) == 0);
-
-    /* The decoded-frame cursor is observer-only.  Leave ten subsequent
-     * frames unread: the oldest two may be overwritten, but all ten must
-     * remain successful BTS decodes rather than receiver rejections. */
-    mix_tch_fs_physical_group(encoded[0], encoded[0], physical[0]);
-    for (unsigned group = 0; group < 10u; ++group) {
-        for (unsigned phase = 0; phase < COBBA_RF_TX_LANES; ++phase) {
-            CobbaRfOwner cobba_owner8 = cobba_rf_owner_from_state(&(g_test_rf_state));
-            cobba_rf_master_cycle(&cobba_owner8, now, NULL);
-            publish_speech_bits(current, physical[0][phase]);
-            timing = timing_at(now);
-            CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(&g_test_rf_state);
-            cobba_rf_tx_service(&cobba_owner9, &timing);
-            receiver.master_cycle = now;
-            CobbaRfOwner cobba_owner10 = cobba_rf_owner_from_state(&(g_test_rf_state));
-            cobba_rf_tx_bts_receive_service(&cobba_owner10, &timing, &receiver);
-            now += 60000u;
-        }
-    }
-    CobbaRfOwner cobba_owner11 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner11, now, NULL);
-    cobba_rf_tx_lanes_begin_block(&g_test_rf_state.bts, &g_test_rf_state.radio, &g_test_rf_state.observer);
-    timing = timing_at(now);
-    CobbaRfOwner cobba_owner12 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_tx_service(&cobba_owner12, &timing);
-    receiver.master_cycle = now;
-    CobbaRfOwner cobba_owner13 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_tx_bts_receive_service(&cobba_owner13, &timing, &receiver);
-    for (unsigned i = 0; i < 8u; ++i) {
-        assert(cobba_rf_tx_ul_take_tch_fs(&g_test_rf_state.bts, &frame) == 1);
-        assert(frame.seq == 5u + i);
-        assert(!memcmp(frame.codec, codec[0], sizeof frame.codec));
-    }
-    assert(cobba_rf_tx_ul_take_tch_fs(&g_test_rf_state.bts, &frame) == 0);
-    cobba_rf_tx_bridge_stats(&g_test_rf_state.radio, &stats);
-    assert(stats.bts_decoded == 12u && stats.bts_rejected == 0u);
-}
+#include "test_cobba_tx_bridge_tch_diagonal.h"
 
 /* The continuing-service ledger accepts a physical P03 note only when the
  * frozen BTS and native TCH/F identities are already bound. */
@@ -1100,111 +980,6 @@ static void test_codec_frame_ledger(void)
            codec.bsic == 5u && codec.channel_type == 1u && codec.tn == 1u &&
            codec.subslot == 0u && codec.tsc == 5u &&
            codec.serial_rx_enabled == 1u);
-}
-
-static void test_facch_delayed_multiframe_admission(void)
-{
-    GsmBtsRxAssignment assignment;
-    CobbaRfContractState clock;
-    GsmBtsFacchDl dl;
-    CobbaRfFacchDlRequest request;
-    uint32_t uplink_fn;
-    uint64_t uplink_frame;
-    uint64_t target_start_qs;
-
-    (void)configure_traffic_receiver();
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
-    assert(cobba_rf_bts_rx_assignment_state(&cobba_owner, &assignment) == 1);
-    CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_contract_state(&cobba_owner2, &clock);
-    uplink_fn = (uint32_t)(((clock.master_qs + clock.bts_phase_qs) / 5000u) %
-                           GSM_UA_FN_MODULUS);
-    memset(&request, 0, sizeof request);
-    memcpy(request.l2, (const uint8_t[]){
-               0x03, 0x40, 0x09, 0x03, 0x0F,
-               0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B,
-               0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B,
-               0x2B, 0x2B, 0x2B, 0x2B,
-           }, sizeof request.l2);
-    request.meta.block_fn = uplink_fn;
-    request.meta.cfg_epoch = assignment.config_epoch;
-    request.meta.source_seq = 7001u;
-    request.meta.arfcn = assignment.arfcn;
-    request.meta.bsic = assignment.bsic;
-    request.meta.tn = assignment.tn;
-    request.meta.subslot = assignment.subslot;
-    request.meta.tsc = assignment.tsc;
-    request.assignment_generation = assignment.generation;
-    request.native_config_epoch = assignment.native_config_epoch;
-    request.source = COBBA_RF_FACCH_DL_SOURCE_CALL;
-    request.provenance = 0x4Bu;
-    request.externally_validated = 1u;
-
-    /* The live decoder can publish just inside the first standards-aligned
-     * bid-0 slot at or after the eleven-frame response latency.  The first
-     * 56 quarter-symbols are explicit idle margin; admission at +21 retains
-     * that transaction without reconstructing a burst symbol. */
-    uplink_frame = (clock.master_qs + clock.bts_phase_qs) / 5000u;
-    assert(cobba_rf_facch_dl_candidate(uplink_fn, 0u,
-                                       &request.block_fn) == 1);
-    target_start_qs =
-        (uplink_frame +
-         (request.block_fn + GSM_UA_FN_MODULUS - uplink_fn) %
-             GSM_UA_FN_MODULUS) * 5000u +
-                      (uint64_t)assignment.tn * 625u;
-    CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner3, (target_start_qs + 21u) * 12u, NULL);
-    CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    assert(cobba_rf_bts_queue_facch_dl(&cobba_owner4, &request) == 1);
-    CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_facch_dl_ledger(&cobba_owner5, &dl);
-    CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_contract_state(&cobba_owner6, &clock);
-    assert(dl.block_start_qs == target_start_qs &&
-           dl.block_start_qs + 21u ==
-               clock.master_qs + clock.bts_phase_qs);
-    CobbaRfOwner cobba_owner7 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_tx_bridge_reset(&cobba_owner7);
-
-    /* Rebind after the first transaction so the independent delayed-window
-     * case starts from the current immutable air epoch. */
-    (void)configure_traffic_receiver();
-    CobbaRfOwner cobba_owner8 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    assert(cobba_rf_bts_rx_assignment_state(&cobba_owner8, &assignment) == 1);
-    CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_contract_state(&cobba_owner9, &clock);
-    uplink_fn = (uint32_t)(((clock.master_qs + clock.bts_phase_qs) / 5000u) %
-                           GSM_UA_FN_MODULUS);
-    request.meta.block_fn = uplink_fn;
-    request.meta.cfg_epoch = assignment.config_epoch;
-    request.meta.source_seq++;
-    request.meta.arfcn = assignment.arfcn;
-    request.meta.bsic = assignment.bsic;
-    request.meta.tn = assignment.tn;
-    request.meta.subslot = assignment.subslot;
-    request.meta.tsc = assignment.tsc;
-    request.assignment_generation = assignment.generation;
-    request.native_config_epoch = assignment.native_config_epoch;
-
-    /* Arbitrary displacement fails closed; the next coding diagonal begins
-     * on burst four of the missed bid-0 block and remains anchored to the
-     * same UL evidence rather than poll time. */
-    assert(cobba_rf_facch_dl_candidate(uplink_fn, 0u,
-                                       &request.block_fn) == 1);
-    request.block_fn = (request.block_fn + 1u) % GSM_UA_FN_MODULUS;
-    CobbaRfOwner cobba_owner10 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    assert(cobba_rf_bts_queue_facch_dl(&cobba_owner10, &request) == 0);
-    assert(cobba_rf_facch_dl_candidate(uplink_fn, 1u,
-                                       &request.block_fn) == 1);
-    CobbaRfOwner cobba_owner11 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    assert(cobba_rf_bts_queue_facch_dl(&cobba_owner11, &request) == 1);
-    CobbaRfOwner cobba_owner12 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_facch_dl_ledger(&cobba_owner12, &dl);
-    assert(dl.uplink_block_fn == uplink_fn &&
-           dl.block_fn == request.block_fn && dl.pending == 1u &&
-           dl.block_start_qs > clock.master_qs + clock.bts_phase_qs);
-    CobbaRfOwner cobba_owner13 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_tx_bridge_reset(&cobba_owner13);
 }
 
 /* Assignment teardown preserves completed network transmissions; a queued
@@ -1952,6 +1727,8 @@ static void emit_shared_daram_write(uint16_t current[8], uint16_t addr,
     current[index] = value;
 }
 
+#include "test_cobba_tx_bridge_sdcch_lane.h"
+
 static void test_data_facch_shares_sacch_arm(
     void (*emit)(uint16_t current[8], uint16_t addr, uint16_t value))
 {
@@ -2017,6 +1794,50 @@ static void test_data_facch_shares_sacch_arm(
                                  &g_test_rf_state.observer, &record) == 1);
     assert(record.lane == 0u && record.steal_mask == 0u);
     assert(!memcmp(record.words, data_words, sizeof data_words));
+}
+
+static void test_first_sacch_splits_facch_after_retune(void)
+{
+    /* NPM-5 v3.50, TN1. After the traffic-channel retune there is no
+     * earlier SACCH to identify the gap in Assignment Complete. The
+     * first four FACCH bursts occupy frames 7405..7408, the first SACCH
+     * burst is at 7409, and FACCH continues at 7410. */
+    (void)configure_traffic_receiver();
+    CobbaRfState *rf = &g_test_rf_state;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
+    CobbaRfTxLaneRecord record;
+    CobbaRfTxBridgeStats stats;
+    uint16_t current[8] = {0};
+    uint64_t facch = 0;
+
+    for (unsigned i = 0; i < 9u; ++i) {
+        uint32_t frame = 7405u + i;
+        uint64_t cycle = ((uint64_t)frame * GSM_QS_PER_FRAME + 42u) *
+                         GSM_QS_PER_MCU_CYCLE;
+        cobba_rf_master_cycle(&owner, cycle, NULL);
+        if (i == 0u || i == 4u)
+            cobba_rf_tx_lanes_begin_block(&rf->bts, &rf->radio, &rf->observer);
+        if (i == 4u)
+            publish_traffic_sacch_lane(current, 0u, 0x0600u);
+        else
+            publish_facch_lane(current, i < 4u ? i : i - 1u,
+                               i < 4u ? 0x0400u : 0x0200u);
+        assert(cobba_rf_tx_lanes_pop(&rf->radio, &rf->observer, &record) == 1);
+        assert(record.air_origin_valid && record.local_frame == frame);
+        if (i == 0u)
+            facch = record.generation;
+        if (i == 4u) {
+            assert(record.generation > facch && record.lane == 0u &&
+                   record.steal_mask == 3u);
+        } else {
+            assert(record.generation == facch &&
+                   record.lane == (i < 4u ? i : i - 1u) &&
+                   record.steal_mask == (i < 4u ? 2u : 1u));
+        }
+        assert(record.phase == record.lane);
+    }
+    cobba_rf_tx_bridge_stats(&rf->radio, &stats);
+    assert(stats.lane_published == 9u && stats.collector_poisoned == 0u);
 }
 
 static void test_completed_sacch_precedes_facch_hl_boundary(void)
@@ -2648,12 +2469,11 @@ static void test_p1_consumption_retires_decoder_fifo(void)
     CobbaRfTxBridgeStats stats;
     CobbaRfTxTiming timing;
     CobbaRfP1Event event;
-    uint64_t now = 0u;
+    const uint64_t frame_cycles = GSM_QS_PER_FRAME * GSM_QS_PER_MCU_CYCLE;
 
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_tx_bridge_reset(&cobba_owner);
-    CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_reconfigure_bts(&cobba_owner2, &cfg);
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_test_rf_state);
+    cobba_rf_tx_bridge_reset(&owner);
+    cobba_rf_reconfigure_bts(&owner, &cfg);
     memset(&assignment, 0, sizeof assignment);
     assignment.valid = 1u;
     assignment.locked = 1u;
@@ -2667,38 +2487,38 @@ static void test_p1_consumption_retires_decoder_fifo(void)
     assignment.source_seq = 1u;
     assignment.transaction_seq = 1u;
     install_test_assignment(&assignment);
-    receiver = assigned_receiver_at(now);
-    CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_p1_stream_baseline(&cobba_owner3);
+    receiver = assigned_receiver_at(0u);
+    cobba_rf_p1_stream_baseline(&owner);
 
     /* The call adapter consumes the P1 stream rather than the legacy decoded
      * FIFO.  More than the FIFO depth must therefore continue to decode; each
-     * P1 pop retires the exact matching collector completion. */
+     * P1 pop retires the exact matching collector completion. Schedule the
+     * fixture on SDCCH/8 subslot 0 uplink frames (15 modulo 51). */
+    uint32_t frame = 15u;
     for (unsigned i = 0; i < GSM_UL_COMPLETED_BLOCKS + 2u; ++i) {
-        CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner4, now, NULL);
+        const uint64_t now = frame * frame_cycles;
+        cobba_rf_master_cycle(&owner, now, NULL);
+        g_test_rf_state.radio.fn = frame;
+        g_test_rf_state.radio.last_sched_pos = 0u;
+        g_test_rf_state.bts.clock.qs = frame * (uint64_t)GSM_QS_PER_FRAME;
+        g_test_rf_state.bts.clock.cycle = now;
         publish_block();
         timing = timing_at(now);
         receiver.master_cycle = now;
-        CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_tx_bts_receive_service(&cobba_owner5, &timing, &receiver);
-        CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&g_test_rf_state);
-        cobba_rf_tx_service(&cobba_owner6, &timing);
+        cobba_rf_tx_bts_receive_service(&owner, &timing, &receiver);
+        cobba_rf_tx_service(&owner, &timing);
         cobba_rf_tx_bridge_stats(&g_test_rf_state.radio, &stats);
         assert(stats.pending == 4u);
         timing.now_cycle = stats.last_deadline;
-        CobbaRfOwner cobba_owner7 = cobba_rf_owner_from_state(&g_test_rf_state);
-        cobba_rf_tx_service(&cobba_owner7, &timing);
+        cobba_rf_tx_service(&owner, &timing);
         receiver.master_cycle = stats.last_deadline + 592u * 12u;
-        CobbaRfOwner cobba_owner8 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_tx_bts_receive_service(&cobba_owner8, &timing, &receiver);
-        CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        assert(cobba_rf_p1_stream_pop(&cobba_owner9, &event) == 1);
+        cobba_rf_tx_bts_receive_service(&owner, &timing, &receiver);
+        assert(cobba_rf_p1_stream_pop(&owner, &event) == 1);
         assert(event.type == COBBA_RF_P1_UL_BLOCK && event.valid &&
                event.decoded && event.ul.decode_result == GSM_UL_DECODE_OK);
         assert(cobba_rf_tx_ul_take_block(&g_test_rf_state.radio, &g_test_rf_state.observer, &(GsmUlBlock){0}) == 1);
         assert(cobba_rf_tx_ul_take_block(&g_test_rf_state.radio, &g_test_rf_state.observer, &(GsmUlBlock){0}) == 0);
-        now = receiver.master_cycle;
+        frame += 51u;
     }
     cobba_rf_tx_bridge_stats(&g_test_rf_state.radio, &stats);
     assert(stats.bts_decoded == GSM_UL_COMPLETED_BLOCKS + 2u);
@@ -2947,7 +2767,7 @@ static void test_traffic_speech_diagonal_publishes_to_link_port(void)
     /* Air-time base keeps the suite-wide master-cycle sequence monotone:
      * after the observer-only test (~1.00e12) and before the FACCH test
      * (2.00e12). */
-    uint64_t now = 1500000000000ull;
+    uint64_t now = 1500000060000ull;
 
     /* configure_traffic_receiver already reset the bridge; the decode
      * starts clean like the observer-only test above. */
@@ -2983,7 +2803,7 @@ static void test_traffic_speech_diagonal_publishes_to_link_port(void)
             receiver.master_cycle = now;
             CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&(g_test_rf_state));
             cobba_rf_tx_bts_receive_service(&cobba_owner4, &timing, &receiver);
-            now += 60000u;
+            now = next_tch_fixture_cycle(now);
         }
     }
     /* A later native P39 arm is an equally exact boundary for the final
@@ -3018,6 +2838,8 @@ static void test_traffic_speech_diagonal_publishes_to_link_port(void)
     g_test_rf_state.bts.link_port = NULL;
 }
 
+#include "test_cobba_tx_bridge_facch_deadlines.h"
+
 int main(void)
 {
     test_bts_clock_frame_projection();
@@ -3045,6 +2867,7 @@ int main(void)
     test_captured_traffic_cipher_writebacks();
     test_csd_control_waits_for_cipher_writeback();
     test_csd_data_waits_for_cipher_writeback();
+    test_coded_f96_uses_csd_air_slot();
     test_traffic_sacch_collector_uses_four_both_stolen_bursts();
     test_traffic_collector_rejects_mixed_sacch_facch_transaction();
     test_traffic_collector_interleaves_sacch_between_facch_halves();
@@ -3070,10 +2893,13 @@ int main(void)
     test_facch_invalidation_preserves_fully_sampled();
     test_tch_fs_silence_bearer_capture();
     test_traffic_speech_diagonal_reaches_bts_codec_frame();
+    test_tch_speech_never_combines_groups_across_dtx_gap();
     test_traffic_speech_diagonal_publishes_to_link_port();
     test_back_to_back_facch_overlap_decodes_both_blocks();
+    test_clear_shared_sdcch_cross_frame();
     test_data_facch_shares_sacch_arm(emit_shared_daram_write);
     test_data_facch_shares_sacch_arm(emit_daram_write_callback);
+    test_first_sacch_splits_facch_after_retune();
     test_completed_sacch_precedes_facch_hl_boundary();
     test_newer_hu_facch_supersedes_incomplete_block();
     test_ccch_capture_restarts_burst_index_per_block();

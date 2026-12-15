@@ -42,6 +42,7 @@ const ModelProfile model_6190 = {
     .lcd = {
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = LCD_GD40_PIXEL_ASPECT,
         .io_data = 0x2B, .io_cmd = 0x2C,
     },
     .keypad = {
@@ -64,11 +65,16 @@ const ModelProfile model_6190 = {
         .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        .vbatt = 0x260, .bsi = 0x208, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENOUT,
+        .pack = DCT3_BATTERY_PACK_BLS2_900,
     },
+    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
     .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
     .bus = &mad2_bus_serial,
     .asic = {
+        .hookdet_mask = 0x02,
         .irq_sources = 8,
     },
     .fw = {

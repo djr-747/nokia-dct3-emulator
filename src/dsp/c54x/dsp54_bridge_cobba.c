@@ -6,9 +6,9 @@
 #include "dsp54_bridge_internal.h"
 #include "dsp54_bridge_diag.h"
 #include "hw/mad2/mad2.h"
+#include "hw/cobba/cobba_audio.h"
 #include "mad2/cobba.h"
 #include "dct3_dsp54.h"
-#include "calypso_c54x.h"
 #include "dsp54_bridge_hpi.h"
 #include "services/cobba_serial.h"
 #include <stdlib.h>
@@ -39,11 +39,9 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
 // The MULTI path also transfers STATUS reg 0x0D, which must read (b&3)==0 and (b&0x0C)==0x0C
 // to clear the handshake -> reg[0x0D] = 0x0C (idle: ready to accept + done).
 //
-// ⚠ THE REAL BLOCKER WAS A C54x DECODE BUG, NOT THE PORT MODEL. `LD #k8u,B` (E9xx) loaded the
-// immediate into B's HIGH word (`v<<16`) in calypso_c54x.c — so `B=#5` at 0x4AE9 left BL=0, and
-// 0x465C's `port(2ch)=*(BL)` selected reg0 instead of reg5/reg6 (every self-test ADC read hit
-// reg0). Fixed (right-justified load) — reg5/reg6 now read organically: reg5=0x160 / reg6=0x010
-// (the nominal no-signal pass vector) flow into the subcmd-0x13 measurement report (header 0x340E,
+// LD #k8u,B is right-justified. At 0x4AE9 the register number must land
+// in BL for port 0x2C at 0x465C. Registers 5 and 6 supply the nominal ADC
+// values 0x160 and 0x010 in the subcommand 0x13 measurement (header 0x340E,
 // MCU validator 0x258968).
 //
 // LIMITATION (un-paged overlay): COBBA's reg5/reg6 feed only the 0x13/0x258968 report. The
@@ -71,7 +69,9 @@ void cobba_lazy(void) {
     g_cobba.reg[0x0D] = 0x000C;
     for (int i = 0; i < COBBA_NREG; i++) {
         char k[24]; snprintf(k, sizeof k, "DSP54_COBBA_REG%d", i);
-        const char *v = getenv(k); if (v && *v) g_cobba.reg[i] = (uint16_t)(strtol(v,0,0) & 0xFFFF);
+        const char *v = getenv(k);
+        if (v && *v)
+            __atomic_store_n(&g_cobba.reg[i], (uint16_t)strtol(v, NULL, 0), __ATOMIC_RELAXED);
     }
     { const char *v = getenv("DSP54_COBBA_REG5"); g_cobba.pin_reg5 = (uint8_t)((v && *v) ? 1 : 0); }
     { const char *v = getenv("DSP54_COBBA_REG6"); g_cobba.pin_reg6 = (uint8_t)((v && *v) ? 1 : 0); }
@@ -81,6 +81,13 @@ void cobba_lazy(void) {
      * bank exposed during that firmware-selected window. */
     g_cobba.identity_reg5 = g_cobba.reg[5] & 0x0FFFu;
     g_cobba.identity_reg6 = g_cobba.reg[6] & 0x0FFFu;
+    const uint8_t *board_msid = model_board_cobba_msid(
+        g_bc->owner ? g_bc->owner->model : NULL);
+    if (board_msid && !g_cobba.pin_reg5 && !g_cobba.pin_reg6) {
+        uint8_t serial[4];
+        if (cobba_serial_resolve_msid(board_msid, serial))
+            cobba_serial_regs(serial, &g_cobba.identity_reg5, &g_cobba.identity_reg6);
+    }
     if (g_cobbalog < 0) g_cobbalog = getenv("DSP54_COBBALOG") ? 1 : 0;
 }
 
@@ -97,17 +104,41 @@ uint16_t cobba_serial_read_value(const Dsp54CobbaRegs *state)
     return value;
 }
 
+void cobba_parallel_latch_write(Dsp54CobbaPar *state, uint16_t port,
+                                uint16_t value)
+{
+    if (port >= 0x30u && port <= 0x3fu) {
+        state->latch[port - 0x30u] = value;
+        ++state->nwr_port;
+    }
+}
+
 void cobba_serial_select(Dsp54CobbaRegs *state, uint16_t select,
                          uint16_t write_data)
 {
     state->addr = (uint16_t)(select & 0x0Fu);
     state->rw = (select & 0x10u) ? 1 : 0;
     if (!state->rw)
-        state->reg[state->addr] = write_data;
+        __atomic_store_n(&state->reg[state->addr], write_data, __ATOMIC_RELAXED);
     /* Complete ordinary reads; polling the status latch cannot create a
      * fresh transaction after firmware clears its completion bits. */
     else if (state->addr != 0x0Du)
         state->reg[0x0D] = (uint16_t)((state->reg[0x0D] & ~0x0003u) | 0x000Cu);
+}
+
+void dsp54_bridge_cobba_select(Dsp54BridgeCtx *ctx, uint16_t select)
+{
+    Dsp54CobbaRegs *regs = &ctx->cobba_regs;
+    const uint16_t data = ctx->sem.cobba_p2d_last;
+    const bool bias_edge = (select & 0x1fu) == 8u &&
+        cobba_audio_auxout_on(regs->reg[8]) != cobba_audio_auxout_on(data);
+    cobba_serial_select(regs, select, data);
+    /* The MA4 HookDet comparator follows AUXOUT while the button is held.
+     * Host plug and button changes join the DSP domain before updating it. */
+    if (bias_edge && ctx->tick_svc.irq.raise_irq && ctx->owner && ctx->owner->model &&
+        ctx->owner->model->audio_connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET &&
+        (ctx->owner->audio_accessory & MAD2_ACCESSORY_HOOK_PRESSED))
+        ctx->tick_svc.irq.raise_irq(ctx->tick_svc.irq.ctx, 5);
 }
 
 /* Tuned-power carrier→measurement join (v2: gated on tuned, not locked).
@@ -297,10 +328,10 @@ void cobba_meas_join_update(struct Dsp54BridgeCtx *ctx, uint16_t channel)
  * see the NSE-8 op02-handler block disassembly in re/dsp/block01.asm
  * around 0x16f0, and). Synth
  * PLL programming ends in pa0C and recurrent pa4 churn lacks the setup
- * prefix, so neither arms the engine. Gap bound is in core instructions:
- * the ROM links sit ~3 insns apart (2 nops between posts). */
+ * prefix, so neither arms the engine. The ROM links have two NOPs
+ * between posts, inside the 16-clock gap bound. */
 void cobba_meas_engine_on_write(struct Dsp54BridgeCtx *ctx, uint16_t pa,
-                                uint32_t insn)
+                                uint32_t clock)
 {
     Dsp54MeasEngine *eng;
 
@@ -308,16 +339,15 @@ void cobba_meas_engine_on_write(struct Dsp54BridgeCtx *ctx, uint16_t pa,
         return;
     eng = &ctx->meas_engine;
     if (eng->stage == 1 && pa == 0x32u &&
-        insn - eng->seq_insn <= COBBA_MEAS_ENGINE_SEQ_GAP) {
+        clock - eng->seq_clock <= COBBA_MEAS_ENGINE_SEQ_GAP) {
         eng->stage = 2;
     } else if (eng->stage == 2 && pa == 0x04u &&
-               insn - eng->seq_insn <= COBBA_MEAS_ENGINE_SEQ_GAP) {
+               clock - eng->seq_clock <= COBBA_MEAS_ENGINE_SEQ_GAP) {
         /* Complete strobe: a re-strobe while armed supersedes the pending
          * measurement with a fresh deadline. */
         eng->stage = 0;
         eng->armed = 1;
-        eng->strobe_insn = insn;
-        eng->deadline_insn = insn + COBBA_MEAS_ENGINE_DWELL_INSN;
+        eng->deadline_clock = clock + COBBA_MEAS_ENGINE_DWELL_CLOCKS;
     } else if (pa == 0x31u) {
         eng->stage = 1;
     } else {
@@ -326,48 +356,32 @@ void cobba_meas_engine_on_write(struct Dsp54BridgeCtx *ctx, uint16_t pa,
         eng->stage = 0;
     }
     eng->seq_pa = pa;
-    eng->seq_insn = insn;
+    eng->seq_clock = clock;
 }
 
-void cobba_meas_engine_drain(struct Dsp54BridgeCtx *ctx, uint32_t insn)
+void cobba_meas_engine_drain(struct Dsp54BridgeCtx *ctx, uint32_t clock)
 {
     Dsp54MeasEngine *eng;
 
     if (!ctx)
         return;
     eng = &ctx->meas_engine;
-    if (!eng->armed || insn < eng->deadline_insn)
+    if (!eng->armed || (int32_t)(clock - eng->deadline_clock) < 0)
         return;
     eng->armed = 0;
-    /* Dwell elapsed: the engine completed a measurement. A valid tuned
-     * carrier publishes the done bits the AR3 commit gate requires
-     * (read-modify-write: all other 0x195D flags belong to the ROM);
-     * dead air completes the dwell the same way — DONE plus floor codes —
-     * so the ROM's neighbor excursion is serviced and tunes back instead
-     * of waiting on a frozen gate forever. dsp54_data_poke mirrors into
-     * api_ram, the store the core data-reads in the [0x800,0x2800) window.
-     * *(0x13)/AR3 is deliberately untouched (see header): the ROM advances
-     * it by executing. */
+    /* Completion is independent of signal strength. The RAM flag shares
+     * the word with ROM-owned state and the radio supplies floor data
+     * when no carrier is present. */
     if (ctx->dsp && ctx->tick_svc.radio.rf) {
-        if (cobba_tuned_carrier_dbm(&ctx->tick_svc.radio,
-                                    ctx->tick_svc.radio.rf->handset.synth_arfcn,
-                                    NULL)) {
-            uint16_t done =
-                (uint16_t)(dsp54_data_peek(ctx->dsp, 0x195Du) |
-                           COBBA_MEAS_ENGINE_DONE_BITS);
-            dsp54_data_poke(ctx->dsp, 0x195Du, done);
-        } else {
-            uint16_t done =
-                (uint16_t)(dsp54_data_peek(ctx->dsp, 0x195Du) |
-                           COBBA_MEAS_ENGINE_DONE_BITS);
-            dsp54_data_poke(ctx->dsp, 0x195Du, done);
+        dsp54_daram_set_bits(ctx->dsp, 0x195Du, COBBA_MEAS_ENGINE_DONE_BITS);
+        if (!cobba_tuned_carrier_dbm(&ctx->tick_svc.radio,
+                                     ctx->tick_svc.radio.rf->handset.synth_arfcn, NULL))
             cobba_meas_present_floor(ctx);
-        }
     }
 }
 
 // === COBBA PARALLEL (the MAD "MFI" block — Interface to COBBA AD/DA) =======================
-// RE: docs/research/cobba-. The MFI datapath is exposed
+// RE: docs/research/cobba-parallel-interface.md.  The MFI datapath is exposed
 // through DSP I/O ports 0x30-0x3C plus the 14-bit AGC ADC on port(0Dh):
 //     0x38 R = bus status/handshake (bit7 = busy/data-available; the poll 0x41AD spins while
 //              bit7 SET -> model returns READY, bit7 clear)
@@ -462,17 +476,54 @@ int cobba_p39_read(uint16_t *value)
         p39->cipher_read_cycle = g_host_cycle;
     return handled;
 }
-/* Passive observer for the authoritative C54x SPC registers. */
-void cobba_spc_write(uint16_t mmr, uint16_t val) {
-    unsigned port = mmr == SPC1_ADDR ? 1u : 0u;
-    cobba_par_lazy();
-    g_cobba_par.ctrl[port] = val;
-    g_cobba_par.ctrl_seen[port] = 1;
-    g_cobba_par.nwr_ctrl++;
-    if (g_cobbalog)
-        fprintf(stderr,
-                "[dsp54] SPC%u mmr(%02Xh)<=0x%04X RRST=%u XRST=%u "
-                "dsp_pc=0x%04X (#%u)\n",
-                port, mmr, val, !!(val & SPC_RRST), !!(val & SPC_XRST),
-                dsp54_diag_pc(), g_cobba_par.nwr_ctrl);
+uint8_t c54x_cobba_pdata(const void *ctx)
+{
+    const Dsp54BridgeCtx *bridge = ctx;
+    return (uint8_t)__atomic_load_n(&bridge->cobba_regs.reg[7], __ATOMIC_RELAXED);
+}
+
+uint16_t c54x_cobba_audio_control(const void *ctx)
+{
+    const Dsp54BridgeCtx *bridge = ctx;
+    return __atomic_load_n(&bridge->cobba_regs.reg[8], __ATOMIC_RELAXED);
+}
+
+/* Keep host PCM signed-16 and quantize only at the physical serial ADC
+ * boundary. A firmware LD shift alone does not determine the wire width. */
+static uint16_t c54x_codec_adc_word(int16_t sample)
+{
+    return cobba_audio_adc_word(sample);
+}
+
+uint16_t mad2_dsp_c54x_test_codec_adc_word(int16_t sample)
+{
+    return c54x_codec_adc_word(sample);
+}
+
+/* One fired codec frame always completes a McBSP0 RX transfer.  The physical
+ * COBBA shifts an ADC conversion into BDRR0 every serial frame whether or not
+ * a host PCM source feeds the microphone path; with no source the conversion
+ * is of a silent line, i.e. the zero code — the same idle word the ADC
+ * presents for a zero sample.  The transfer must still complete: skipping it
+ * would freeze a live peripheral register at stale residue. */
+uint16_t c54x_codec_frame_rx_word(int have_pcm, int16_t pcm_input)
+{
+    return c54x_codec_adc_word(have_pcm ? pcm_input : 0);
+}
+
+uint16_t mad2_dsp_c54x_test_codec_frame_rx_word(int have_pcm, int16_t sample)
+{
+    return c54x_codec_frame_rx_word(have_pcm, sample);
+}
+
+/* Codec re-arm edge. The free-running codec grid is anchored at rtc=0
+ * (power-on); enabling the receiver catches the next grid edge. */
+uint64_t c54x_cobba_arm_next(uint64_t rtc_now, uint64_t period)
+{
+    return ctsi_frame_roll_strict(0u, rtc_now, period);
+}
+
+uint64_t mad2_dsp_c54x_test_cobba_arm_next(uint64_t rtc_now, uint64_t period)
+{
+    return c54x_cobba_arm_next(rtc_now, period);
 }

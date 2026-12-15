@@ -106,7 +106,7 @@ static void malformed(void)
     assert(gsm_sms_status_report_encode(&s,bytes,sizeof bytes,&length)==GSM_SMS_INVALID);
     s=report(); s.has_ud=1u;
     assert(gsm_sms_status_report_encode(&s,bytes,sizeof bytes,&length)==GSM_SMS_INVALID);
-    s=report(); s.pi_present=s.has_dcs=s.has_ud=1u; s.dcs=0xf4u;
+    s=report(); s.pi_present=s.has_dcs=s.has_ud=1u; s.dcs=0xf8u; /* Reserved padding bit in the class group. */
     assert(gsm_sms_status_report_encode(&s,bytes,sizeof bytes,&length)==GSM_SMS_UNSUPPORTED);
     s=report(); s.first_octet|=0x40u;
     assert(gsm_sms_status_report_encode(&s,bytes,sizeof bytes,&length)==GSM_SMS_INVALID);

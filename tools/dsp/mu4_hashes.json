@@ -1,0 +1,112 @@
+{
+  "InitData_R060.a00": {
+    "bytes": 2299604,
+    "sha1": "0ac4c221342cf11f67630baf7fa7c082c1529920",
+    "sha256": "65118e00dfd8d78726a45e781e2c7c96714228ec025bc5ccb141d445d85db094"
+  },
+  "InitData_R061.a00": {
+    "bytes": 2300318,
+    "sha1": "f2d282ce155b4ee57b32be36a950a3823c177c5c",
+    "sha256": "fad9a4d8c340c91fc06355ba18b42cdff9f2682ed48abb88903344d281b89d99"
+  },
+  "InitDisk_R060.bin": {
+    "bytes": 23502,
+    "sha1": "022e617c535b854d375bdcebb37788f959e5efad",
+    "sha256": "9bf4c598d4d9275cf9e4cfeacb9ebfe6319c95e0205b6af51edcf9ec485ebbdd"
+  },
+  "R060/AACSI16.BIN": {
+    "bytes": 103902,
+    "sha1": "11b153012af9552ec698b1049c67c20a6db8fbb4",
+    "sha256": "2b921de171acf8f9235516184080aef1e3d8eff689f5896ad5a418f2983de530"
+  },
+  "R060/FactoryNAND.pages.bin": {
+    "bytes": 953344,
+    "sha1": "117be1ebd587584ff785274069ab93ba3b711fc8",
+    "sha256": "6392f4a9196221b878104581b418cd623ef62c42c2776460a8a9eb4393d5775b"
+  },
+  "R060/InitData.bin": {
+    "bytes": 741916,
+    "sha1": "5ff0b99c8d93b6ef2cda0bcd002810a4ab7a0e8f",
+    "sha256": "c0dfdd43e4dee8d4ba7e04052648e56140d386cafb0d4490e6054e9f08cd057b"
+  },
+  "R060/MCUSI16.BIN": {
+    "bytes": 123368,
+    "sha1": "cd27b0059ff55471a0074b1580e572d85411d284",
+    "sha256": "66236c3f6de214237f158c6526c8fcb5818a0ab8da0b2fa120745613185f0c64"
+  },
+  "R060/MP3SI16.BIN": {
+    "bytes": 127528,
+    "sha1": "b54f6d2c4078cb180dccb0656f0d57bda96ae5c2",
+    "sha256": "418a42bde40a479be3e30de171bebfc9b79e4a0736a4bdcf28264f3c4f6313fe"
+  },
+  "R060/RELSI16.BIN": {
+    "bytes": 118450,
+    "sha1": "52144323a41c6bca6be1f0b433c627e0ec81f8b5",
+    "sha256": "c3b80f5283159f8dfaa02e766d661fec4496be1ee1cf1d94ed1b36dcb6ad79c4"
+  },
+  "R060/RERSI16.BIN": {
+    "bytes": 175266,
+    "sha1": "0b419004109ebdfe0272789be68f4796a001daf1",
+    "sha256": "547a1dd02b4ecd1ecbfb9b2749462122e90345fa3c37e7a7927e1d02b0c6b175"
+  },
+  "R060/ResidentBoot.bin": {
+    "bytes": 21578,
+    "sha1": "67be8568bcb3e46ed699eb9170607fa2032e942e",
+    "sha256": "1be63c456f2b85f931e95ca9759d6b46d1aa4586b6eb4d745b8e4c24342df666"
+  },
+  "R060/USBSI16.BIN": {
+    "bytes": 71754,
+    "sha1": "df706f9fd7fbc532a55b2aa8b4080bd9c54047a9",
+    "sha256": "0174cb7eaf89298f340e6cf50ce15a02a72832997ae3867ae3eab30051846397"
+  },
+  "R061/AACSI16.BIN": {
+    "bytes": 103948,
+    "sha1": "670875199a4027614bb527ff8d152b4712fa4493",
+    "sha256": "c88f86087a5e38b784da932f722929154a6b7669f47ad4b4cb96b86752f482eb"
+  },
+  "R061/FactoryNAND.pages.bin": {
+    "bytes": 953344,
+    "sha1": "ece1cd828dddb6e8e84c4e30c077934090b27de0",
+    "sha256": "e448458638ae0b15e272edff57746333a2739f16311f3ec2c9fe3a3922166930"
+  },
+  "R061/InitData.bin": {
+    "bytes": 742146,
+    "sha1": "074be6dd786099355dcfc4784725c3e6b45eb1de",
+    "sha256": "7edd2cc519e4a3219ae9960d9b099afd859094743b5a9c5a820680b497def37a"
+  },
+  "R061/MCUSI16.BIN": {
+    "bytes": 123436,
+    "sha1": "a760340bbcdf5be5acac66a6f1ba17306a236136",
+    "sha256": "14cc8c5dec5cb69f4ca41bab18008ffce9661eefada22845247857ef406f6faf"
+  },
+  "R061/MP3SI16.BIN": {
+    "bytes": 127580,
+    "sha1": "9f069d0358a442dc134e079b603dd5ea2e35e856",
+    "sha256": "5757fe3091592eca360fc3339e8db16df55001852fa34416f9af5cb8ca8139fa"
+  },
+  "R061/RELSI16.BIN": {
+    "bytes": 118502,
+    "sha1": "8dd17d9d40c0dfb7af121973459a42dc0038079c",
+    "sha256": "09f43b41b84fd952a2191963aab55ee8a999ebae67a261b94bc61d731752d60b"
+  },
+  "R061/RERSI16.BIN": {
+    "bytes": 175278,
+    "sha1": "3dcf56c5ead4e4fc19eefd9cc6aee7f09125539a",
+    "sha256": "4018cd47579c02847c69352093aaa008e58d04dc713f12e2dfb0cf576c506afa"
+  },
+  "R061/ResidentBoot.bin": {
+    "bytes": 21578,
+    "sha1": "67be8568bcb3e46ed699eb9170607fa2032e942e",
+    "sha256": "1be63c456f2b85f931e95ca9759d6b46d1aa4586b6eb4d745b8e4c24342df666"
+  },
+  "R061/USBSI16.BIN": {
+    "bytes": 71754,
+    "sha1": "df706f9fd7fbc532a55b2aa8b4080bd9c54047a9",
+    "sha256": "0174cb7eaf89298f340e6cf50ce15a02a72832997ae3867ae3eab30051846397"
+  },
+  "initdisk_R060.a00": {
+    "bytes": 72470,
+    "sha1": "43c4418f24f319740713562f749202753ec4134b",
+    "sha256": "8240fc14b3683dee1018426359e74fc9cb1bb5d0ed438685312015b14e79fe4c"
+  }
+}

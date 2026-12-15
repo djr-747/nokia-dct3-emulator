@@ -39,6 +39,13 @@ typedef enum {
     HARNESS_POWERED_OFF
 } HarnessStatus;
 
+// MAD2 BUSC repeats the low 16 MiB throughout the ARM address space
+// (NSE-5 System Module, table 15). Match the CPU fetch mask. Preserve
+// the full PC in the ARM state and in traces.
+static inline uint32_t harness_fetch_address(uint32_t pc) {
+    return pc & DCT3_RAM_MASK;
+}
+
 // Harness config + per-step detector state. One instance lives in the driver
 // (zero-initialised, then harness_init). Kept minimal — the Phase-6 instruments
 // (leak-tracker, branch-ring, allocator shadow) migrate here in plan 03.
@@ -46,8 +53,7 @@ typedef struct {
     // --- policy (set by harness_init / driver) ---
     int      recovery_enabled;  // legacy ABI field; harness_init always leaves it disabled
     // --- wild-PC detector (D-11) ---
-    int      wild_pc_armed;     // fire on PC >= 0x400000 (the web severity-split:
-                                // a high PC fires on sight, never sample-gated)
+    int      wild_pc_armed;     // fire immediately on a fetch above the model's flash
     int64_t  wild_pc_after;     // only arm at/after this step (0 = always)
     // --- spin detector (D-11, sample-gated) ---
     uint32_t spin_anchor;       // 64-byte block anchor of the current basic block
@@ -67,6 +73,8 @@ void harness_init(HarnessConfig* cfg, Dct3Machine* mach, int recovery,
 // entry snapshot + the four model-record hooks (gated on m->fw.<addr> != 0), and
 // the fault classify. Returns the per-step HarnessStatus. Reads core->cpu read-
 // only + records into the machine diag rings; never mutates the core here.
+/* Whether instruction-by-instruction observers are armed for this run. */
+int harness_step_observers_active(void);
 HarnessStatus harness_observe(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core,
                               int64_t step);
 

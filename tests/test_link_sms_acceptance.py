@@ -160,24 +160,20 @@ for _ in range(512):
             env = clean_environment()
         self.assertEqual(set(env), {"HOME", "PATH", "LC_ALL"})
 
-    def test_smaller_sim_changes_only_blank_sms_capacity(self):
-        record = {"type": "hex", "contents": "00" + "FF" * 175}
-        image = {"identity": "keep", "contents": [{"type": "file_ef_linear-fixed",
-                 "id": "6F3C", "rcrd_size": 176, "contents": [record] * 3}]}
-        original = json.dumps(image, sort_keys=True)
-        result = acceptance.sms_sim_with_capacity(image, 2)
-        self.assertEqual(json.dumps(image, sort_keys=True), original)
-        self.assertEqual(result["identity"], image["identity"])
-        self.assertEqual(result["contents"][0]["contents"], [record] * 2)
-        for capacity in (0, 4, True):
+    def test_smaller_sim_is_a_new_portable_card(self):
+        image = self.directory / "small.d3sim"
+        acceptance.sms_sim_with_capacity(image, 2)
+        original = image.read_bytes()
+        info = subprocess.check_output([acceptance.ROOT / "build/sim_card", "info", image],
+                                       text=True)
+        self.assertIn("sms_records=2", info)
+        self.assertIn("format=d3sim-v1", info)
+        for capacity in (0, 16, True):
             with self.assertRaises(ValueError):
                 acceptance.sms_sim_with_capacity(image, capacity)
-        for malformed in ({}, {"contents": image["contents"] * 2}):
-            with self.assertRaises(ValueError):
-                acceptance.sms_sim_with_capacity(malformed, 2)
-        image["contents"][0]["contents"] = [{"type": "hex", "contents": "01" + "FF" * 175}] * 2
-        with self.assertRaises(ValueError):
-            acceptance.sms_sim_with_capacity(image, 2)
+        with self.assertRaises(subprocess.CalledProcessError):
+            acceptance.sms_sim_with_capacity(image, 3)
+        self.assertEqual(image.read_bytes(), original)
 
     def test_real_capture_runs_under_smaller_inherited_hard_limit(self):
         log = self.directory / "nested.log"

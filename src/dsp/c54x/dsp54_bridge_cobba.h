@@ -31,6 +31,15 @@ typedef struct {
     uint8_t  meas_latched;
 } Dsp54CobbaPar;
 
+void cobba_parallel_latch_write(Dsp54CobbaPar *state, uint16_t port,
+                                uint16_t value);
+
+/* PA36 reports completion with the idle request bits clear. */
+static inline uint16_t cobba_parallel_control_read(void)
+{
+    return 0x4000u;
+}
+
 /* ---- COBBA serial register-file adapter (Unit 11 item 3) ---- */
 #define COBBA_NREG 16
 typedef struct {
@@ -56,6 +65,7 @@ void cobba_serial_select(Dsp54CobbaRegs *state, uint16_t select,
  * (par->meas_latched); the pa4 engine keeps sole 0x195D done-bit
  * authority (DONE for valid and dead-air dwells alike). */
 struct Dsp54BridgeCtx;
+void dsp54_bridge_cobba_select(struct Dsp54BridgeCtx *ctx, uint16_t select);
 void cobba_meas_join_update(struct Dsp54BridgeCtx *ctx, uint16_t channel);
 
 /* ---- pa4-strobed measurement-engine completion (device state) ----
@@ -92,8 +102,8 @@ void cobba_meas_join_update(struct Dsp54BridgeCtx *ctx, uint16_t channel);
  * firmware pointer math — both are verdict overwrites, forbidden.
  * "Advance *(0x13)" is therefore satisfied by letting ROM 0x36F6 execute,
  * proven end-to-end by the commit gate passing (it requires both). */
-#define COBBA_MEAS_ENGINE_DWELL_INSN 5u   /* ROM 0x3702: repeat(#4h); nop */
-#define COBBA_MEAS_ENGINE_SEQ_GAP 16u     /* max insns between strobe links */
+#define COBBA_MEAS_ENGINE_DWELL_CLOCKS 5u   /* ROM 0x3702: repeat(#4h); nop */
+#define COBBA_MEAS_ENGINE_SEQ_GAP 16u     /* max DSP clocks between strobe links */
 #define COBBA_MEAS_ENGINE_DONE_BITS 0x0300u /* 0x195D bit8 (slot 0x21B8) + bit9 (slot 0x21BE) */
 
 typedef struct {
@@ -101,18 +111,32 @@ typedef struct {
     uint8_t  stage;            /* strobe-prefix progress: 0 none, 1 seen 0x31,
                                    2 seen 0x31->0x32 */
     uint16_t seq_pa;           /* last tracked port-write address */
-    uint32_t seq_insn;         /* core insn counter at that write */
-    uint32_t strobe_insn;      /* core insn counter at the pa4 strobe */
-    uint32_t deadline_insn;    /* strobe_insn + COBBA_MEAS_ENGINE_DWELL_INSN */
+    uint32_t seq_clock;        /* low DSP clock bits at that write */
+    uint32_t reserved_strobe;  /* formerly the v48 strobe retirement stamp */
+    uint32_t deadline_clock;  /* low DSP clock bits at measurement completion */
 } Dsp54MeasEngine;
 
 /* Track one port write for the strobe signature; arms the engine on a
- * complete pa49 -> pa50 -> pa4 chain. `insn` is the live core counter. */
+ * complete pa49 -> pa50 -> pa4 chain using elapsed DSP clocks. */
 void cobba_meas_engine_on_write(struct Dsp54BridgeCtx *ctx, uint16_t pa,
-                                uint32_t insn);
+                                uint32_t clock);
 /* Complete a due engine (dwell elapsed) from the tuned carrier. Called on
  * every port read/write ahead of the access itself, so completion always
  * lands between the dwell and the firmware's next gate check. */
-void cobba_meas_engine_drain(struct Dsp54BridgeCtx *ctx, uint32_t insn);
+void cobba_meas_engine_drain(struct Dsp54BridgeCtx *ctx, uint32_t clock);
+
+uint16_t c54x_codec_frame_rx_word(int have_pcm, int16_t pcm_input);
+uint64_t c54x_cobba_arm_next(uint64_t rtc_now, uint64_t period);
+
+/* Only a disabled, disarmed receiver has no sample edge. On either RRST
+ * transition the ordinary tick must arm or clear the free-running grid. */
+static inline uint64_t c54x_cobba_quiet_deadline(int enabled, uint64_t next)
+{
+    if (enabled)
+        return next;
+    return next ? 0 : UINT64_MAX;
+}
+uint8_t c54x_cobba_pdata(const void *ctx);
+uint16_t c54x_cobba_audio_control(const void *ctx);
 
 #endif

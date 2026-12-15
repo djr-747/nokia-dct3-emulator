@@ -117,9 +117,24 @@ static void pa09_probe_lifecycle_child(void)
     CHECK(c->pa09_compare.target == 3u);
     CHECK(c->pa09_compare.deadline_rtc_mono == 1236u);
     {
-        uint8_t snapshot[64] = { 0 };
-        CHECK(mad2_dsp_c54x.snapshot_size(c) == 0u);
-        CHECK(mad2_dsp_c54x.snapshot_save(c, snapshot, sizeof snapshot) != 0);
+        uint8_t short_snapshot[64] = { 0 };
+        DspHostServices services = machine_dsp_services(&mach);
+        services.clock = c->tick_svc.clock;
+        services.radio = c->tick_svc.radio;
+        CHECK(mad2_dsp_c54x.snapshot_save(c, short_snapshot, sizeof short_snapshot) != 0);
+        const size_t size = mad2_dsp_c54x.snapshot_size(c);
+        uint8_t *snapshot = size ? malloc(size) : NULL;
+        CHECK(snapshot != NULL);
+        if (snapshot) {
+            CHECK(mad2_dsp_c54x.snapshot_save(c, snapshot, size) == 0);
+            c->pa09_compare.pending = 0u;
+            CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, size, &services) == 0);
+            CHECK(c->pa09_compare.mode == DSP54_PA09_PROBE_CADENCE);
+            CHECK(c->pa09_compare.generation == generation_before + 1u);
+            CHECK(c->pa09_compare.pending && c->pa09_compare.target == 3u);
+            CHECK(c->pa09_compare.deadline_rtc_mono == 1236u);
+            free(snapshot);
+        }
     }
     CHECK(cobba_rf_fifo_count(&owner) == 0u);
     CHECK(c->requests.pending == 0u);
@@ -284,6 +299,16 @@ static void pa09_probe_lifecycle_child(void)
     dsp54_status(c->dsp, &irq_status);
     CHECK((irq_status.ifr_known & 0x0001u) != 0u);
     CHECK((irq_status.ifr & 0x0001u) != 0u);
+
+    /* Rewriting the current top at the compare must preserve the next
+     * 32-QS block deadline. Restarting equality would schedule a second
+     * block at the deadline that just fired. */
+    timed_output_test_clock(c, 1260u);
+    CHECK(c->pa09_compare.pending != 0u);
+    CHECK(c->pa09_compare.deadline_rtc_mono == 1644u);
+    c54x_port_write(c, 0x0Eu, 7u);
+    CHECK(c->pa09_compare.pending != 0u);
+    CHECK(c->pa09_compare.deadline_rtc_mono == 1644u);
 
     /* PA09 uses the bounded signed-phase interpretation while retaining the
      * raw comparator word. With top=4999, FF9A is -102, so its effective

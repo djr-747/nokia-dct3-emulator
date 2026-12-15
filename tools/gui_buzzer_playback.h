@@ -24,6 +24,8 @@ int gui_buzzer_playback_push(GuiBuzzerPlayback *playback, BuzzerControl control)
 void gui_buzzer_playback_commit(GuiBuzzerPlayback *playback, uint64_t cycle, int muted);
 int gui_buzzer_playback_overflow(const GuiBuzzerPlayback *playback);
 /* Audio callback only. It never reads a machine, firmware, or DSP object. */
-void gui_buzzer_playback_mix(GuiBuzzerPlayback *playback, int16_t *out, unsigned count);
+void gui_buzzer_playback_align(GuiBuzzerPlayback *playback, uint64_t cycle);
+/* The returned peak is the sounder's own signal, before summing and gain. */
+unsigned gui_buzzer_playback_mix(GuiBuzzerPlayback *playback, int16_t *out, unsigned count);
 
 #endif

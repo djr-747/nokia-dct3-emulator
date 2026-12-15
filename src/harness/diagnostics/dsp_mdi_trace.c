@@ -2,6 +2,7 @@
 
 #include "dsp/host/dsp_mdi_trace.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 
 static const char *direction_name(DspMdiTraceDirection direction)
@@ -77,4 +78,29 @@ void dsp_mdi_trace_emit(const DspMdiTraceEvent *event)
             emit_consumed(event);
             break;
     }
+}
+
+void dsp_mdi_trace_unmodeled(unsigned rom, uint64_t rtc, unsigned opcode,
+                             unsigned length, unsigned head, unsigned tail)
+{
+    fprintf(stderr, "[hle-dsp-v2] unmodeled MDI ROM%u rtc=%" PRIu64
+                    " opcode=0x%02x length=%u head=%u tail=%u\n",
+            rom, rtc, opcode, length, head, tail);
+}
+
+void dsp_mdi_trace_unmodeled_short(unsigned rom, uint64_t rtc, unsigned word,
+                                  unsigned head, unsigned tail)
+{
+    fprintf(stderr, "[hle-dsp-v2] unmodeled ROM%u short command rtc=%" PRIu64
+                    " word=0x%04x opcode=0x%02x length=2 head=%u tail=%u\n",
+            rom, rtc, word, word & 0xffu, head, tail);
+}
+
+void dsp_mdi_trace_unmodeled_sch(const DspMdiTraceSchCapture *capture)
+{
+    fprintf(stderr, "[hle-dsp-v2] unmodeled ROM4 neighbour SCH %s rtc=%" PRIu64
+            " frame=%u arfcn=%u words=%u timing=%04x measured=%u alignment=%u correction=%d\n",
+            capture->incomplete ? "capture" : "equalizer", capture->rtc, capture->frame,
+            capture->arfcn, capture->words, capture->timing, capture->measured,
+            capture->alignment, capture->correction);
 }

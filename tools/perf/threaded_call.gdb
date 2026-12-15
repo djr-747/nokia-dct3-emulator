@@ -14,10 +14,24 @@ import time
 sys.path.insert(0, str(Path.cwd() / "tools/perf"))
 from call_phase import classify
 
-# Sample at the existing ~5s GUI report, while all emulator threads are stopped.
-# Measure elapsed host time including observer overhead. No inferior function calls.
+# Sample guest state every three seconds. The network qualifier uses scheduled
+# status actions to avoid a ptrace stop at every video frame.
 output = Path(os.environ["CAPTURE_PREFIX"]).with_suffix(".phase.jsonl")
 output.touch(exist_ok=False)
+sample_link_status = globals().get("dct3_sample_link_status", False)
+location = "gui_frame"
+frames_between_samples = 180
+if sample_link_status:
+    script = output.with_suffix(".script")
+    # The native script accepts 32 actions. This covers 96 guest seconds,
+    # including setup and the usual 40 wall seconds of network speech.
+    script.write_text("".join(f"{sample * 39_000_000} status\n" for sample in range(1, 33)))
+    gdb.execute(f"set environment GSM_LIVE_PEER_SCRIPT={script}")
+    source = Path("tools/gsm_live_peer_script.c")
+    marker = 'printf("[gsm-live-script] action=%u target=%llu cycle=%llu '
+    line, = [number for number, text in enumerate(source.read_text().splitlines(), 1) if marker in text]
+    location = f"{source}:{line}"
+    frames_between_samples = 1
 
 def fields(value, names):
     return tuple(int(value[name]) for name in names.split())
@@ -37,13 +51,18 @@ def static_object(name, member):
         address = gdb.parse_and_eval("&'%s.lto_priv.0'" % name)
         return address.cast(value.type.pointer()).dereference()
 
-class Report(gdb.Breakpoint):
+class Sample(gdb.Breakpoint):
+    frames_until_sample = frames_between_samples
+
     def stop(self):
-        wall = time.monotonic_ns()
-        frame = gdb.newest_frame()
-        if frame.read_var("where").string() != "interval":
+        self.frames_until_sample -= 1
+        if self.frames_until_sample:
             return False
+        self.frames_until_sample = frames_between_samples
+        wall = time.monotonic_ns()
         console = static_object("g_gui_cosim", "machine")
+        if int(console["machine"]) == 0 or int(console["live_peer"]) == 0:
+            return False
         machine = console["machine"].dereference()
         peer = console["live_peer"].dereference()
         rf = machine["cobba_rf"]
@@ -96,6 +115,6 @@ class Report(gdb.Breakpoint):
             stream.write(json.dumps(row) + "\n")
         return False
 
-observer = Report("gui_perf_report", internal=True)
+observer = Sample(location, internal=True)
 end
 run

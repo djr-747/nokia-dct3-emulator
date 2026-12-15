@@ -9,9 +9,7 @@
 //   2. flash_size 2 MB.
 //   3. External EEPROM = the NokiX virgin **nse-6** blob (EE_NSE6, 32 KB 24C256) — the 8810
 //      has its OWN NokiX repair image, so no analogue blob is needed.
-//   4. The sliding keypad cover is NOT modelled yet (has_slide=0) — the 8855/8890 slide
-//      wiring (cover line I/O 0x28 bit0) is a later-MAD2 mechanism; whether the 8810's
-//      serial-bus scan exposes a cover line is an open RE item for bring-up.
+//   4. The slide uses the serial UIF row input and its own IRQ0 source bit.
 //
 // Per-build RAM/code addresses below were gen_sig-ported from 6110 v5.48 / 5110 v5.30 to
 // NSE-6 v6.02 (firmware/Nokia 8810 NSE-6 v6.02 A.fls) and literal-confirmed in disfw.
@@ -26,6 +24,7 @@
 
 const ModelProfile model_8810 = {
     .name = "8810",
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NSE6_HEADSET,
     .description = "Nokia 8810 (NSE-6, early MAD2, 2 MB, slider) — external 24C256 EEPROM / serial bus",
     .mem = {
         .flash_base  = 0x00200000u,
@@ -41,6 +40,7 @@ const ModelProfile model_8810 = {
     .lcd = {
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = 0.855f, // NSE-6 panel dot-width/height estimate from working display photos.
         .io_data = 0x2B, .io_cmd = 0x2C,
     },
     .keypad = {
@@ -49,6 +49,7 @@ const ModelProfile model_8810 = {
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
         .scan = KP_SCAN_SERIAL,
+        .has_slide = KP_SLIDE_SERIAL_IRQ0,
         .reg33_im_c = 1,
         // NSE-6 keypad ISR (0x2DE292) is later than the 6110's: it won't scan on a bare IRQ0,
         // it first reads the matrix interrupt-SOURCE at I/O 0x34 (bits[4:0]) and only proceeds
@@ -71,12 +72,18 @@ const ModelProfile model_8810 = {
         .lcd_rgb = 0x55C955, .kbd_rgb = 0x55C955, .lcd_mask = 0x40,
     },
     .battery = {
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        // BMP-1A/D: 18 kΩ BSI to ground, 47 kΩ NTC at 25 °C.
+        .vbatt = 0x244, .bsi = 0x123, .temp = 0x147, .charger = 0x000,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENOUT,
+        .pack = DCT3_BATTERY_PACK_BMP1,
     },
+    .ccont_poweron_int = 0x02, // US8 power key asserts CCONT PWRONX.
     .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
     .bus = &mad2_bus_serial,
     .asic = {
         .irq_sources = 8,
+        .hookdet_mask = 0x02,
+        .headdet_mask = 0x04,   // NSE-6 System Module §Headset Detection
     },
     .fw = {
         // verdict 0x13FDE1 — gen_sig of the 6110 v5.48 MMI-ready gate (0x239CCA) → NSE-6 v6.02

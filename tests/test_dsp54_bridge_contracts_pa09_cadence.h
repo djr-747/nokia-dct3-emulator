@@ -228,6 +228,234 @@ static void p03_sch_window_reject_child(void)
     sch_window_child(0, 0, 1);
 }
 
+static void test_rom6_counter_rewrite_at_equality(Dct3Machine *mach,
+                                                   Dsp54BridgeCtx *bridge,
+                                                   uint64_t rtc)
+{
+    static const struct {
+        uint16_t port, value;
+        bool service_first;
+    } rewrites[] = {
+        {0x0du, 7u, false}, {0x0eu, 3u, false}, {0x0fu, 2u, false},
+        {0x0fu, 4u, false}, {0x0fu, 4u, true},
+    };
+
+    for (unsigned i = 0; i < sizeof rewrites / sizeof rewrites[0]; ++i) {
+        rtc += 120u;
+        timed_output_test_clock(bridge, rtc);
+        c54x_port_write(bridge, 0x0eu, 4999u);
+        c54x_port_write(bridge, 0x0du, 0u);
+        c54x_port_write(bridge, 0x0fu, 4u);
+        CHECK(bridge->rf_frame_counter.compare_armed);
+        CHECK(bridge->slottimer_deadline == rtc + 48u);
+        c54x_port_write(bridge, 0x01u, 0x0008u);
+        CHECK((c54x_port_read(bridge, 0x01u) & 0x0008u) == 0u);
+        uint64_t fires = bridge->slottimer_fires;
+
+        timed_output_test_clock(bridge, rtc + 48u);
+        Dsp54MachineStamp now = {rtc + 48u, rtc + 48u};
+        if (rewrites[i].service_first) {
+            dsp54_bridge_slottimer_service(bridge, now, &bridge->tick_svc);
+            size_t size = mad2_dsp_c54x.snapshot_size(bridge);
+            uint8_t *snapshot = malloc(size);
+            CHECK(size && snapshot);
+            if (size && snapshot) {
+                DspHostServices services = machine_dsp_services(mach);
+                CHECK(mad2_dsp_c54x.snapshot_save(bridge, snapshot, size) == 0);
+                bridge->slottimer_last_match_plus_one = 0;
+                CHECK(mad2_dsp_c54x.snapshot_load(bridge, snapshot, size,
+                                                 &services) == 0);
+                timed_output_test_clock(bridge, now.mono_cycles);
+            }
+            free(snapshot);
+        }
+        c54x_port_write(bridge, rewrites[i].port, rewrites[i].value);
+        CHECK(bridge->slottimer_fires == fires + 1u);
+        CHECK((c54x_port_read(bridge, 0x01u) & 0x0008u) != 0u);
+        CHECK(!bridge->rf_frame_counter.compare_armed ||
+              bridge->slottimer_deadline > rtc + 48u);
+        dsp54_bridge_slottimer_service(bridge, now, &bridge->tick_svc);
+        CHECK(bridge->slottimer_fires == fires + 1u);
+    }
+}
+
+typedef enum {
+    PA09_ARM_CURRENT,
+    PA09_ALREADY_ARMED,
+    PA09_ARM_NEXT,
+    PA09_ARM_WITH_PA04_PENDING,
+    PA04_ALREADY_ARMED,
+    PA04_ARM_NEXT,
+    PA0F_ALREADY_ARMED,
+    PA0F_ARM_NEXT,
+    PA04_AND_PA0F_ALREADY_ARMED
+} RfCompareEdgeCase;
+
+static void rf_compare_edge_child(unsigned grant_mcu_clocks,
+                                  unsigned after_qs_start, RfCompareEdgeCase edge)
+{
+    static const uint8_t program[] = {
+        0xe8, 0x00,                         /* ZERO A */
+        0x75, 0xf8, 0x00, 0x08, 0x00, 0x09, /* PORTW AL,PA09 */
+        0xf4, 0xe1                          /* IDLE 1 */
+    };
+    static const uint8_t read_before_edge[] = {
+        0x74, 0xf8, 0x00, 0x10, 0x00, 0x27, /* PORTR PA27, absolute */
+        0xf4, 0xe1                          /* IDLE 1 */
+    };
+    static const uint8_t write_then_read[] = {
+        0xe8, 0x01,                         /* LD #1,A */
+        0x75, 0xf8, 0x00, 0x08, 0x00, 0x09, /* PORTW AL,PA09 */
+        0x74, 0xf8, 0x00, 0x10, 0x00, 0x27  /* PORTR PA27, absolute */
+    };
+    static const uint8_t read_output_request[] = {
+        0x74, 0xf8, 0x03, 0x00, 0x00, 0x01, /* PORTR PA01, D:0300 */
+        0x74, 0xf8, 0x03, 0x01, 0x00, 0x01, /* PORTR PA01, D:0301 */
+        0xf4, 0xe1                          /* IDLE 1 */
+    };
+    static const uint8_t arm_then_read_output[] = {
+        0xe8, 0x01,                         /* LD #1,A */
+        0x75, 0xf8, 0x00, 0x08, 0x00, 0x04, /* PORTW AL,PA04 */
+        0x74, 0xf8, 0x03, 0x01, 0x00, 0x01  /* PORTR PA01, D:0301 */
+    };
+    static const uint8_t arm_then_read_slot[] = {
+        0xe8, 0x01,                         /* LD #1,A */
+        0x75, 0xf8, 0x00, 0x08, 0x00, 0x0f, /* PORTW AL,PA0F */
+        0x74, 0xf8, 0x03, 0x01, 0x00, 0x01  /* PORTR PA01, D:0301 */
+    };
+    Dct3Machine mach;
+    const uint64_t equality = 1200u;
+    const uint64_t now = equality + after_qs_start;
+
+    setenv("DSP54_COSIM", "1", 1);
+    setenv("DSP54_RATIO_NUM", "7", 1);
+    setenv("DSP54_RATIO_DEN", "2", 1);
+    machine_init(&mach, &model_3310);
+    mach.mad2.mem = calloc(0x100000u, 1);
+    CHECK(mach.mad2.mem != NULL);
+    if (!mach.mad2.mem)
+        return;
+    mach.mad2.mem_mask = 0xfffffu;
+    mad2_dsp_c54x_ensure_init(&mach.mad2);
+    Dsp54BridgeCtx *bridge = mach.mad2.dsp_backend;
+    CHECK(bridge && bridge->dsp);
+    if (!bridge || !bridge->dsp)
+        goto cleanup;
+
+    mach.mad2.rtc_mono = now;
+    bridge->tick_svc = machine_dsp_tick_services(&mach);
+    CHECK(test_deliver_rom6_receiver(bridge));
+    CobbaRfState *rf = bridge->tick_svc.radio.rf;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
+    /* Establish count zero at equality from the prior quarter-symbol,
+     * before the first DSP clock in any of these grants. */
+    timed_output_test_clock(bridge, equality - GSM_QS_PER_MCU_CYCLE);
+    c54x_port_write(bridge, 0x0eu, 4999u);
+    c54x_port_write(bridge, 0x0du, 4999u);
+    c54x_port_write(bridge, 0x03u, 0x0105u);
+    CHECK(cobba_rf_fifo_count(&owner) == 0u);
+
+    if (edge == PA09_ALREADY_ARMED || edge == PA09_ARM_NEXT)
+        cobba_rf_clock_block(&owner, 1u, 0u);
+    bool pa04 = edge == PA04_ALREADY_ARMED || edge == PA04_ARM_NEXT ||
+                edge == PA04_AND_PA0F_ALREADY_ARMED;
+    bool pa0f = edge == PA0F_ALREADY_ARMED || edge == PA0F_ARM_NEXT ||
+                edge == PA04_AND_PA0F_ALREADY_ARMED;
+    if (pa04 ||
+        edge == PA09_ARM_WITH_PA04_PENDING) {
+        timed_output_test_clock(bridge, equality);
+        c54x_port_write(bridge, 0x01u, 0x1000u);
+        c54x_port_write(bridge, 0x30u, 0x0100u);
+        c54x_port_write(bridge, 0x31u, 0x47beu);
+        c54x_port_write(bridge, 0x32u, 0x4400u);
+    }
+    if (pa0f) {
+        timed_output_test_clock(bridge, equality);
+        c54x_port_write(bridge, 0x01u, 0x0008u);
+        if (edge != PA0F_ARM_NEXT)
+            c54x_port_write(bridge, 0x0fu, 1u);
+    }
+    if (edge == PA09_ALREADY_ARMED) {
+        timed_output_test_clock(bridge, equality);
+        c54x_port_write(bridge, 0x09u, 1u);
+        dsp54_fixture_program(bridge->dsp, read_before_edge,
+                         sizeof read_before_edge);
+    } else if (edge == PA09_ARM_NEXT) {
+        dsp54_fixture_program(bridge->dsp, write_then_read,
+                         sizeof write_then_read);
+    } else if (edge == PA04_ALREADY_ARMED || edge == PA0F_ALREADY_ARMED ||
+               edge == PA04_AND_PA0F_ALREADY_ARMED) {
+        if (pa04)
+            c54x_port_write(bridge, 0x04u, 1u);
+        dsp54_fixture_program(bridge->dsp, read_output_request,
+                         sizeof read_output_request);
+    } else if (edge == PA04_ARM_NEXT) {
+        dsp54_fixture_program(bridge->dsp, arm_then_read_output,
+                         sizeof arm_then_read_output);
+    } else if (edge == PA0F_ARM_NEXT) {
+        dsp54_fixture_program(bridge->dsp, arm_then_read_slot,
+                         sizeof arm_then_read_slot);
+    } else {
+        if (edge == PA09_ARM_WITH_PA04_PENDING)
+            c54x_port_write(bridge, 0x04u, 64u);
+        dsp54_fixture_program(bridge->dsp, program, sizeof program);
+    }
+    timed_output_test_clock(bridge, now);
+    bridge->dsp_run = 1;
+    bridge->sem.dsp_advanced_cycle = now - grant_mcu_clocks;
+    DspTickServices services = bridge->tick_svc;
+    uint16_t before_read = dsp54_data_peek(bridge->dsp, 0x0301u);
+    c54x_native_tick_fast(bridge, &services);
+    CHECK(!dsp54_halted(bridge->dsp));
+    CHECK(dsp54_elapsed_cycles(bridge->dsp) == grant_mcu_clocks * 7u / 2u);
+    if (grant_mcu_clocks == 2 && (pa04 || pa0f || edge == PA09_ARM_NEXT)) {
+        /* The interrupt is already visible. The second port access still
+         * owes the bus wait. Resume through its issue clock separately. */
+        CHECK(dsp54_data_peek(bridge->dsp, 0x0301u) == before_read);
+        if (edge == PA09_ARM_NEXT)
+            CHECK(cobba_rf_fifo_count(&owner) == 32u);
+        mach.mad2.rtc_mono += 2;
+        services = machine_dsp_tick_services(&mach);
+        c54x_native_tick_fast(bridge, &services);
+        CHECK(!dsp54_halted(bridge->dsp));
+        CHECK(dsp54_elapsed_cycles(bridge->dsp) == 14u);
+    }
+    if (pa04 || pa0f) {
+        uint16_t mask = (pa04 ? 0x1000u : 0u) | (pa0f ? 0x0008u : 0u);
+        if (edge != PA04_ARM_NEXT && edge != PA0F_ARM_NEXT)
+            CHECK((dsp54_data_peek(bridge->dsp, 0x0300u) & mask) == 0u);
+        CHECK((dsp54_data_peek(bridge->dsp, 0x0301u) & mask) == mask);
+        if (pa04)
+            CHECK(!bridge->timed_output.pending);
+        if (pa0f) {
+            CHECK(bridge->slottimer_fires == 1u);
+            CHECK(bridge->slottimer_deadline == now + 5000u * GSM_QS_PER_MCU_CYCLE);
+        }
+        goto cleanup;
+    }
+    /* The three-clock grant issues the posted write but cannot retire it. */
+    if (grant_mcu_clocks == 1u)
+        CHECK(dsp54_insn_count(bridge->dsp) == 1u);
+    CHECK(bridge->pa09_compare.generation == 1u);
+    CHECK(bridge->pa09_compare.opportunity_index == 1u);
+    CHECK(bridge->pa09_compare.deadline_rtc_mono ==
+          equality + ((edge == PA09_ARM_CURRENT ||
+                       edge == PA09_ARM_WITH_PA04_PENDING) ? 384u : 396u));
+    CHECK(cobba_rf_fifo_count(&owner) == (edge == PA09_ARM_NEXT ? 31u : 32u));
+    if (edge == PA09_ARM_WITH_PA04_PENDING)
+        CHECK(bridge->timed_output.pending &&
+              bridge->timed_output.deadline_rtc_mono == equality + 64u * GSM_QS_PER_MCU_CYCLE);
+    Dsp54Status irq;
+    dsp54_status(bridge->dsp, &irq);
+    CHECK((irq.ifr_known & irq.ifr & 1u) != 0u);
+    if (!after_qs_start)
+        test_rom6_counter_rewrite_at_equality(&mach, bridge, now);
+
+cleanup:
+    mad2_dsp_backend_destroy(&mach.mad2, mad2_active_dsp(&mach.mad2));
+    free(mach.mad2.mem);
+}
+
 static void pa09_probe_cadence_child(void)
 {
     Dct3Machine mach;

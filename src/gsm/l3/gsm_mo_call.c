@@ -99,21 +99,15 @@ static void build_release(const GsmMoCall *call, unsigned ns, unsigned nr,
         frame[1] |= 0x10u;
 }
 
-static void build_channel_release(unsigned ns, unsigned nr, unsigned pf,
+void gsm_mo_lapdm_channel_release(unsigned ns, unsigned nr, unsigned pf,
                                   uint8_t *frame)
 {
-    /* RR Channel Release is a UI frame, not an I-frame: the NSE-1 firmware
-     * drops the I-frame encoding on the teardown FACCH (194M post-MO-voice
-     * wedge: no L3 response, RLF supervision, LOST_SERVICE). Byte-identical
-     * to gsm_ua_build_rr_release, which the phone accepts on air. */
-    (void)ns; (void)nr; (void)pf;
-    fill(frame);
-    frame[0] = 0x03u; /* network-side SAPI-0 address */
-    frame[1] = 0x02u; /* U-frame command, P/F=0 */
-    frame[2] = 0x0du; /* three information octets + EA */
-    frame[3] = 0x06u; /* RR protocol discriminator */
-    frame[4] = 0x0du; /* Channel Release */
-    frame[5] = 0x00u; /* normal release cause */
+    /* Channel Release continues the acknowledged SAPI 0 link. A fixed
+     * control octet would replay an old N(S) on an established call. */
+    const uint8_t info[] = {0x06u, 0x0du, 0x00u};
+    i_frame(frame, ns, nr, info, sizeof info);
+    if (pf)
+        frame[1] |= 0x10u;
 }
 
 static void build_ciphering(unsigned ns, unsigned nr, uint8_t algorithm,
@@ -373,7 +367,7 @@ int gsm_mo_call_build_network_channel_release(
         call->state != GSM_MO_CALL_WAIT_NETWORK_CHANNEL_RELEASE ||
         !call->cc_ti_pd_valid)
         return 0;
-    build_channel_release(call->tx_ns, call->rx_ns, 0u, frame);
+    gsm_mo_lapdm_channel_release(call->tx_ns, call->rx_ns, 0u, frame);
     return 1;
 }
 
@@ -488,34 +482,11 @@ int gsm_mo_call_prepare_network_channel_release(const GsmMoCall *call,
         result->reason = GSM_MO_CALL_REASON_OUT_OF_ORDER;
         return 0;
     }
-    build_channel_release(call->tx_ns, call->rx_ns, 0u, result->outbound);
+    gsm_mo_lapdm_channel_release(call->tx_ns, call->rx_ns, 0u,
+                                 result->outbound);
     result->outbound_valid = 1u;
     result->delivery = GSM_MO_CALL_DELIVERY_NETWORK_CHANNEL_RELEASE;
     result->after = GSM_MO_CALL_WAIT_NETWORK_CHANNEL_RELEASE_DELIVERY;
-    result->reason = GSM_MO_CALL_REASON_NONE;
-    return 1;
-}
-
-/* Proactive UA after the Channel Release duplicate delivers: the handset
- * took a copy and released its link locally (no DISC), or its DISC is
- * still in flight.  Same bytes as the DISC-answered UA; only the trigger
- * differs (delivery completion instead of the uplinked DISC). */
-int gsm_mo_call_prepare_proactive_ua(GsmMoCall *call, GsmMoCallResult *result)
-{
-    if (!call || !result)
-        return 0;
-    memset(result, 0, sizeof *result);
-    result->before = call->state;
-    result->after = call->state;
-    result->source_sequence = next_sequence(call);
-    if (call->state != GSM_MO_CALL_WAIT_DISC) {
-        result->reason = GSM_MO_CALL_REASON_OUT_OF_ORDER;
-        return 0;
-    }
-    gsm_ua_build_disc_ua(result->outbound);
-    result->outbound_valid = 1u;
-    result->delivery = GSM_MO_CALL_DELIVERY_UA;
-    result->after = GSM_MO_CALL_WAIT_UA_DELIVERY;
     result->reason = GSM_MO_CALL_REASON_NONE;
     return 1;
 }
@@ -533,7 +504,8 @@ int gsm_mo_call_prepare_network_channel_release_from_active(
         result->reason = GSM_MO_CALL_REASON_OUT_OF_ORDER;
         return 0;
     }
-    build_channel_release(call->tx_ns, call->rx_ns, 0u, result->outbound);
+    gsm_mo_lapdm_channel_release(call->tx_ns, call->rx_ns, 0u,
+                                 result->outbound);
     result->outbound_valid = 1u;
     result->delivery = GSM_MO_CALL_DELIVERY_NETWORK_CHANNEL_RELEASE;
     result->after = GSM_MO_CALL_WAIT_NETWORK_CHANNEL_RELEASE_DELIVERY;
@@ -578,7 +550,12 @@ static GsmMoCallReason prepare_setup(const GsmMoCall *call,
 
     memcpy(info, call->setup, call->setup_len);
     memcpy(info + call->setup_len, segment, length);
-    if (!gsm_mo_call_decode_setup(info, call->setup_len + length,
+    const unsigned info_length = call->setup_len + length;
+    if (call->emergency) {
+        if (!gsm_mo_call_decode_emergency_setup(info, info_length,
+                                                &result->cc_mobile_ti_pd))
+            return GSM_MO_CALL_REASON_BAD_MESSAGE;
+    } else if (!gsm_mo_call_decode_setup(info, info_length,
                                   result->called_number, &result->called_number_len,
                                   &result->cc_mobile_ti_pd, call->expected_called_number,
                                   result->csd_bearer))
@@ -586,7 +563,7 @@ static GsmMoCallReason prepare_setup(const GsmMoCall *call,
     build_call_proceeding(call->tx_ns, (ns + 1u) & 7u,
                           result->cc_mobile_ti_pd, result->csd_bearer, result->outbound);
     result->outbound_valid = 1u;
-    result->called_number_valid = 1u;
+    result->called_number_valid = !call->emergency;
     result->cc_ti_pd_valid = 1u;
     result->after = GSM_MO_CALL_WAIT_PROCEEDING_ACK;
     return GSM_MO_CALL_REASON_NONE;
@@ -608,7 +585,8 @@ int gsm_mo_call_prepare(const GsmMoCall *call,
 
     switch (call->state) {
     case GSM_MO_CALL_READY:
-        if (!gsm_mo_call_service_request_valid(uplink))
+        if (gsm_mo_call_service_request(uplink) !=
+            (call->emergency ? GSM_MO_SERVICE_EMERGENCY : GSM_MO_SERVICE_ORDINARY))
             why = GSM_MO_CALL_REASON_BAD_MESSAGE;
         else {
             gsm_mo_call_build_ua(uplink, result->outbound);
@@ -994,8 +972,8 @@ int gsm_mo_call_prepare(const GsmMoCall *call,
              * books still show RELEASE unacknowledged: N(R)==tx acks
              * our RELEASE N(S).  Answer with Channel Release behind a
              * fresh delivery token; the stale RELEASE token dies. */
-            build_channel_release(call->tx_ns, (call->rx_ns + 1u) & 7u,
-                                  pf, result->outbound);
+            gsm_mo_lapdm_channel_release(call->tx_ns, (call->rx_ns + 1u) & 7u,
+                                         pf, result->outbound);
             result->outbound_valid = 1u;
             result->delivery = GSM_MO_CALL_DELIVERY_CHANNEL_RELEASE;
             result->after = GSM_MO_CALL_WAIT_CHANNEL_RELEASE_DELIVERY;
@@ -1042,8 +1020,8 @@ int gsm_mo_call_prepare(const GsmMoCall *call,
               !release_valid(call, uplink + 3u, length))))
             why = GSM_MO_CALL_REASON_BAD_MESSAGE;
         if (why == GSM_MO_CALL_REASON_NONE) {
-            build_channel_release(call->tx_ns, (call->rx_ns + 1u) & 7u,
-                                  pf, result->outbound);
+            gsm_mo_lapdm_channel_release(call->tx_ns, (call->rx_ns + 1u) & 7u,
+                                         pf, result->outbound);
             result->outbound_valid = 1u;
             result->delivery = GSM_MO_CALL_DELIVERY_CHANNEL_RELEASE;
             result->after = GSM_MO_CALL_WAIT_CHANNEL_RELEASE_DELIVERY;
@@ -1054,8 +1032,7 @@ int gsm_mo_call_prepare(const GsmMoCall *call,
         /* LAPDm checkpoint recovery: the handset T200-reposts RELEASE
          * COMPLETE (duplicate of the consumed N(S), P=1: NSE-1 emits
          * 0x56) while our Channel Release is still undelivered.
-         * Answer the poll by re-airing the same UI frame
-         * (byte-identical; UI carries no N(S)/N(R) or P/F echo).
+         * Keep the outstanding I-frame's sequence numbers on a retry.
          * LAPDm counters do not advance on a duplicate.  Anything else
          * is rejected until physical delivery. */
         why = gsm_mo_lapdm_parse_i(uplink, &ns, &nr, &length, &pf);
@@ -1066,8 +1043,8 @@ int gsm_mo_call_prepare(const GsmMoCall *call,
               !release_valid(call, uplink + 3u, length))))
             why = GSM_MO_CALL_REASON_BAD_MESSAGE;
         if (why == GSM_MO_CALL_REASON_NONE) {
-            build_channel_release((call->tx_ns - 1u) & 7u, call->rx_ns,
-                                  pf, result->outbound);
+            gsm_mo_lapdm_channel_release((call->tx_ns - 1u) & 7u, call->rx_ns,
+                                         pf, result->outbound);
             result->outbound_valid = 1u;
             result->delivery = GSM_MO_CALL_DELIVERY_CHANNEL_RELEASE;
             result->after = GSM_MO_CALL_WAIT_CHANNEL_RELEASE_DELIVERY;

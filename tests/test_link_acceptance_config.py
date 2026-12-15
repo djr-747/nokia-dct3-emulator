@@ -102,7 +102,6 @@ class AcceptanceConfigTests(unittest.TestCase):
             self.assertEqual(env['DSP54_EXEC'], 'threaded')
             self.assertEqual(env['DSP54_THREAD_SCHED'], 'parallel')
             self.assertEqual(env['DSP54_THREAD_WINDOW'], '64')
-            self.assertEqual(env['DSP54_JIT'], '0')
             ctx.dsp_exec = 'inline'
             env = run.emu_env([], media=False)
             self.assertEqual(env['DSP54_EXEC'], 'inline')

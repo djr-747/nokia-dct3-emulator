@@ -15,6 +15,11 @@
 
 #include "models/model.h"
 
+// The normal matrix is shared. The dedicated power scan varies by handset.
+#ifndef NSM_A_POWER_MASK
+#define NSM_A_POWER_MASK 0x02
+#endif
+
 static const KeyLine keylines_nsm_a[] = {
     {KK_1,1,2,0}, {KK_2,1,3,0}, {KK_3,1,4,0},
     {KK_4,2,2,0}, {KK_5,2,3,0}, {KK_6,2,4,0},
@@ -24,7 +29,7 @@ static const KeyLine keylines_nsm_a[] = {
     {KK_UP,2,1,0}, {KK_DOWN,3,1,0},
     {KK_SEND,2,0,0}, {KK_END,3,0,0},      // green / red
     {KK_VOLUP,4,0,0}, {KK_VOLDOWN,1,0,0},
-    {KK_PWR,0,0,0x02},                     // special-scan (boot-hold)
+    {KK_PWR,0,0,NSM_A_POWER_MASK},                     // special-scan (boot-hold)
 };
 
 #endif // DCT3_KEYLINES_NSM_A_H

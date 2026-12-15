@@ -32,6 +32,8 @@ typedef struct Dsp54CommTraceEvent {
 } Dsp54CommTraceEvent;
 
 int dsp54_comm_trace_level(void);
+int dsp54_cold_upload_trial_enabled(void);
+int dsp54_resident_hpi_trial_enabled(void);
 void dsp54_comm_trace_emit(const Dsp54CommTraceEvent *event);
 
 #endif /* DSP_HOST_COMM_TRACE_H */

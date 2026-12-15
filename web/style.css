@@ -8,6 +8,9 @@
 
 * { box-sizing: border-box; }
 
+/* Keep the handset stationary when diagnostics make the page scroll. */
+html { scrollbar-gutter: stable; }
+
 body {
   margin: 0;
   min-height: 100vh;
@@ -119,8 +122,8 @@ h1 small {
 
 #lcd {
   image-rendering: pixelated;        /* crisp scaled pixels */
-  width: 252px; height: auto;        /* fixed display width; height tracks the canvas
-                                        aspect (84×48 3310, 96×65 3410, …) automatically */
+  box-sizing: content-box;
+  width: 232px; height: auto;        /* 252px including the grid bezel; aspect applies to the glass */
   background: var(--lcd-bg);
   border: 10px solid #11140d;
   border-radius: 6px;
@@ -208,7 +211,7 @@ body.shell-mode .phone { display: none; }      /* the photo IS the body */
   mask-position: var(--mask-x, 0px) var(--mask-y, 0px);
 }
 .shell-light.bloom { opacity: calc(var(--light-on, 0) * var(--light-bloom, .85)); filter: blur(var(--light-blur, 2.4px)); }
-.shell-light.sharp { opacity: var(--light-on, 0); }
+.shell-light.sharp { opacity: var(--light-on, 0); mix-blend-mode: var(--glyph-blend, screen); }
 .shell-glow {                                   /* free-form backlight pool (no glyph mask) */
   position: absolute; pointer-events: none; z-index: 3;
   background: var(--shell-light, #ffc24d); mix-blend-mode: screen;
@@ -222,6 +225,7 @@ body.shell-mode .phone { display: none; }      /* the photo IS the body */
 }
 /* the shared #lcd canvas, re-seated on the shell: no grid border/sizing here */
 body.shell-mode .shell-lcd #lcd {
+  position: relative; top: var(--lcd-offset-y, 0px);
   border: 0; border-radius: 0; margin: 0; background: transparent;
 }
 .shell-zone {

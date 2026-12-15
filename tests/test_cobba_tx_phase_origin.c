@@ -119,7 +119,8 @@ static void phase_origin_daram_write(uint16_t current[8], uint16_t addr,
     current[index] = value;
 }
 
-void test_cobba_tx_phase_origin(void)
+static void check_cobba_tx_phase_origin(uint32_t frame_epoch,
+                                       uint32_t receiver_epoch)
 {
     CobbaRfBtsConfig cfg = phase_origin_bts();
     GsmBtsRxAssignment assignment;
@@ -142,7 +143,7 @@ void test_cobba_tx_phase_origin(void)
      * write; advancing the live master cursor must not retime it. */
     g_test_rf_state.bts.clock.cycle = 117180337u;
     g_test_rf_state.bts.clock.qs = 9765028u;
-    g_test_rf_state.radio.fn = 1953u;
+    g_test_rf_state.radio.fn = 1953u + frame_epoch;
     g_test_rf_state.radio.last_sched_pos = 60u;
     cobba_rf_tx_lanes_begin_block(&g_test_rf_state.bts,
                                   &g_test_rf_state.radio,
@@ -151,7 +152,7 @@ void test_cobba_tx_phase_origin(void)
                              phase_origin_first_pass[0]);
     first_write_stamp = g_test_rf_state.radio.candidate_stamp;
     assert(first_write_stamp.valid && first_write_stamp.air_origin_valid &&
-           first_write_stamp.air_origin_qs == 32u);
+           first_write_stamp.air_origin_qs == 32u + frame_epoch * GSM_QS_PER_FRAME);
     g_test_rf_state.bts.clock.cycle += 120u;
     g_test_rf_state.bts.clock.qs += 10u;
     g_test_rf_state.radio.last_sched_pos += 10u;
@@ -168,36 +169,33 @@ void test_cobba_tx_phase_origin(void)
                             &g_test_rf_state.radio,
                             &g_test_rf_state.observer);
 
-    /* The candidate was captured at local QS 9765028 while the typed
-     * receiver cursor was air QS 9765060 (origin +32). */
-    memset(&stamp, 0, sizeof stamp);
-    stamp.host_cycle = 117180337u;
-    stamp.local_qs = 9765028u;
-    stamp.local_frame = 1953u;
-    stamp.local_pos = 60u;
-    stamp.air_origin_qs = 32u;
-    stamp.air_origin_valid = 1u;
-    stamp.valid = 1u;
+    /* The coded producer captures the same epoch as the native P39 writer. */
+    g_test_rf_state.bts.clock.cycle = 117180337u;
+    g_test_rf_state.bts.clock.qs = 9765028u;
+    g_test_rf_state.radio.last_sched_pos = 60u;
+    assert(cobba_rf_coded_xcch_stamp(&owner, &stamp) == 1);
+    assert(stamp.air_origin_qs == first_write_stamp.air_origin_qs);
     assert(cobba_rf_tx_lanes_publish_coded_xcch_stamped(
                &owner, coded, 1u, assignment.generation,
                assignment.config_epoch, assignment.native_config_epoch,
                &stamp) == 1);
     assert(cobba_rf_tx_lanes_pop(&g_test_rf_state.radio,
                                  &g_test_rf_state.observer, &record) == 1);
-    assert(record.air_origin_valid && record.air_origin_qs == 32u);
+    assert(record.air_origin_valid &&
+           record.air_origin_qs == 32u + frame_epoch * GSM_QS_PER_FRAME);
     timing = phase_origin_timing(117180337u);
     assert(rf_tx_schedule_record(&g_test_rf_state.bts,
                                  &g_test_rf_state.radio,
                                  &g_test_rf_state.observer, &record,
                                  &timing) == 1);
     assert(g_test_rf_state.radio.scheduler.pending[0].deadline_cycle ==
-           117187116u); /* (9765625 - 32) * 12; receiver adds +32 once. */
+           117187116u); /* Whole air frames leave the host deadline unchanged. */
     {
         CobbaRfTxReceiverState receiver = phase_origin_receiver(0u);
         CobbaRfTxBridgeStats stats;
         CobbaRfOwner service_owner;
 
-        receiver.bts_phase_qs = 17u; /* live phase must not replace +32 */
+        receiver.bts_phase_qs = receiver_epoch * GSM_QS_PER_FRAME + 17u;
         timing.now_cycle = 117180337u;
         receiver.master_cycle = timing.now_cycle;
         service_owner = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -216,7 +214,14 @@ void test_cobba_tx_phase_origin(void)
         service_owner = cobba_rf_owner_from_state(&g_test_rf_state);
         cobba_rf_tx_bts_receive_service(&service_owner, &timing, &receiver);
         cobba_rf_tx_bridge_stats(&g_test_rf_state.radio, &stats);
-        assert(stats.receiver_rejected == 0u && stats.air_received == 1u);
+        if (receiver_epoch == frame_epoch) {
+            assert(stats.receiver_rejected == 0u && stats.air_received == 1u);
+            assert(g_test_rf_state.radio.ul.pending[0].valid);
+            assert(g_test_rf_state.radio.ul.pending[0].meta.block_fn ==
+                   1953u + frame_epoch);
+        } else {
+            assert(stats.receiver_rejected == 1u && stats.air_received == 0u);
+        }
     }
 
     /* A HAGAR/origin-zero record remains exact even if the live receiver
@@ -258,6 +263,13 @@ void test_cobba_tx_phase_origin(void)
                                  &g_test_rf_state.radio,
                                  &g_test_rf_state.observer, &record,
                                  &timing) == 0);
+}
+
+void test_cobba_tx_phase_origin(void)
+{
+    check_cobba_tx_phase_origin(0u, 0u);
+    check_cobba_tx_phase_origin(51u, 51u);
+    check_cobba_tx_phase_origin(51u, 50u);
 }
 
 static void test_scheduler_same_frame_and_late_lane(void)

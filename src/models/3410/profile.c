@@ -50,6 +50,7 @@ static const KeyLine keylines_3410[] = {
 const ModelProfile model_3410 = {
     .flash_pins = { .vpp_port = 0x33, .vpp_mask = 0x01 }, // MADos flashvpp=0
     .name = "3410",
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NHM5_JANETTE, // Nokia UB4v12, A5-3/A5-4
     .description = "Nokia 3410 (NHM-2, MAD2, 96x65/102x72 LCD) — SCAFFOLD (no boot/LCD yet)",
     .mem = {
         .flash_base  = 0x00200000u,
@@ -75,6 +76,7 @@ const ModelProfile model_3410 = {
         // 3310 GENSIO offsets (shared MAD2 bus — verify the 3410 wiring).
         .controller = LCD_PCD8544,
         .width = 96, .height = 65, .banks = 9,      // visible
+        .pixel_aspect = 0.967f,  // measured dot pitch of Nokia display assembly 4850221
         .io_data = 0x2E, .io_cmd = 0x6E,
         .ctrl_width = 102, .ctrl_height = 72, .ctrl_banks = 9,  // controller RAM
     },
@@ -105,9 +107,10 @@ const ModelProfile model_3410 = {
         } }
     },
     .battery = {
-        // PLACEHOLDER — 3310 NiMH wedge-clean defaults. The 3410 battery-type detection
-        // window is unverified; revisit once it boots far enough to read CCONT A/D.
-        .vbatt = 0x220, .bsi = 0x100, .temp = 0x200, .charger = 0x000,
+        // BMC-3 NiMH. The calibrated BSI selects approximately 900 mAh.
+        .vbatt = 0x244, .bsi = 0x044, .temp = 0x200, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_NHM5,
+        .pack = DCT3_BATTERY_PACK_BMC3,
     },
     .asic = {
         .irq_sources = 8,           // MAD2 default

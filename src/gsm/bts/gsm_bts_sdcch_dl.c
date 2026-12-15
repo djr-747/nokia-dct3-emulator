@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "gsm/bts/gsm_bts.h"
+#include "gsm/bts/gsm_bts_ports.h"
 #include "gsm/bts/gsm_bts_sdcch_dl.h"
 #include "gsm/l1/gsm_dl.h"
 #include "gsm/l1/gsm_gmsk.h"
@@ -385,7 +386,14 @@ int cobba_rf_bts_queue_sdcch_dl(CobbaRfOwner *o, const CobbaRfSdcchDlRequest *re
         }
     }
     s->valid = 1;
-    rf_traffic_assignment_queue(&bts->traffic_assignment, &radio->rx_assignment, request, s->start_qs, s->end_qs);
+    /* Once reserved, the new channel transmits fill while the old SDCCH
+     * still carries the Assignment Command. Start fresh even if the last
+     * call had stopped its audio source. */
+    if (rf_traffic_assignment_queue(&bts->traffic_assignment, &radio->rx_assignment,
+                                    request, s->start_qs, s->end_qs)) {
+        radio->sacch_wave_valid = 0;
+        cobba_rf_tchfill_enable(o, bts->traffic_assignment.target.tsc);
+    }
     rf_master_service_mark_dirty(master_dirty);
     return 1;
 }

@@ -2,7 +2,7 @@
 
 #include "dsp54_bridge_image.h"
 #include "dsp/host/dsp54_lifecycle_trace.h"
-#include "calypso_c54x.h"
+#include "dsp54_device.h"
 #include "models/sha1.h"
 
 #include <errno.h>
@@ -17,7 +17,7 @@ int dsp54_bridge_load_selected_image(
     Dsp54BridgeImageLoadResult *result)
 {
     FILE *f;
-    static uint8_t img[4 * C54X_DATA_SIZE];
+    static uint8_t img[4 * 65536u];
     int geometry_ok;
     Dsp54DromGeometry drom_geometry = { 0u, 0u };
     Dsp54DromLoadResult drom_result = { DSP54_DROM_LOAD_OK, 0u };
@@ -80,7 +80,7 @@ int dsp54_bridge_load_selected_image(
         (nb % 2u) == 0u &&
         image->geometry.loaded_words == nb / 2u &&
         image->geometry.address_words >= image->geometry.loaded_words &&
-        image->geometry.address_words <= 2u * C54X_DATA_SIZE;
+        image->geometry.address_words <= 2u * 65536u;
     /* A full-size read cannot distinguish an exact-capacity image from one
      * with trailing data. Probe once more so the load-time hash covers the
      * exact selected file, not merely its expected-size prefix. */
@@ -134,57 +134,23 @@ int dsp54_bridge_load_selected_image(
         }
     }
 
-    /* A backend reset re-arms state while retaining the ownership record, but
-     * the next lazy init creates a fresh C54x core.  Dispose of any previous
-     * handle first so global port hooks and the active-core identity cannot
-     * point at a stale instance. */
-    if (*dsp) {
-        dsp54_destroy(*dsp);
-        *dsp = NULL;
-    }
-    *dsp = dsp54_create_selected(img, nb);
-    if (!*dsp) {
-        dsp54_staged_drom_free(&staged_drom);
-        return -1;
-    }
-    /* The selected image carries the mask geometry. This avoids falling back
-     * to handset acquisition provenance or a legacy path default. */
-    dsp54_set_ovly_end(*dsp, image->geometry.ovly_end);
-    dsp54_set_c542(*dsp, image->geometry.c542);
-    dsp54_set_program_page1(*dsp,
-        image->geometry.address_words > C54X_DATA_SIZE);
-    /* Re-apply the checked table after create().  The legacy create path may
-     * have preloaded ROM4 for compatibility, so this is the only selected-
-     * image write that can replace it with ROM6 data. */
-    if (selection->load_drom) {
-        if (dsp54_apply_staged_drom(*dsp, &staged_drom) != 0) {
-            drom_result = (Dsp54DromLoadResult){
-                DSP54_DROM_LOAD_INVALID_ARGUMENT, 0u };
-            Dsp54LifecycleTraceEvent event = {
-                .kind = DSP54_LIFECYCLE_TRACE_DROM_REJECTED,
-                .path = selection->drom_path,
-                .drom_error = drom_result.error,
-                .drom_loaded_words = drom_result.loaded_words,
-                .drom_expected_words = drom_geometry.address_words,
-            };
-            dsp54_lifecycle_trace_emit(&event);
-            dsp54_destroy(*dsp);
-            *dsp = NULL;
-            dsp54_staged_drom_free(&staged_drom);
-            return -1;
-        }
-        if (log_enabled) {
-            Dsp54LifecycleTraceEvent event = {
-                .kind = DSP54_LIFECYCLE_TRACE_DROM_LOADED,
-                .path = selection->drom_path,
-                .drom_error = drom_result.error,
-                .drom_loaded_words = drom_result.loaded_words,
-                .drom_expected_words = drom_geometry.address_words,
-            };
-            dsp54_lifecycle_trace_emit(&event);
-        }
-    }
+    Dsp54 *next = dsp54_open_image(image, img, nb,
+                                   selection->load_drom ? &staged_drom : NULL);
     dsp54_staged_drom_free(&staged_drom);
+    if (!next)
+        return -1;
+    dsp54_destroy(*dsp);
+    *dsp = next;
+    if (selection->load_drom && log_enabled) {
+        Dsp54LifecycleTraceEvent event = {
+            .kind = DSP54_LIFECYCLE_TRACE_DROM_LOADED,
+            .path = selection->drom_path,
+            .drom_error = drom_result.error,
+            .drom_loaded_words = drom_result.loaded_words,
+            .drom_expected_words = drom_geometry.address_words,
+        };
+        dsp54_lifecycle_trace_emit(&event);
+    }
     result->image = image;
     result->program_path = path;
     result->program_bytes = nb;

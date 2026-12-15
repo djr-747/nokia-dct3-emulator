@@ -5,7 +5,7 @@ Verifies, without the NDK:
   1. Every manifest source the Android build needs still exists
      (catches relocation residue: stale src/mad2/*.c paths fail here).
   2. android/app/src/main/cpp/CMakeLists.txt lists EXACTLY the 3410-HLE
-     subset of mk/components/{native,gsm}.mk — no drift in either direction.
+     subset of mk/components/{web,gsm}.mk — no drift in either direction.
   3. The whole closure (manifest sources + dct3_engine.c, with
      -DDCT3_MODEL_3410_ONLY) compiles and links for the host with a stub
      main, proving symbol closure for the HLE composition.
@@ -28,27 +28,36 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CMAKE = os.path.join(ROOT, "android/app/src/main/cpp/CMakeLists.txt")
-NATIVE_MK = os.path.join(ROOT, "mk/components/native.mk")
+SHARED_MK = os.path.join(ROOT, "mk/components/web.mk")
 GSM_MK = os.path.join(ROOT, "mk/components/gsm.mk")
 ENGINE = os.path.join(ROOT, "android/app/src/main/cpp/dct3_engine.c")
 
 # Manifest vars that form the shared composition; the Android build takes all
 # of these verbatim (see the deltas documented in CMakeLists.txt).
 WHOLE_VARS = [
-    "NAT_CORE", "NAT_MACHINE", "NAT_MAD2", "NAT_MAD2_DSP",
-    "NAT_HARNESS", "NAT_SERVICES",
-    "GSM_L1", "GSM_L2", "GSM_L3", "GSM_BTS",
+    "COMP_CORE", "COMP_MACHINE", "COMP_MAD2", "COMP_MAD2_DSP",
+    "COMP_HARNESS", "COMP_SERVICES",
+    "GSM_L1", "GSM_L2", "GSM_L3", "GSM_BTS", "GSM_SIM_SRCS", "GSM_FR_CODEC_SRCS",
 ]
-# Android-only tail: 3410-trimmed models + host SIM bridge (mirrors TRACE_SRCS).
+# Trim the model registry to 3410. Include the native peer adapter, shared
+# keypad router and SIM reader used by the non-browser composition.
 ANDROID_EXTRA = [
+    "src/harness/scenarios/gsm_live_peer_link.c",
+    "src/hw/extui/extui.c",
+    "src/models/battery_pack.c",
+    "src/models/sha1.c",
+    "src/models/dsp_image_catalog.c",
     "src/models/model.c",
     "src/models/3410/profile.c",
+    # The shared EXT-UI reader links these tables even with a 3410-only registry.
+    "src/models/5510/profile.c",
+    "src/models/5510/keymap.c",
     "src/models/mad2_sigs.c",
     "tools/sim_bridge.c",
 ]
 # Deliberately ABSENT from the Android composition (documented deltas; the drift
 # check fails if any of these appears in CMakeLists.txt):
-# - src/harness/snapshot.c needs the native C54x bridge + swsim backend.
+# - The mobile HLE front end does not expose native machine snapshots.
 ANDROID_EXCLUDED = [
     "src/harness/snapshot.c",
 ]
@@ -57,7 +66,6 @@ ANDROID_EXCLUDED = [
 # jni.h so only the host-buildable ones join the compile smoke.
 ANDROID_LOCAL = [
     "dct3_engine.c",
-    "dct3_c54x_stub.c",
 ]
 ANDROID_JNI_ONLY = [
     "dct3_jni.c",
@@ -72,19 +80,24 @@ def fail(msg):
 
 
 def parse_make_vars(path, want):
-    """Parse VAR := <whitespace-separated .c list> blocks (backslash-continued)."""
+    """Parse VAR := and VAR += source list blocks (backslash-continued)."""
     out = {}
     text = open(path).read().splitlines()
     i = 0
     while i < len(text):
-        m = re.match(r"^([A-Z0-9_]+)\s*:=\s*(.*)$", text[i])
+        m = re.match(r"^([A-Z0-9_]+)\s*[:+]=\s*(.*)$", text[i])
         if m and m.group(1) in want:
             body = m.group(2)
             while body.rstrip().endswith("\\"):
                 body = body.rstrip()[:-1]
                 i += 1
                 body += " " + text[i]
-            out[m.group(1)] = re.findall(r"(?:src|tools)/\S+\.c", body)
+            prefix = re.fullmatch(r"\$\(addprefix\s+([^,]+),\s*([^)]+)\)", body)
+            if prefix:
+                sources = [prefix.group(1) + name for name in prefix.group(2).split()]
+            else:
+                sources = re.findall(r"(?:src|tools)/\S+\.c", body)
+            out.setdefault(m.group(1), []).extend(sources)
         i += 1
     return out
 
@@ -103,9 +116,9 @@ def parse_cmake_list(path):
 def main():
     do_build = "--no-build" not in sys.argv[1:]
 
-    native = parse_make_vars(NATIVE_MK, set(WHOLE_VARS))
+    shared = parse_make_vars(SHARED_MK, set(WHOLE_VARS))
     gsm = parse_make_vars(GSM_MK, set(WHOLE_VARS))
-    manifest = {**native, **gsm}
+    manifest = {**shared, **gsm}
     missing_vars = [v for v in WHOLE_VARS if v not in manifest]
     if missing_vars:
         fail(f"could not parse manifest vars: {missing_vars}")
@@ -170,10 +183,10 @@ def main():
         else:
             tmp = tempfile.mkdtemp(prefix="android-closure-")
             objs = []
-            cflags = ["-std=gnu99", "-O1", "-Wall",
+            cflags = ["-std=gnu11", "-O1", "-Wall",
                       "-Isrc", "-Itools", "-Ithird_party/mgba-arm/include",
                       "-Iandroid/app/src/main/cpp",
-                      "-DDCT3_MODEL_3410_ONLY", "-DENABLE_DEBUGGERS"]
+                      "-DDCT3_MODEL_3410_ONLY", "-DDCT3_HLE_ONLY", "-DC54X_DIAGNOSTIC_BUILD=0"]
             n_ok = 0
             host_srcs = (sorted(expected)
                          + [os.path.join("third_party/mgba-arm/src/arm", f)

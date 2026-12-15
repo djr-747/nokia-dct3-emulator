@@ -5,20 +5,20 @@
  * owned-backend init/reset/destroy trio. The versioned D54SNAP envelope is
  * owned by dsp54_bridge_snapshot.c. */
 #include "dsp54_bridge_internal.h"
+#include "dsp54_bridge_ports_internal.h"
+#include "mu4/board.h"
+#include "mad2_dsp_c54x.h"
 #include "dsp54_bridge_rf_edge.h"
 #include "dsp54_trace_range.h"
 #include "hw/mad2/mad2.h"
 #include "machine/machine.h"
 #include "dsp54_bridge_image.h"
-#include "dsp54_bridge_startup_diag.h"
 #include "harness/d2m_observe.h"
 #include "dsp/mdi/mdi_trace.h"
 #include "dsp/host/dsp54_tx_ram_oracle_observer.h"
 #include "mad2/cobba.h"
 #include "gsm/l1/gsm_dl.h"
 #include "dct3_dsp54.h"
-#include "calypso_c54x.h"
-#include "hw/arm/calypso/calypso_debug.h"
 #include "dsp54_bridge_diag.h"
 #include "dsp54_coded_xcch_tx.h"
 #include "harness/diagnostics/dsp54_sync_probe.h"
@@ -28,10 +28,10 @@
 #include <stdio.h>
 #include <string.h>
 
-extern unsigned long long g_c54x_bscr_hint_edges;
 
 static Dsp54BridgeCtx  g_bc_default;      /* inert zeros: state=0 ("untried"), dsp=0 */
 static Dsp54BridgeCtx* g_bc_live = &g_bc_default;
+Dsp54BridgeCtx *const *const dsp54_bridge_binding = &g_bc_live;
 /* The program image is a lifecycle-owned static buffer in bridge_image.c.
  * Keep its exact oracle identity independently of the resettable context so
  * a DSP-only reset can retire/rebind the host oracle without reloading memory. */
@@ -58,7 +58,6 @@ static void rf_runtime_bind(Dsp54BridgeCtx *ctx,
     Dsp54RfRuntime *runtime;
     if (!ctx)
         return;
-    (void)loaded;
     /* Detach any prior borrowed sidecar bitmap before rebinding this owner. */
     if (ctx->dsp)
         mad2_dsp_data_write_observers_init(ctx->dsp, NULL);
@@ -69,9 +68,9 @@ static void rf_runtime_bind(Dsp54BridgeCtx *ctx,
     runtime = (Dsp54RfRuntime *)calloc(1u, sizeof *runtime);
     if (!runtime)
         return;
-    runtime->tx_lane_base = loaded && loaded->image &&
-                            loaded->image->protocol == DSP54_RF_PROTOCOL_ROM6
-                                ? 0x2A84u : 0x0284u;
+    runtime->tx_lane_base = dsp54_bridge_tx_lane_base(
+        loaded && loaded->image ? loaded->image->protocol
+                                : DSP54_RF_PROTOCOL_UNKNOWN);
     dsp54_coded_xcch_tx_enable(&runtime->coded_xcch_tx.collector);
     ctx->sem.rf_runtime = runtime;
 }
@@ -131,15 +130,10 @@ dsp54_diag_rx_conjugation_request_backend(
     return DSP54_DIAG_RX_CONJUGATION_REQUEST_READY;
 }
 
-int dsp54_diag_core_pointer_clock_stamp(uint64_t *dsp_steps,
-                                        uint64_t *host_cycle)
+int dsp54_faithful(const char *name)
 {
-    Dsp54BridgeCtx *active_ctx = dsp54_bridge_active_ctx();
-
-    if (!active_ctx || !active_ctx->owner || !dsp_steps || !host_cycle) return 0;
-    *dsp_steps = dsp54_machine_stamp(active_ctx->owner).dsp_steps;
-    *host_cycle = active_ctx->sem.host_cycle;
-    return 1;
+    const char *value = getenv(name);
+    return value && *value ? atoi(value) : getenv("DSP54_COSIM") != NULL;
 }
 
 // Ownerless-alloc attach (10C flip, F-B3): the composition edge activates the
@@ -162,7 +156,7 @@ extern void mad2_dsp_data_write(void *opaque, uint16_t addr,
 #include "dsp54_bridge_prelude.h"
 
 /* Knobs consulted from the per-tick host pump or the HPI write path. Resolve
- * them once: cdbg_env() already memoizes the underlying process lookup, but
+ * them once: getenv() already memoizes the underlying process lookup, but
  * keeping the hot-path decision in integers/pointers avoids even that cache
  * probe on every MCU step. The environment is intentionally run-stable. */
 Dsp54HotEnv g_hot_env;
@@ -342,6 +336,7 @@ void hot_env_lazy(void)
      * CTSI arm ledger: the latter is acquisition-gated, while this trace is
      * useful for seeing the pre-lock compare that survives into mode 2. */
     g_hot_env.ctsi_port0f_trace = getenv("DSP54_CTSI_PORT0FTRACE") ? 1 : 0;
+#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
     g_hot_env.ctsi_58e0_frame_lo = 0u;
     g_hot_env.ctsi_58e0_frame_hi = 0xffffffffu;
     {
@@ -359,6 +354,8 @@ void hot_env_lazy(void)
             }
         }
     }
+#endif
+
     g_hot_env.ctsi_port12_trace = getenv("DSP54_CTSI_PORT12TRACE") ? 1 : 0;
     /* Diagnostic hypothesis only: preserve a still-pending CTSI compare epoch
      * when ROM rewrites port 0x0F.  The production/default model remains the
@@ -575,7 +572,7 @@ void hot_env_lazy(void)
         }
     }
     {
-        const char *e = cdbg_env("DSP54_RSSI_SWEEP_TRACE");
+        const char *e = getenv("DSP54_RSSI_SWEEP_TRACE");
         if (e && *e) {
             char *end;
             unsigned long limit = strtoul(e, &end, 0);
@@ -696,8 +693,7 @@ void dsp54_fcch_inject_fired(Dsp54HotEnv *env, uint64_t dsp_steps)
 
 void c54x_lazy_init(Mad2 *m) {
     const Dsp54ImageSpec *image = NULL;
-    const char *path = NULL;
-    size_t nb = 0u;
+    bool fixed_clock = false;
 
     /* F-A: the bridge driver block lives in the per-Mad2 bridge ctx.
      * Stay before the g_state gate: the DSP core is process-global
@@ -713,7 +709,7 @@ void c54x_lazy_init(Mad2 *m) {
         /* DSP54_REALUP knob REMOVED: reset-gating is unconditional (the DSP only
          * steps under cosim, held until the firmware's 0x20002 release edge). */
         const char *r = getenv("DSP54_RATIO");
-        if (r && *r) { int v = atoi(r); if (v > 0) { g_ratio_num = v; g_ratio_den = 1; } }
+        if (r && *r) { int v = atoi(r); if (v > 0) { g_ratio_num = v; g_ratio_den = 1; fixed_clock = true; } }
         /* Keep the physical DSP/ARM ratio independent from the accumulator's
          * remainder pattern.  A pair such as 7/2 versus 14/4 has the same
          * long-run clock rate but different per-host-tick DSP quanta; it is a
@@ -727,6 +723,7 @@ void c54x_lazy_init(Mad2 *m) {
             if (n > 0 && d > 0 && n <= 1000000L && d <= 1000000L) {
                 g_ratio_num = (int)n;
                 g_ratio_den = (int)d;
+                fixed_clock = true;
             }
         }
         const char *v = getenv("DSP54_INTVEC");
@@ -761,6 +758,8 @@ void c54x_lazy_init(Mad2 *m) {
             g_bc->selected_image_protocol =
                 (uint8_t)DSP54_RF_PROTOCOL_UNKNOWN;
             g_bc->selected_image_protocol_valid = 0u;
+            g_bc->cmdlevel_sample_current = 0;
+            g_bc->slottimer_last_match_plus_one = 0u;
             dsp54_bridge_rf_counter_init(&g_bc->rf_frame_counter);
             dsp54_bridge_timed_output_init(&g_bc->timed_output);
         }
@@ -774,23 +773,20 @@ void c54x_lazy_init(Mad2 *m) {
             loaded.image->protocol == DSP54_RF_PROTOCOL_ROM6);
         rf_runtime_bind(g_bc, &loaded);
         image = loaded.image;
-        path = loaded.program_path;
-        nb = loaded.program_bytes;
+        if (image && (image->protocol == DSP54_RF_PROTOCOL_ROM4 ||
+                      image->protocol == DSP54_RF_PROTOCOL_ROM6) &&
+            !fixed_clock)
+            dsp54_enable_mad2_clock(g_dsp);
         if (g_bc && g_bc != &g_bc_default && loaded.image) {
             /* Capture the validated catalog binding before the first DSP
              * port callback. The dispatch tick projection may still be
              * stale during startup firmware register programming. */
             g_bc->selected_image_protocol = (uint8_t)loaded.image->protocol;
             g_bc->selected_image_protocol_valid = 1u;
+            dsp54_accessory_power_on(&g_bc->accessory, dsp54_bridge_accif_baud(g_bc));
         }
-        /* Bind exact selected protocol to the host observer context. Unknown
-         * and non-ROM6 profiles remain ineligible for ROM6-specific rows. */
-        dsp54_diag_install_core_observers(
-            loaded.image ? loaded.image->protocol : DSP54_RF_PROTOCOL_UNKNOWN);
     }
-    /* Resolve the small set of production/diagnostic DARAM consumers before
-     * the callback enters the DSP instruction loop.  Ordinary stores still
-     * reach generic C54x observers, while the MAD2 fan-out is address-gated. */
+    /* Bind the selected RF endpoints before any DSP execution. */
     {
         Dsp54BridgeCtx *write_ctx = (Dsp54BridgeCtx *)m->dsp_backend;
         Dsp54RfRuntime *rf_runtime = write_ctx
@@ -802,18 +798,8 @@ void c54x_lazy_init(Mad2 *m) {
      * precedent); host state resolves via the dispatch-fresh tick view. */
     dsp54_set_port_io_with_pc(g_dsp, c54x_port_read,
                               c54x_port_write_with_pc, m->dsp_backend);
-    /* Passive SPC0/SPC1 write observer.  Codec timing reads the authoritative
-     * typed core register; this callback cannot admit or schedule a frame. */
-    { extern void (*g_c54x_spc_write_cb)(uint16_t mmr, uint16_t val);
-      g_c54x_spc_write_cb = cobba_spc_write; }
-    dsp54_bridge_arm_hpi_observer(g_dsp, g_log);
     g_state = 1;
-    dsp54_bridge_arm_startup_diagnostics(
-        g_dsp, g_log, g_cosim, g_ratio_num / g_ratio_den, g_intvec,
-        image, path, nb);
-
 }
-
 
 // DSP-region READ. In pass-through, delegate entirely to the legacy model. In co-sim, the
 // boot/upload handshake is served by the legacy model (so the firmware uploads its blocks);
@@ -840,9 +826,6 @@ void c54x_reset_ctx(void *ctx, const DspHostServices *svc)
     /* Re-arm lifecycle state.  A reset retires the old core immediately so no
      * asynchronous producer can observe its HPI/DARAM or pending callbacks
      * while the owning Mad2 instance is being rebuilt. */
-    free(c->snap_cache);
-    c->snap_cache = NULL;
-    c->snap_len = 0;
     if (c->dsp)
         mad2_dsp_data_write_observers_init(c->dsp, NULL);
     free(c->sem.rf_runtime);
@@ -861,7 +844,6 @@ void c54x_reset_ctx(void *ctx, const DspHostServices *svc)
         dsp54_destroy(c->dsp);
         c->dsp = NULL;
     }
-    g_c54x_bscr_hint_edges = 0;
     /* Clear the whole execution/producer envelope, then restore only startup
      * policy caches.  This prevents a newly reset Mad2 from inheriting RF,
      * CTSI, COBBA, transaction, timer, or HPI state from the prior boot. */
@@ -869,7 +851,11 @@ void c54x_reset_ctx(void *ctx, const DspHostServices *svc)
         (Dsp54MachineStamp){c->tick_svc.clock.rtc_mono, c->tick_svc.clock.dsp_steps},
         c->sem.host_cycle, DSP54_PA09_CANCEL_RESET);
     dsp54_bridge_rf_schedule_boundary(c, DSP54_RF_SCHEDULE_EVENT_RESET, DSP54_RF_SCHEDULE_REASON_RESET);
+    struct Mu4Board *music_board = c->accessory.controller.board;
+    struct DspFbus *external = c->accessory.external;
     memset(c, 0, sizeof *c);
+    mad2_dsp_c54x_bind_mu4(c, music_board);
+    c->accessory.external = external;
     dsp54_bridge_rf_counter_init(&c->rf_frame_counter);
     if (startup_rf_epoch)
         c->rf_frame_counter.counter.epoch_generation =
@@ -913,7 +899,6 @@ void c54x_reset_ctx(void *ctx, const DspHostServices *svc)
     c->sem.port1_waddr = startup.port1_waddr;
     c->sem.port2_addr = startup.port2_addr;
     c->sem.port2_waddr = startup.port2_waddr;
-    c->sem.reserved_port3_addr = startup.reserved_port3_addr;
     c->sem.port_init = startup.port_init;
     c->sem.rflog = startup.rflog;
     c->sem.rfprodtrace = startup.rfprodtrace;
@@ -970,10 +955,38 @@ void c54x_backend_destroy(void *ctx)
         dsp54_destroy(c->dsp);
         c->dsp = NULL;
     }
-    free(c->snap_cache);
-    c->snap_cache = NULL;
-    c->snap_len = 0;
     free(c->sem.rf_runtime);
     c->sem.rf_runtime = NULL;
     free(c);
+}
+
+bool dsp54_bridge_mu4_key(void *ctx, const DspHostServices *svc, uint8_t raw, bool down)
+{
+    Dsp54BridgeCtx *bridge = ctx;
+    if (!bridge || !dsp54_bridge_requests_selected(bridge))
+        return false;
+    dsp54_mu4_controller_sync(&bridge->accessory.controller);
+    return dsp54_mu4_link_queue_key(&bridge->accessory.link, svc->clock.rtc_mono, raw, down);
+}
+
+bool dsp54_bridge_mu4_stereo(const void *ctx, bool *inserted)
+{
+    const Dsp54BridgeCtx *bridge = ctx;
+    if (!bridge || !bridge->accessory.controller.board)
+        return false;
+    *inserted = mu4_board_stereo_inserted(bridge->accessory.controller.board);
+    return true;
+}
+
+bool dsp54_bridge_mu4_set_stereo(void *ctx, bool inserted)
+{
+    Dsp54BridgeCtx *bridge = ctx;
+    return bridge && dsp54_mu4_controller_set_stereo(&bridge->accessory.controller, inserted);
+}
+
+void dsp54_bridge_mu4_set_mono(void *ctx, bool inserted)
+{
+    Dsp54BridgeCtx *bridge = ctx;
+    if (bridge)
+        dsp54_mu4_controller_set_mono(&bridge->accessory.controller, inserted);
 }

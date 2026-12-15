@@ -958,28 +958,10 @@ int dsp54_diag_rf_last_sample_provenance(uint64_t *src_qs,
 #include "gsm/radio/radio_contract.h"
 #include "harness/diagnostics/dsp54_voice_trace_edge.h"
 
-void dsp54_diag_voice_config(struct CobbaRadio *radio, uint64_t rtc_mono,
-                             uint64_t dsp_steps, const uint8_t *payload,
-                             unsigned length)
-{
-    CobbaRfNativeChannelState channel;
-    Dsp54VoiceChannelSnapshot snapshot;
-    uint64_t host_cycle = g_host_cycle;
-    if (!dsp54_diag_voice_trace_edge_config_admit(host_cycle) || !radio)
-        return;
-    cobba_rf_native_channel_state(radio, &channel);
-    snapshot = (Dsp54VoiceChannelSnapshot){
-        channel.generation, channel.valid, channel.channel_type, channel.tn,
-        channel.subslot, channel.tsc_valid, channel.arfcn_valid
-    };
-    dsp54_diag_voice_trace_edge_config(&snapshot, host_cycle, rtc_mono,
-                                       dsp_steps, payload, length);
-}
-
 void dsp54_diag_voice_frame(struct Dsp54 *dsp, uint64_t rtc_mono,
                             uint64_t dsp_steps,
                             unsigned long long deadline,
-                            unsigned long long frame_seq)
+                            uint16_t frame_word)
 {
     Dsp54Status status;
     CobbaRfContractState rf;
@@ -991,7 +973,7 @@ void dsp54_diag_voice_frame(struct Dsp54 *dsp, uint64_t rtc_mono,
     dsp54_diag_rf_contract_state(&rf);
     snapshot = (Dsp54VoiceFrameSnapshot){
         dsp54_diag_data_peek(dsp, 0x00FEu), dsp54_diag_data_peek(dsp, 0x00AAu),
-        dsp54_diag_data_peek(dsp, 0x0020u), dsp54_diag_data_peek(dsp, 0x0021u),
+        dsp54_diag_data_peek(dsp, 0x0020u), frame_word,
         dsp54_diag_data_peek(dsp, 0x06BEu), dsp54_diag_data_peek(dsp, 0x1836u),
         dsp54_diag_data_peek(dsp, 0x1F2Bu), dsp54_diag_data_peek(dsp, 0x1F2Du),
         dsp54_diag_data_peek(dsp, 0x085Du), dsp54_diag_data_peek(dsp, 0x2169u),
@@ -1011,7 +993,7 @@ void dsp54_diag_voice_frame(struct Dsp54 *dsp, uint64_t rtc_mono,
         dsp54_diag_data_peek(dsp, 0x003Bu)
     };
     dsp54_diag_voice_trace_edge_frame(&snapshot, host_cycle, rtc_mono,
-                                      dsp_steps, deadline, frame_seq);
+                                       dsp_steps, deadline, 0u);
 }
 
 void dsp54_diag_voice_dac(uint64_t rtc_mono, uint64_t dsp_steps,
@@ -1039,27 +1021,16 @@ void dsp54_diag_voice_dac(uint64_t rtc_mono, uint64_t dsp_steps,
 
 #else
 
-void dsp54_diag_voice_config(struct CobbaRadio *radio, uint64_t rtc_mono,
-                             uint64_t dsp_steps, const uint8_t *payload,
-                             unsigned length)
-{
-    (void)radio;
-    (void)rtc_mono;
-    (void)dsp_steps;
-    (void)payload;
-    (void)length;
-}
-
 void dsp54_diag_voice_frame(struct Dsp54 *dsp, uint64_t rtc_mono,
                             uint64_t dsp_steps,
                             unsigned long long deadline,
-                            unsigned long long frame_seq)
+                            uint16_t frame_word)
 {
     (void)dsp;
     (void)rtc_mono;
     (void)dsp_steps;
     (void)deadline;
-    (void)frame_seq;
+    (void)frame_word;
 }
 
 void dsp54_diag_voice_dac(uint64_t rtc_mono, uint64_t dsp_steps,

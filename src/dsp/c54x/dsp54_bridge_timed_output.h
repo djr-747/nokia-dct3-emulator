@@ -38,6 +38,13 @@ typedef struct Dsp54BridgeTimedOutput {
     uint8_t reserved[6];
 } Dsp54BridgeTimedOutput;
 
+static inline uint64_t dsp54_bridge_timed_output_deadline(
+    const Dsp54BridgeTimedOutput *state)
+{
+    return state->pending && state->deadline_valid
+        ? state->deadline_rtc_mono : UINT64_MAX;
+}
+
 typedef enum Dsp54BridgeTimedOutputStatus {
     DSP54_TIMED_OUTPUT_OK = 0,
     DSP54_TIMED_OUTPUT_NO_PENDING,

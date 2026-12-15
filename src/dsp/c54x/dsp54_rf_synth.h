@@ -129,6 +129,20 @@ typedef struct Dsp54Rom6SynthResult {
     uint16_t channel;
 } Dsp54Rom6SynthResult;
 
+typedef enum Dsp54Rom6RxEffectKind {
+    DSP54_ROM6_RX_EFFECT_NONE = 0,
+    DSP54_ROM6_RX_EFFECT_GAIN,
+    DSP54_ROM6_RX_EFFECT_TUNE,
+    DSP54_ROM6_RX_EFFECT_NO_CARRIER,
+    DSP54_ROM6_RX_EFFECT_UNTUNE,
+} Dsp54Rom6RxEffectKind;
+
+typedef struct Dsp54Rom6RxEffect {
+    Dsp54Rom6RxEffectKind kind;
+    uint16_t channel;
+    uint32_t gain_q15;
+} Dsp54Rom6RxEffect;
+
 /* Both exact tags share visible packing. 4400 selects receiver state; live
  * dedicated-mode 6000 tuples preserve the last delivered 4400 selection.
  * Their exact HAGAR register meaning remains open. A successful raw numeric
@@ -155,6 +169,11 @@ Dsp54Rom6SynthResult dsp54_rf_synth_rom6_resolve(
  * native writer. Unknown payloads invalidate path knowledge; no masking/default. */
 int dsp54_rf_synth_rom6_deliver(Dsp54Rom6SynthState *state,
     uint16_t lo, uint16_t hi, Dsp54Rom6SynthResult *result);
+/* Project a delivered command onto the receiver. The caller owns the
+ * hardware sink and later acquisition timing. */
+Dsp54Rom6RxEffect dsp54_rf_synth_rom6_rx_effect(
+    const Dsp54Rom6SynthState *state, uint16_t hi,
+    const Dsp54Rom6SynthResult *result);
 
 /* Pinned ROM6 receive-PLL candidate constants. 4400 is the observed RX
  * grammar; 6000 shares numerical packing but has unresolved register meaning.
@@ -166,6 +185,7 @@ int dsp54_rf_synth_rom6_deliver(Dsp54Rom6SynthState *state,
 #define DSP54_HAGAR_RT_TAG 0x4400u
 #define DSP54_HAGAR_X7F    0x1243u
 #define DSP54_HAGAR_XD4    0x2142u
+#define DSP54_HAGAR_PCS_BASE 0x23b3u
 
 /* Arithmetic-only compatibility query: success requires exactly one valid
  * candidate across GSM0..124, EGSM975..1023 and DCS512..885. No physical

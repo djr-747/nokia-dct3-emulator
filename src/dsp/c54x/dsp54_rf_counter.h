@@ -52,8 +52,8 @@ Dsp54RfCounterStatus dsp54_rf_counter_configure(Dsp54RfCounter *counter,
 Dsp54RfCounterStatus dsp54_rf_counter_disable(Dsp54RfCounter *counter);
 
 /* count is wide so values above UINT16_MAX are rejected without truncation.
- * A physical 16-bit value above top restarts at zero without a coarse
- * rollover; this is distinct from reducing the top below the live count. */
+ * A load above top is visible until the next counter tick. That tick
+ * restarts at zero with the coarse count held. */
 Dsp54RfCounterStatus dsp54_rf_counter_load(Dsp54RfCounter *counter,
                                             uint32_t count,
                                             uint64_t now);

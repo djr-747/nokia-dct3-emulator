@@ -28,7 +28,7 @@ void my_patch(unsigned regval) {
 ```
 
 Full API + the port map + a hand-assembled (no-compiler) stub are in
-[`../../docs/dbgcon.md`](../../docs/dbgcon.md).
+`../../docs/dbgcon.md`.
 
 ## Getting your code to run
 

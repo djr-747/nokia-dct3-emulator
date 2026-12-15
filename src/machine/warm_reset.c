@@ -37,13 +37,8 @@ MachineWarmResetResult machine_warm_reset(DCT3Core *core, Dct3Machine *mach,
         return MACHINE_WARM_RESET_INVALID;
 #endif
 
-    memcpy(capsule.i2c_eeprom, mach->mad2.i2c_eeprom,
-           sizeof capsule.i2c_eeprom);
-    capsule.i2c_loaded = mach->mad2.i2c_loaded;
-    capsule.i2c_src_file = mach->mad2.i2c_src_file;
-    capsule.i2c_family_pending = mach->mad2.i2c_family_pending;
-    capsule.i2c_eeprom_writes = mach->mad2.i2c_eeprom_writes;
-    capsule.sim = mach->mad2.sim;
+    machine_save_external_eeprom(mach, &capsule.eeprom);
+    machine_save_sim_tray(mach, &capsule.sim);
     capsule.diag = mach->diag;
     capsule.runtime_identity = mach->runtime_identity;
     capsule.fw = mach->mad2.fw;
@@ -81,6 +76,12 @@ MachineWarmResetResult machine_warm_reset(DCT3Core *core, Dct3Machine *mach,
     mdi_gsm_reset(&mach->mdi_gsm);
     mach->mad2.mem = core->ram;
     mach->mad2.mem_mask = DCT3_RAM_MASK;
+    if (dsp && dsp->inspect_event) {
+        /* The event backend retains its worker across the rebuild. Reset its
+         * loader, mailbox and radio state against the new machine epoch. */
+        mach->dsp_svc_valid = 0;
+        machine_dsp_backend_reset(mach, dsp);
+    }
     dct3_set_io_hooks(core, mach, profile->mem.io_lo, profile->mem.io_hi,
                       mad2_read, mad2_write);
     dct3_set_io_range2(core, profile->mem.flash_base,

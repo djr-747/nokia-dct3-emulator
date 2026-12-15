@@ -28,6 +28,9 @@
 // resolve the modeled register default (or explicit override) into out and return 0.
 int cobba_serial_resolve_msid(const uint8_t msid[13], uint8_t out[4]);
 
+/* Unpack a chip serial into its two 12-bit identity register words. */
+void cobba_serial_regs(const uint8_t serial[4], uint16_t *reg5, uint16_t *reg6);
+
 // The default 4-byte record key, big-endian words, resident 1F0C/1F0D packing.
 // DSP54_COBBA_REG5/REG6 override the raw registers.
 void cobba_serial_bytes(uint8_t out[4]);

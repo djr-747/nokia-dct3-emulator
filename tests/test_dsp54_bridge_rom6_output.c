@@ -235,8 +235,11 @@ static void test_rom6_timed_output_bridge_contracts(void)
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
 
     timed_output_test_clock(c, 1200u);
-    c54x_port_write(c, 0x0Eu, 7u); /* inclusive top */
-    c54x_port_write(c, 0x0Du, 0u); /* load count zero */
+    c54x_port_write(c, 0x0Eu, 0xc007u);
+    CHECK(c54x_port_read(c, 0x0Eu) == 7u);
+    c54x_port_write(c, 0x0Du, 0xc001u);
+    CHECK(c54x_port_read(c, 0x0Du) == 1u);
+    c54x_port_write(c, 0x0Du, 0xc000u); /* load count zero */
     c->slottimer_deadline = pa15_deadline;
     c54x_port_write(c, 0x30u, 0x0100u);
     c54x_port_write(c, 0x31u, 0x47BEu);
@@ -730,6 +733,28 @@ static void test_rom6_timed_output_bridge_contracts(void)
         CHECK(c54x_port_read(c, 0x01u) == 0x1000u);
         CHECK(c->requests.line == DSP54_REQUEST_LINE_HIGH);
         CHECK((mach.mad2.fiq_pending & 0x02u) == 0u);
+        c54x_port_write(c, 0x02u, 0xFFFFu);
+        CHECK(c54x_port_read(c, 0x01u) == 0x1000u);
+        CHECK(c->requests.line == DSP54_REQUEST_LINE_LOW);
+
+        DspHostServices services = machine_dsp_services(&mach);
+        size_t size = mad2_dsp_c54x.snapshot_size(c);
+        void *snapshot = size ? malloc(size) : NULL;
+        CHECK(snapshot != NULL);
+        if (snapshot) {
+            CHECK(mad2_dsp_c54x.snapshot_save(c, snapshot, size) == 0);
+            c54x_port_write(c, 0x01u, 0x1000u);
+            CHECK(c54x_port_read(c, 0x01u) == 0u);
+            CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, size, &services) == 0);
+            free(snapshot);
+            CHECK(c54x_port_read(c, 0x02u) == 0xFFFFu);
+            CHECK(c54x_port_read(c, 0x01u) == 0x1000u);
+            CHECK(c->requests.line == DSP54_REQUEST_LINE_LOW);
+        }
+
+        c54x_port_write(c, 0x02u, 0xECE7u);
+        CHECK(c54x_port_read(c, 0x01u) == 0x1000u);
+        CHECK(c->requests.line == DSP54_REQUEST_LINE_HIGH);
         c54x_port_write(c, 0x01u, 0x1000u); /* guest-visible PA1 W1C */
         CHECK(c54x_port_read(c, 0x01u) == 0u);
         CHECK(c->requests.line == DSP54_REQUEST_LINE_LOW);

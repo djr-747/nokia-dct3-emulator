@@ -17,7 +17,7 @@
   const KK = { none:0, '0':1,'1':2,'2':3,'3':4,'4':5,'5':6,'6':7,'7':8,'8':9,'9':10,
     '*':11, '#':12, up:13, down:14, soft1:15, soft2:16, send:17, end:18,
     volup:19, voldown:20, pwr:21,
-    wheelup:22, wheeldown:23, wheelpress:24,   // 7110 Navi Roller (no model maps these yet)
+    wheelup:22, wheeldown:23, wheelpress:24,   // 7110 Navi Roller
     // 5510 QWERTY board (model.h KK_A..KK_SLASH). Letter labels are UPPERCASE:
     // lowercase 'c' is the legacy Names/Clear alias (soft2) and must keep working
     // in old macros/bundles, so all 26 letters use capitals for consistency.
@@ -107,12 +107,6 @@
       setSim: mod.cwrap("dct3_web_set_sim", null, ["number"]),
       getSim: mod.cwrap("dct3_web_get_sim", "number", []),
       simApdus: mod.cwrap("dct3_web_sim_apdus", "number", []),
-      // swSIM card persistence — the SIM's own filesystem, serialised through swICC's
-      // FS format rather than snapshotted from a memory window like the EEPROMs.
-      simWrites: mod.cwrap("dct3_web_sim_writes", "number", []),
-      simSnapshot: mod.cwrap("dct3_web_sim_snapshot", "number", []),
-      simSnapshotLen: mod.cwrap("dct3_web_sim_snapshot_len", "number", []),
-      simRestore: mod.cwrap("dct3_web_sim_restore", "number", ["number", "number"]),
       // Identity re-provisioning (services/identity_provision.c) — drives the firmware's
       // own MBUS service handlers, so the EEPROM change persists through the normal path.
       reprovision:       mod.cwrap("dct3_web_reprovision", "number", []),
@@ -127,7 +121,7 @@
         ? mod.cwrap("dct3_web_incoming_sms_bin", "number", ["string", "number", "number", "number", "number"])
         : null,
       setSimPinEnabled: mod.cwrap("dct3_web_set_sim_pin_enabled", null, ["number"]),
-      setSimPin: mod.cwrap("dct3_web_set_sim_pin", null, ["number"]),
+      setSimPin: mod.cwrap("dct3_web_sim_set_digits", "number", ["string"]),
       setSimPuk: mod.cwrap("dct3_web_set_sim_puk", null, ["number"]),
       simPinState: mod.cwrap("dct3_web_sim_pin_state", "number", []),
       ccontMask: mod.cwrap("dct3_web_ccont_mask", "number", []),
@@ -139,6 +133,7 @@
       rtcWrPc: mod.cwrap("dct3_web_rtc_wr_pc", "number", []),
       getstrOn: mod.cwrap("dct3_web_getstr_on", null, ["number"]),
       getstrDump: mod.cwrap("dct3_web_getstr_dump", "string", []),
+      slide: (open) => mod._dct3_web_slide_set(open ? 1 : 0),
       key: mod.cwrap("dct3_web_key", null, ["number", "number", "number"]),
       keyLogical: mod.cwrap("dct3_web_key_logical", "number", ["number", "number"]),
       // Faithful interactive key: real matrix edge (set on down / clear on up), no
@@ -146,6 +141,7 @@
       keyLogicalRaw: (() => { try { return mod.cwrap("dct3_web_key_logical_raw", "number", ["number", "number"]); } catch (e) { return null; } })(),
       model: mod.cwrap("dct3_web_model", "string", []),
       flashHi: mod.cwrap("dct3_web_flash_hi", "number", []),
+      lcdPixelAspect: mod._dct3_web_lcd_pixel_aspect,
       lcdW: mod.cwrap("dct3_web_lcd_w", "number", []),
       lcdH: mod.cwrap("dct3_web_lcd_h", "number", []),
       lcdBanks: mod.cwrap("dct3_web_lcd_banks", "number", []),
@@ -342,16 +338,6 @@
     // so a picked FuBu image and the built-in image each keep their own saved NVRAM and
     // never clobber each other. (Old single-key "dct3_v639_eeprom_v1" is migrated below.)
     let curFwId = "default";
-    function fwIdentity() {
-      try {
-        const fw = mod.FS.readFile("/fw.fls");          // Uint8Array of the live image
-        const codeLen = Math.max(0, fw.length - C.eepromSize());   // exclude the NVRAM partition
-        let h = 0x811c9dc5 >>> 0;                        // FNV-1a over the code region
-        for (let i = 0; i < codeLen; i++) { h ^= fw[i]; h = Math.imul(h, 0x01000193) >>> 0; }
-        h = (h ^ codeLen) >>> 0;
-        return ("0000000" + h.toString(16)).slice(-8);
-      } catch (e) { return "default"; }
-    }
     function eeKey() { return "dct3_eeprom_" + curFwId; }
     const EE_KEY_LEGACY = "dct3_v639_eeprom_v1";
     let lastFwBase = "";              // base name of the active firmware (for merged-.fls download names)
@@ -514,58 +500,30 @@
         return true;
       } catch (e) { console.warn("[DCT3] I2C EEPROM load failed:", e); return false; }
     }
-    // --- swSIM card persistence ----------------------------------------------------
-    // Keyed once for the origin, NOT per image like the NVRAM regions above: a SIM is a
-    // card you move between handsets, so its contacts and messages should follow you
-    // when you switch firmware here. The blob is swICC's own FS format (magic-tagged),
-    // so a stale or foreign snapshot is refused by the loader instead of half-mounted —
-    // and a refusal costs the saved card, never the boot.
-    const SIM_KEY = "dct3_swsim_v1";
-    let simLastWrites = -1;
-    function saveSimCard(force) {
-      if (eepromSuppressSave) return "off";
-      if (!force && !eepromPersist) return "off";
-      if (!C.simSnapshot || !C.simWrites) return "off";
-      if (!force && C.simWrites() === 0) return "nochange";   // card untouched this run
-      try {
-        const ptr = C.simSnapshot(), len = C.simSnapshotLen();
-        if (!ptr || len <= 0) return "off";                   // card never came up
-        localStorage.setItem(SIM_KEY, b64enc(mod.HEAPU8.subarray(ptr, ptr + len)));
-        simLastWrites = C.simWrites();
-        return "saved";
-      } catch (e) { console.warn("[DCT3] SIM save failed:", e); return "error"; }
-    }
-    function loadSimCard() {
-      if (!eepromPersist || !C.simRestore) return false;
-      try {
-        const b64 = localStorage.getItem(SIM_KEY);
-        if (!b64) return false;
-        const u8 = b64dec(b64);
-        if (u8.length < 16) return false;                     // shorter than the FS magic
-        const p = mod._malloc(u8.length);
-        let ok = 0;
-        try { mod.HEAPU8.set(u8, p); ok = C.simRestore(p, u8.length); }
-        finally { mod._free(p); }
-        if (!ok) {
-          console.warn("[DCT3] saved SIM rejected — booting a factory card");
-          try { localStorage.removeItem(SIM_KEY); } catch (e) {}
-          return false;
-        }
-        console.log("[DCT3] restored", u8.length, "B SIM card");
-        return true;
-      } catch (e) { return false; }
-    }
+    const tray = window.DCT3SimCards.attach(mod, () => eepromPersist);
 
-    // Persist ALL THREE regions (flash partition + external I2C + SIM); each self-gates.
     function saveNvram(force) {
-      const r = saveEeprom(force); saveI2cEeprom(force); saveSimCard(force); return r;
+      const r = saveEeprom(force); saveI2cEeprom(force); return r;
     }
 
+    const nhm5Booted = window.DCT3Nhm5.bind(mod, C, () => {
+      saveNvram(false);
+      boot();
+    });
+    let frameLoopStarted = false;
     function boot() {
       let identityOptOut = false; try { const v = new URLSearchParams(location.search).get("rom6identity"); identityOptOut = v === "0" || v === "off"; } catch (e) {}
+      window.DCT3ShellInput.resetForBoot();
+      clearTimeout(pwrRelTimer);
+      pwrDownAt = pwrRelTimer = 0;
       const rc = C.boot();
+      if (rc === -1) { status.textContent = "Choose a firmware .fls file to start."; return; }
       if (rc !== 0) { status.textContent = "Boot failed (rc=" + rc + ")"; throw new Error("boot " + rc); }
-      curFwId = fwIdentity();       // identify the active image so NVRAM is keyed to it
+      const nextFwId = window.DCT3FirmwareId.desktop(mod, C);
+      if (curFwId && curFwId !== nextFwId && (nextFwId.endsWith("-3315") || curFwId.endsWith("-3315"))) {
+        pendingEeprom = null;
+      }
+      curFwId = nextFwId;       // identify the active image so NVRAM is keyed to it
       applyModel();                 // detected model → LCD size + keypad family (auto screen/keymat)
       applyLedColor(C);             // period-correct backlight glow (5210 orange, 8250 blue, ...)
       halted = false; poweringOff = 0; crashed = false;   // a (re)boot powers the phone back on
@@ -587,13 +545,14 @@
       // baked default the C side eager-loaded — except on a recovery boot. No-op without one.
       if (!skipOverlay) loadI2cEeprom();
       // Restore the SIM before the first firmware APDU.
-      if (!skipOverlay) loadSimCard();
+      tray.boot();
+      nhm5Booted(curFwId);
       if (C.prepareRom6Identity) C.prepareRom6Identity(identityOptOut ? 1 : 0); // after all NVRAM overlays, before step 1
-      eeLastWrites = C.eepromWrites(); i2cLastWrites = C.i2cEepromWrites(); simLastWrites = C.simWrites ? C.simWrites() : 0;
-      // Reapply the SIM controls after the machine reset.
-      if (chkSim && C.setSim) C.setSim(chkSim.checked ? 1 : 0);
-      if (chkPin && C.setSimPinEnabled) C.setSimPinEnabled(chkPin.checked ? 1 : 0);
-      if (inPin && C.setSimPin) { const pv = parseInt(inPin.value, 10); if (!isNaN(pv)) C.setSimPin(pv); }
+      eeLastWrites = C.eepromWrites(); i2cLastWrites = C.i2cEepromWrites();
+      if (!frameLoopStarted) {
+        frameLoopStarted = true;
+        requestAnimationFrame(frame);
+      }
     }
 
     // Persist only when the firmware actually PROGRAMMED NVRAM this run (eepromWrites
@@ -603,14 +562,13 @@
     setInterval(() => {
       if (C.eepromWrites() !== eeLastWrites) saveEeprom();
       if (C.i2cEepromWrites() !== i2cLastWrites) saveI2cEeprom();
-      if (C.simWrites && C.simWrites() !== simLastWrites) saveSimCard();
     }, 3000);
     document.addEventListener("visibilitychange", () => { if (document.hidden) saveNvram(); });
     window.addEventListener("beforeunload", () => saveNvram());   // no event-as-force
     window.dct3ResetEeprom = function () {
       eepromSuppressSave = true;    // stop the reload's unload-save from clobbering the wipe
       try { localStorage.removeItem(eeKey()); localStorage.removeItem(EE_KEY_LEGACY);
-            localStorage.removeItem(i2cKey()); localStorage.removeItem(SIM_KEY); } catch (e) {}
+            localStorage.removeItem(i2cKey()); } catch (e) {}
       location.reload();
     };
     window.dct3SaveEeprom = function () { return saveNvram(true); };   // console helper
@@ -652,13 +610,10 @@
       const leds = C.leds();      // bit0 = LCD backlight, bit1 = keypad backlight
       // LCD palette: a mounted shell may override it (e.g. the 5210's amber screen)
       // so the canvas blends into the photo glass; otherwise the default green DCT3 LCD.
-      // Shell screen brightness follows the FRONT illumination lamp (bit1 — the same
-      // signal that glows the keypad glyphs): on a candybar the display + keypad share
-      // one backlight that lights on activity and idles off. (The separate LCD-backlight
-      // bit0 stays on after boot, so it can't drive a visible dim/bright change.) The
-      // default green LCD keeps its classic bit0 OFF/OFF_LIT behaviour.
-      const frontLit = leds & 2;
-      const base = (shellRoot && shellBg)    ? (frontLit && shellBgLit ? shellBgLit : shellBg)
+      // Photographic palettes historically follow the front lamp. Vector shells
+      // specify the display lamp independently of the keypad illumination.
+      const screenLit = (shellDef && shellDef.lcdLightSource === "lcd") ? (leds & 1) : (leds & 2);
+      const base = (shellRoot && shellBg)    ? (screenLit && shellBgLit ? shellBgLit : shellBg)
                                              : ((leds & 1) ? OFF_LIT : OFF);
       const onc  = (shellRoot && shellPixel) ? shellPixel : ON;
       // The div "holding" the screen brightens with the canvas so the WHOLE glass
@@ -936,18 +891,14 @@
         warn = `<b style="color:#c80">⚠ fw-id mismatch: bundle=${bundle.fwId}, current=${curFwId} — timing may diverge.</b><br>`;
         console.warn(`[replay] fw-id mismatch: bundle=${bundle.fwId} current=${curFwId}`);
       }
-      // Apply config (set the visible checkboxes + push to the core where the
-      // checkbox handlers do it). FAID takes effect at next boot; SIM/PIN are
-      // re-applied by boot() itself from the checkboxes. (bundle.bypass/.spike
-      // from pre-2026-07-15 bundles are ignored — the boot is organic now.)
+      // Reproduce the tray switch after boot has restored the current
+      // media. Do not change a persistent PIN policy as a replay side effect.
       const cfg = bundle.config || {};
-      const setChk = (id, v) => { const el = document.getElementById(id); if (el && typeof v === 'boolean') el.checked = v; };
-      setChk('chk-sim', cfg.sim);
-      setChk('chk-pin', cfg.pin);
-      // Cold reboot for a clean step=0 start. boot() re-applies SIM/PIN from the
-      // checkboxes we just updated and calls resetReplayLog (which cancels any
-      // in-progress replay), so the queue is set AFTER boot() returns.
+      if (typeof cfg.pin === 'boolean' && cfg.pin !== !!(C.simPinState() & 1)) {
+        warn += '<b style="color:#c80">SIM PIN setting differs. The current card keeps its setting.</b><br>';
+      }
       boot();
+      if (typeof cfg.sim === 'boolean') C.setSim(cfg.sim ? 1 : 0);
       // Auto-arm the divergence-finder trace ring — two paste-replays of the same bundle
       // will now produce dumpable traces that dct3DiffTraces() can compare instruction-by-
       // instruction. Cheap (one cmp+branch per step + occasional writes).
@@ -1306,17 +1257,11 @@
     // (Old wasm without the raw export falls back to the queued-tap path.)
     const KEY_MIN_HOLD_MS = 20;          // ~> one firmware keypad-scan period (~17 ms @13 MHz)
     const keyHeldAt = new Map();         // label -> down timestamp (ms); absent = released
-    // 5510 */# seat (bottom-left narrow, HW truth 2026-10-02): while SHF is
-    // held the seat sends the 'plus' id (raw 36) instead of '*' (raw 37). The
-    // sent label latches at DOWN (resampled only when the seat is up) so a
-    // SHF released mid-press can't split the down/up pair (cf. gui_sdl.c
-    // g_star_down_raw). Other families pass through untouched.
-    let starSentAs = null;               // 'plus'|'*' while the seat is down, else null
+    const starSeat = window.DCT3ShellInput.starLatch();
     function pressKey(label, down) {
-      if (currentFamily() === 4 && label === '*') {
-        if (down) { if (starSentAs === null) starSentAs = keyHeldAt.has('shift') ? 'plus' : '*'; label = starSentAs; }
-        else { label = starSentAs || '*'; starSentAs = null; }
-      }
+      if (down && shellRoot && shellRoot.handsetSlide && shellRoot.handsetSlide.blocks(label)) return false;
+      if (shellRoot && zoneEls[label]) zoneEls[label].classList.toggle("active", down);
+      if (currentFamily() === 4) label = starSeat(label, down, keyHeldAt.has("shift"));
       const id = LABEL_KK[label];
       if (id === undefined) return;
       if (window.DCT3_KEYLOG) console.log(`[key] ${down ? "DOWN" : "up  "} ${label} @${C.step().toFixed(0)}`);
@@ -1334,7 +1279,7 @@
         const elapsed = performance.now() - t0;
         const release = () => { if (!keyHeldAt.has(label)) raw(id, 0); };  // skip if re-pressed
         if (elapsed >= KEY_MIN_HOLD_MS) release();
-        else setTimeout(release, Math.ceil(KEY_MIN_HOLD_MS - elapsed));
+        else window.DCT3ShellInput.deferKeyRelease(release, Math.ceil(KEY_MIN_HOLD_MS - elapsed));
       }
     }
 
@@ -1386,11 +1331,7 @@
     }
 
     function bindKey(b, label) {
-      let pressed = false;
-      const down = (e) => { e.preventDefault(); if (pressed) return; pressed = true; b.classList.add("down"); pressKey(label, true); };
-      const up   = (e) => { if (e) e.preventDefault(); if (!pressed) return; pressed = false; b.classList.remove("down"); pressKey(label, false); };
-      b.addEventListener("mousedown", down); b.addEventListener("mouseup", up); b.addEventListener("mouseleave", up);
-      b.addEventListener("touchstart", down, { passive: false }); b.addEventListener("touchend", up, { passive: false });
+      window.DCT3ShellInput.bindPointer(b, label, pressKey, "down");
     }
     function makeKey(family, label, extraClass) {
       const b = document.createElement("button");
@@ -1489,7 +1430,7 @@
     // geometry; the View override forces the grid for layout testing.
     const SHELLS = window.DCT3_SHELLS || {};
     const LCD_OFF_HEX = "#aec48e";          // unlit LCD bg (matches OFF) for panel letterbox
-    let viewOverride = "auto";              // "auto" = shell when available, else grid
+    let viewOverride = new URLSearchParams(location.search).get("shell") === "photo" ? "photo" : "auto";
     let showHitAreas = false;
     let shellRoot = null;                   // mounted .shell-root (null ⇒ grid mode)
     let shellLcdEl = null;                   // the .shell-lcd panel (the div "holding" the screen)
@@ -1537,23 +1478,44 @@
 
     function pickShell(model) {
       if (!model || !shellHost) return null;
+      if (viewOverride === "photo") {
+        const photo = window.DCT3ShellPhotos.pick(model);
+        if (photo) return photo;
+      }
       if (SHELLS[model]) return SHELLS[model];                              // exact
-      const alias = (window.DCT3_SHELL_ALIASES || {})[model];               // shared body (3330→3310)
+      const alias = (window.DCT3_SHELL_ALIASES || {})[model];               // physical alias
       if (alias && SHELLS[alias]) return SHELLS[alias];
       for (const k in SHELLS) if (model.indexOf(k) >= 0) return SHELLS[k];  // substring
       return null;
     }
 
-    function buildShell(def) {
+    function fitHandset(root, def) {
+      const available = def.w > def.h
+        ? Math.min(shellHost.parentElement.clientWidth, document.documentElement.clientWidth - 32)
+        : SHELL_MAX_W;
+      shellScale = Math.min(1, available / def.w);
+      root.style.transform = "scale(" + shellScale + ")";
+      shellHost.style.width = Math.round(def.w * shellScale) + "px";
+      shellHost.style.height = Math.round(def.h * shellScale) + "px";
+    }
+    window.addEventListener("resize", () => {
+      if (shellRoot && shellDef.w > shellDef.h) fitHandset(shellRoot, shellDef);
+    });
+
+    function buildShell(def, model) {
+      // A power-on reboot must keep the pressed button mounted until release.
+      if (shellRoot && shellDef === def && shellRoot.dataset.model === model) {
+        if (shellRoot.handsetSlide) shellRoot.handsetSlide.sync();
+        return;
+      }
       shellHost.innerHTML = "";                       // clean rebuild on model switch
-      const s = Math.min(1, SHELL_MAX_W / def.w);
-      shellDef = def; shellScale = s; selectedEl = null; maskFrameEl = null;
+      shellDef = def; selectedEl = null; maskFrameEl = null;
       const root = document.createElement("div");
       root.className = "shell-root";
+      root.dataset.model = model;
+      root.style.setProperty("--glyph-blend", def.glyphBlend || "screen");
       root.style.width = def.w + "px"; root.style.height = def.h + "px";
-      root.style.transform = "scale(" + s + ")";
-      shellHost.style.width = Math.round(def.w * s) + "px";   // reserve scaled footprint
-      shellHost.style.height = Math.round(def.h * s) + "px";
+      fitHandset(root, def);
       // Backlight overlay: colour + blur + intensity drive both the masked-glyph glow
       // and any glow regions; reset the live editor state from the def on every build.
       lightColor = def.light || LIGHT_COLOR_DEFAULT;
@@ -1573,6 +1535,9 @@
 
       const ASSET = (p) => (window.DCT3_SHELL_PREFIX || "") + p;  // "" at web root; "../" when nested
       const img = document.createElement("img");
+      window.DCT3ShellPhotos.watch(model, def, img, () => {
+        if (shellRoot === root) layoutForModel();
+      });
       img.className = "shell-photo"; img.src = ASSET(def.img); img.draggable = false; img.alt = "";
       root.appendChild(img);
 
@@ -1596,12 +1561,16 @@
       lcd.style.left = L.left + "px"; lcd.style.top = L.top + "px";
       lcd.style.width = L.w + "px";   lcd.style.height = L.h + "px";
       lcd.style.background = L.bg || def.lcdColor || LCD_OFF_HEX;  // initial; render() drives it live
+      if (L.outline) lcd.style.clipPath = 'path("' + L.outline + '")';
       if (L.radius != null) lcd.style.borderRadius = L.radius + "px";
       lcd.dataset.key = "lcd";                        // editor: the LCD rect is editable too
       root.appendChild(lcd);
       shellLcdEl = lcd;
+      lcd.style.setProperty("--lcd-offset-y", (L.canvasOffsetY || 0) + "px");
       if (L.canvasW) canvas.style.width = L.canvasW + "px";
-      if (L.canvasH) canvas.style.height = L.canvasH + "px";
+      const aspect = C.lcdPixelAspect && C.lcdPixelAspect();
+      const height = aspect ? Math.round((L.canvasW || L.w) * LCDH / (LCDW * aspect)) : L.canvasH;
+      if (height) canvas.style.height = height + "px";
       lcd.appendChild(canvas);                        // reparent the shared #lcd canvas
 
       vecPaths = {}; zoneEls = {}; zoneRect = {}; vecZoneKey = null; vecSelNode = null;
@@ -1612,7 +1581,8 @@
         b.style.left = z.left + "px"; b.style.top = z.top + "px";
         b.style.width = z.w + "px";   b.style.height = z.h + "px";
         b.style.borderRadius = z.r || "50%";
-        b.setAttribute("aria-label", z.key);
+        b.setAttribute("aria-label", z.label || z.key);
+        if (z.label) b.title = z.label;
         bindZone(b, z.key);
         root.appendChild(b);
         zoneEls[z.key] = b;
@@ -1633,6 +1603,7 @@
       if (def.mask) buildMaskFrame(root);              // editor handle for the glyph mask
       root.addEventListener("pointerdown", editorDown, true);  // capture: pre-empt key handlers in edit mode
       shellHost.appendChild(root);
+      window.DCT3ShellSlide.attach(root, def, C.slide, key => window.DCT3ShellInput.releaseContact(key, pressKey));
       shellRoot = root;
       document.body.classList.add("shell-mode");
       applyHitAreas();
@@ -1651,22 +1622,9 @@
     }
 
     function bindZone(b, label) {
-      // pwr drives the real power path (tap/hold ⇒ on / off); everything else is a
-      // normal logical keypress. pointerleave releases on drag-off (like the grid).
-      const isPwr = label === "pwr";
-      let pressed = false;
-      const down = (e) => {
-        e.preventDefault(); if (pressed) return; pressed = true; b.classList.add("active");
-        if (isPwr) powerDown(e); else pressKey(label, true);
-      };
-      const up = (e) => {
-        if (e) e.preventDefault(); if (!pressed) return; pressed = false; b.classList.remove("active");
-        if (isPwr) powerUp(); else pressKey(label, false);
-      };
-      b.addEventListener("pointerdown", down);
-      b.addEventListener("pointerup", up);
-      b.addEventListener("pointercancel", up);
-      b.addEventListener("pointerleave", up);
+      window.DCT3ShellInput.bindPointer(b, label, label === "pwr"
+        ? (_, down) => { if (down) powerDown(); else powerUp(); }
+        : pressKey, "active");
     }
 
     function applyHitAreas() {
@@ -2036,13 +1994,18 @@
       out.push("// Nokia " + name + " shell unit — exported from the in-page zone editor.");
       out.push('registerShell("' + name + '", {');
       out.push("  img:  " + JSON.stringify(shellDef.img) + ",");
+      if (shellDef.lcdLightSource) out.push("  lcdLightSource: " + JSON.stringify(shellDef.lcdLightSource) + ",");
+      if (shellDef.glyphBlend) out.push("  glyphBlend: " + JSON.stringify(shellDef.glyphBlend) + ",");
       if (shellDef.mask) out.push("  mask: " + JSON.stringify(shellDef.mask) + ",");
       out.push("  w: " + shellDef.w + ", h: " + shellDef.h + ",");
       let lcd = "  lcd:  { left: " + lg.left + ", top: " + lg.top + ", w: " + lg.w + ", h: " + lg.h;
+      if (L.outline) lcd += ", outline: " + JSON.stringify(L.outline);
       if (L.radius  != null) lcd += ", radius: " + L.radius;
       if (L.canvasW != null) lcd += ", canvasW: " + L.canvasW;
       if (L.canvasH != null) lcd += ", canvasH: " + L.canvasH;
+      if (L.canvasOffsetY) lcd += ", canvasOffsetY: " + L.canvasOffsetY;
       out.push(lcd + " },");
+      if (shellDef.slide) out.push("  slide: " + JSON.stringify(shellDef.slide) + ",");
       if (shellDef.lcdColor)    out.push("  lcdColor: " + JSON.stringify(shellDef.lcdColor) + ",");
       if (shellDef.lcdColorLit) out.push("  lcdColorLit: " + JSON.stringify(shellDef.lcdColorLit) + ",");
       if (shellDef.pixelColor)  out.push("  pixelColor: " + JSON.stringify(shellDef.pixelColor) + ",");
@@ -2070,13 +2033,14 @@
       (shellDef.zones || []).forEach((z) => { rByKey[z.key] = z.r; });
       Array.prototype.forEach.call(shellRoot.querySelectorAll(".shell-zone"), (el) => {
         const key = el.dataset.key;
+        const fields = "    { key: " + JSON.stringify(key) + (el.title ? ", label: " + JSON.stringify(el.title) : "");
         if (vecPaths[key]) {                          // bézier shape → emit the node path
           const pts = vecPaths[key].map((n) => "[" + [n.x, n.y, n.ix, n.iy, n.ox, n.oy].map(Math.round).join(",") + "]").join(", ");
-          out.push("    { key: " + JSON.stringify(key) + ", path: [" + pts + "] },");
+          out.push(fields + ", path: [" + pts + "] },");
           return;
         }
         const g = liveGeo(el);
-        let s = "    { key: " + JSON.stringify(key) + ", left: " + g.left + ", top: " + g.top + ", w: " + g.w + ", h: " + g.h;
+        let s = fields + ", left: " + g.left + ", top: " + g.top + ", w: " + g.w + ", h: " + g.h;
         if (rByKey[key] != null) s += ", r: " + JSON.stringify(rByKey[key]);
         out.push(s + " },");
       });
@@ -2115,13 +2079,22 @@
     // Pick shell vs grid for the active model. Called by applyModel() each boot and
     // when the View override flips.
     function layoutForModel() {
-      const def = viewOverride === "grid" ? null : pickShell(C.model() || "");
-      if (def) buildShell(def);
-      else { teardownShell(); buildKeypad(currentFamily()); }
+      const model = C.model() || "";
+      const def = viewOverride === "grid" ? null : pickShell(model);
+      if (def) buildShell(def, model);
+      else {
+        teardownShell();
+        const aspect = C.lcdPixelAspect && C.lcdPixelAspect();
+        canvas.style.aspectRatio = aspect ? String(LCDW * aspect / LCDH) : "";
+        buildKeypad(currentFamily());
+      }
     }
     {
       const vsel = document.getElementById("view-override");
-      if (vsel) vsel.addEventListener("change", () => { viewOverride = vsel.value; layoutForModel(); });
+      if (vsel) {
+        vsel.value = viewOverride;
+        vsel.onchange = () => { viewOverride = vsel.value; layoutForModel(); };
+      }
       const hchk = document.getElementById("chk-hitareas");
       if (hchk) hchk.addEventListener("change", () => { showHitAreas = hchk.checked; applyHitAreas(); });
       const etgt = document.getElementById("edit-target");
@@ -2168,62 +2141,29 @@
       "Enter": "soft1", "Backspace": "soft2",
       "ArrowLeft": "send", "ArrowRight": "end",
     };
-    // 5510-only host keys (family-gated at lookup): host Shift = phone shift,
-    // host Control = phone Chr. Letters stay unmapped (follow-up).
-    const KMAP5510 = { "Shift": "shift", "Control": "chr" };
-    const kmapFor = (key) => KMAP[key] ||
-      (currentFamily() === 4 ? KMAP5510[key] : undefined);
+    const kmapFor = (key) => window.DCT3ShellInput.modelKey(currentFamily(), key, shellRoot ? shellDef : pickShell(C.model())) || KMAP[key];
     // Don't steal keys while the user is typing in a config/diagnostics field.
     const inField = (e) => {
       const t = e.target, n = t && t.tagName;
       return n === "INPUT" || n === "TEXTAREA" || n === "SELECT" || (t && t.isContentEditable);
     };
-    // Collapse OS key-autorepeat into a single logical press, so HOLDING a nav
-    // key doesn't roll the menu. Two repeat shapes to defeat:
-    //   - modern browsers: repeated keydown events (e.repeat === true)
-    //   - X11/Linux: phantom keyup+keydown PAIRS for every repeat tick
-    // Fix: ignore e.repeat keydowns, and DEFER the keyup release briefly — if a
-    // keydown for the same key arrives within the window it was an autorepeat
-    // (cancel the release); only a real release (no keydown follows) lets go.
-    // (The firmware-side hold is still capped in the wasm, see KEY_HOLD_INSNS.)
-    const held = {};
-    const releaseTimer = {};
-    const AUTOREPEAT_MS = 90;            // > the OS repeat interval (~25-40ms)
-    window.addEventListener("keydown", (e) => {
-      if (inField(e)) return;                // let config/diagnostics fields receive typing
-      if (editMode && editorKey(e)) return;  // edit mode: arrows nudge the selected zone
-      const m = kmapFor(e.key);
-      if (!m) return;
-      e.preventDefault();
-      if (releaseTimer[e.key]) { clearTimeout(releaseTimer[e.key]); releaseTimer[e.key] = 0; }
-      if (e.repeat || held[e.key]) return;   // autorepeat -> already pressed
-      held[e.key] = true;
-      pressKey(m, true);
-    });
-    window.addEventListener("keyup", (e) => {
-      const m = kmapFor(e.key);
-      if (!m) return;
-      if (inField(e)) return;
-      e.preventDefault();
-      if (releaseTimer[e.key]) clearTimeout(releaseTimer[e.key]);
-      releaseTimer[e.key] = setTimeout(() => {
-        releaseTimer[e.key] = 0; held[e.key] = false;
-        pressKey(m, false);
-      }, AUTOREPEAT_MS);
-    });
+    window.DCT3ShellInput.bindKeyboard(e => {
+      if (inField(e) || (editMode && editorKey(e))) return;
+      return kmapFor(e.key);
+    }, pressKey);
 
-    // Navi Roller via the mouse wheel: on the 7110 (family 3) scrolling the wheel over
-    // the phone rotates the roller — wheel up = scroll up, wheel down = scroll down. One
-    // detent per wheel notch (deltaY sign); a small cooldown avoids flooding the encoder.
+    // Send one encoder detent per wheel gesture on the 7110.
     let rollAt = 0;
     window.addEventListener("wheel", (e) => {
-      if (currentFamily() !== 3) return;   // only the 7110 has a roller
+      if (currentFamily() !== 3 || !e.deltaY) return;
       if (inField(e)) return;
       e.preventDefault();
       const now = performance.now();
       if (now - rollAt < 30) return;       // one step per ~30ms burst
       rollAt = now;
-      pressKey(e.deltaY < 0 ? "wheelup" : "wheeldown", true);
+      const key = e.deltaY < 0 ? "wheelup" : "wheeldown";
+      pressKey(key, true);
+      pressKey(key, false);
     }, { passive: false });
 
     // Null-guarded like every other control below: this runner is also loaded by pages
@@ -2293,6 +2233,7 @@
     // page reload; dct3ClearFirmware() reverts to the built-in image.
     const fwFile = document.getElementById("fw-file");
     const fwName = document.getElementById("fw-name");
+    window.DCT3Mu4.picker(mod, C.model, boot);
     if (fwFile) fwFile.addEventListener("change", async (e) => {
       const f = e.target.files && e.target.files[0];
       if (!f) return;
@@ -2691,7 +2632,7 @@
     });
 
     // FIASCO/.pmm unwrap: a virgin EEPROM dump (e.g. "Nokia 3310 virgin EEPROM.pmm")
-    // is a chain of blocks — [0x0b, addr:3 BE, flag:1, len:2 LE, pad:1, cksum:1] then
+    // is a chain of blocks — [0x0b, addr:3 BE, data sum, len:3 BE, header sum] then
     // <len> data bytes — covering the NVRAM partition. Reassemble each block at
     // (addr - PART_BASE) into a 0xFF-filled partition image. The partition window comes
     // from the active profile (2 MB images: 0x3D0000/192 KB; 4 MB images push it late and
@@ -2701,9 +2642,11 @@
       const PART_BASE = C.eepromOff(), PART_SIZE = C.eepromSize();
       const out = new Uint8Array(PART_SIZE).fill(0xff);
       let off = 0, n = 0;
-      while (off + 9 <= buf.length && buf[off] === 0x0b) {
+      while (off < buf.length && buf[off] === 0x0b) {
+        if (buf.length - off < 9) return null;
         const addr = (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3];
-        const len = buf[off + 5] | (buf[off + 6] << 8);
+        const len = (buf[off + 5] << 16) | (buf[off + 6] << 8) | buf[off + 7];
+        if (len > buf.length - off - 9) return null;
         const dst = addr - PART_BASE;
         if (dst >= 0 && dst < PART_SIZE) {
           const span = Math.min(len, PART_SIZE - dst);
@@ -2722,9 +2665,12 @@
     if (eeFile) eeFile.addEventListener("change", async (e) => {
       const f = e.target.files && e.target.files[0];
       if (!f) return;
+      const owner = curFwId;
+      const current = () => owner === curFwId && eeFile.files[0] === f;
       let buf;
       try { buf = new Uint8Array(await f.arrayBuffer()); }
-      catch (err) { console.error("[DCT3] EEPROM read failed:", err); if (eeName) eeName.textContent = "read failed"; return; }
+      catch (err) { if (current() && eeName) eeName.textContent = "read failed"; return; }
+      if (!current()) return;
       const want = C.eepromSize(), partBase = C.eepromOff();
       let part = null, kind = "";
       if (buf.length === want) { part = buf; kind = "raw"; }            // raw full-partition .bin
@@ -3036,7 +2982,7 @@
     let pwrDownAt = 0, pwrRelTimer = 0;
     function powerDown(e) {
       if (e) e.preventDefault();
-      if (halted) { try { boot(); } catch (err) {} return; }   // off → power on
+      if (halted) { try { boot(); } catch (err) { return; } }
       if (pwrRelTimer) { clearTimeout(pwrRelTimer); pwrRelTimer = 0; }
       pwrDownAt = performance.now(); C.power(1);
     }
@@ -3079,7 +3025,7 @@
     }
 
     // SIM card present + CHV1 (PIN) controls. The model defaults to a present SIM with
-    // CHV1 enabled (PIN 1234). out-sim shows the live APDU count; out-pin shows the
+    // CHV1 disabled (PIN 1234). out-sim shows the live APDU count; out-pin shows the
     // CHV1 runtime state (enabled / verified / tries left), polled each second.
     const chkSim = document.getElementById("chk-sim");
     const outSim = document.getElementById("out-sim");
@@ -3089,7 +3035,9 @@
     if (chkSim) chkSim.addEventListener("change", (e) => C.setSim(e.target.checked ? 1 : 0));
     if (chkPin) chkPin.addEventListener("change", (e) => C.setSimPinEnabled(e.target.checked ? 1 : 0));
     if (inPin)  inPin.addEventListener("change", (e) => {
-      const v = parseInt(e.target.value, 10); if (!isNaN(v)) C.setSimPin(v);
+      const ok = /^[0-9]{4,8}$/.test(e.target.value) && C.setSimPin(e.target.value);
+      e.target.setCustomValidity(ok ? "" : "Enter 4 to 8 digits.");
+      e.target.reportValidity();
     });
 
     let callConnected = false;
@@ -3192,8 +3140,8 @@
       }
     } catch (e) { console.warn("[DCT3] firmware restore failed:", e); }
 
+    await tray.ready;
     boot();
-    requestAnimationFrame(frame);
   }).catch((err) => {
     console.error("[DCT3] load failed:", err);
     status.textContent = "WASM failed to load (see console)";

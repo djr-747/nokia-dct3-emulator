@@ -17,10 +17,9 @@
 #include "host/audio.h"
 #include "machine/machine.h"
 #include "mad2/cobba.h"
-#include "dsp54_pay5110.h"
 #include "hw/cobba/cobba.h"
 #include "models/model.h"
-#include "dct3_dsp54.h"
+#include "dsp54_test_device.h"
 #include "dsp54_bridge_internal.h"
 #include "dsp54_ctsi_p0f.h"
 #include "dsp54_bridge_hpi.h"
@@ -118,14 +117,6 @@ static inline int dsp54_test_tmp_dir(char *path, size_t size,
     return -1;
 }
 
-/* Direct bridge snapshot tests bypass machine-image setup, so pin the C54x
- * staging file to the test runner's worktree-local temporary directory. */
-static inline void dsp54_test_use_local_snapshot_stage(void)
-{
-    const char *dir = getenv("TMPDIR");
-    dsp54_core_snap_stage_dir(dir && *dir ? dir : "tmp");
-}
-
 int dsp54_bridge_synth_decode_contract_tests(void);
 
 /* Shared fixtures/helpers used by the split ROM6 and synth contract suites. */
@@ -159,7 +150,7 @@ extern const DspOps mad2_dsp_c54x;
 extern int dsp54_snapshot_observer_contract_test(void);
 extern int dsp54_snapshot_bindings_contract_test(Dsp54BridgeCtx *bridge,
     const void *snapshot, size_t len, const DspHostServices *services);
-extern int dsp54_core_tmp_path_contract_test(void);
+extern int dsp54_core_buffer_contract_test(Dsp54 *dsp);
 extern int dsp54_rf_edge_faults_test(void);
 extern int cobba_serial_contract_test(void);
 extern int cobba_meas_join_contract_test(void);
@@ -175,8 +166,6 @@ extern int ctsi_rx_frame_hold_begin(uint16_t port4_latch,
                                     int active_phasebank);
 extern int mad2_dsp_c54x_test_synth_pair_channel(uint16_t lo, uint16_t hi,
                                                  uint16_t *channel);
-extern int mad2_dsp_c54x_test_tick_ratio_budget(uint64_t elapsed, uint64_t num,
-                                                uint64_t den, uint64_t *rem);
 extern uint16_t mad2_dsp_c54x_test_codec_adc_word(int16_t sample);
 extern uint16_t mad2_dsp_c54x_test_codec_frame_rx_word(int have_pcm,
                                                        int16_t sample);

@@ -1,5 +1,6 @@
 /* Compare the bridge entry with the unchanged full public service. */
 #include "gsm/bts/gsm_bts_ports.h"
+#include "gsm/radio/radio.h"
 
 static void rach_clock_bridge(CobbaRfState *rf)
 {
@@ -10,7 +11,7 @@ static void rach_clock_bridge(CobbaRfState *rf)
         o.bts_emit_qs, o.ctsi_sync_pending, o.ctsi_release_resync,
         o.bts_lock_fn, o.bts_lock_read, NULL
     };
-    cobba_rf_rach_service_ctx(&ctx);
+    cobba_rf_rach_service_ctx(&ctx, &o);
 }
 
 static void rach_clock_full(CobbaRfState *rf)
@@ -24,6 +25,74 @@ static void rach_clock_compare(CobbaRfState *reference, CobbaRfState *candidate)
     rach_clock_full(reference);
     rach_clock_bridge(candidate);
     assert(memcmp(reference, candidate, sizeof *reference) == 0);
+}
+
+/* Exercise the radio scheduler's exclusive PCH boundary against the full
+ * service. The unchanged BTS produces the page at the same frame. */
+static void test_queued_page_wait(CobbaRfState *rf, CobbaRfState *reference)
+{
+    CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
+    GsmBtsState *b = owner.bts;
+    CobbaRadio *r = owner.radio;
+    const uint32_t phase = *owner.bts_phase_qs;
+    assert(cobba_rf_bts_queue_page(b, r, owner.handset, *owner.bts_on,
+               *owner.bts_locked, phase, "262014123456789") == 1);
+    const uint64_t air = (b->page.block_start_qs - phase) * 12u;
+    assert(air > 240u);
+    cobba_rf_master_cycle(&owner, air - 240u, NULL);
+    rach_clock_full(rf);
+    assert(b->page.pending && !b->page.air_pending);
+    assert(rf_can_advance_quiet_frame(b, r, 1, phase, air - 1u));
+    assert(!rf_can_advance_quiet_frame(b, r, 1, phase, air));
+    assert(!rf_can_advance_quiet_frame(b, r, 0, phase, air - 1u));
+    ++b->page.cfg_epoch;
+    assert(!rf_can_advance_quiet_frame(b, r, 1, phase, air - 1u));
+    --b->page.cfg_epoch;
+    b->ua.pending = 1;
+    assert(!rf_can_advance_quiet_frame(b, r, 1, phase, air - 1u));
+    b->ua.pending = 0;
+    b->agch.air_pending = 1;
+    assert(!rf_can_advance_quiet_frame(b, r, 1, phase, air - 1u));
+    b->agch.air_pending = 0;
+    memcpy(reference, rf, sizeof *rf);
+    /* A contention response can wait for TS0 only on its own grant. */
+    const GsmBtsPage page = b->page;
+    b->page.pending = 0;
+    b->assignment_generation = 9u;
+    b->ua = (GsmBtsUa){ .pending = 1, .cfg_epoch = b->epoch,
+        .assignment_generation = 9u, .block_start_qs = page.block_start_qs };
+    r->rx_assignment = (GsmBtsRxAssignment){ .config_frozen = 1, .valid = 1, .locked = 1,
+        .generation = 9u, .config_epoch = b->epoch };
+    assert(rf_can_advance_quiet_frame(b, r, 1, phase, air - 1u));
+    assert(!rf_can_advance_quiet_frame(b, r, 1, phase, air));
+    b->ua.subslot = 1u;
+    assert(!rf_can_advance_quiet_frame(b, r, 1, phase, air - 1u));
+    b->ua.subslot = 0;
+    ++r->rx_assignment.generation;
+    assert(!rf_can_advance_quiet_frame(b, r, 1, phase, air - 1u));
+    memcpy(rf, reference, sizeof *rf);
+    CobbaRfOwner full = cobba_rf_owner_from_state(reference);
+    cobba_rf_master_cycle(&full, air - 1u, NULL);
+    rach_clock_full(reference);
+    rf_advance_quiet_frame(b, r, owner.observer, phase, owner.rf_master_service_qs, air - 1u);
+    assert(owner.observer->rach_prev_service_s == full.observer->rach_prev_service_s);
+    assert(!memcmp(&b->page, &full.bts->page, sizeof b->page));
+    cobba_rf_master_cycle(&full, air, NULL);
+    cobba_rf_master_cycle(&owner, air, NULL);
+    rach_clock_full(reference);
+    rach_clock_bridge(rf);
+    assert(b->page.air_pending && !b->page.pending);
+    assert(!rf_can_advance_quiet_frame(b, r, 1, phase, air + 12u));
+    assert(!memcmp(&b->page, &full.bts->page, sizeof b->page));
+    assert(!memcmp(r->page_history_wave, full.radio->page_history_wave,
+                   sizeof r->page_history_wave));
+    const uint64_t end = (b->page.block_slot_end_qs - phase) * 12u;
+    cobba_rf_master_cycle(&full, end, NULL);
+    cobba_rf_master_cycle(&owner, end, NULL);
+    rach_clock_full(reference);
+    rach_clock_bridge(rf);
+    assert(b->page.delivered == 1u && !b->page.air_pending);
+    assert(!memcmp(&b->page, &full.bts->page, sizeof b->page));
 }
 
 static void test_rach_clock_only(void)
@@ -41,7 +110,7 @@ static void test_rach_clock_only(void)
     cobba_rf_align_sch(&owner);
     assert(seed->radio.init && seed->observer.tx_trace_init && seed->bts.epoch);
     assert(seed->radio.acquisition.rpf == 5000);
-    cobba_rf_rach_service_ctx(NULL);
+    cobba_rf_rach_service_ctx(NULL, NULL);
     for (unsigned mode = 0; mode < 26u; ++mode) {
         memcpy(candidate, seed, sizeof *seed);
         candidate->bts.clock.qs = 10000u;
@@ -130,6 +199,8 @@ static void test_rach_clock_only(void)
     cobba_rf_master_cycle(&b, 25625u * 12u, NULL);
     rach_clock_compare(reference, candidate);
     assert(!candidate->bts.rach.air_pending);
+    memcpy(candidate, seed, sizeof *seed);
+    test_queued_page_wait(candidate, reference);
     free(clock_only); free(candidate); free(reference); free(seed);
     puts("RACH clock-only: 26 whole-RF cases and queued crossing PASS");
 }

@@ -37,7 +37,7 @@ typedef struct GsmBtsRach {
     uint32_t target_fn;
     uint32_t op84_fn;
     uint32_t emitted_fn;
-    uint32_t air_fn;
+    uint32_t air_fn; /* Frame label of the received uplink burst. */
     uint64_t air_start_qs;
     uint64_t air_active_end_qs;
     uint64_t air_slot_end_qs;

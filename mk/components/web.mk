@@ -76,6 +76,7 @@ COMP_MAD2 := \
     src/hw/display/display.c \
     src/hw/mbus/mbus.c \
     src/hw/sim/sim.c \
+    $(GSM_SIM_SRCS) \
     src/hw/mad2/timer.c \
     src/harness/d2m_observe.c \
     src/harness/nse1_capture.c \
@@ -103,6 +104,7 @@ COMP_MAD2_DSP := \
     src/dsp/hle/rom6.c \
     src/dsp/hle/rom6_csd_trace.c \
     src/dsp/hle/tone.c \
+    src/dsp/hle/upload_verify.c \
     src/dsp/mdi/mdi_queue.c \
     src/dsp/mdi/mdi_trace.c \
     src/host/ppp.c \
@@ -144,6 +146,7 @@ COMP_MODELS := \
     src/models/8855/profile.c \
     src/models/8890/profile.c \
     src/models/mad2_sigs.c \
+    src/models/battery_pack.c \
     src/models/model.c
 
 COMP_SERVICES := \
@@ -164,19 +167,49 @@ COMP_WEB := \
 
 COMP_MACHINE := \
     src/machine/machine.c \
+    src/machine/machine_extui.c \
     src/machine/warm_reset.c \
     src/machine/dsp_image_selection.c \
     src/machine/dsp_domain.c \
     src/machine/dsp_domain_worker.c \
+    src/machine/dsp_event_worker.c \
+    src/machine/dsp_cold_boot.c \
+    src/machine/dsp_cold_radio_reports.c \
+    src/machine/dsp_cold_mu4.c \
+    src/machine/dsp_cold_fbus.c \
+    src/machine/dsp_cold_runtime.c \
+    src/machine/dsp_rom4_gain.c \
+    src/machine/dsp_cold_snapshot.c \
+    src/machine/dsp_boot_aux_control.c \
+    src/machine/dsp_boot_mdi.c \
+    src/machine/dsp_boot_radio.c \
+    src/machine/dsp_boot_radio_scan.c \
+    src/machine/dsp_boot_rom6_sweep.c \
+    src/machine/dsp_boot_rom6_sweep_pages.c \
+    src/machine/dsp_boot_rom6_paging.c \
+    src/machine/dsp_boot_traffic.c \
+    src/machine/dsp_boot_csd.c \
+    src/machine/dsp_boot_radio_hw.c \
+    src/machine/dsp_boot_rom4_fcch.c \
+    src/machine/dsp_boot_rom4_candidate.c \
+    src/machine/dsp_boot_rom4_mode3.c \
+    src/machine/dsp_boot_rom4_bcch.c \
+    src/machine/dsp_boot_rom4_sch.c \
+    src/machine/rom6_sound_meter.c \
+    src/machine/rom6_sound_meter_session.c \
+    src/machine/dsp_rom6_voice_capture.c \
+    src/machine/dsp_rom6_voice_features.c \
+    src/machine/dsp_rom6_voice_spectrum.c \
+    src/machine/dsp_rom6_voice_template.c \
+    src/machine/dsp_rom6_voice_playback.c \
     src/machine/dsp_sync_observer.c \
     src/machine/dsp_transport.c \
+    src/machine/charger.c \
     src/machine/scheduler.c
 
 WEBAPP_SRCS := $(COMP_CORE) $(COMP_HARNESS) $(COMP_MAD2) $(COMP_MAD2_DSP) \
                $(COMP_MODELS) $(COMP_SERVICES) $(COMP_MACHINE) $(COMP_WEB) \
                $(GSM_L1) $(GSM_L2) $(GSM_L3) $(GSM_BTS)
 
-# This observer is called only by the native C54x bridge and includes the
-# upstream C54x state/API. Keep it in the native diagnostic composition, not
-# the wasm source manifest (whose APP_INC intentionally omits third_party/c54x).
+# The native bridge owns the optional I/O observer.
 C54X_DIAGNOSTIC_COMPAT_SRCS += src/harness/diagnostics/dsp54_diag_edge_io.c

@@ -151,11 +151,6 @@ typedef struct GsmMoCallP1Adapter {
      * Cleared at call start; read by the peer to attribute the release. */
     uint8_t link_clear_local;
     uint8_t link_clear_remote;
-    /* Internet-owned legs only: the handset leaves the channel on
-     * Channel Release without a DISC, so the chained duplicate's
-     * delivery closes the DISC wait proactively.  Native legs keep
-     * the handset's own DISC/UA exchange (and its resync). */
-    uint8_t proactive_dup_close;
     uint8_t release_result_pending;
     uint8_t channel_release_result_pending;
     uint8_t ua_result_pending;
@@ -165,11 +160,6 @@ typedef struct GsmMoCallP1Adapter {
     GsmMoCallResult retry_result;
     uint8_t retry_valid, retry_kind, retry_provenance;
     uint32_t retry_uplink_fn;
-    /* Proactive Channel Release retransmit: queued when the first copy's
-     * delivery completes, for a handset whose DSP missed the first copy
-     * while exiting voice.  Holds the retransmit's queue source sequence
-     * (0 = none outstanding); consumed when its delivery arrives. */
-    uint64_t channel_release_dup_source;
     uint32_t network_channel_anchor_fn;
     GsmMoPendingDl pending;
     uint64_t next_tx_source_sequence;
@@ -284,6 +274,8 @@ int gsm_mo_call_p1_target_promote_physical(
  * shared P1 stream.  Native live-peer callers use this once per platform
  * slice when no new P1 event is available. */
 int gsm_mo_call_p1_service_tick(GsmMoCallP1Adapter *adapter);
+bool gsm_mo_call_p1_poll_quiet(const GsmMoCallP1Adapter *adapter,
+                                       uint64_t through);
 
 int gsm_mo_call_rf_admit_channel_release(GsmMoCallP1Adapter *adapter,
                                          const CobbaRfP1Event *event,

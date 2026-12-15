@@ -8,6 +8,7 @@
 #endif
 
 #include "mbus_bridge.h"
+#include "serial_port.h"
 #include "hw/mad2/mad2.h"
 #include "hw/mbus/mbus.h"   // mbus_rx_push, mbus_tx_out_pop, mbus_rx_count
 
@@ -49,7 +50,7 @@ static int open_tnt_pair(int echo) {
     for (int k = 0; k < 4; ++k) {
         char emu[32], tool[32];
         snprintf(emu,  sizeof emu,  "/dev/tnt%d", 2 * k);
-        int fd = open(emu, O_RDWR | O_NOCTTY | O_NONBLOCK);
+        int fd = serial_port_claim(emu);
         if (fd < 0) continue;             // pair absent (module not loaded) or busy — try next
         raw_termios(fd);
         snprintf(tool, sizeof tool, "/dev/tnt%d", 2 * k + 1);
@@ -68,7 +69,7 @@ int mbus_bridge_open(const char* port, int echo) {
     if (g_log < 0) g_log = getenv("MBUSLOG") ? 1 : 0;
     int fd;
     if (port && *port) {
-        fd = open(port, O_RDWR | O_NOCTTY | O_NONBLOCK);
+        fd = serial_port_claim(port);
         if (fd < 0) { fprintf(stderr, "[mbus-bridge] open(%s) failed: %s\n", port, strerror(errno)); return -1; }
         raw_termios(fd);
         fprintf(stderr, "[mbus-bridge] open %s @9600 8N1 (echo=%d) — point the service tool here in MBUS mode\n",

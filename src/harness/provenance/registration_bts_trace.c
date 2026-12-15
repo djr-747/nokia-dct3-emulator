@@ -114,6 +114,19 @@ void registration_bts_trace_init(RegistrationBtsTrace *trace,
     trace->next_sequence = 1u;
 }
 
+int registration_bts_trace_restore_idle(RegistrationBtsTrace *trace,
+                                        const GsmBtsRegistrationLedger *ledger)
+{
+    if (!trace || !trace->have_last ||
+        trace->last_delta.barrier != GSM_BTS_REGISTRATION_LOAD_BARRIER ||
+        !gsm_bts_registration_observer_restore_idle(&trace->observer, ledger))
+        return 0;
+    delta_for_stage(&trace->last_delta, trace->observer.stage,
+                    GSM_BTS_REGISTRATION_NO_BARRIER, ledger);
+    trace->have_last = 1u;
+    return 1;
+}
+
 int registration_bts_trace_step(RegistrationBtsTrace *trace,
                                 const GsmBtsRegistrationLedger *ledger,
                                 GsmBtsRegistrationBarrier barrier)

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "dsp54_bridge_internal.h"
+#include "dsp54_device.h"
 #include "dsp/c54x/dsp54_bridge_tx_monitor.h"
 #include "gsm/radio/gsm_radio_tx_wave.h"
 #include "dsp54_bridge_test_common.h"
@@ -47,7 +48,7 @@ int dsp54_ring_snapshot_contract_test(int replacement)
     c = mach.mad2.dsp_backend;
     RING_CHECK(c != NULL);
     if (!c) return failures;
-    c->dsp = dsp54_create(NULL, 0);
+    c->dsp = dsp54_fixture_blank(DSP54_IMAGE_ROM6_PROGRAM);
     RING_CHECK(c->dsp != NULL);
     if (!c->dsp) goto done;
     c->state = c->dsp_run = 1;
@@ -101,6 +102,25 @@ int dsp54_ring_snapshot_contract_test(int replacement)
         RING_CHECK(edges[1] == 0u); /* selected ROM6 suppresses legacy FIQ1 */
     }
     RING_CHECK(c->sem.ring_fiq_rcv == 0x96u);
+
+    /* Feed the diagnostic observer one matching response followed by a
+     * different subcommand. Neither the producer nor its cursor moves. */
+    const uint32_t q = mach.mad2.fw.mdircv_q;
+    const uint32_t tail = mach.mad2.fw.mdircv_tail;
+    dsp54_hpi_write(c->dsp, tail, 0x80u);
+    RING_CHECK(c54x_ring_snapshot_sample(&mach, 1));
+    c54x_hub_mdi_cosim_poll(c);
+    for (unsigned i = 0; i < 2u; ++i) {
+        dsp54_hpi_write(c->dsp, q + i * 6u, 0x0474u);
+        dsp54_hpi_write(c->dsp, q + i * 6u + 2u, i ? 0x3432u : 0x3532u);
+        dsp54_hpi_write(c->dsp, q + i * 6u + 4u, 0x5555u);
+    }
+    dsp54_hpi_write(c->dsp, tail, 0x86u);
+    RING_CHECK(c54x_ring_snapshot_sample(&mach, 1));
+    c54x_hub_mdi_cosim_poll(c);
+    RING_CHECK(dsp54_hpi_read(c->dsp, q + 4u) == (replacement ? 0x0100u : 0x5555u));
+    RING_CHECK(dsp54_hpi_read(c->dsp, q + 10u) == 0x5555u);
+    RING_CHECK(dsp54_hpi_read(c->dsp, tail) == 0x86u);
 done:
     mad2_dsp_backend_destroy(&mach.mad2, mad2_active_dsp(&mach.mad2));
     free(mach.mad2.mem);
@@ -118,11 +138,6 @@ int dsp54_snapshot_observer_contract_test(void)
     live.rach_service.tx_iq_observer = &observer_a;
     saved = live;
     saved.rach_service.tx_iq_observer = &observer_b;
-    /* Save/load deliberately drops the process-local core cache. The
-     * serialized context may carry the pre-save values, but fidelity compares
-     * the restored emulated state rather than this staging metadata. */
-    saved.snap_cache = &saved;
-    saved.snap_len = 37u;
     if (mad2_dsp_c54x_test_snapshot_context_matches(
             &live, &saved, sizeof saved) != 1)
         return 1;
@@ -195,32 +210,34 @@ int dsp54_snapshot_bindings_contract_test(Dsp54BridgeCtx *bridge,
     return bridge->sem.host_cycle == expected_host_cycle ? 0 : 5;
 }
 
-/* Core-snapshot staging path: unset means the /tmp default; the application
- * edge supplies $TMPDIR via dsp54_core_snap_stage_dir() so suite runners
- * never depend on /tmp headroom (quota flake). */
-extern void dsp54_core_snap_stage_dir(const char *dir);
-extern const char *dsp54_core_tmp_path(void);
-int dsp54_core_tmp_path_contract_test(void)
+/* The bridge uses the same flat core format at an arbitrary byte offset.
+ * A truncated restore must preserve the receiving mailbox. */
+int dsp54_core_buffer_contract_test(Dsp54 *dsp)
 {
-    const char *v;
+    size_t n = dsp54_device_state_size();
+    if (!n) return 1;
+    uint8_t *data = malloc(2 * n + 2);
+    if (!data) return 2;
+    uint8_t *snapshot = data + 1;
+    uint8_t *after = snapshot + n;
+    const uint32_t word = 0x100A4u;
     int rc = 0;
-
-    dsp54_core_snap_stage_dir(NULL);
-    v = dsp54_core_tmp_path();
-    if (!v || strcmp(v, "/tmp/.dsp54_core_snap.bin") != 0) rc = 1;
-
-    if (rc == 0) {
-        dsp54_core_snap_stage_dir("/x/roomy");
-        v = dsp54_core_tmp_path();
-        if (!v || strcmp(v, "/x/roomy/.dsp54_core_snap.bin") != 0) rc = 2;
+    uint16_t saved = dsp54_hpi_read(dsp, word);
+    if (!dsp54_device_save(dsp, snapshot, n - 1) ||
+        dsp54_device_save(dsp, snapshot, n))
+        rc = 3;
+    if (!rc) {
+        uint16_t changed = saved ^ 0x55AA;
+        dsp54_hpi_write(dsp, word, changed);
+        if (!dsp54_device_restore(dsp, snapshot, n - 1) ||
+            !dsp54_device_restore(dsp, snapshot, n + 1) ||
+            dsp54_hpi_read(dsp, word) != changed)
+            rc = 4;
+        if (dsp54_device_restore(dsp, snapshot, n) ||
+            dsp54_device_save(dsp, after, n) ||
+            memcmp(snapshot, after, n) || dsp54_hpi_read(dsp, word) != saved)
+            rc = 5;
     }
-    if (rc == 0) {
-        /* Empty/cleared staging restores the default. */
-        dsp54_core_snap_stage_dir("");
-        v = dsp54_core_tmp_path();
-        if (!v || strcmp(v, "/tmp/.dsp54_core_snap.bin") != 0) rc = 3;
-    }
-
-    dsp54_core_snap_stage_dir(NULL);
+    free(data);
     return rc;
 }

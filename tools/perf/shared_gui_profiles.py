@@ -22,19 +22,29 @@ SETTINGS = ("C54X_BUILD=lean", "THREADED_PGO=1")
 def make_config() -> dict:
     """Called by make with the actual expanded flags and source composition."""
     value = lambda name: os.environ["PGO_CONFIG_" + name]
-    return dict(compiler_command=value("CC"), variant=value("VARIANT"),
-                cflags=shlex.split(value("CFLAGS")),
-                libs=shlex.split(value("LIBS")),
-                sources=shlex.split(value("SOURCES")),
-                dsp_flags=shlex.split(value("DSP_FLAGS")),
-                bridge_tick_flags=shlex.split(value("TICK_FLAGS")),
-                profile_identity=value("IDENTITY"))
+    config = dict(compiler_command=value("CC"), variant=value("VARIANT"),
+                  cflags=shlex.split(value("CFLAGS")),
+                  libs=shlex.split(value("LIBS")),
+                  sources=shlex.split(value("SOURCES")),
+                  dsp_flags=shlex.split(value("DSP_FLAGS")),
+                  bridge_tick_flags=shlex.split(value("TICK_FLAGS")),
+                  profile_identity=value("IDENTITY"))
+    profdata = os.environ.get("PGO_CONFIG_LLVM_PROFDATA")
+    if profdata:
+        config.update(profile_identity="llvm-ir-indexed-v1",
+                      llvm_profdata=shlex.split(profdata),
+                      target_flags=shlex.split(value("TARGET_FLAGS")))
+    return config
+
+
+def configured_build(root: Path) -> dict:
+    return json.loads(subprocess.check_output(
+        ["make", "--no-print-directory", "-s", *SETTINGS, "pgo-gui-config"],
+        cwd=root, text=True, timeout=30))
 
 
 def build_identity(root: Path) -> tuple[dict, dict]:
-    config = json.loads(subprocess.check_output(
-        ["make", "--no-print-directory", "-s", *SETTINGS, "pgo-gui-config"],
-        cwd=root, text=True, timeout=30))
+    config = configured_build(root)
     compiler = profile_bundle.compiler_info(config.pop("compiler_command"))
     return config, compiler
 

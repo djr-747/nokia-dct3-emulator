@@ -6,6 +6,7 @@
 #include "dsp/c54x/dsp54_bridge_internal.h"
 #include "dsp/c54x/dsp54_bridge_tx_monitor.h"
 #include "machine/machine.h"
+#include "host/audio.h"
 #include "cosim_rf_monitor_test_support.h"
 #include "gsm/bts/gsm_bts_ports.h"
 #include "gsm/l1/gsm_ul.h"
@@ -72,6 +73,29 @@ static void (*stub_port_write)(void *, uint16_t, uint16_t);
 static void (*stub_port_write_with_pc)(void *, uint16_t, uint16_t, uint16_t);
 
 static unsigned dsp_status_reads;
+static int stub_serial_rx_enabled;
+static Dct3AudioConnector stub_connector;
+
+Dct3AudioConnector machine_audio_connector(const Dct3Machine *machine)
+{
+    (void)machine;
+    return stub_connector;
+}
+
+bool emu_audio_cobba_mic_connected(Mad2 *mad2, uint16_t control, uint16_t gain, uint16_t pdata)
+{
+    (void)mad2;
+    if (stub_connector == DCT3_AUDIO_CONNECTOR_NHM5_JANETTE)
+        return control == 0x626u && gain == 0xed4u && pdata == 0;
+    return true;
+}
+
+int dsp54_serial_rx_enabled(const Dsp54 *dsp, unsigned port)
+{
+    CHECK(dsp != NULL && port == 0u);
+    return stub_serial_rx_enabled;
+}
+
 void dsp54_status(const Dsp54 *dsp, Dsp54Status *out)
 {
     CHECK(dsp != NULL);
@@ -361,6 +385,20 @@ static void test_rx_detach_rebind_is_safe(void)
     CHECK(record.sequence == 1u);
 }
 
+static void fake_event_observe_rf(void *context, DspRfObservers observers)
+{
+    *(DspRfObservers *)context = observers;
+}
+
+static void fake_event_inspect(const void *context, DspEventStatus *status)
+{
+    (void)context;
+    *status = (DspEventStatus){
+        .phase = "MDI REPLY", .next_wake = 100000, .rom_version = 6,
+        .mdi_consumer = 4, .mdi_producer = 9, .short_event = 0x0089, .mdi_posted = true,
+    };
+}
+
 static void test_console_rebinds_after_c54x_reset(void)
 {
     static Dct3Machine machine;
@@ -381,6 +419,35 @@ static void test_console_rebinds_after_c54x_reset(void)
 
     cosim_console_init(&console, &monitor, &tx_monitor);
     cosim_console_set_enabled(&console, 1);
+    machine.dsp_composition = DSP_COMPOSITION_HLE;
+    CHECK(cosim_console_bind_machine(&console, &machine) == 1);
+    CHECK(cosim_console_try_attach(&console) == 0);
+    CHECK(console.attached == 0u);
+
+    const DspOps event_dsp = {
+        .observe_rf = fake_event_observe_rf, .inspect_event = fake_event_inspect,
+    };
+    DspRfObservers observers = {0};
+    machine.dsp_selected = &event_dsp;
+    machine.mad2.dsp_backend = &observers;
+    CHECK(cosim_console_try_attach(&console) == 1);
+    CHECK(observers.rx == &monitor.observer_context);
+    CHECK(observers.tx_iq == &monitor.tx_iq_observer);
+    CHECK(observers.tx_events == &tx_monitor);
+    GuiCosimSnapshot event_snapshot = {0};
+    CHECK(cosim_console_snapshot(&console, &event_snapshot) == 1);
+    CHECK(!event_snapshot.dsp.valid && event_snapshot.event_dsp.rom_version == 6);
+    CHECK(strcmp(event_snapshot.event_dsp.phase, "MDI REPLY") == 0);
+    CHECK(event_snapshot.event_dsp.next_wake == 100000);
+    CHECK(event_snapshot.event_dsp.mdi_consumer == 4);
+    CHECK(event_snapshot.event_dsp.mdi_producer == 9);
+    CHECK(event_snapshot.event_dsp.short_event == 0x0089 && event_snapshot.event_dsp.mdi_posted);
+    cosim_console_detach(&console);
+    CHECK(!console.attached && !observers.rx && !observers.tx_iq && !observers.tx_events);
+
+    machine.dsp_selected = NULL;
+    machine.mad2.dsp_backend = &bridge;
+    machine.dsp_composition = DSP_COMPOSITION_C54X;
     CHECK(cosim_console_bind_machine(&console, &machine) == 1);
     CHECK(cosim_console_try_attach(&console) == 1);
     CHECK(console.attached == 1u);
@@ -690,6 +757,7 @@ static void test_console_counter_only_attach(void)
     machine.cobba_rf.observer.transport_pattern = 1;
     bridge.dsp = dsp;
     bridge.tick_svc.radio.rf = &machine.cobba_rf;
+    machine.dsp_composition = DSP_COMPOSITION_C54X;
     machine.mad2.dsp_backend = &bridge;
     setenv("GUICOSIM", "0", 1);
     setenv("DSP54_RF_PRECLOCK_DIRECT_COUNT", "0", 1);
@@ -1398,6 +1466,7 @@ static void producer_observer_attach_child(void)
     setup_direct_rf(&machine.cobba_rf, 0u);
     bridge.dsp = dsp;
     bridge.tick_svc.radio.rf = &machine.cobba_rf;
+    machine.dsp_composition = DSP_COMPOSITION_C54X;
     machine.mad2.dsp_backend = &bridge;
     cosim_console_init(&console, &monitor, &tx_monitor);
     if (!cosim_console_producer_observation_enabled(&console) ||
@@ -1449,18 +1518,57 @@ static void test_console_dsp_snapshot_is_opt_in_and_read_only(void)
     CHECK(provider.snapshot(provider.opaque, &snapshot));
     CHECK(!snapshot.dsp.valid && dsp_status_reads == before);
     console.monitor_enabled = 1;
+    machine.dsp_composition = DSP_COMPOSITION_HLE;
+    CHECK(provider.snapshot(provider.opaque, &snapshot));
+    CHECK(!snapshot.dsp.valid && dsp_status_reads == before);
+
+    machine.dsp_composition = DSP_COMPOSITION_C54X;
     CHECK(provider.snapshot(provider.opaque, &snapshot));
     CHECK(snapshot.dsp.valid && dsp_status_reads == before + 1);
     CHECK(snapshot.dsp.pc == 0x1234 && snapshot.dsp.xpc == 2);
     CHECK(snapshot.dsp.sp == 0x2345 && snapshot.dsp.ifr == 4);
     CHECK(snapshot.dsp.imr == 7 && snapshot.dsp.st1 == 0x800);
     CHECK(snapshot.dsp.idle && snapshot.dsp.pmst == 0xffc0);
+    CHECK(!snapshot.codec_mic_open);
+
+    bridge.dsp_run = 1;
+    CHECK(provider.snapshot(provider.opaque, &snapshot));
+    CHECK(!snapshot.codec_mic_open);
+    stub_serial_rx_enabled = 1;
+    CHECK(provider.snapshot(provider.opaque, &snapshot));
+    CHECK(snapshot.codec_mic_open);
+
+    bridge.selected_image_protocol = DSP54_RF_PROTOCOL_ROM6;
+    bridge.cobba_regs.reg[8] = 0x060a;
+    CHECK(provider.snapshot(provider.opaque, &snapshot));
+    CHECK(snapshot.dsp.valid && !snapshot.codec_mic_open);
+    bridge.cobba_regs.reg[8] = 0x060b;
+    CHECK(provider.snapshot(provider.opaque, &snapshot));
+    CHECK(snapshot.dsp.valid && snapshot.codec_mic_open);
+    stub_serial_rx_enabled = 0;
+    CHECK(provider.snapshot(provider.opaque, &snapshot));
+    CHECK(snapshot.dsp.valid && snapshot.codec_mic_open);
+    stub_connector = DCT3_AUDIO_CONNECTOR_NHM5_JANETTE;
+    bridge.cobba_regs.reg[8] = 0x626;
+    bridge.cobba_regs.reg[9] = 0x207;
+    CHECK(provider.snapshot(provider.opaque, &snapshot));
+    CHECK(!snapshot.codec_mic_open);
+    bridge.cobba_regs.reg[9] = 0xed4;
+    CHECK(provider.snapshot(provider.opaque, &snapshot));
+    CHECK(snapshot.codec_mic_open);
+    stub_connector = DCT3_AUDIO_CONNECTOR_UNMODELED;
+    bridge.dsp_run = 0;
+    CHECK(provider.snapshot(provider.opaque, &snapshot));
+    CHECK(snapshot.dsp.valid && !snapshot.codec_mic_open);
+    unsigned after = dsp_status_reads;
+
     bridge.dsp = (Dsp54 *)&other_token;
     CHECK(provider.snapshot(provider.opaque, &snapshot));
-    CHECK(!snapshot.dsp.valid && dsp_status_reads == before + 1);
+    CHECK(!snapshot.dsp.valid && !snapshot.codec_mic_open && dsp_status_reads == after);
     console.attached = 0;
     CHECK(provider.snapshot(provider.opaque, &snapshot));
-    CHECK(!snapshot.dsp.valid && dsp_status_reads == before + 1);
+    CHECK(!snapshot.dsp.valid && !snapshot.codec_mic_open && dsp_status_reads == after);
+    stub_serial_rx_enabled = 0;
 }
 
 int main(void)

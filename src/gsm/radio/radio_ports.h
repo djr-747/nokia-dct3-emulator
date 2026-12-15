@@ -251,19 +251,9 @@ void rf_traffic_assignment_bound(GsmBtsTrafficAssignmentState *s,
     const GsmBtsRxAssignment *serving);
 void rf_sdcch_dl_invalidate(GsmBtsState *bts);
 void rf_ua_invalidate(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverState *obs, unsigned count);
-int rf_ua_mo_disc_deferred(const GsmBtsState *bts);
-void rf_ua_mo_disc_deferred_cleanup(GsmBtsState *bts, CobbaRadio *radio,
-                                    int preserve_history);
-void rf_ua_mo_disc_deferred_abort(GsmBtsState *bts, CobbaRadio *radio,
-                                  CobbaObserverState *obs);
-/* Native op02 invalidation clears every response lane except an already
- * admitted MO DISC whose release token and immutable air tuple are still
- * current.  Generic reconfigure/reset callers continue to use the ordinary
- * invalidation above. */
-int rf_ua_mo_disc_hold_valid(const GsmBtsState *bts, const CobbaRadio *radio);
-void rf_ua_invalidate_op02(GsmBtsState *bts, CobbaRadio *radio,
-                           CobbaObserverState *obs, unsigned count);
 void rf_native_channel_invalidate(CobbaRadio *radio);
+int rf_sdcch_uplink_received(const GsmBtsState *bts, CobbaRadio *radio,
+                             const GsmUlBlock *block);
 int rf_native_channel_idle_configured(const CobbaRadio *radio);
 int rf_tx_service_assignment_snapshot(
     const struct GsmBtsState *bts, const struct CobbaRadio *radio,
@@ -318,6 +308,10 @@ int rf_disc_enqueue(GsmBtsState *bts, CobbaRadio *radio,
                     CobbaHandset *handset, CobbaObserverState *obs,
                     int bts_on, uint32_t bts_phase_qs,
                     const GsmUlBlock *decoded);
+int rf_sdcch_assignment_ack(const GsmBtsTrafficAssignment *p,
+                             const GsmUlBlock *block, uint32_t delivery_fn);
+void rf_p1_ul_handoff(const GsmBtsState *bts, CobbaRadio *radio,
+                      const GsmUlBlock *block, const GsmBtsRxAssignment *prior);
 int rf_p1_ul_enqueue(CobbaRadio *radio, const GsmUlBlock *block,
                      const GsmBtsRxAssignment *a);
 int rf_tx_overlap_identity(const CobbaRfTxLaneRecord *record,
@@ -366,6 +360,7 @@ int rf_bts_facch_dl_target_sample(
     const GsmBtsRxAssignment *assignment,
     const CobbaRfTxTargetStamp *cookie);
 int cobba_rf_bts_queue_facch_dl_assignment(CobbaRfOwner *o, const CobbaRfFacchDlRequest *request, const GsmBtsRxAssignment *assignment, const CobbaRfTxTargetStamp *cookie);
+bool rf_sacch_dl_assignment_current(const GsmBtsState *bts, const CobbaRadio *radio);
 void rf_sacch_dl_service(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverState *obs, int bts_on, int bts_locked, uint64_t now_qs);
 
 /* Channel-activate/drop/sampler cluster (Phase 9B-23): UA/LU/release/disc
@@ -399,7 +394,6 @@ int rf_bts_assigned_idle_sample(GsmBtsState *bts, CobbaRadio *radio,
                                 CobbaHandset *handset, int bts_on,
                                 uint32_t fn, uint32_t pos, uint16_t arfcn,
                                 int16_t *direct_sample);
-void rf_bts_sacch_prepare(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, uint32_t block_fn, unsigned kind);
 void rf_traffic_assignment_invalidate(GsmBtsTrafficAssignmentState *s);
 int rf_agch_activate_pending_assignment(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs);
 int rf_agch_same_event(GsmBtsState *bts, uint64_t source_seq, uint8_t ra,
@@ -468,7 +462,8 @@ void rf_disc_teardown_fire_deferred(GsmBtsState *bts, CobbaRadio *radio,
                                     int bts_locked, uint64_t now_s);
 int rf_rach_trace_take(CobbaObserverState *ob);
 void rf_sacch_dl_invalidate(GsmBtsState *bts, unsigned count);
-void rf_traffic_assignment_queue(GsmBtsTrafficAssignmentState *s,
+/* True only when this request created a new reservation. */
+int rf_traffic_assignment_queue(GsmBtsTrafficAssignmentState *s,
     const GsmBtsRxAssignment *serving,
     const CobbaRfSdcchDlRequest *request, uint64_t start_qs,
     uint64_t end_qs);

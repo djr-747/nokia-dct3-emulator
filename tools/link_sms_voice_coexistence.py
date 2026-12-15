@@ -5,7 +5,7 @@ One handset, an ordinary voice peer and an ordinary SMS sender use the productio
 relay. Normal SDL keys answer; the remote peer hangs up after a fixed interval.
 BTS/network facts select test actions. Private handset observation is disabled.
 This qualifies coexistence ordering, not performance or complete audio quality.
-Run through tools/safe_run.sh with the exclusive emulator slot.
+Run through tools/safe_run.sh with the exclusive emulator slot and a disk-backed output directory.
 """
 from __future__ import annotations
 
@@ -233,7 +233,7 @@ def main():
     storage_inputs = relay_worker_inputs(args.relay, args.relay_worker)
     args.relay_worker = storage_inputs[0]
     artifacts = [args.binary, args.relay, args.peer, args.voice_peer, args.input_library, Path(__file__),
-                 FIRMWARE, IMAGE, DROM, REPLAY, ROOT / "third_party/swsim/gsm.json", *storage_inputs]
+                 FIRMWARE, IMAGE, DROM, REPLAY, *storage_inputs]
     for path in artifacts:
         if not path.is_file():
             parser.error("missing input: " + str(path))

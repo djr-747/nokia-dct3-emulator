@@ -91,13 +91,73 @@ static void machine_cobba_install(Dct3Machine *m) {
             mad2_plmn_parse(bts_plmn, bts.plmn);
     }
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(m->cobba_rf));
-    cobba_rf_install_bts_config(&cobba_owner, &bts);
+    /* A cold host selection can arrive after the default network was
+     * installed. Use the explicit configuration boundary before the first
+     * guest step. Never move an on-air cell during a live card change. */
+    if (m->cobba_rf.bts.frozen &&
+        memcmp(m->cobba_rf.bts.cfg.plmn, bts.plmn, sizeof bts.plmn))
+        cobba_rf_reconfigure_bts(&cobba_owner, &bts);
+    else
+        cobba_rf_install_bts_config(&cobba_owner, &bts);
     /* The audible lab cell follows the installed carrier (explicit
      * DSP54_RF_CELLS always wins): without this the level table keeps the
      * legacy {1:-60} while the cell transmits on the profile carrier, and a
      * single-band 1800/1900 handset hears nothing. Seeded here because the
      * install entry runs its lazy init before the config copy lands. */
     cobba_rf_seed_lab_cells(&m->cobba_rf.radio, m->cobba_rf.bts.cfg.arfcn);
+}
+
+int machine_mount_sim(Dct3Machine *m, const SimCard *card, int live)
+{
+    if (!simi_mount(&m->mad2, card, live))
+        return 0;
+    m->dsp_svc_valid = 0;
+    // Seed the laboratory cell on cold start. A live tray change must
+    // leave the running cell and the radio protocol state alone.
+    if (!live)
+        machine_cobba_install(m);
+    return 1;
+}
+
+void machine_save_sim_tray(const Dct3Machine *m, SimState *tray)
+{
+    *tray = m->mad2.sim;
+    const uint64_t now = m->mad2.rtc_mono;
+    if (tray->insert_cyc)
+        tray->insert_cyc = tray->insert_cyc > now ? tray->insert_cyc - now : 1;
+    sim_warm_reset(tray);
+}
+
+void machine_restore_sim_tray(Dct3Machine *m, const SimState *tray)
+{
+    m->mad2.sim = *tray;
+    m->dsp_svc_valid = 0;
+    machine_cobba_install(m);
+}
+
+int machine_install_scan_cell(Dct3Machine *m, const char *carrier,
+                              const char *plmn)
+{
+    const int arfcn = gsm_bts_parse_carrier_override(carrier);
+    if (arfcn <= 0)
+        return 0;
+
+    CobbaRfBtsConfig scan;
+    memcpy(&scan, &m->cobba_rf.bts.cfg, sizeof scan);
+    if (plmn && !mad2_plmn_parse(plmn, scan.plmn))
+        return 0;
+
+    scan.arfcn = scan.agch_arfcn = (uint16_t)arfcn;
+    scan.lab_carrier_override = arfcn;
+    scan.agch_assignment_valid = 1;
+    scan.agch_tn = GSM_AGCH_FIXED_TN;
+    scan.agch_subslot = GSM_AGCH_FIXED_SUBSLOT;
+    scan.agch_tsc = GSM_AGCH_FIXED_TSC;
+    scan.bsic ^= 8u;
+    scan.cid++;
+    scan.lac++;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&m->cobba_rf);
+    return cobba_rf_install_scan_cell(&owner, &scan, -66);
 }
 
 /* DSP-ROM generation tag for the log origin (MDI unification): rom= names
@@ -188,6 +248,7 @@ Dsp54ImageResolveError machine_init_with_image_request(
     machine_cobba_init(m, prof);
     mad2_init_body(&m->mad2, prof, m->dsp_selected, 0, NULL);
     machine_cobba_install(m);
+    (void)machine_dsp_services_ref(m);
     /* ... and mirror it into mad2.dsp_override TRANSITIONALLY. Mad2-field
      * readers in scheduler/bus/snapshot/mdi still read the mirror and migrate
      * in later slices; this mirror write is the only writer. */
@@ -330,24 +391,17 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
     // ROM-4 set (5110/6110/3210 + variants); the native 5110 profile binds the
     // mad2_dsp_c54x cosim directly.
     rom6_reset(m);      // explicit per-boot build of the rom6 engine state (memset already zeroed it)
-    { DspHostServices svc4 = machine_dsp_services(machine_from_mad2(m));
-      void *ctx4 = machine_dsp_ctx(m, &mad2_dsp_rom4);
-      rom4_reset(ctx4, &svc4);
-      // Model RF capability into the ROM-4 engine (follows the memset above,
-      // so a bare-Mad2/test reset keeps the single-band default 0, and the
-      // legacy ARFCN-1 carrier).
-      ((Rom4Dsp*)ctx4)->dual_band =
-          (prof && prof->dual_band) ? 1u : 0u;
-      ((Rom4Dsp*)ctx4)->servingArfcn = (uint16_t)machine_lab_carrier(prof);
-      ((Rom4Dsp*)ctx4)->serveDefer = (prof && prof->serve_defer) ? prof->serve_defer : 0u; }
+    // The embedded ROM-4 reset uses only its own state. The legacy entry
+    // point can initialize a bare Mad2 without machine-owned DSP services.
+    rom4_reset(&m->rom4, NULL);
+    m->rom4.dual_band = (prof && prof->dual_band) ? 1u : 0u;
+    m->rom4.servingArfcn = (uint16_t)machine_lab_carrier(prof);
+    m->rom4.serveDefer = (prof && prof->serve_defer) ? prof->serve_defer : 0u;
     // Slices 3.3/3.4: the MDI observer, GSM-bridge cell state, and COBBA
     // RF/BTS runtime are machine-owned, not device state — machine_init()
     // constructs them after this body (see machine_cobba_init below). The
     // legacy direct-Mad2 mad2_init() path below leaves them unowned (a bare
     // Mad2 has no machine); fixtures needing them use machine_init().
-    // Seed the card identity for the selected backend. This is only the pre-read
-    // default; once EF_IMSI/EF_AD are returned, RF/GSM uses those active values.
-    if (!warm) mad2_sim_select_plmn(m, dsp_active);
     m->fw    = prof->fw;   // constant fallbacks; the shell overlays signature hits via model_resolve()
     // Healthy power readings so the firmware doesn't abort boot on a flat battery.
     // Sourced from the model profile's CCONT A/D reset defaults (per-model pack).
@@ -367,6 +421,8 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
     // Seed the opaque CCONT (ADC defaults + cascade reset, Phase 10).
     ccont_init(&m->ccont, prof->battery.vbatt, prof->battery.bsi,
                prof->battery.temp, prof->battery.charger, prof->ccont_poweron_int);
+    if (prof->battery.charger_circuit == DCT3_CHARGER_PSCC_NSE8)
+        ccont_pscc_init(&m->ccont);
     m->ccont.adc[0] = 0x03FF;                 // accessory detect: open circuit / no headset
     // Analog RSSI (CCONT ADC channel 1): jmacato (github.com/jmacato) §5.3 known-good boot value 0x220 — the CCONT-side
     // analog received-level sample the firmware radio task reads (separate from the DSP MDI RSSI).
@@ -430,8 +486,7 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
     // -> infinite ISR spin). RTCALARM=1 arms the assertion (with an un-ack auto-release
     // safety); off by default so a 0x0B/0x0C arm + INT7 unmask can never hang the boot.
     m->rtc.alr_enabled = getenv("RTCALARM") ? 1 : 0;
-    // No accessory in the pop-port / headset jack (deterministic "nothing connected").
-    m->accessory_present = 0;
+    m->audio_accessory = DCT3_ACCESSORY_NONE;
     // Power key held: the user powers on by holding PWR. The keypad scanner reads
     // the power key in its "special" pass (row-direction 0xE0) as code 0x80+col;
     // col 1 (=129) is the power key. Holding it makes the firmware derive a valid
@@ -441,6 +496,9 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
         _Static_assert((int)KP_SCAN_PLAIN == (int)KEYPAD_SCAN_PLAIN, "keypad scan mirror");
         _Static_assert((int)KP_SCAN_DIR_AWARE == (int)KEYPAD_SCAN_DIR_AWARE, "keypad scan mirror");
         _Static_assert((int)KP_SCAN_SERIAL == (int)KEYPAD_SCAN_SERIAL, "keypad scan mirror");
+        _Static_assert((int)KP_SLIDE_IRQ0 == (int)KEYPAD_SLIDE_IRQ0, "keypad slide mirror");
+        _Static_assert((int)KP_SLIDE_IRQ7 == (int)KEYPAD_SLIDE_IRQ7, "keypad slide mirror");
+        _Static_assert((int)KP_SLIDE_SERIAL_IRQ0 == (int)KEYPAD_SLIDE_SERIAL_IRQ0, "keypad slide mirror");
         KeypadConfig kcfg;
         kcfg.scan = prof ? (int)prof->keypad.scan : KEYPAD_SCAN_PLAIN;
         kcfg.power_special_cols = prof ? prof->keypad.power_special_cols : 0;
@@ -510,11 +568,11 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
         dgeo.x_mirror = prof ? prof->lcd.x_mirror : 0;
         display_init(&m->display, &dgeo);   // mode=2: PCD8544 powers up normal by the fw init
     }
-    // Seed the opaque SIM (Phase 10). Present by default (a modeled GSM test SIM);
+    // Create the built-in GSM subscription before installing the serving cell.
     // the firmware's SIM driver detects it via ATR + EF reads over T=0, clearing
     // the disp49 SIM gate faithfully. Toggle off (SIMABSENT) to model "no SIM".
     // CHV1 (PIN): default = active SIM with CHV1 DISABLED (no PIN prompt) — a convenience
-    // for the emulated/fake SIM so boot reaches the live UI without a PIN entry. Knobs:
+    // for the test subscription. Runtime configuration follows.
     // SIMPINON=1 enables CHV1 (PIN "1234", PUK "12345678", 3/10 tries) to exercise the PIN
     // path. SIMPIN and SIMPUK set the codes.
     // SIMWWT: periodic raise of SIMI_UART_INT bit 5 (= ISO-7816 T=0 Work Waiting Time
@@ -531,7 +589,7 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
             wwt = (n == 1) ? 125000ull : n;
         }
         const char *pin_enabled = getenv("SIMPINON");
-        sim_init(&m->sim, getenv("SIMABSENT") ? 0 : 1,
+        simi_init(&m->sim, getenv("SIMABSENT") ? 0 : 1,
                  getenv("SIMPIN"), getenv("SIMPUK"),
                  pin_enabled && atoi(pin_enabled) != 0, wwt);
     }
@@ -602,6 +660,13 @@ void machine_roller_reset(Dct3Machine *mach, uint8_t *phase)
     machine_roller_write(mach, *phase);
 }
 
+void machine_slide_set(Dct3Machine *mach, int open)
+{
+    const ModelProfile *model = mach->mad2.model;
+    mad2_slide_set(&mach->mad2.keypad, mach->mad2.mem, mach->mad2.mem_mask,
+                   model ? model->mem.mmio_base : 0, &mach->mad2.irq_pending, open);
+}
+
 int machine_roller_step(Dct3Machine *mach, uint8_t *phase, int up)
 {
     if (!mach->mad2.mem || !mach->mad2.model ||
@@ -614,24 +679,35 @@ int machine_roller_step(Dct3Machine *mach, uint8_t *phase, int up)
     return 1;
 }
 
+void machine_save_external_eeprom(const Dct3Machine *mach, MachineExternalEepromState *saved) {
+    memcpy(saved->contents, mach->mad2.i2c_eeprom, sizeof saved->contents);
+    saved->loaded = mach->mad2.i2c_loaded;
+    saved->source_file = mach->mad2.i2c_src_file;
+    saved->family_pending = mach->mad2.i2c_family_pending;
+    saved->writes = mach->mad2.i2c_eeprom_writes;
+}
+
+void machine_restore_external_eeprom(Dct3Machine *mach, const MachineExternalEepromState *saved) {
+    memcpy(mach->mad2.i2c_eeprom, saved->contents, sizeof saved->contents);
+    mach->mad2.i2c_loaded = saved->loaded;
+    mach->mad2.i2c_src_file = saved->source_file;
+    mach->mad2.i2c_family_pending = saved->family_pending;
+    mach->mad2.i2c_eeprom_writes = saved->writes;
+}
+
 void machine_warm_reset_rebuild(Dct3Machine *mach, void *backend,
                                 const MachineWarmResetCapsule *capsule) {
     const ModelProfile *profile = mach->mad2.model;
+    const MachinePowerInputs power_inputs = machine_save_power_inputs(mach);
     mad2_init_body(&mach->mad2, profile, mach->dsp_selected, 1, backend);
-    memcpy(mach->mad2.i2c_eeprom, capsule->i2c_eeprom,
-           sizeof capsule->i2c_eeprom);
-    mach->mad2.i2c_loaded = capsule->i2c_loaded;
-    mach->mad2.i2c_src_file = capsule->i2c_src_file;
-    mach->mad2.i2c_family_pending = capsule->i2c_family_pending;
-    mach->mad2.i2c_eeprom_writes = capsule->i2c_eeprom_writes;
-    mach->mad2.sim = capsule->sim;
+    machine_restore_power_inputs(mach, power_inputs);
+    machine_restore_external_eeprom(mach, &capsule->eeprom);
     machine_restore_flash_after_reset(mach, &capsule->flash);
-    sim_warm_reset(&mach->mad2.sim);
     mach->mad2.fw = capsule->fw;
     mach->diag = capsule->diag;
     mach->runtime_identity = capsule->runtime_identity;
     machine_cobba_init(mach, profile);
-    machine_cobba_install(mach);
+    machine_restore_sim_tray(mach, &capsule->sim);
 }
 
 void machine_dsp_backend_reset(Dct3Machine *mach, const DspOps *dsp) {
@@ -639,11 +715,13 @@ void machine_dsp_backend_reset(Dct3Machine *mach, const DspOps *dsp) {
     const DspOps* d = m ? dsp : 0;
     if (!d || !d->reset) return;
     DspHostServices svc = machine_dsp_services(mach);
+#if DCT3_HAS_C54X
     /* Arm the bridge's opaque-cookie tick resolver from machine-owned code
      * before the backend reset runs, so every backend-reset path
      * (production and test) resolves dispatch-fresh tick services. */
     c54x_backend_set_tick_resolver(
         (DspTickServices (*)(const void *))machine_dsp_tick_services);
+#endif
     d->reset(machine_dsp_ctx(m, d), &svc);
 #if DCT3_HAS_C54X
     /* The backend reset clears its execution envelope, including the copied
@@ -746,13 +824,17 @@ DspHostServices *machine_dsp_services_ref(Dct3Machine *mach) {
             s.sim.has_msid_override =
                 (uint8_t)(dsp_msid_override(m, s.sim.msid_override) != 0);
         }
-        // COBBA serial for the {74 34} mint: a valid persistent identity wins;
-        // otherwise derive it from the profile's pinned MSID. Backends observe
-        // copied service data, never the provisioning service.
+        // ROM4's event worker uses the serial register bank shared with stock
+        // co-simulation and external EEPROM provisioning. Other projections
+        // retain their profile identity when no runtime identity was set.
         {
             if (mach->runtime_identity.has_cobba_serial)
                 memcpy(s.sim.cobba_serial, mach->runtime_identity.cobba_serial,
                        sizeof s.sim.cobba_serial);
+            else if (mach->dsp_image.protocol == DSP54_RF_PROTOCOL_ROM4 &&
+                     mach->dsp_selected && mach->dsp_selected->inspect_event)
+                cobba_serial_resolve_msid(model_board_cobba_msid(m->model),
+                                          s.sim.cobba_serial);
             else
                 cobba_serial_resolve_msid(m->model ? m->model->identity.msid : NULL,
                                           s.sim.cobba_serial);
@@ -796,36 +878,43 @@ DspHostServices machine_dsp_services(Dct3Machine *mach) {
 }
 
 static DspTickServices machine_dsp_tick_services_clocked(Dct3Machine *mach,
-                                                           uint64_t rtc_mono,
-                                                           uint64_t dsp_steps) {
-    DspTickServices s;
-    memset(&s, 0, sizeof s);
-    if (!mach) return s;
-    s.mem.base = mach->mad2.mem;
-    s.mem.mask = mach->mad2.mem_mask;
-    s.clock.rtc_mono = rtc_mono;
-    s.clock.dsp_steps = dsp_steps;
-    s.irq.raise_irq = dsp_svc_raise_irq;
-    s.irq.raise_fiq = dsp_svc_raise_fiq;
-    s.irq.ctx = &mach->mad2;
-    s.radio.rf = &mach->cobba_rf;
-    s.radio.rf_synth_model = mach->mad2.model ? mach->mad2.model->rf_synth_model : 0u;
-    s.radio.dsp_image_id = (uint8_t)mach->dsp_image.id;
-    s.radio.dsp_image_error = (uint8_t)mach->dsp_image.error;
-    s.radio.dsp_image_protocol = (uint8_t)mach->dsp_image.protocol;
-    s.radio.rf_topology = mach->mad2.model
-        ? (uint8_t)mach->mad2.model->rf_topology : 0u;
-    return s;
+                                                          uint64_t rtc_mono,
+                                                          uint64_t dsp_steps)
+{
+    if (!mach)
+        return (DspTickServices){0};
+    const ModelProfile *model = mach->mad2.model;
+    return (DspTickServices){
+        .mem = {
+            .base = mach->mad2.mem,
+            .mask = mach->mad2.mem_mask,
+        },
+        .clock = {
+            .rtc_mono = rtc_mono,
+            .dsp_steps = dsp_steps,
+        },
+        .irq = {
+            .raise_irq = dsp_svc_raise_irq,
+            .raise_fiq = dsp_svc_raise_fiq,
+            .ctx = &mach->mad2,
+        },
+        .radio = {
+            .rf = &mach->cobba_rf,
+            .rf_synth_model = model ? model->rf_synth_model : 0u,
+            .dsp_image_id = (uint8_t)mach->dsp_image.id,
+            .dsp_image_error = (uint8_t)mach->dsp_image.error,
+            .dsp_image_protocol = (uint8_t)mach->dsp_image.protocol,
+            .rf_topology = model ? (uint8_t)model->rf_topology : 0u,
+        },
+    };
 }
 
-DspTickServices machine_dsp_tick_services(Dct3Machine *mach) {
-    if (!mach) {
-        DspTickServices s;
-        memset(&s, 0, sizeof s);
-        return s;
-    }
+DspTickServices machine_dsp_tick_services(Dct3Machine *mach)
+{
+    if (!mach)
+        return (DspTickServices){0};
     return machine_dsp_tick_services_clocked(mach, mach->mad2.rtc_mono,
-                                               mach->mad2.dsp_steps);
+                                             mach->mad2.dsp_steps);
 }
 
 /* Worker-thread variant: the caller supplies the tick's captured

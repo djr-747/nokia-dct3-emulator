@@ -25,6 +25,32 @@
       ]
     },
     {
+      "id": "c54",
+      "paths": [
+        "src/lib/c54/*.c",
+        "src/lib/c54/*.h",
+        "src/lib/c54/ops/*.inc",
+        "src/lib/c54/generated/*.inc"
+      ],
+      "exports": [
+        "src/lib/c54/c54.h",
+        "src/lib/c54/mmr.h"
+      ],
+      "may_depend_on": [],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf",
+        "clock_gettime",
+        "malloc",
+        "calloc",
+        "realloc"
+      ]
+    },
+    {
       "id": "dsp-c54x",
       "paths": [
         "src/dsp/c54x/*.c",
@@ -34,11 +60,19 @@
       ],
       "exports": [
         "src/dsp/c54x/dct3_dsp54.h",
+        "src/dsp/c54x/dsp54_device.h",
+        "src/dsp/c54x/chips/baseband/mad2_dsp.h",
+        "src/dsp/c54x/chips/timer.h",
+        "src/dsp/c54x/chips/timer_port.h",
+        "src/dsp/c54x/chips/vc5416/vc5416.h",
         "src/dsp/c54x/dsp54_image_loader.h",
         "src/dsp/c54x/dsp54_bridge_hpi.h",
         "src/dsp/c54x/dsp54_bridge_cobba.h",
         "src/dsp/c54x/dsp54_bridge_internal.h",
         "src/dsp/c54x/mad2_dsp_c54x.h",
+        "src/dsp/c54x/mu4/board.h",
+        "src/dsp/c54x/mu4/nand.h",
+        "src/dsp/c54x/dsp54_accif.h",
         "src/dsp/c54x/dsp54_bridge_requests.h",
         "src/dsp/c54x/dsp54_ctsi_p0f.h",
         "src/dsp/c54x/dsp54_bridge_tick.h",
@@ -56,11 +90,10 @@
         "src/dsp/c54x/dsp54_rf_schedule_trace.h",
         "src/dsp/c54x/dsp54_rf_counter.h",
         "src/dsp/c54x/dsp54_bridge_diag.h",
-        "src/dsp/c54x/dsp54_bridge_timed_output.h",
-        "src/dsp/c54x/dsp54_pay5110.h",
-        "src/dsp/c54x/dsp54_cosim_idle_hb.h"
+        "src/dsp/c54x/dsp54_bridge_timed_output.h"
       ],
       "may_depend_on": [
+        "c54",
         "dsp-contract",
         "harness",
         "third-party",
@@ -85,7 +118,10 @@
       ],
       "exports": [
         "src/dsp/host/dsp_driver.h",
+        "src/dsp/host/dsp_fbus.h",
+        "src/dsp/host/dsp_mu4_fbus.h",
         "src/dsp/host/dsp_services.h",
+        "src/dsp/host/dsp_hpi.h",
         "src/dsp/host/dsp_comm_trace.h",
         "src/dsp/host/dsp_mdi_trace.h",
         "src/dsp/host/dsp_hpi_trace.h",
@@ -120,7 +156,8 @@
       ],
       "exports": [
         "src/dsp/hle/rom4.h",
-        "src/dsp/hle/rom6.h"
+        "src/dsp/hle/rom6.h",
+        "src/dsp/hle/upload_verify.h"
       ],
       "may_depend_on": [
         "dsp-contract",
@@ -202,8 +239,19 @@
         "src/web/diagnostics.c",
         "src/web/diagnostics.h",
         "tools/boot_trace.c",
+        "tools/sim_card.c",
+        "tools/sim_store.c",
+        "tools/sim_store.h",
+        "tools/sim_host.c",
+        "tools/sim_host.h",
+        "tools/boot_trace_frontend.h",
+        "tools/boot_trace_power.h",
         "tools/boot_trace_config.c",
         "tools/boot_trace_config.h",
+        "tools/mu4_native.c",
+        "tools/mu4_native.h",
+        "tools/fbus_bridge.c",
+        "tools/fbus_bridge.h",
         "tools/gsm_link_bootstrap.c",
         "tools/gsm_link_bootstrap.h",
         "tools/rom6_identity_manifest.c",
@@ -214,6 +262,22 @@
         "tools/cosim_console.h",
         "tools/gui.h",
         "tools/gui_sdl.c",
+        "tools/gui_sdl_worker.h",
+        "tools/gui_pacing.h",
+        "tools/gui_controls.h",
+        "tools/gui_sim.h",
+        "tools/gui_sim_render.h",
+        "tools/gui_controls_render.h",
+        "tools/gui_host_monitor.h",
+        "tools/gui_host_wifi.h",
+        "tools/gui_host_inputs.h",
+        "tools/gui_host_inputs.c",
+        "tools/gui_handset_render.h",
+        "tools/gui_accessory.h",
+        "tools/handset_shells.h",
+        "tools/gui_shell_assets.h",
+        "tools/gui_shell_slide.h",
+        "tools/handset_shells/*.h",
         "tools/gui_mic.c",
         "tools/pcm_resample.c",
         "tools/gui_mic.h",
@@ -227,6 +291,8 @@
         "tools/gui_key_record.c",
         "tools/gui_key_record.h",
         "tools/gsm_live_peer_pcm.c",
+        "tools/gsm_live_peer_snapshot.c",
+        "tools/gsm_live_peer_snapshot.h",
         "tools/gsm_live_peer_pcm.h",
         "tools/gsm_live_peer_gui_queue.h",
         "tools/native_report_queue.h",
@@ -253,16 +319,20 @@
       ],
       "exports": [
         "tools/boot_trace_config.h",
+        "tools/sim_host.h",
         "tools/gsm_link_bootstrap.h",
         "tools/cosim_console.h",
         "tools/gsm_live_peer_pcm.h",
         "tools/gsm_live_peer_gui_queue.h",
         "tools/gui_key_record.h",
+        "tools/gui_pacing.h",
         "tools/gui_rf_monitor.h",
         "tools/gui_audio_meter.h",
         "tools/gui_buzzer_playback.h",
         "tools/gui_audio_playback.h",
         "tools/gui_mic.h",
+        "tools/gui_host_inputs.h",
+        "tools/gui_host_wifi.h",
         "tools/rom6_identity_manifest.h",
         "tools/dsp_sync_stats.h"
       ],
@@ -273,7 +343,8 @@
         "models",
         "services",
         "dsp-c54x",
-        "core"
+        "core",
+        "gsm-sim"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": []
@@ -488,6 +559,33 @@
       ]
     },
     {
+      "id": "gsm-sim",
+      "paths": [
+        "src/lib/gsm_sim/*.c",
+        "src/lib/gsm_sim/*.h"
+      ],
+      "exports": [
+        "src/lib/gsm_sim/gsm_sim.h"
+      ],
+      "may_depend_on": [],
+      "forbidden_identifiers": [
+        "Mad2",
+        "Dct3Machine",
+        "DspOps"
+      ],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf",
+        "malloc",
+        "calloc",
+        "realloc",
+        "free"
+      ]
+    },
+    {
       "id": "harness",
       "paths": [
         "tools/gsm_iq_fixture_export.c",
@@ -549,7 +647,8 @@
         "hw-mad2-peripherals",
         "models",
         "core",
-        "net"
+        "net",
+        "gsm-sim"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": []
@@ -672,7 +771,8 @@
         "src/hw/sim/sim.h"
       ],
       "may_depend_on": [
-        "core"
+        "core",
+        "gsm-sim"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": [
@@ -693,6 +793,8 @@
       ],
       "exports": [
         "src/machine/cobba_snapshot.h",
+        "src/machine/dsp_boot_mdi.h",
+        "src/machine/dsp_cold_boot.h",
         "src/machine/dsp_domain.h",
         "src/machine/dsp_domain_worker.h",
         "src/machine/dsp_transport.h",
@@ -705,12 +807,14 @@
         "dsp-hle",
         "dsp-c54x",
         "gsm-bts",
+        "gsm-l1",
         "gsm-radio",
         "hw-cobba",
         "hw-mad2-peripherals",
         "models",
         "services",
-        "core"
+        "core",
+        "gsm-sim"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": [
@@ -732,6 +836,7 @@
       "exports": [
         "src/models/3310/symbols_3310_v579.h",
         "src/models/5510/keymap.h",
+        "src/models/battery_pack.h",
         "src/models/dsp54_model_contract.h",
         "src/models/dsp_image_catalog.h",
         "src/models/mad2_sigs.h",
@@ -836,6 +941,7 @@
     {
       "id": "tests",
       "paths": [
+        "docs/research/c54x-conformance-20261204/verify-vectors.c",
         "tests/*.c",
         "tests/*.h",
         "tests/**/*.c",
@@ -861,7 +967,8 @@
         "models",
         "core",
         "services",
-        "tools"
+        "tools",
+        "gsm-sim"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": []
@@ -872,29 +979,18 @@
         "third_party/*.c",
         "third_party/*.h",
         "third_party/**/*.c",
-        "third_party/**/*.h",
-        "third_party/c54x/calypso_c54x_dispatch_handlers.inc",
-        "third_party/c54x/calypso_c54x_dispatch_table.inc"
+        "third_party/**/*.h"
       ],
       "exports": [
-        "third_party/c54x/calypso_c54x.h",
-        "third_party/c54x/calypso_c54x_inspect.h",
-        "third_party/c54x/calypso_c54x_corepcwhen_diag.h",
-        "third_party/c54x/calypso_c54x_irq_contract.h",
-        "third_party/c54x/calypso_c54x_irq_trace.h",
-        "third_party/c54x/calypso_c54x_jit.h",
-        "third_party/c54x/calypso_c54x_native.h",
-        "third_party/c54x/inc/hw/arm/calypso/calypso_debug.h",
-        "third_party/c54x/inc/hw/arm/calypso/calypso_full_pcb.h",
         "third_party/mgba-arm/include/mgba/internal/arm/decoder.h",
         "third_party/mgba-arm/include/mgba/internal/arm/isa-inlines.h",
         "third_party/stb/stb_image.h",
-        "third_party/swsim/include/sim_swsim.h",
         "third_party/quicly/include/quicly.h",
         "third_party/quicly/include/quicly/defaults.h",
         "third_party/quicly/include/quicly/sendstate.h",
         "third_party/quicly/include/quicly/streambuf.h",
         "third_party/jsmn/jsmn.h",
+        "third_party/gsm610/dct3_gsm_fr.h",
         "third_party/picotls/include/picotls/openssl.h"
       ],
       "may_depend_on": [],
@@ -908,8 +1004,7 @@
         "tools/dbgcon/dbgcon_selftest.c",
         "tools/dbgcon/dbgcon_stripcheck.c",
         "tools/disfw.c",
-        "tools/dsp/dsp_replay.c",
-        "tools/dsp54_tape_host.c",
+        "tools/dsp/mu4_factory_nand.c",
         "tools/dsp_runprog.c",
         "tools/dsp/viterbi_ref.c",
         "tools/dsp_frame.h",
@@ -928,6 +1023,8 @@
         "tools/archive/lpt_realphone.c",
         "tools/mbus_bridge.c",
         "tools/mbus_bridge.h",
+        "tools/serial_port.h",
+        "tools/fiasco.h",
         "tools/nokix/nokix.c",
         "tools/nvram/nvram.c",
         "tools/nvram/nvram.h",
@@ -941,12 +1038,15 @@
         "tools/simprobe.c",
         "tools/trace_names.h",
         "tools/gsm_link_peer.c",
-        "tools/gsm_link_sms_peer.c"
+        "tools/gsm_link_sms_peer.c",
+        "tools/perf/sim_bench.c"
       ],
       "exports": [
         "tools/dsp_frame.h",
         "tools/gsm_live_peer_script.h",
         "tools/mbus_bridge.h",
+        "tools/serial_port.h",
+        "tools/fiasco.h",
         "tools/sim_bridge.h",
         "tools/trace_names.h"
       ],
@@ -965,7 +1065,8 @@
         "hw-cobba",
         "hw-mad2-peripherals",
         "third-party",
-        "net"
+        "net",
+        "gsm-sim"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": []

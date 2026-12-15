@@ -251,8 +251,10 @@ void test_tx_iq_p27_decode_failure_is_visible_without_feedback(void)
     on_context.tx_iq_observer =
         cobba_rf_monitor_tx_iq_observer(&tx_iq_monitor);
 
-    cobba_rf_rach_service_ctx(&off_context);
-    cobba_rf_rach_service_ctx(&on_context);
+    CobbaRfOwner off_owner = cobba_rf_owner_from_state(&rf_tx_iq_off);
+    CobbaRfOwner on_owner = cobba_rf_owner_from_state(&rf_tx_iq_on);
+    cobba_rf_rach_service_ctx(&off_context, &off_owner);
+    cobba_rf_rach_service_ctx(&on_context, &on_owner);
     CHECK(rf_tx_iq_on.bts.rach.air_consumed == 1u);
     CHECK(rf_tx_iq_on.bts.rach.decode_result != GSM_RACH_DECODE_OK);
     CHECK(rf_tx_iq_off.bts.rach.decode_result ==

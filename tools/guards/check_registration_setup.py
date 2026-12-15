@@ -35,9 +35,22 @@ EXPECTED_SERVICE_PC = 0x0021FFA0
 # FN 0x0795 UA and pinned LCD. The accepted follow-up records servewatch one
 # instruction before RAMWATCH, so the current exact pin is the RAMWATCH store
 # at 42,064,099 (servewatch observes 42,064,098).
-# The ROM4 receive-window ownership and handset-local compare changes
-# move the same firmware store to 42,039,508 on two 50M A5/0 replays.
-EXPECTED_SERVICE_STEP = 42_039_508
+# The ROM4 receive-window and compare changes moved this store to
+# 42,039,508. Keeping P10 running at the SCH handoff moves it to
+# 42,039,490 with the same PC, LCD and registered-idle outcome. Seeding the
+# replacement P10 counter from the same FCCH origin as the SCH deadline
+# moves it to 42,039,505 with those same registration checks.
+# The empty NSE-1 connector advances the same service store to 42,009,728.
+# The matched prior build retains 42,039,505 and the same standby LCD.
+# Elapsed DSP cycle grants move the same organic store to 43,014,572.
+# The clean FIRE result skips the nominal burst-correction path, moving the
+# first full BCCH report ten steps earlier and this store nine steps earlier.
+# The same trace binary with PA38 pinned to 0x40 reproduces 41,999,957.
+# NSE-1 v5.30 uses a different CCONT sampling sequence with the BLS-2.
+# On this same binary the old BSI alone gives 42,000,021. Restoring
+# VBATT=0x2C0 as well as BSI=0x150 reproduces 41,999,948. In every
+# case the service PC and the entire standby LCD are identical.
+EXPECTED_SERVICE_STEP = 43_048_404
 EXPECTED_STEPS = 50_000_000
 EXPECTED_3310_STEPS = 100_000_000
 
@@ -80,9 +93,8 @@ AUDIT_RE = re.compile(
 RECOVERY_ON_RE = re.compile(r"\bHARNESS:\s*recovery\s+ON\b", re.IGNORECASE)
 
 _3310_REQUIRED_ENV = {
-    "PATH", "LC_ALL", "TZ", "TMPDIR", "SWSIM_FS_OUT",
+    "PATH", "LC_ALL", "TZ", "TMPDIR",
     "DSP54_COSIM", "DSP54_LOG", "DSP54_IMAGE",
-    "DSP54_RATIO_NUM", "DSP54_RATIO_DEN",
     "DSP54_PRIVATE_OBS", "DSP54_PRIVATE_OBS_AUDIT",
     "DSP54_PRIVATE_MUTATION_AUDIT", "DSP54_HOST_OBS",
     "DSP54_HOST_OBS_AUDIT", "RAMWATCH", "RAMWATCHLEN", "MDILOG",
@@ -119,7 +131,7 @@ def check_3310_trace(trace: Path, env_manifest: Path, steps: int) -> int:
         errors.append("clean environment must select DSP54_COSIM=1")
     if env.get("RAMWATCH", "").lower() != "0x11fd09" or env.get("RAMWATCHLEN") != "1":
         errors.append("clean environment must watch exactly 0x11FD09 for one byte")
-    for name in ("TMPDIR", "SWSIM_FS_OUT", "DSP54_IMAGE"):
+    for name in ("TMPDIR", "DSP54_IMAGE"):
         if not env.get(name, "").startswith("/"):
             errors.append(f"{name} must be an absolute path")
 

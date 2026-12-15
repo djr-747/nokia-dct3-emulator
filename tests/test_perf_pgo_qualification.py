@@ -29,7 +29,7 @@ def valid():
                  contention=dict(placement='same-host',relay_cpu_s=0.02,peer_cpu_s=0.04))
     early=dict(network,functional_only=True,runtime_qualified=False,profile_training=False,
                scenario='early-answer',remote_ring_delay_ms=0,remote_answer_delay_ms=0,
-               native_runtime=dict(backend='C54x',sms=True,c16=True,reset_count=0,reset_reason=0))
+               native_runtime=dict(backend='C54x',sms=True,reset_count=0,reset_reason=0))
     return dict(checks=dict(dict.fromkeys(CHECKS,True),early_mo_answer=True),active_throughput_ratio=1.25,
                 measurements={mode:dict(guest_s=50,rates=dict(normal=0.8,pgo=1.05,repeat=1.0))
                               for mode in ('ordinary','file','idle')},
@@ -67,13 +67,13 @@ class QualificationTests(unittest.TestCase):
                 current_speed_acceptance(identity)
 
     def test_new_build_requires_real_early_answer_even_when_main_speed_is_green(self):
-        for change in ('missing','short','training','private','c16-off','reset','delay','bool-delay','unchecked'):
+        for change in ('missing','short','training','private','no-speech','reset','delay','bool-delay','unchecked'):
             p=valid();row=p['early_mo_answer']
             if change=='missing': p.pop('early_mo_answer')
             if change=='short': row['guest_s']=14.9
             if change=='training': row['profile_training']=True
             if change=='private': row['phase_source']='handset-private'
-            if change=='c16-off': row['native_runtime']['c16']=False
+            if change=='no-speech': row['decoded_frames']=0
             if change=='reset': row['native_runtime']['reset_count']=1
             if change=='delay': row['remote_answer_delay_ms']=1000
             if change=='bool-delay': row['remote_ring_delay_ms']=False

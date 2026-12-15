@@ -23,12 +23,13 @@ const $ = (id) => document.getElementById(id);
 
 // ---- FIASCO parse + assemble (mirrors tools/fls_assemble.py) ---------------- //
 function parseFiasco(buf) {
-  if (buf.length < HDR || buf[0] !== 0x0B) return null;
+  if (buf[0] !== 0x0B) return null;
   const blocks = [];
   let off = 0;
-  while (off + HDR <= buf.length && buf[off] === 0x0B) {
+  while (off < buf.length && buf[off] === 0x0B) {
+    if (buf.length - off < HDR) throw new Error("truncated FIASCO header");
     const addr = (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3];
-    const blen = buf[off + 5] | (buf[off + 6] << 8);   // little-endian length
+    const blen = (buf[off + 5] << 16) | (buf[off + 6] << 8) | buf[off + 7];
     const ds = off + HDR, de = ds + blen;
     if (de > buf.length) throw new Error("truncated FIASCO block @0x" + addr.toString(16));
     blocks.push({ addr, data: buf.subarray(ds, de) });

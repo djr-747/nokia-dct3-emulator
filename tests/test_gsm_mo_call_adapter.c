@@ -419,6 +419,42 @@ static void test_pre_answer_handset_clear(void);
 #include "test_gsm_mo_call_release_timer.h"
 #include "test_gsm_mo_call_cc_timer.h"
 
+static void check_scheduled_assignment(const GsmMoCallP1Adapter *a)
+{
+    GsmBtsSdcchDlState *dl = &a->rf->bts.sdcch_dl;
+    GsmBtsSdcchDlState saved = *dl;
+    GsmMoCallP1Adapter copy = *a;
+    uint64_t now = a->rf->bts.clock.cycle;
+    assert(!gsm_mo_call_p1_poll_quiet(a, now + 1u));
+    dl->valid = 1u;
+    dl->pub = (GsmBtsSdcchDl){
+        .pending = 1u, .delivered = a->pending.delivered_floor,
+        .source_seq = last_sdcch.meta.source_seq, .block_fn = last_sdcch.block_fn,
+        .cfg_epoch = last_sdcch.meta.cfg_epoch,
+        .assignment_generation = last_sdcch.assignment_generation,
+    };
+    memcpy(dl->pub.l2, last_sdcch.l2, sizeof dl->pub.l2);
+    assert(gsm_mo_call_p1_poll_quiet(a, now + 1u));
+    copy.retry_valid = 1u;
+    assert(!gsm_mo_call_p1_poll_quiet(&copy, now + 1u));
+    copy = *a;
+    copy.link_clear_remote = 1u;
+    assert(!gsm_mo_call_p1_poll_quiet(&copy, now + 1u));
+    ++dl->pub.source_seq;
+    assert(!gsm_mo_call_p1_poll_quiet(a, now + 1u));
+    --dl->pub.source_seq;
+    dl->pub.l2[0] ^= 1u;
+    assert(!gsm_mo_call_p1_poll_quiet(a, now + 1u));
+    dl->pub.l2[0] ^= 1u;
+    assert(gsm_mo_call_p1_poll_quiet(a, now + 1u));
+    ++dl->pub.delivered;
+    assert(!gsm_mo_call_p1_poll_quiet(a, now + 1u));
+    --dl->pub.delivered;
+    dl->pub.pending = 0u;
+    assert(!gsm_mo_call_p1_poll_quiet(a, now + 1u));
+    *dl = saved;
+}
+
 int main(void)
 {
     GsmMoCallP1Adapter a; CobbaRfP1Event e; NativeD2mReport n;
@@ -499,6 +535,7 @@ int main(void)
     deliver_sdcch(3); rr_ack(l2, 2); e = ul_event(seq++, 7, 11, 13, 8, 7870, GSM_UL_LAPDM_RR, l2); assert(gsm_mo_call_p1_service_event(&a, &e)); assert(a.call.state == GSM_MO_CALL_WAIT_ALERTING_DWELL && a.pending.pending);
     deliver_sdcch(4); e = base(COBBA_RF_P1_PAGE, seq++); e.decoded = 1; assert(gsm_mo_call_p1_service_event(&a, &e) == 0); assert(a.alerting_delivered && a.call.state == GSM_MO_CALL_WAIT_ALERTING_DWELL && a.assignment_result_pending && a.pending.pending);
     assert(((a.assignment_block_fn + GSM_UA_FN_MODULUS - a.alerting_delivery_fn) % GSM_UA_FN_MODULUS) >= 650u); assert(a.dwell_target_fn == (a.alerting_delivery_fn + 650u) % GSM_UA_FN_MODULUS);
+    check_scheduled_assignment(&a);
     deliver_sdcch(5);
     /* The physical assignment ledger can complete between observer events.
      * The live-peer poll calls this housekeeping seam without consuming P1. */
@@ -566,9 +603,11 @@ int main(void)
     assert(target_promote_calls == 1u && a.assignment_generation ==
            PHYSICAL_TARGET_GENERATION);
     assert(last_facch.l2[3] == 0x13 && last_facch.l2[4] == 7);
+    test_mo_assignment_rr_during_connect(&a);
     e = facch_delivery(seq++, 8, 11, 14, last_facch.block_fn + 99u, 1); assert(gsm_mo_call_p1_service_event(&a, &e) == 0);
     e = facch_delivery(seq++, 8, 11, 14, last_facch.block_fn + 7u, 0); assert(gsm_mo_call_p1_service_event(&a, &e)); assert(a.connect_delivered && a.call.state == GSM_MO_CALL_WAIT_CONNECT_ACK);
     test_mo_cc_silence(&a);
+    test_mo_connect_ack_during_assignment_rr(&a, &e);
     test_mo_connect_wait_clear_adapter(&a, &seq, &e);
     test_mo_connect_assignment_reposts(&a, &seq, &e);
     connect_ack(l2); e = ul_event(seq++, 8, 11, 14, 1, e.block_fn + 13u, GSM_UL_LAPDM_I, l2); assert(gsm_mo_call_p1_service_event(&a, &e)); assert(a.connect_ack_seen && !a.active && a.pending.pending && a.connect_rr_result_pending);
@@ -718,7 +757,7 @@ int main(void)
                !a.pending.pending && a.retry_valid &&
                a.retry_kind == 14u &&
                a.retry_uplink_fn == 9310u &&
-               a.retry_result.outbound[1] == 0x02u &&
+               a.retry_result.outbound[1] == 0x66u &&
                a.retry_result.outbound[2] == 0x0du &&
                a.network_channel_anchor_fn == 9310u);
         network_channel_release_retry = a.retry_result;
@@ -731,31 +770,17 @@ int main(void)
                !memcmp(&a.network_channel_release_result,
                        &network_channel_release_retry,
                        sizeof network_channel_release_retry) &&
-               last_facch.l2[1] == 0x02u && last_facch.l2[2] == 0x0du &&
+               last_facch.l2[1] == 0x66u && last_facch.l2[2] == 0x0du &&
                last_facch.meta.block_fn == 9310u);
         e = facch_delivery(seq++, 8, 11, 14, last_facch.block_fn + 7u, 0);
         assert(gsm_mo_call_p1_service_event(&a, &e) == 1 &&
                a.call.state == GSM_MO_CALL_WAIT_DISC && !a.tchfill_on &&
                !a.sacch_stream_on);
-        /* No-DISC variant (live form): the handset deactivates on
-         * Channel Release without a DISC.  The chained duplicate's
-         * delivery must close the DISC wait proactively (UA), and the
-         * leg must still reach RELEASED.  Restore the snapshot after. */
-        {
-            GsmMoCallP1Adapter wait_disc = a;
-            a.proactive_dup_close = 1u; assert(a.channel_release_dup_source != 0u);
-            e = facch_delivery(seq++, 8, 11, 14,
-                               last_facch.block_fn + 7u, 0);
-            assert(gsm_mo_call_p1_service_event(&a, &e) == 1 &&
-                   a.call.state == GSM_MO_CALL_WAIT_UA_DELIVERY &&
-                   a.pending.pending &&
-                   a.pending.kind == 10u); /* PENDING_FACCH_UA */
-            e = facch_delivery(seq++, 8, 11, 14,
-                               last_facch.block_fn + 7u, 0);
-            assert(gsm_mo_call_p1_service_event(&a, &e) == 1 &&
-                   a.call.state == GSM_MO_CALL_RELEASED);
-            a = wait_disc;
-        }
+        /* No unsolicited UA or second release on a repeated completion. */
+        assert(!a.pending.pending && !a.ua_result_pending);
+        e = facch_delivery(seq++, 8, 11, 14, last_facch.block_fn + 7u, 0);
+        assert(!gsm_mo_call_p1_service_event(&a, &e));
+        assert(a.call.state == GSM_MO_CALL_WAIT_DISC && !a.pending.pending);
         traffic_sabm_l2(l2); l2[1] = 0x53u;
         e = ul_event(seq++, 8, 11, 14, 1, 9320, GSM_UL_LAPDM_DISC, l2);
         assert(gsm_mo_call_p1_service_event(&a, &e) == 1 &&
@@ -782,6 +807,11 @@ int main(void)
     a.traffic_sabm_block_fn = 9015u;
     queue_ok = 1;
     e = base(COBBA_RF_P1_PAGE, seq++);
+    GsmMoCallP1Adapter hagar = a;
+    assert(gsm_mo_call_p1_service_event(&hagar, &e) == 0 &&
+           hagar.call.state == GSM_MO_CALL_WAIT_RELEASE_DELIVERY &&
+           last_facch.block_fn == 9217u);
+    g_test_rf_state.radio.legacy_rf_rx_window = 1u;
     assert(gsm_mo_call_p1_service_event(&a, &e) == 0 &&
            a.call.state == GSM_MO_CALL_WAIT_RELEASE_DELIVERY &&
            a.pending.pending && a.release_result_pending &&
@@ -794,6 +824,7 @@ int main(void)
     assert(last_facch.block_fn == 9218u);
     assert(cobba_rf_facch_dl_span_clean(last_facch.block_fn) == 1);
     assert(cobba_rf_facch_dl_rxgate_clean(last_facch.block_fn, 9015u) == 1);
+    g_test_rf_state.radio.legacy_rf_rx_window = 0u;
     /* Wrong physical endpoint identity cannot cross the boundary. */
     e = facch_delivery(seq++, 8, 11, 14, last_facch.block_fn + 1u, 0);
     assert(gsm_mo_call_p1_service_event(&a, &e) == 0 &&
@@ -842,52 +873,19 @@ int main(void)
            mo_disc_gate_observed.provenance == chrel1.provenance &&
            mo_disc_gate_observed.delivery_fn == chrel1.block_fn + 7u);
 
-    /* Channel Release duplicate: the first delivery chains a proactive
-     * retransmit (same N(S)) for a handset whose DSP missed the first
-     * copy while exiting voice.  The duplicate never re-arms the
-     * transport DISC gate. */
-    assert(a.pending.pending &&
-           a.channel_release_dup_source != 0u &&
-           a.channel_release_dup_source == a.pending.source_sequence &&
-           a.pending.l2[3] == 0x06 && a.pending.l2[4] == 0x0d &&
-           a.pending.block_fn != chrel1.block_fn);
-    assert(mo_disc_gate_calls == 1u);
+    assert(!a.pending.pending && !a.ua_result_pending);
     GsmMoCallP1Adapter after_chrel1 = a;
     CobbaRfFacchDlRequest after_chrel1_facch = last_facch;
     test_mo_release_silence_timer(&after_chrel1);
 
-    /* Path A: no DISC (handset took a copy) — duplicate delivery drives
-     * a proactive UA, whose delivery releases the link. */
-    e = facch_delivery(seq++, 8, 11, 14, last_facch.block_fn + 7u, 0);
-    assert(gsm_mo_call_p1_service_event(&a, &e) == 1 &&
-           a.call.state == GSM_MO_CALL_WAIT_UA_DELIVERY &&
-           a.pending.pending && a.ua_result_pending &&
-           a.channel_release_dup_source == 0u &&
-           last_facch.l2[1] == 0x73);
-    assert(mo_disc_gate_calls == 1u);
-    assert(rx_clear_calls == 0u);
-    /* Arm the receiver with the live tuple so the shared retire port's
-     * fail-closed generation match passes at RELEASED. */
     g_test_rf_state.radio.rx_assignment.valid = 1u;
     g_test_rf_state.radio.rx_assignment.generation = a.assignment_generation;
     g_test_rf_state.radio.rx_assignment.config_epoch = a.config_epoch;
-    e = facch_delivery(seq++, 8, 11, 14, last_facch.block_fn + 7u, 0);
-    assert(gsm_mo_call_p1_service_event(&a, &e) == 1 &&
-           a.call.state == GSM_MO_CALL_RELEASED && !a.active &&
-           !a.pending.pending);
-    /* Receiver retire fires exactly once at RELEASED (MT/SMS parity). */
-    assert(rx_clear_calls == 1u);
-
-    /* Path B: DISC races the duplicate — the UA overwrites it and the
-     * orphaned duplicate delivery can never match. */
-    a = after_chrel1;
     /* Optional RR poll is a pure supervisory no-op. */
     rr_ack(l2, 3);
     e = ul_event(seq++, 8, 11, 14, 1, 9220, GSM_UL_LAPDM_RR, l2);
     assert(gsm_mo_call_p1_service_event(&a, &e) == 1 &&
-           a.call.state == GSM_MO_CALL_WAIT_DISC && a.pending.pending &&
-           a.pending.l2[3] == 0x06 && a.pending.l2[4] == 0x0d &&
-           a.channel_release_dup_source == a.pending.source_sequence);
+           a.call.state == GSM_MO_CALL_WAIT_DISC && !a.pending.pending);
 
     /* DISC/UA closes the traffic link only after exact UA delivery. */
     traffic_sabm_l2(l2);
@@ -896,24 +894,19 @@ int main(void)
     assert(gsm_mo_call_p1_service_event(&a, &e) == 1 &&
            a.call.state == GSM_MO_CALL_WAIT_UA_DELIVERY &&
            a.pending.pending && a.ua_result_pending &&
-           a.channel_release_dup_source == 0u &&
            last_facch.l2[1] == 0x73);
     e = facch_delivery(seq++, 8, 11, 14, last_facch.block_fn + 6u, 0);
     assert(gsm_mo_call_p1_service_event(&a, &e) == 0 &&
            a.call.state == GSM_MO_CALL_WAIT_UA_DELIVERY);
-    assert(rx_clear_calls == 1u);
+    assert(rx_clear_calls == 0u);
     e = facch_delivery(seq++, 8, 11, 14, last_facch.block_fn + 7u, 0);
     assert(gsm_mo_call_p1_service_event(&a, &e) == 1 &&
            a.call.state == GSM_MO_CALL_RELEASED && !a.active &&
            !a.pending.pending);
     /* Receiver retire fires exactly once per released leg. */
-    assert(rx_clear_calls == 2u);
+    assert(rx_clear_calls == 1u);
 
-    /* Path C: DISC races the duplicate while the UA queue sees backpressure
-     * (duplicate still in flight, transport single-flight).  The stashed UA
-     * retry must survive the duplicate's delivery: the barrier clears the
-     * stale duplicate pending instead of deadlocking on it, and the next
-     * boundary re-drives the UA. */
+    /* Queue backpressure preserves the response to a real DISC. */
     a = after_chrel1;
     last_facch = after_chrel1_facch;
     queue_ok = 0;
@@ -922,16 +915,10 @@ int main(void)
     e = ul_event(seq++, 8, 11, 14, 1, 9240, GSM_UL_LAPDM_DISC, l2);
     assert(gsm_mo_call_p1_service_event(&a, &e) == 0 &&
            a.call.state == GSM_MO_CALL_WAIT_DISC &&
-           a.pending.pending && a.pending.l2[3] == 0x06 &&
-           a.pending.l2[4] == 0x0d &&
-           a.channel_release_dup_source == a.pending.source_sequence &&
+           !a.pending.pending &&
            a.retry_valid && a.retry_kind == 10u &&
            a.retry_uplink_fn == 9240u);
     queue_ok = 1;
-    e = facch_delivery(seq++, 8, 11, 14, last_facch.block_fn + 7u, 0);
-    assert(gsm_mo_call_p1_service_event(&a, &e) == 0 &&
-           a.call.state == GSM_MO_CALL_WAIT_DISC &&
-           !a.pending.pending && a.retry_valid && a.retry_kind == 10u);
     e = base(COBBA_RF_P1_PAGE, seq++);
     assert(gsm_mo_call_p1_service_event(&a, &e) == 0 &&
            a.call.state == GSM_MO_CALL_WAIT_UA_DELIVERY &&
@@ -944,7 +931,7 @@ int main(void)
     assert(gsm_mo_call_p1_service_event(&a, &e) == 1 &&
            a.call.state == GSM_MO_CALL_RELEASED && !a.active &&
            !a.pending.pending);
-    assert(rx_clear_calls == 3u);
+    assert(rx_clear_calls == 2u);
 
     /* Rearm rejects each missing external gate, then succeeds with native
      * invalidation + receiver clear + BTS-visible registration. */
@@ -1233,12 +1220,10 @@ int main(void)
         e = facch_delivery(seq++, 22, 11, 23, v.pending.delivery_fn, 0);
         assert(gsm_mo_call_p1_service_event(&v, &e) == 1 &&
                v.call.state == GSM_MO_CALL_WAIT_DISC &&
-               v.pending.pending && v.pending.kind == 14u &&
-               v.channel_release_dup_source != 0u);
-        /* No DISC follows an RR-only release: the chained duplicate's
-         * delivery closes the DISC wait proactively (UA), and the leg
-         * reaches RELEASED. */
-        v.proactive_dup_close = 1u; e = facch_delivery(seq++, 22, 11, 23, v.pending.delivery_fn, 0);
+               !v.pending.pending);
+        traffic_sabm_l2(l2);
+        l2[1] = 0x53u;
+        e = ul_event(seq++, 22, 11, 23, 1, 19680, GSM_UL_LAPDM_DISC, l2);
         assert(gsm_mo_call_p1_service_event(&v, &e) == 1 &&
                v.call.state == GSM_MO_CALL_WAIT_UA_DELIVERY &&
                v.pending.pending && v.pending.kind == 10u);

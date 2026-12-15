@@ -11,6 +11,7 @@
 #include "gsm/bts/gsm_bts_rach.h"
 #include "gsm/l1/gsm_rach.h"
 #include "gsm/l2/gsm_ua.h"
+#include "gsm/radio/clocks.h"
 #include "gsm/radio/radio.h"
 #include "gsm/radio/radio_ports.h"
 #include "gsm/radio/gsm_radio_tx.h"
@@ -82,6 +83,12 @@ static int cobba_rf_rach_p27_tx_at_impl(
         return 0;
     }
 
+    const uint16_t target = handset->synth_arfcn;
+    const int alternate = target && target == bts->scan_cell.arfcn;
+    const uint8_t bsic = (alternate ? bts->scan_cell.bsic : bts->cfg.bsic) & 0x3fu;
+    if (alternate && radio->rx_assignment.valid)
+        return 0;
+
     /* Three P27 burst framings observed across DSP ROMs: the NSE-1 layout
      * starts the burst at stream bit 0 (sync at +8); the NSE-5 layout
      * carries a 2-bit leading prefix (sync at +10 — verified 0-error on
@@ -103,12 +110,12 @@ static int cobba_rf_rach_p27_tx_at_impl(
             pack_off = pack_try_order[attempt];
             memset(burst, 0, GSM_RACH_BURST_BITS);
             memcpy(burst, stream + pack_off, GSM_RACH_ACTIVE_BITS);
-            decode = gsm_rach_decode(burst, (uint8_t)(bts->cfg.bsic & 0x3fu),
+            decode = gsm_rach_decode(burst, bsic,
                                      &ra, &sync_errors, &bit_errors);
             if (decode != GSM_RACH_DECODE_OK || sync_errors != 0u ||
                 bit_errors != 0u)
                 continue;
-            gsm_rach_encode(ra, (uint8_t)(bts->cfg.bsic & 0x3fu), expected);
+            gsm_rach_encode(ra, bsic, expected);
             if (memcmp(burst, expected, GSM_RACH_ACTIVE_BITS) != 0)
                 continue;
             break;
@@ -139,15 +146,16 @@ static int cobba_rf_rach_p27_tx_at_impl(
     }
 
     /* The protocol edge supplies physical air start independently of its
-     * request/release metadata. The BTS derives its received frame from that
-     * start and the immutable RF phase, never from handset frame intent. */
+     * request/release metadata. The master grid follows the downlink, while
+     * the Request Reference names the received uplink frame (TS 45.002
+     * section 4.3.1). Keep the physical timestamp for burst service. */
     request_s = request_cycle / 12u + (uint64_t)*bts_phase_qs;
     air_start_s = air_start_cycle / 12u + (uint64_t)*bts_phase_qs;
     report_s = report_cycle / 12u + (uint64_t)*bts_phase_qs;
     request_fn = radio->acquisition.rpf > 0
                ? (uint32_t)(request_s / (uint64_t)(unsigned)radio->acquisition.rpf) : 0u;
-    air_fn = radio->acquisition.rpf > 0
-               ? (uint32_t)(air_start_s / (uint64_t)(unsigned)radio->acquisition.rpf) : 0u;
+    air_fn = air_qs_to_fn((GsmQs){air_start_s + (uint64_t)GSM_FN_MODULUS *
+                                 GSM_QS_PER_FRAME - GSM_UL_OFFSET_QS}).fn;
     op84_fn = radio->acquisition.rpf > 0
                 ? (uint32_t)(report_s / (uint64_t)(unsigned)radio->acquisition.rpf) : 0u;
     air_pos = radio->acquisition.rpf > 0
@@ -163,7 +171,8 @@ static int cobba_rf_rach_p27_tx_at_impl(
     bts->rach.target_fn = request_fn;
     bts->rach.op84_fn = op84_fn;
     bts->rach.request_ra = ra;
-    bts->rach.serving_bsic = (uint8_t)(bts->cfg.bsic & 0x3fu);
+    bts->scan_rach_arfcn = alternate ? target : 0;
+    bts->rach.serving_bsic = bsic;
     bts->rach.request_cfg_epoch = bts->epoch;
     memcpy(bts->rach.burst_bits, burst, sizeof bts->rach.burst_bits);
     memcpy(bts->rach.air_bits, burst, sizeof bts->rach.air_bits);
@@ -349,12 +358,14 @@ int cobba_rf_rach_request(CobbaRfOwner *o, uint16_t w1838, uint16_t ra_word, uin
     return 1;
 }
 
-static void cobba_rf_rach_consume_air(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs,
-                                      int bts_on, int bts_locked, uint32_t bts_phase_qs, uint32_t bts_lock_fn, uint64_t bts_lock_read,
-                                      int log_on, uint64_t prev_s, uint64_t now_s,
-                                      int have_prev,
-                                      const GsmRadioTxIqObserver *tx_iq_observer)
+static void cobba_rf_rach_consume_air(const GsmRfRachServiceContext *ctx,
+                                     CobbaRfOwner *owner, uint64_t prev_s,
+                                     uint64_t now_s, int have_prev,
+                                     const GsmRadioTxIqObserver *tx_iq_observer)
 {
+    GsmBtsState *bts = ctx->bts;
+    CobbaRadio *radio = ctx->radio;
+    CobbaObserverState *obs = ctx->obs;
     GsmRadioTxWave wave;
     uint8_t received[GSM_RACH_BURST_BITS];
     uint8_t decoded = 0;
@@ -369,6 +380,7 @@ static void cobba_rf_rach_consume_air(GsmBtsState *bts, CobbaRadio *radio, Cobba
                 bts->rach.request_cfg_epoch, bts->epoch,
                 bts->rach.air_fn);
         bts->rach.air_pending = 0;
+        bts->scan_rach_arfcn = 0;
         bts->rach.config_invalidated_count++;
         return;
     }
@@ -405,7 +417,8 @@ static void cobba_rf_rach_consume_air(GsmBtsState *bts, CobbaRadio *radio, Cobba
         if (tx_iq_observer && tx_iq_observer->observe) {
             GsmRadioTxIqBlock iq_block = {
                 bts->rach.air_start_qs, bts->rach.request_count,
-                bts->rach.air_fn, bts->cfg.arfcn,
+                bts->rach.air_fn,
+                bts->scan_rach_arfcn ? bts->scan_rach_arfcn : bts->cfg.arfcn,
                 (uint16_t)(bts->rach.air_active_end_qs -
                            bts->rach.air_start_qs),
                 bts->rach.air_ts, GSM_RADIO_TX_IQ_SOURCE_P27_RACH, 0xffu
@@ -418,6 +431,10 @@ static void cobba_rf_rach_consume_air(GsmBtsState *bts, CobbaRadio *radio, Cobba
                                  &decoded, &sync_errors, &bit_errors);
     }
     bts->rach.air_pending = 0;
+    if (result == GSM_RACH_DECODE_OK && bts->scan_rach_arfcn &&
+        !rf_bts_select_rach_cell(owner, bts->scan_rach_arfcn))
+        result = GSM_RACH_DECODE_BAD_ARGUMENT;
+    bts->scan_rach_arfcn = 0;
     bts->rach.air_consumed++;
     bts->rach.sync_errors = sync_errors;
     bts->rach.bit_errors = bit_errors;
@@ -436,8 +453,10 @@ static void cobba_rf_rach_consume_air(GsmBtsState *bts, CobbaRadio *radio, Cobba
             rf_trace_agch_rach_decode(
                 (unsigned long long)bts->rach.decoded_seq, decoded,
                 bts->rach.decoded_fn, bts->rach.decoded_bsic, result);
-        (void)rf_agch_enqueue(bts, radio, handset, obs, bts_on, bts_locked,
-                              bts_phase_qs, bts_lock_fn, bts_lock_read, bts->rach.decoded_seq, decoded,
+        (void)rf_agch_enqueue(bts, radio, ctx->handset, obs, *ctx->bts_on,
+                              *ctx->bts_locked, *ctx->bts_phase_qs,
+                              *ctx->bts_lock_fn, *ctx->bts_lock_read,
+                              bts->rach.decoded_seq, decoded,
                               bts->rach.target_fn, bts->rach.decoded_fn,
                               bts->rach.decoded_bsic);
     }
@@ -445,7 +464,7 @@ static void cobba_rf_rach_consume_air(GsmBtsState *bts, CobbaRadio *radio, Cobba
         rf_trace_rach_air_consume(bts->rach.air_fn, bts->rach.air_ts,
                                   result, decoded, sync_errors,
                                   bit_errors);
-    if (log_on)
+    if (*ctx->log_on)
         rf_trace_rach_rx(bts->rach.air_fn, bts->rach.air_ts,
                          bts->rach.emitted_bsic, bts->rach.decode_result,
                          bts->rach.decoded_ra, bts->rach.sync_errors,
@@ -453,19 +472,16 @@ static void cobba_rf_rach_consume_air(GsmBtsState *bts, CobbaRadio *radio, Cobba
 }
 
 static __attribute__((flatten)) void rf_rach_service(
-    const GsmRfRachServiceContext *ctx,
+    const GsmRfRachServiceContext *ctx, CobbaRfOwner *owner,
     const GsmRadioTxIqObserver *tx_iq_observer)
 {
     GsmBtsState *bts = ctx->bts;
     CobbaRadio *radio = ctx->radio;
-    CobbaHandset *handset = ctx->handset;
     CobbaObserverState *obs = ctx->obs;
     int *bts_on = ctx->bts_on;
     uint32_t *bts_phase_qs = ctx->bts_phase_qs;
     int *log_on = ctx->log_on;
     int bts_locked = *ctx->bts_locked;
-    uint32_t bts_lock_fn = *ctx->bts_lock_fn;
-    uint64_t bts_lock_read = *ctx->bts_lock_read;
     uint64_t now_s;
     uint64_t prev_s;
     uint64_t target_start_s;
@@ -480,7 +496,7 @@ static __attribute__((flatten)) void rf_rach_service(
      * BTS receive side on a later service boundary.  This keeps the air
      * producer and receiver as separate objects instead of decoding the
      * encoder's stack result in the same call. */
-    cobba_rf_rach_consume_air(bts, radio, handset, obs, *bts_on, bts_locked, *bts_phase_qs, bts_lock_fn, bts_lock_read, *log_on, prev_s, now_s, have_prev, tx_iq_observer);
+    cobba_rf_rach_consume_air(ctx, owner, prev_s, now_s, have_prev, tx_iq_observer);
     rf_page_service(bts, radio, *bts_on, bts_locked, prev_s, now_s, have_prev);
     rf_ua_service(bts, radio, obs, *bts_on, prev_s, now_s, have_prev);
     rf_facch_dl_service_ctx(ctx, now_s);
@@ -539,6 +555,7 @@ static __attribute__((flatten)) void rf_rach_service(
     bts->rach.pending = 0;
     bts->rach.emitted++;
     bts->rach.air_emitted++;
+    bts->scan_rach_arfcn = 0;
     bts->rach.air_pending = 1;
     bts->rach.emitted_fn = bts->rach.target_fn;
     bts->rach.air_fn = bts->rach.target_fn;
@@ -580,26 +597,15 @@ static __attribute__((flatten)) void rf_rach_service(
     rf_agch_service_ctx(ctx, prev_s, now_s, have_prev);
 }
 
-void cobba_rf_rach_service_ctx(const GsmRfRachServiceContext *ctx)
+void cobba_rf_rach_service_ctx(const GsmRfRachServiceContext *ctx,
+                              CobbaRfOwner *owner)
 {
     /* The bridge calls this only after its per-tick master-cycle service,
      * which owns RF initialization.  Keep the public service below as the
      * initialization boundary for independent callers and focused tests. */
     if (ctx) {
         const GsmBtsState *bts = ctx->bts;
-        /* These are the child services' live admission guards, not a cached
-         * generation. Active future transactions still need their complete
-         * assignment/epoch validation. A staged FACCH alone is not serviced
-         * until the active transaction owns its promotion. */
-        if (!bts->rach.pending && !bts->rach.air_pending &&
-            !bts->page.pending && !bts->page.air_pending &&
-            !bts->ua.pending && !bts->ua.air_pending &&
-            (!bts->facch_dl.valid ||
-             (!bts->facch_dl.pub.pending && !bts->facch_dl.pub.air_pending)) &&
-            !bts->lu_accept.pending && !bts->lu_accept.air_pending &&
-            !bts->release.pending && !bts->release.air_pending &&
-            !bts->disc.pending && !bts->disc.air_pending &&
-            !bts->agch.pending && !bts->agch.air_pending) {
+        if (gsm_bts_rach_service_quiet(bts)) {
             /* Keep the crossing interval current even with no queued work;
              * the next input may arrive immediately before its air edge. */
             ctx->obs->rach_prev_service_s =
@@ -607,11 +613,12 @@ void cobba_rf_rach_service_ctx(const GsmRfRachServiceContext *ctx)
             ctx->obs->rach_prev_service_valid = 1;
             return;
         }
-        rf_rach_service(ctx, ctx->tx_iq_observer);
+        rf_rach_service(ctx, owner, ctx->tx_iq_observer);
     }
 }
 
-void cobba_rf_rach_service(CobbaRfOwner *o)
+void cobba_rf_rach_service_observed(CobbaRfOwner *o,
+                                   const GsmRadioTxIqObserver *observer)
 {
     GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
@@ -637,7 +644,12 @@ void cobba_rf_rach_service(CobbaRfOwner *o)
         &ctsi_sync_pending, &ctsi_release_resync, &bts_lock_fn,
         &bts_lock_read
     };
-    rf_rach_service(&ctx, NULL);
+    rf_rach_service(&ctx, o, observer);
+}
+
+void cobba_rf_rach_service(CobbaRfOwner *o)
+{
+    cobba_rf_rach_service_observed(o, NULL);
 }
 
 /* Phase 9.8z: rach-trace-take (BTS-owned since 9.11j). */
@@ -677,7 +689,7 @@ uint64_t cobba_rf_rach_scheduled_qs(GsmBtsState *bts, uint32_t bts_phase_qs)
 
 /* Phase 9.9a: rach-lock-valid (BTS-owned since 9.11j). */
 
-int cobba_rf_rach_lock_valid(GsmBtsState *bts, int bts_on, int bts_locked)
+int cobba_rf_rach_lock_valid(const GsmBtsState *bts, int bts_on, int bts_locked)
 {
     /* TEMP-DIAG BTS-readiness: DSP SCH lock never sets on ROM6; a
      * delivered LU accept on the current cell epoch is the BTS-visible

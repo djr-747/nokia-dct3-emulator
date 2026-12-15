@@ -11,6 +11,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared MAD2 RTOS firmware-address signatures
+#define NSM_A_POWER_MASK 0x10  // The fifth special-table entry decodes POWER in this build.
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (shared with the 8850)
 
 const ModelProfile model_8890 = {
@@ -30,10 +31,11 @@ const ModelProfile model_8890 = {
     .lcd = {
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = 0.773f,  // UX7 LCD, shared with NSM-2.
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
     .keypad = {
-        .power_special_cols = 0x02,
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
@@ -49,9 +51,13 @@ const ModelProfile model_8890 = {
     },
     .rom6_identity = 1,
     .battery = {
-        // Shared NSM Li-ion (BLB-2) battery-type window (== 8210/8250/8850/5210).
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        // BLB-2, nominal 68 kΩ BSI. ADC codes include the board calibration.
+        .vbatt = 0x244, .bsi = 0x2F9, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
+        .pack = DCT3_BATTERY_PACK_BLB2_650,
     },
+    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .audio_connector = DCT3_AUDIO_CONNECTOR_GENIO_JANETTE,
     .asic = {
         .irq_sources = 16,
     },
@@ -95,6 +101,8 @@ const ModelProfile model_8890 = {
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
     // NSB-6 service documentation identifies HAGAR and its synth signals.
     .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // Input-referred scale for the NSB-6 receive chain in co-simulation.
+    .rf_adc_full_scale_dbm = -16,
     // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
     // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
     .dsp_ovly_end = 0x2000u,

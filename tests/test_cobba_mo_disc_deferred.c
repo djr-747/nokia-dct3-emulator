@@ -254,7 +254,7 @@ static void test_deferred_invalidate_across_ua(void)
     puts("cobba_mo_disc_deferred: teardown defers across UA, fires once PASS");
 }
 
-/* If the in-flight UA dies (op02/reset race) instead of completing, the
+/* If the in-flight UA dies (receiver reset) instead of completing, the
  * deferred teardown still fires on the inval path: no leaked assignment. */
 static void test_deferred_consumed_by_inval(void)
 {

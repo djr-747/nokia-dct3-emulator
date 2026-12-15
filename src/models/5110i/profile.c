@@ -59,6 +59,7 @@ const ModelProfile model_5110i = {
         // 84x48 PCD8544 on the early-MAD2 serial-bus LCD ports (== 5110): data 0x2B, cmd 0x2C.
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = LCD_GD40_PIXEL_ASPECT,
         .io_data = 0x2B, .io_cmd = 0x2C,
     },
     .keypad = {
@@ -77,17 +78,23 @@ const ModelProfile model_5110i = {
     .identity = {
         .msid   = { 0x82, 0x0C, 0x46, 0x35, 0x8C, 0x84, 0xA9, 0xA2, 0x04, 0xDD, 0x98, 0x61, 0xAC },
         .imei14 = "49015420511002",
+        .use_board_cobba = 1,
     },
     .led = {
         // 5110-family EL backlight: PUP_GENIO (I/O 0x20) bit6, latched in ext_eeprom_write.
         .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        .vbatt = 0x260, .bsi = 0x208, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENOUT,
+        .pack = DCT3_BATTERY_PACK_BLS2_900,
     },
+    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
     .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
     .bus = &mad2_bus_serial,
     .asic = {
+        .hookdet_mask = 0x02,
         .irq_sources = 8,
     },
     .fw = {

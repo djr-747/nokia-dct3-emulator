@@ -23,8 +23,8 @@ int SDL_PollEvent(SDL_Event *event)
             event->type = phase ? SDL_MOUSEBUTTONUP : SDL_MOUSEBUTTONDOWN;
             event->button.button = SDL_BUTTON_LEFT;
             /* Center of the pinned 3310 shell's physical Navi key. */
-            event->button.x = 147;
-            event->button.y = 355;
+            event->button.x = 143;
+            event->button.y = 368;
         } else if (BATCH_SOURCE == 2 && phase) {
             event->type = SDL_WINDOWEVENT;
             event->window.event = SDL_WINDOWEVENT_FOCUS_LOST;

@@ -1,6 +1,6 @@
 """Real-GCC path/consumption proof; tiny synthetic TUs, no emulator speed claim.
 
-Run under tools/safe_run.sh in a fresh output directory.
+Run under tools/safe_run.sh in a fresh disk-backed output directory.
 """
 import argparse,hashlib,json,os,pathlib,subprocess,sys
 ROOT=pathlib.Path(__file__).resolve().parents[2]

@@ -79,6 +79,7 @@ typedef struct Dsp54HotEnv {
     int ctsi_counter_p0f_snapshot;
     int ctsi_port0f_trace;
     int ctsi_58e0_trace;
+    int collect_grant_stats;
     uint32_t ctsi_58e0_frame_lo, ctsi_58e0_frame_hi;
     /* Read-only ledger for the DSP port-0x12 phase/target writes.  The ROM
      * writes this surface in the same timer helpers that sample port 0x10 and

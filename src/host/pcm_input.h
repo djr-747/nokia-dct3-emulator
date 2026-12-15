@@ -49,6 +49,10 @@ int pcm_input_configure(PcmInputAdapter *adapter, int16_t *storage,
 size_t pcm_input_push(PcmInputAdapter *adapter, const int16_t *samples,
                       size_t count);
 int pcm_input_next(PcmInputAdapter *adapter, int16_t *sample);
+/* Read an absolute sample from a finite, equal-rate recording preloaded
+ * without overflow. Skipping or revisiting an index leaves its data intact. */
+int pcm_input_recording_sample(PcmInputAdapter *adapter, uint64_t index,
+                               int16_t *sample);
 size_t pcm_input_buffered(const PcmInputAdapter *adapter);
 void pcm_input_metrics(const PcmInputAdapter *adapter, PcmInputMetrics *out);
 

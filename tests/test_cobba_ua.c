@@ -2318,15 +2318,15 @@ static void test_p1_physical_ul_stream(void)
         uint8_t *snapshot = (uint8_t *)malloc(snapshot_size);
         assert(snapshot != NULL);
         /* The captured P1 queue round-trip follows the current COBBA schema. */
-        assert(cobba_rf_snapshot_version() == 35u);
+        assert(cobba_rf_snapshot_version() == 38u);
         assert(cobba_rf_snapshot_save(&g_test_rf_state, snapshot, snapshot_size) ==
                (int)snapshot_size);
         cobba_rf_p1_stream_reset(&g_test_rf_state.radio);
-        assert(cobba_rf_snapshot_load(&g_test_rf_state, snapshot, snapshot_size - 1u) == -1);
+        assert(cobba_rf_snapshot_load(&g_test_rf_state, snapshot, snapshot_size - 1u, false) == -1);
         /* No legacy sizes load (backward compatibility unsupported): any
          * truncation of the current image, including historical prefix
          * lengths, fails closed. Only the exact current size restores. */
-        assert(cobba_rf_snapshot_load(&g_test_rf_state, snapshot, snapshot_size) == 0);
+        assert(cobba_rf_snapshot_load(&g_test_rf_state, snapshot, snapshot_size, false) == 0);
         free(snapshot);
     }
 
@@ -2384,7 +2384,7 @@ static void test_p1_physical_ul_stream(void)
     assert(event.tsc == assignment.tsc && event.arfcn == assignment.arfcn);
     assert(event.bsic == assignment.bsic);
 
-    /* A fresh op02 bind invalidates an already queued record; it cannot be
+    /* A fresh channel selection invalidates an already queued record; it cannot be
      * relabelled under the new native epoch.  Rebind and republish accepts it. */
     publish_stream_block(sabm, 12030u);
     clear_active_assignment();

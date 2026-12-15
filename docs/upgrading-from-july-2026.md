@@ -16,15 +16,17 @@ features for each backend.
 3. **Carry over persistent data.** Back up your full flash or matching
    NVRAM, I²C EEPROM and software SIM before switching. Load a full flash
    with `FW=`, separate flash NVRAM with `EEPROM=`, an I²C EEPROM dump
-   with `EE5110=`, or a software SIM with `SWSIM_IN=`. Set
-   `SWSIM_OUT=` to keep subsequent SIM changes. Export browser NVRAM
+   with `EE5110=`, or a software SIM with `SIM_IN=`. Use a fresh
+   `SIM_OUT=card.d3sim` to migrate an old card, keeping the source intact.
+   The [SIM guide](../docs/native-sim.md) covers the native and browser pickers.
+   Export browser NVRAM
    before changing sites or clearing browser storage. Start with a cold
    boot and recreate any saved machine or DSP snapshots. See
    [Save handset and SIM state](../README.md#save-handset-and-sim-state).
 4. **Update old launch scripts.** Check the [current launcher examples](../README.md#firmware-and-dsp-images).
    The old `POBIT` power-on override is gone and the handset profile
-   now supplies that setting. `SWSIM_KEEP_LOCI` has also been retired,
-   so remove it from scripts copied from the July README.
+   now supplies that setting. Drop the old software SIM environment
+   variables. A saved card always carries its location information.
 5. **Enroll for Internet calls and SMS.** This requires native co-sim.
    Use `python3 tools/gsm_link.py join` with an invite from your relay
    operator. The [relay setup instructions](../README.md#internet-calls-and-sms)

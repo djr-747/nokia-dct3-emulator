@@ -42,23 +42,32 @@ int cobba_rf_serving_timing_map_current(
  * the carrier on an intra-cell SDCCH->TCH hop (GSM 05.08: dedicated-mode sync
  * is held via the traffic itself, not via a fresh serving-cell SCH
  * acquisition), so when the stored anchor still describes the live
- * cell/epoch/phase, only the decayed flags are restored.  Anything else —
- * off-cell assignment, moved synth, drifted epoch/phase/rpf — stays cleared
- * for genuine SCH re-acquire, exactly like a fresh acquisition reset. */
+ * cell/epoch/phase, only the decayed flags are restored. During a
+ * measurement on another carrier the check waits for a serving retune.
+ * A stale binding or changed timing requires a fresh acquisition. */
 void cobba_rf_dedicated_sync_inherit(CobbaRfOwner *o)
 {
     GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
-    const GsmBtsRxAssignment *a = &radio->rx_assignment;
-
     if (!bts || !radio || !handset || !o->bts_on || !o->bts_phase_qs ||
         !o->bts_locked)
         return;
+    const GsmBtsRxAssignment *a = &radio->rx_assignment;
     if (!a->valid || !a->locked || !a->config_frozen ||
         a->channel_type != 1u || a->subslot != 0u)
         return;
     if (!*o->bts_on || !bts->frozen || bts->epoch == 0u)
+        return;
+    /* A delayed return must still belong to the same receiver
+     * that bound the delivered Assignment Command. */
+    const GsmBtsTrafficAssignment *bind = &bts->traffic_assignment.pub;
+    if (!a->generation || a->generation != bts->assignment_generation ||
+        a->config_epoch != bts->epoch || !radio->native_channel.valid ||
+        !a->native_config_epoch || a->native_config_epoch != radio->native_channel.generation ||
+        !bind->history_valid || bind->cfg_epoch != bts->epoch ||
+        bind->bound_assignment_generation != a->generation ||
+        bind->bound_native_config_epoch != a->native_config_epoch)
         return;
     /* A sentinel synth (UNTUNED/NO_MATCH) is untracked, not away: the DSP
      * demonstrably decodes on-cell while it stands, and the per-sample
@@ -97,6 +106,38 @@ int cobba_rf_detector_synced(CobbaRfOwner *o) {
     return radio->acquisition.detector_synced;
 }
 
+static void rf_reset_acquisition_tx(CobbaRfOwner *o)
+{
+    GsmBtsState *bts = o->bts;
+    const GsmBtsLuAccept *lu = &bts->lu_accept;
+    const GsmBtsRelease *release = &bts->release;
+    const GsmBtsDisc *disc = &bts->disc;
+    /* A same-cell idle retune retires the RF transport. The completed
+     * registration still belongs to the current cell and assignment history. */
+    const int keep = !o->radio->rx_assignment.valid &&
+        lu->delivered && lu->history_valid && !lu->pending && !lu->air_pending &&
+        lu->cfg_epoch == bts->epoch && lu->assignment_generation &&
+        release->delivered && release->history_valid && release->ack_valid &&
+        !release->pending && !release->air_pending && !release->await_disc &&
+        release->cfg_epoch == lu->cfg_epoch && release->disc_ack_valid &&
+        release->assignment_generation == lu->assignment_generation &&
+        disc->delivered && disc->history_valid && !disc->pending && !disc->air_pending &&
+        disc->cfg_epoch == lu->cfg_epoch && !disc->deferred_teardown_seq &&
+        disc->assignment_generation == lu->assignment_generation &&
+        disc->release_ack_source_seq && disc->release_ack_source_seq == release->disc_ack_source_seq;
+    if (!keep) {
+        cobba_rf_tx_bridge_reset(o);
+        return;
+    }
+    GsmBtsRelease saved_release = *release;
+    GsmBtsDisc saved_disc = *disc;
+    cobba_rf_tx_bridge_reset(o);
+    saved_release.wave_valid = 0;
+    saved_disc.wave_valid = 0;
+    bts->release = saved_release;
+    bts->disc = saved_disc;
+}
+
 void cobba_rf_reset_acquisition(CobbaRfOwner *o)
 {
     GsmBtsState *bts = o->bts;
@@ -132,7 +173,7 @@ void cobba_rf_reset_acquisition(CobbaRfOwner *o)
     cobba_owner.bts_emit_qs = &(bts_emit_qs);
     cobba_owner.ctsi_sync_pending = ctsi_sync_pending;
     cobba_owner.ctsi_release_resync = &(ctsi_release_resync);
-    cobba_rf_tx_bridge_reset(&cobba_owner);
+    rf_reset_acquisition_tx(&cobba_owner);
     /* Keep the monotonic BTS/master clock and FIFO transport history intact;
      * this is only the handset acquisition lifecycle.  A stale lock must
      * never be inherited: the dedicated-channel samplers below match on it
@@ -200,6 +241,73 @@ void cobba_rf_reset_acquisition(CobbaRfOwner *o)
     }
 }
 
+
+/* The bridge owns an enabled RF clock. Both page and contention
+ * acknowledgement wait for the first burst. Keep ordinary service on
+ * the crossing itself, throughout transmission and on loss of lock. */
+static bool rf_control_quiet(const GsmBtsState *bts, const CobbaRadio *radio,
+                             int bts_locked, uint64_t end)
+{
+    if (gsm_bts_rach_other_service_quiet(bts))
+        return true;
+    if (bts->rach.pending || bts->rach.air_pending || bts->page.air_pending ||
+        bts->ua.air_pending || bts->lu_accept.pending || bts->lu_accept.air_pending ||
+        bts->release.pending || bts->release.air_pending || bts->disc.pending ||
+        bts->disc.air_pending || bts->agch.pending || bts->agch.air_pending)
+        return false;
+    if (bts->page.pending)
+        return !bts->ua.pending && bts->page.cfg_epoch == bts->epoch &&
+               end < bts->page.block_start_qs && cobba_rf_rach_lock_valid(bts, 1, bts_locked);
+    const GsmBtsUa *ua = &bts->ua;
+    return ua->pending && end < ua->block_start_qs && bts->frozen && bts->cfg.bsic <= 0x3fu &&
+           ua->cfg_epoch == bts->epoch &&
+           rf_service_assignment_matches(bts, &radio->rx_assignment, ua->cfg_epoch,
+                                         ua->assignment_generation, ua->arfcn, ua->bsic,
+                                         ua->tn, ua->subslot, ua->tsc);
+}
+
+bool rf_can_advance_quiet_frame(const GsmBtsState *bts, const CobbaRadio *radio,
+                                int bts_locked, uint32_t phase_qs, uint64_t rtc)
+{
+    const uint64_t start = bts->clock.qs + phase_qs;
+    const uint64_t end = gsm_bts_clock_qs_for_cycle(rtc) + phase_qs;
+    /* The ordinary RF master owns FISH publication at frame crossing. */
+    if (rtc < bts->clock.cycle || radio->acquisition.rpf != 5000 ||
+        start / 5000u != end / 5000u || !rf_control_quiet(bts, radio, bts_locked, end))
+        return false;
+    if (bts->facch_dl.valid && (bts->facch_dl.pub.pending || bts->facch_dl.pub.air_pending) &&
+        (!cobba_rf_timing_map_current(bts, radio, 1, phase_qs) ||
+         !rf_facch_dl_quiet_through(bts, radio, bts_locked, end)))
+        return false;
+    const GsmBtsSdcchDlState *sdcch = &bts->sdcch_dl;
+    if (sdcch->valid && ((sdcch->have_qs && end < sdcch->last_qs) ||
+                         (sdcch->air && end >= sdcch->end_qs) ||
+                         (!sdcch->air && sdcch->pub.pending && end >= sdcch->start_qs)))
+        return false;
+    const GsmBtsSacchDlState *sacch = &bts->sacch_dl;
+    return !sacch->valid ||
+           (cobba_rf_timing_map_current(bts, radio, 1, phase_qs) &&
+            rf_sacch_dl_assignment_current(bts, radio) &&
+            (!sacch->pub.pending || end < sacch->pub.block_start_qs) &&
+            (!sacch->pub.air_pending || end < sacch->pub.capture_deadline_qs));
+}
+
+void rf_advance_quiet_frame(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverState *obs,
+                            uint32_t phase_qs, uint64_t *master_qs, uint64_t rtc)
+{
+    if (gsm_bts_clock_advance(&bts->clock, rtc)) {
+        rf_refresh_air_cursor(bts, radio, 1, phase_qs);
+        if (bts->sdcch_dl.valid) {
+            bts->sdcch_dl.last_qs = bts->clock.qs + phase_qs;
+            bts->sdcch_dl.have_qs = 1;
+        }
+        *master_qs = bts->clock.qs;
+    }
+    radio->scheduler.last_receive_cycle = rtc;
+    radio->scheduler.last_service_cycle = rtc;
+    obs->rach_prev_service_s = bts->clock.qs + phase_qs;
+    obs->rach_prev_service_valid = 1;
+}
 
 static void rf_master_cycle(CobbaRfOwner *owner, GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *log_on, int bts_locked, int *master_dirty, uint64_t *master_qs, int *master_valid, uint64_t cycle, unsigned *master_count) {
     int moved;

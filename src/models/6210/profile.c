@@ -2,7 +2,7 @@
 // is its own design that STRADDLES the 5110 and the 3310. From the 3310 side it
 // is ROM-6 DSP (in-flash generation — confirmed by DSP-block F073-target finger-
 // print) with an in-flash EEPROM partition (NOT the 5110/6110 external serial EEPROM). From the
-// 5110 side it shares the SAME battery A/D window {0x2C0,0x150,0x140,0x000}. The 96x65 graphic
+// 5110 side it shares the SAME battery A/D window {0x2C0,0x150,0x140,0x000}. The 96x60 graphic
 // display is the larger screen (3410/7110 class). MAD2_SIGS resolves the per-build v5.56 addresses
 // over the 6210 flash. (The 4 MB memory-map skeleton was seeded from the 5210 bring-up template,
 // but the 6210 is a distinct phone — do not treat shared tables below as an NSM-family designation.)
@@ -19,7 +19,7 @@
 
 const ModelProfile model_6210 = {
     .name = "6210",
-    .description = "Nokia 6210 (NPE-3, MAD2, 4 MB, 96x65) — in-flash EEPROM",
+    .description = "Nokia 6210 (NPE-3, MAD2, 4 MB, 96x60) — in-flash EEPROM",
     .mem = {
         .flash_base  = 0x00200000u,
         .flash_size  = 0x00400000u,   // 4 MB
@@ -33,10 +33,11 @@ const ModelProfile model_6210 = {
         .eeprom_size = 0x00060000u,
     },
     .lcd = {
-        // 96x65 graphic display (same larger screen class as the 3410/7110). PCD8544-
+        // 96x60 visible display (Nokia June 2000 designer’s guide, page 4). PCD8544-
         // compatible decode (as the 3410) over the MAD2 GENSIO offsets. Verify controller/wiring.
         .controller = LCD_PCD8544,
-        .width = 96, .height = 65, .banks = 9,
+        .width = 96, .height = 60, .banks = 8,
+        .pixel_aspect = 0.795f, // Dot pitch measured from NPE-3 working displays.
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
     .keypad = {
@@ -75,15 +76,20 @@ const ModelProfile model_6210 = {
         // the 3310's (0x32E73C) → VBATT=ch2, BSI=ch3, BTEMP=ch4, VCHAR=ch5; m->adc[] indexed by
         // that convention. NOT the 3210 oddball, so adc_route stays all-zero (identity). A/D
         // dispatcher 0x4F3962, channel reader 0x504100 (builds reg-0 select (ch<<4)|8). Values
-        // sit cleanly inside every v5.56 accept window (60M clean boot, no batt/charge/temp assert):
-        //   VBATT 0x2C0 — scaler 0x4B0094; scaled-value validity window [0x708..0x157C] @0x3D72A8
-        //   BSI   0x150 — battery-type window [0x13E..0x172] @0x4DD296/0x4DD2A4 (classifier 0x4DD24A)
+        // are calibrated against the stock v5.56 conversions:
+        //   VBATT 0x260 — about 3.94 V using the CCONT scale; within the v5.56 validity window.
+        //   BSI   0x208 — converts to 509, then the firmware selects the 900 mAh Li-ion pack.
         //   BTEMP 0x140 — accept (<50 || [0x134..0x15D)) @0x4DD2AE/0x4DD2BC/0x4DD2CA; 0x140 in range
         //   VCHAR 0x000 — charger-present gate 0x4F26F2 (cmp #100; bgt) → 0<100 = no charger
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        .vbatt = 0x260, .bsi = 0x208, .temp = 0x140, .charger = 0x000,
+        .charger_circuit = DCT3_CHARGER_CHAPS_PCMIO,
+        .pack = DCT3_BATTERY_PACK_BLS2N_900,
     },
+    .audio_connector = DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM,
     .asic = {
         .irq_sources = 8,
+        .hookdet_mask = 0x02,
+        .headdet_mask = 0x04,
         // I/O 0x20002 (DSP reset ctrl): v5.56 boot releases the DSP at 0x4DC0E8 by writing
         // 0x40 then 0x44 (bit6, then bit2) and then polls bit4 for DSP-ready (lsr #5; bcc).
         // Same MAD2 ASIC family as the 3310 -> real-HW status read-back 0x53 (bit4 set). The
@@ -93,12 +99,9 @@ const ModelProfile model_6210 = {
         .dsp_reset_running = 0x53,
         .dsp_release_mask  = 0x04,
     },
-    // Power-on reason: ccont_poweron_int stays UNSET (0). The 6210 is 5210-class (keypad-driven
-    // power-on reason), NOT a 3210-style CCONT-PWRONX oddball. VERIFIED v5.56: over a
-    // full boot, CCONT reg 0x0E is read exactly once (-> 0x00) at 0x4EC7C4, and only as part of the
-    // generic register-snapshot loop (stores into [0x1742EC+reg]); the result [0x1742FA] is never
-    // read back, so there is no PWRONX power-off classifier (contrast 3210 0x2AF0AE). Boots cleanly
-    // with reg0E=0 — no power-straight-off risk.
+    // SD4 V19 sheets 2 and 5 connect S402 to CCONT PWRONX and to the
+    // keypad through V400. A cold GUI boot represents pressing S402.
+    .ccont_poweron_int = 0x02,
     .fw = {
         // HW-fixed MAD2 HPI mailbox / MDIRCV (shared across MAD2 DCT3).
         .cobba        = 0x000100E0u,

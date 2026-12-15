@@ -8,6 +8,7 @@
  * all downlink queue admission.  Callers feed it immutable P1/native records
  * after the DSP/RF slice; no UI, keypad, screen, or firmware state is read. */
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -19,6 +20,7 @@
 #include "harness/scenarios/gsm_mo_sms_adapter.h"
 #include "harness/scenarios/gsm_mt_sms_adapter.h"
 #include "harness/scenarios/gsm_live_peer_sms_state.h"
+#include "harness/scenarios/gsm_live_peer_wait.h"
 #include "gsm/radio/radio.h"
 
 #define GSM_LIVE_PEER_NUMBER_MAX 20u
@@ -303,8 +305,7 @@ typedef struct GsmLivePeer {
 } GsmLivePeer;
 
 int gsm_live_peer_init(GsmLivePeer *peer, const GsmLivePeerConfig *config);
-int gsm_live_peer_set_audio_mode(GsmLivePeer *peer,
-                                 GsmLivePeerAudioMode mode);
+int gsm_live_peer_set_audio_mode(GsmLivePeer *peer, GsmLivePeerAudioMode mode);
 int gsm_live_peer_request_mt_call(GsmLivePeer *peer,
                                   const GsmLivePeerMtCallRequest *request);
 int gsm_live_peer_request_mt_sms(GsmLivePeer *peer,
@@ -313,16 +314,14 @@ int gsm_live_peer_request_mt_sms(GsmLivePeer *peer,
 /* Feed exactly one immutable, already-drained observer record.  The return
  * value is 1 when the active protocol consumed it, 0 when it was consumed by
  * the coordinator but rejected/irrelevant, and -1 for a bad argument. */
-int gsm_live_peer_service_p1(GsmLivePeer *peer,
-                             const CobbaRfP1Event *event);
-int gsm_live_peer_service_native(GsmLivePeer *peer,
-                                 const NativeD2mReport *report);
+int gsm_live_peer_service_p1(GsmLivePeer *peer, const CobbaRfP1Event *event);
+int gsm_live_peer_service_native(GsmLivePeer *peer, const NativeD2mReport *report);
 
-/* Retry queue admission and inspect adapter ledgers after a DSP/RF slice.
- * This function never drains P1 or native events itself. */
+/* Retry queue admission and inspect adapter ledgers after a DSP/RF slice. */
 int gsm_live_peer_poll(GsmLivePeer *peer, unsigned budget);
 
 void gsm_live_peer_status(const GsmLivePeer *peer, GsmLivePeerStatus *status);
+int gsm_live_peer_mo_prelude_pending(const GsmLivePeer *peer);
 GsmLivePeerState gsm_live_peer_state(const GsmLivePeer *peer);
 int gsm_live_peer_request_mt_call_clear(GsmLivePeer *peer);
 /* Service-side remote ringing for a MANUAL-policy MO call: admits remote

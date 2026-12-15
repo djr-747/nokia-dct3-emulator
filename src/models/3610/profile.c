@@ -55,6 +55,7 @@ const ModelProfile model_3610 = {
         // wired reversed like the 5210, unlike the 3310/2100.
         .controller = LCD_PCD8544,
         .width = 96, .height = 65, .banks = 9,                 // visible
+        .pixel_aspect = 0.921f, // Estimated from a working BSNL handset display.
         .io_data = 0x2E, .io_cmd = 0x6E,
         .ctrl_width = 102, .ctrl_height = 72, .ctrl_banks = 9, // controller RAM
         .x_mirror = 1,
@@ -69,8 +70,8 @@ const ModelProfile model_3610 = {
         .scan = KP_SCAN_DIR_AWARE,
         .uif_irq = 1,                 // matrix IRQ-source decode (8850-class)
     },
-    // Period-correct orange backlight (2100-inherited; 3610 UNVERIFIED).
-    .led = { .lcd_rgb = 0xFFA040, .kbd_rgb = 0xFFA040 },
+    // White illumination documented on the original handset.
+    .led = { .lcd_rgb = 0xFFFFFF, .kbd_rgb = 0xFFFFFF },
     // Factory identity — MINTED, pinned; see tools/dct3_identity.py and
     //. COBBA s/n 00361042, IMEI 490154203610011.
     .identity = {
@@ -86,11 +87,13 @@ const ModelProfile model_3610 = {
     // sidecar locks changed nothing: FF reads as missing/locked either way.)
     .rom6_identity = 1,
     .battery = {
-        // NSM Li-ion (BLB-2) battery-type window, SHARED across the NSM family
-        // (5210 / 8210 / 8250 / 8850 / 2100 scaffold). 3610 battery type
-        // unconfirmed; reuse the family window as the scaffold default.
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        // BLB-2, nominal 68 kΩ BSI. ADC codes include the board calibration.
+        .vbatt = 0x244, .bsi = 0x2F9, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
+        .pack = DCT3_BATTERY_PACK_BLB2_650,
     },
+    .audio_connector = DCT3_AUDIO_CONNECTOR_GENIO_JANETTE,
+    .ccont_poweron_int = 0x02,      // DF8 power key drives CCONT PWRONX.
     .asic = {
         .irq_sources = 8,           // MAD2 default
         .asic_version = 0,          // unknown -> read falls through to RAM
@@ -129,7 +132,8 @@ const ModelProfile model_3610 = {
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
-        .mmi_serving_state = 0, .mmi_state = 0, .mmi_serving_value = 0,
+        // NAM-1 v5.11 LOGGED_INTO_NETWORK (3610-v511 overlay).
+        .mmi_serving_state = 0x0017FC51u, .mmi_state = 0, .mmi_serving_value = 1,
     },
     // Shared MAD2 RTOS signatures locate the per-build addresses over the 3610's
     // own flash region. NAM-2 2100's register-drifted FAID overlay is shared: it is

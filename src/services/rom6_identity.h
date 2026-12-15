@@ -8,8 +8,8 @@
 // Under the wrong key the decode is noise and the firmware's local security rejects it.
 //
 // Before boot, this service recovers the image's TRUE identity and provisions the DSP
-// to match — the flash image stays pure as provided, no EEPROM rebake:
-//   CONSISTENT  records decode under a recovered key -> provision DSP COBBA regs only.
+// to match. A configured original-identity mirror is completed separately.
+//   CONSISTENT  records decode under a recovered key -> preserve the primary records.
 //   INCONSISTENT (virgin/erased EEPROM etc.) -> bake a coherent record set bound to the
 //               modeled DSP key into the EEPROM region, then provision the DSP.
 //
@@ -81,6 +81,7 @@ typedef struct {
     uint8_t cached_cobba[4];     // candidate COBBA serial from the manifest
     uint32_t origimei_slot;      // FFS mirror slot for the OrigIMEI record
                                  // (profile-driven; 0 = leave the record alone)
+    int origimei_journal;        // verified Store A updates cover the mirror and checksum
     Rom6IdentityEmit emit;       // status sink, may be NULL
     void* emit_ctx;
 } Rom6IdentityConfig;
@@ -239,7 +240,7 @@ void rom6_cobba_regs(const uint8_t cobba[4], uint16_t* reg5, uint16_t* reg6);
 // with the modeled defaults" after reporting.
 enum {
     ROM6_ID_NOOP = 0,       // caller-disabled or explicitly opted out: nothing done
-    ROM6_ID_CONSISTENT = 1, // decoded: DSP regs provisioned, flash untouched
+    ROM6_ID_CONSISTENT = 1, // decoded, primary identity preserved
     ROM6_ID_BAKED = 2,      // virgin/incoherent: records baked + DSP provisioned
     ROM6_ID_ERROR = -1,     // bad inputs: reported, boot proceeds on defaults
 };
@@ -255,7 +256,7 @@ int rom6_identity_preboot(uint8_t* image, size_t image_len, uint32_t block_off,
 // refreshes matching FFS pair records in that partition under the resolved key.
 // The preboot service is given the absolute end of this partition as its image
 // bound, so identity and adjacent-store writes cannot cross into another region.
-// Coherent records take the existing read-only preboot path. Returns the
+// A consistent block may still need its original-identity mirror. Returns the
 // resolved ROM6_ID_* verdict, copied to `rep` when non-NULL. This layer is
 // backend-neutral; the caller publishes `rep`'s typed identity to its runtime
 // after machine initialization as needed.
@@ -270,7 +271,8 @@ int rom6_identity_prepare(uint8_t* image, size_t image_len,
 int rom6_identity_prepare_partition(uint8_t* image, size_t image_len,
                                     uint32_t flash_base, uint32_t eeprom_base,
                                     size_t eeprom_size, const uint8_t msid13[13],
-                                    const char* fb_imei14, int opt_out,
+                                    const char* fb_imei14, uint32_t origimei_slot,
+                                    int origimei_journal, int opt_out,
                                     const uint8_t cached_serial[4],
                                     Rom6IdentityEmit emit, void* emit_ctx,
                                     Rom6IdentityPublish publish, void* publish_ctx);

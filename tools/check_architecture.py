@@ -1051,7 +1051,7 @@ BLOCK_EXTERN_RE = re.compile(r"^\s*extern\b")
 # current hits); every other listed component ratchets through the
 # (Unit 3-widened) DEBT-DIAG-001 scope instead.
 ZERO_CALL_COMPONENTS = frozenset(
-    {"gsm-bts", "gsm-l1", "gsm-l2", "gsm-l3", "gsm-radio"})
+    {"gsm-bts", "gsm-l1", "gsm-l2", "gsm-l3", "gsm-radio", "gsm-sim"})
 
 
 def all_tracked_files(root: Path, chk: Checker) -> list[str] | None:

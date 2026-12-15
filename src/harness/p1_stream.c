@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "mad2/cobba.h"
+#include "gsm/radio/radio_ports.h"
 #include "harness/p1_stream.h"
 
 /* DIAG-PROBE MO_TCH_DIAG: cached presence gate for the target-RX pend
@@ -27,8 +28,7 @@ static int mo_tch_diag_on(void)
 
 /* Folded UL-queue owners defined below their first use. */
 void rf_p1_ul_queue_reset(CobbaRadio *radio);
-int rf_p1_ul_identity_valid(CobbaRadio *radio, const GsmUlBlock *block,
-                            const GsmBtsRxAssignment *a);
+static int rf_p1_ul_matches(const GsmUlBlock *block, const GsmBtsRxAssignment *a);
 
 void rf_p1_generation_bump(CobbaRadio *radio)
 {
@@ -733,6 +733,44 @@ static int rf_p1_target_pending_event(
     return 1;
 }
 
+/* Only the final in-sequence I-frame can precede the assignment it
+ * acknowledged. Validate both ends of that exact transition again at
+ * dequeue. Never label the block with the new traffic-channel identity. */
+static int rf_p1_ul_handoff_valid(const GsmBtsState *bts, const CobbaRadio *radio,
+                                  const GsmUlBlock *block, const GsmBtsRxAssignment *prior)
+{
+    const GsmBtsTrafficAssignment *p = &bts->traffic_assignment.pub;
+    const GsmBtsRxAssignment *next = &radio->rx_assignment;
+    return rf_p1_assignment_active(bts, next) && next->channel_type == 1u &&
+        next->generation != radio->p1_stream.assignment_generation &&
+        p->history_valid && p->physically_delivered && p->bound && !p->pending &&
+        p->cfg_epoch == bts->epoch && p->source_seq == next->source_seq &&
+        p->source_seq == next->transaction_seq && p->arfcn == next->arfcn &&
+        p->bsic == next->bsic && p->tn == next->tn && p->tsc == next->tsc &&
+        p->bound_assignment_generation == next->generation &&
+        p->bound_native_config_epoch == next->native_config_epoch &&
+        rf_p1_ul_matches(block, prior) && prior->locked &&
+        prior->channel_type >= 8u && prior->channel_type <= 15u &&
+        prior->generation == radio->p1_stream.assignment_generation &&
+        prior->generation == p->serving_assignment_generation &&
+        prior->native_config_epoch == p->serving_native_config_epoch &&
+        prior->config_epoch == bts->epoch && block->lapdm.kind == GSM_UL_LAPDM_I &&
+        rf_sdcch_assignment_ack(p, block, next->delivery_fn);
+}
+
+void rf_p1_ul_handoff(const GsmBtsState *bts, CobbaRadio *radio,
+                      const GsmUlBlock *block, const GsmBtsRxAssignment *prior)
+{
+    CobbaRfP1UlQueue *queue = &radio->p1_ul_queue;
+    if (queue->count || queue->poisoned || queue->overflow ||
+        !rf_p1_ul_handoff_valid(bts, radio, block, prior))
+        return;
+    queue->records[queue->head].assignment = *prior;
+    queue->records[queue->head].block = *block;
+    queue->count = 1u;
+    rf_p1_generation_bump(radio);
+}
+
 static __attribute__((noinline)) int
 rf_p1_stream_pop_ready(CobbaRfOwner *o, CobbaRfP1Event *out,
                        const GsmBtsSacchDl *publication, int out_zeroed)
@@ -741,14 +779,7 @@ rf_p1_stream_pop_ready(CobbaRfOwner *o, CobbaRfP1Event *out,
     const GsmBtsSacchDl sacch = *publication;
     GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     GsmBtsRach rach;
     GsmBtsUa ua;
     GsmBtsFacchDl facch;
@@ -761,54 +792,10 @@ rf_p1_stream_pop_ready(CobbaRfOwner *o, CobbaRfP1Event *out,
     int facch_channel_valid;
     /* First legacy emit below (entry memset used to cover all of these). */
     if (!out_zeroed) memset(out, 0, sizeof *out);
-    CobbaRfOwner cobba_owner = *o;
-    cobba_owner.bts = bts;
-    cobba_owner.radio = radio;
-    cobba_owner.handset = handset;
-    cobba_owner.observer = obs;
-    cobba_owner.bts_on = bts_on;
-    cobba_owner.bts_phase_qs = bts_phase_qs;
-    cobba_owner.ctsi_oracle = ctsi_oracle;
-    cobba_owner.ctsi_bcch_sch = ctsi_bcch_sch;
-    cobba_owner.log_on = log_on;
-    cobba_owner.lcg = lcg;
-    cobba_rf_rach_ledger(&cobba_owner, &rach);
-    CobbaRfOwner cobba_owner2 = *o;
-    cobba_owner2.bts = bts;
-    cobba_owner2.radio = radio;
-    cobba_owner2.handset = handset;
-    cobba_owner2.observer = obs;
-    cobba_owner2.bts_on = bts_on;
-    cobba_owner2.bts_phase_qs = bts_phase_qs;
-    cobba_owner2.ctsi_oracle = ctsi_oracle;
-    cobba_owner2.ctsi_bcch_sch = ctsi_bcch_sch;
-    cobba_owner2.log_on = log_on;
-    cobba_owner2.lcg = lcg;
-    cobba_rf_ua_ledger(&cobba_owner2, &ua);
-    CobbaRfOwner cobba_owner3 = *o;
-    cobba_owner3.bts = bts;
-    cobba_owner3.radio = radio;
-    cobba_owner3.handset = handset;
-    cobba_owner3.observer = obs;
-    cobba_owner3.bts_on = bts_on;
-    cobba_owner3.bts_phase_qs = bts_phase_qs;
-    cobba_owner3.ctsi_oracle = ctsi_oracle;
-    cobba_owner3.ctsi_bcch_sch = ctsi_bcch_sch;
-    cobba_owner3.log_on = log_on;
-    cobba_owner3.lcg = lcg;
-    cobba_rf_facch_dl_ledger(&cobba_owner3, &facch);
-    CobbaRfOwner cobba_owner5 = *o;
-    cobba_owner5.bts = bts;
-    cobba_owner5.radio = radio;
-    cobba_owner5.handset = handset;
-    cobba_owner5.observer = obs;
-    cobba_owner5.bts_on = bts_on;
-    cobba_owner5.bts_phase_qs = bts_phase_qs;
-    cobba_owner5.ctsi_oracle = ctsi_oracle;
-    cobba_owner5.ctsi_bcch_sch = ctsi_bcch_sch;
-    cobba_owner5.log_on = log_on;
-    cobba_owner5.lcg = lcg;
-    (void)cobba_rf_bts_rx_assignment_state(&cobba_owner5, &assignment);
+    cobba_rf_rach_ledger(o, &rach);
+    cobba_rf_ua_ledger(o, &ua);
+    cobba_rf_facch_dl_ledger(o, &facch);
+    (void)cobba_rf_bts_rx_assignment_state(o, &assignment);
     /* Keep P1 class priority while reading completions from their own queues. */
     if (bts->page_done_count) {
         GsmBtsPage *done = &bts->page_done_ring[bts->page_done_head];
@@ -850,7 +837,10 @@ rf_p1_stream_pop_ready(CobbaRfOwner *o, CobbaRfP1Event *out,
         rf_p1_stream_trace_emit(bts, radio, obs, out);
         return 1;
     }
-    if (rf_p1_assignment_active(bts, &assignment) &&
+    const CobbaRfP1UlRecord *head = radio->p1_ul_queue.count
+        ? &radio->p1_ul_queue.records[radio->p1_ul_queue.head] : NULL;
+    const int handoff = head && rf_p1_ul_handoff_valid(bts, radio, &head->block, &head->assignment);
+    if (!handoff && rf_p1_assignment_active(bts, &assignment) &&
         assignment.generation != radio->p1_stream.assignment_generation) {
         radio->p1_stream.assignment_generation = assignment.generation;
         radio->p1_stream.assignment_native_config_epoch = 0u;
@@ -864,17 +854,17 @@ rf_p1_stream_pop_ready(CobbaRfOwner *o, CobbaRfP1Event *out,
         rf_p1_stream_trace_emit(bts, radio, obs, out);
         return 1;
     }
-    if (radio->p1_ul_queue.count) {
-        CobbaRfP1UlRecord *record = &radio->p1_ul_queue.records[radio->p1_ul_queue.head];
+    if (head) {
+        const CobbaRfP1UlRecord *record = head;
         /* Fail closed on an assignment epoch/rephase change.  Never expose a
          * block captured under a stale tuple, and poison the bounded stream
          * so repeated polling cannot reinterpret it. */
-        if (!rf_p1_assignment_active(bts, &assignment) ||
-            !rf_p1_ul_identity_valid(radio, &record->block, &assignment) ||
+        if (!handoff && (!rf_p1_assignment_active(bts, &assignment) ||
+            !rf_p1_ul_matches(&record->block, &assignment) ||
             record->assignment.generation != assignment.generation ||
             record->assignment.config_epoch != assignment.config_epoch ||
             record->assignment.source_seq != assignment.source_seq ||
-            record->assignment.transaction_seq != assignment.transaction_seq) {
+            record->assignment.transaction_seq != assignment.transaction_seq)) {
             rf_p1_ul_queue_reset(radio);
             radio->p1_ul_queue.poisoned = 1;
             return 0;
@@ -1126,18 +1116,7 @@ rf_p1_stream_pop_ready(CobbaRfOwner *o, CobbaRfP1Event *out,
      * the identity fields are the ledger's own note-time frozen tuple. */
     {
         GsmBtsTrafficSvc svc;
-        CobbaRfOwner cobba_owner6 = *o;
-        cobba_owner6.bts = bts;
-        cobba_owner6.radio = radio;
-        cobba_owner6.handset = handset;
-        cobba_owner6.observer = obs;
-        cobba_owner6.bts_on = bts_on;
-        cobba_owner6.bts_phase_qs = bts_phase_qs;
-        cobba_owner6.ctsi_oracle = ctsi_oracle;
-        cobba_owner6.ctsi_bcch_sch = ctsi_bcch_sch;
-        cobba_owner6.log_on = log_on;
-        cobba_owner6.lcg = lcg;
-        cobba_rf_traffic_svc_ledger(&cobba_owner6, &svc);
+        cobba_rf_traffic_svc_ledger(o, &svc);
         if (svc.seq != radio->p1_stream.traffic_svc) {
             radio->p1_stream.traffic_svc = svc.seq;
             out->type = COBBA_RF_P1_TRAFFIC_SVC;
@@ -1301,8 +1280,7 @@ void rf_p1_ul_queue_reset(CobbaRadio *radio)
         rf_p1_generation_bump(radio);
 }
 
-int rf_p1_ul_identity_valid(CobbaRadio *radio, const GsmUlBlock *block,
-                                   const GsmBtsRxAssignment *a)
+static int rf_p1_ul_matches(const GsmUlBlock *block, const GsmBtsRxAssignment *a)
 {
     if (!block || !a || block->decode_result != GSM_UL_DECODE_OK ||
         (block->lapdm.sapi != 0u && block->lapdm.sapi != 3u) ||
@@ -1310,8 +1288,6 @@ int rf_p1_ul_identity_valid(CobbaRadio *radio, const GsmUlBlock *block,
         block->meta.source_seq == 0u || !a->valid || !a->config_frozen ||
         !a->generation || !a->config_epoch || !a->source_seq ||
         !a->transaction_seq ||
-        a->generation != radio->rx_assignment.generation ||
-        a->config_epoch != radio->rx_assignment.config_epoch ||
         block->meta.cfg_epoch != a->generation ||
         block->meta.arfcn != a->arfcn || block->meta.bsic != a->bsic ||
         block->meta.tn != a->tn || block->meta.subslot != a->subslot ||
@@ -1324,7 +1300,9 @@ int rf_p1_ul_enqueue(CobbaRadio *radio, const GsmUlBlock *block,
                             const GsmBtsRxAssignment *a)
 {
     unsigned slot;
-    if (!rf_p1_ul_identity_valid(radio, block, a))
+    if (!rf_p1_ul_matches(block, a) ||
+        a->generation != radio->rx_assignment.generation ||
+        a->config_epoch != radio->rx_assignment.config_epoch)
         return 0;
     if (radio->p1_ul_queue.count >= COBBA_RF_P1_UL_QUEUE) {
         radio->p1_ul_queue.overflow = 1;

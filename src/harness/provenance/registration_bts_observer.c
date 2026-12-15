@@ -266,6 +266,60 @@ static int ledgers_cleared_after_disc(
            (histories_remain || ledgers_fully_cleared);
 }
 
+int gsm_bts_registration_observer_restore_idle(GsmBtsRegistrationObserver *observer,
+                                               const GsmBtsRegistrationLedger *ledger)
+{
+    if (!observer || observer->stage != GSM_BTS_REGISTRATION_BARRIER ||
+        !gsm_bts_registration_lu_current(ledger) || !ledger->bts_timeline)
+        return 0;
+
+    const GsmBtsLuAccept *lu = &ledger->lu_accept;
+    const GsmBtsRelease *release = &ledger->release;
+    const GsmBtsDisc *disc = &ledger->disc;
+    if (lu->pending || lu->air_pending || !lu->assignment_generation ||
+        lu->assignment_generation != release->assignment_generation ||
+        lu->assignment_generation != disc->assignment_generation ||
+        lu->native_config_epoch != release->native_config_epoch ||
+        lu->native_config_epoch != disc->native_config_epoch ||
+        lu->arfcn == 0u || lu->arfcn > 1023u || lu->bsic >= 64u ||
+        lu->arfcn != ledger->cell.arfcn || lu->bsic != ledger->cell.bsic ||
+        lu->arfcn != release->arfcn || lu->arfcn != disc->arfcn ||
+        lu->bsic != release->bsic || lu->bsic != disc->bsic ||
+        lu->tn >= 8u || lu->subslot != 0u || lu->tsc >= 8u ||
+        lu->tn != release->tn || lu->tn != disc->tn ||
+        lu->subslot != release->subslot || lu->subslot != disc->subslot ||
+        lu->tsc != release->tsc || lu->tsc != disc->tsc ||
+        !release->seq || !disc->seq || !disc->source_seq ||
+        release->source_seq != release->ack_source_seq ||
+        !release->ack_source_seq || release->ack_source_seq == lu->source_seq ||
+        !release->disc_ack_source_seq || release->disc_ack_source_seq == release->ack_source_seq ||
+        !lu->block_start_qs || lu->block_start_qs >= release->block_start_qs ||
+        release->block_start_qs >= disc->block_start_qs)
+        return 0;
+
+    /* Reuse the terminal-history check. Nonzero tokens above exclude its
+     * cleared-ledger branch, which needs a previously observed live edge. */
+    const GsmBtsRegistrationObserver restored = {
+        .stage = GSM_BTS_REGISTRATION_COMPLETE,
+        .have_identity = 1u,
+        .config_epoch = ledger->config_epoch,
+        .cell = ledger->cell,
+        .assignment_generation = lu->assignment_generation,
+        .lu_seq = lu->seq,
+        .lu_source_seq = lu->source_seq,
+        .release_seq = release->seq,
+        .release_source_seq = release->source_seq,
+        .release_ack_source_seq = release->ack_source_seq,
+        .disc_ack_source_seq = release->disc_ack_source_seq,
+        .disc_seq = disc->seq,
+        .disc_source_seq = disc->source_seq,
+    };
+    if (!ledgers_cleared_after_disc(ledger, &restored))
+        return 0;
+    *observer = restored;
+    return 1;
+}
+
 static uint64_t fingerprint_mix(uint64_t hash, uint64_t value)
 {
     hash ^= value;
@@ -312,8 +366,11 @@ static void capture_baseline(GsmBtsRegistrationObserver *observer,
                              const GsmBtsRegistrationLedger *ledger)
 {
     observer->baseline_assignment_generation = ledger->assignment.generation;
-    observer->baseline_lu_seq = ledger->lu_accept.seq;
-    observer->baseline_lu_source_seq = ledger->lu_accept.source_seq;
+    /* A retained LU receipt from the previous cell cannot establish the
+     * sequence baseline for a new epoch. Both counters may restart. */
+    const int lu_in_epoch = ledger->lu_accept.cfg_epoch == observer->config_epoch;
+    observer->baseline_lu_seq = lu_in_epoch ? ledger->lu_accept.seq : 0u;
+    observer->baseline_lu_source_seq = lu_in_epoch ? ledger->lu_accept.source_seq : 0u;
     observer->baseline_release_seq = ledger->release.seq;
     observer->baseline_release_source_seq = ledger->release.source_seq;
     observer->baseline_release_ack_source_seq =

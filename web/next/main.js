@@ -231,15 +231,20 @@
       return fn;
     }
 
+    // Only defer provisioning when the core can complete it after the save
+    // overlay. Older WebAssembly bundles only expose the single boot call.
+    var deferredIdentity = mod._dct3_web_boot_for_overlay && mod._dct3_web_prepare_rom6_identity;
     var C;
     try {
       C = {
-        boot:        req("dct3_web_boot", "number"),
+        boot:        req(deferredIdentity ? "dct3_web_boot_for_overlay" : "dct3_web_boot", "number"),
+        prepareIdentity: deferredIdentity && req("dct3_web_prepare_rom6_identity", "number", ["number"]),
         setEnv:      req("dct3_web_setenv", null, ["string", "string"]),
         runCyc:      req("dct3_web_run_cycles", null, ["number"]),
         fb:          req("dct3_web_fb", "number"),
         lcdMode:     req("dct3_web_lcd_mode", "number"),
         leds:        req("dct3_web_leds", "number"),
+        slide:       optWrap("dct3_web_slide_set", null, ["number"]),
         key:         req("dct3_web_key", null, ["number", "number", "number"]),
         // Raw matrix set/clear (no auto-release). We use this for the
         // tap-vs-hold model: sets the bit on mousedown, clears it on
@@ -255,12 +260,6 @@
         setSim:         optWrap("dct3_web_set_sim", null, ["number"]),
         setBattery:     optWrap("dct3_web_set_battery", null, ["number"]),
         getBattery:     optWrap("dct3_web_get_battery", "number"),
-        // SIM PIN gate: the legacy UI's chk-pin defaults to ON. With
-        // PIN OFF the firmware skips the lock screen, attempts network
-        // registration on an incomplete GSM model, and falls into the
-        // "no coverage" message (visible only when this gate is open).
-        setSimPinEnabled: optWrap("dct3_web_set_sim_pin_enabled", null, ["number"]),
-        setSimPin:        optWrap("dct3_web_set_sim_pin", null, ["number"]),
         // Audio paths. Two distinct sources on a 3310:
         //   - "Buzzer" = the piezo: square-wave, freq = 13 MHz / buzzerDiv.
         //     buzzerOn = sustained; buzzerChirp = sub-frame edges + the
@@ -291,6 +290,7 @@
         // Model + LCD geometry (valid after boot) — drives shell selection and the
         // canvas size for non-3310 images loaded via the firmware picker.
         model:    optWrap("dct3_web_model", "string"),
+        lcdPixelAspect: mod._dct3_web_lcd_pixel_aspect,
         lcdW:     optWrap("dct3_web_lcd_w", "number"),
         lcdH:     optWrap("dct3_web_lcd_h", "number"),
         lcdBanks: optWrap("dct3_web_lcd_banks", "number"),
@@ -338,14 +338,6 @@
         i2cEepromPtr:    optWrap("dct3_web_i2c_eeprom_ptr", "number"),
         i2cEepromSize:   optWrap("dct3_web_i2c_eeprom_size", "number"),
         i2cEepromWrites: optWrap("dct3_web_i2c_eeprom_writes", "number"),
-        // swSIM card persistence. Not a memory window like the two above — the
-        // software SIM's filesystem lives inside swICC, so it is serialised on
-        // demand into swICC's own FS format and mounted back the same way.
-        simWrites:       optWrap("dct3_web_sim_writes", "number"),
-        simSnapshot:     optWrap("dct3_web_sim_snapshot", "number"),
-        simSnapshotLen:  optWrap("dct3_web_sim_snapshot_len", "number"),
-        simRestore:      optWrap("dct3_web_sim_restore", "number", ["number", "number"]),
-        simWriteEf:      optWrap("dct3_web_sim_write_ef", "number", ["number", "number", "number", "number"]),
       };
     } catch (e) {
       setStatus("Emulator API mismatch.");
@@ -404,12 +396,6 @@
         var v = parseInt(slBattery.value, 10) | 0;
         tryDo("setBattery-postboot", function () { C.setBattery(v); });
       }
-      // SIM PIN OFF by default — visitor doesn't have to type a PIN to use
-      // the phone. (Legacy's chk-pin defaults ON; we diverge intentionally.)
-      // The stored PIN is still set to 1234 so if a curious user enables PIN
-      // later via dev tools, the firmware knows what to expect.
-      if (C.setSimPinEnabled) tryDo("setSimPinEnabled", function () { C.setSimPinEnabled(0); });
-      if (C.setSimPin)        tryDo("setSimPin",        function () { C.setSimPin(1234); });
     }
 
     // -------------------------------------------------------------
@@ -502,23 +488,6 @@
       } catch (_) {}
     });
 
-    function fwIdentity() {
-      try {
-        var fw = mod.FS.readFile("/fw.fls");
-        var h = 0x811c9dc5 >>> 0, i;
-        var n = Math.min(fw.length, 0x40000);
-        for (i = 0; i < n; i++) { h ^= fw[i]; h = Math.imul(h, 0x01000193) >>> 0; }
-        // Fold in the image's LAST 64 KB too: two same-code images differing
-        // only in their shipped EEPROM (e.g. a bundled-image FAID fix) must NOT
-        // share a key, or the old image's saved NVRAM would overlay — and
-        // effectively resurrect — the state the new image was shipped to fix.
-        // The tail sits outside the 3410's PMM game-store blocks, so J2ME
-        // injection still keeps its key.
-        for (i = Math.max(0, fw.length - 0x10000); i < fw.length; i++) { h ^= fw[i]; h = Math.imul(h, 0x01000193) >>> 0; }
-        h = (h ^ fw.length) >>> 0;
-        return ((C.model && C.model()) || "fw") + "-" + ("0000000" + h.toString(16)).slice(-8);
-      } catch (e) { return "default"; }
-    }
     function eeKey()  { return "dct3_eeprom_" + curFwId; }
     function i2cKey() { return "dct3_i2ceeprom_" + curFwId; }
 
@@ -592,70 +561,15 @@
       if (typeof console !== "undefined") console.log("[dct3] restored", u8.length, "B I2C EEPROM (" + i2cKey() + ")");
       return true;
     }
-    // ---- swSIM card ------------------------------------------------------
-    // ONE key for the whole site, deliberately NOT namespaced per firmware like
-    // the two EEPROM regions above: a SIM is a card you carry between handsets,
-    // so the contacts and messages saved on it follow the visitor when they
-    // switch models. (The phone's own memory stays per-firmware, as it should.)
-    // The blob is swICC's own FS format — magic-tagged, so a stale or foreign
-    // snapshot is rejected by the loader rather than silently mounted, and a
-    // rejection costs the saved card but never the boot.
-    var SIM_KEY = "dct3_swsim_v1";
-    var simLastWrites = -1;
-    function saveSimCard(force) {
-      if (nvramSuppress) return "off";
-      if (!force && !nvramPersist) return "off";
-      if (!C.simSnapshot || !C.simWrites) return "off";
-      if (!force && C.simWrites() === 0) return "nochange";
-      var ptr = C.simSnapshot(), len = C.simSnapshotLen ? C.simSnapshotLen() : 0;
-      if (!ptr || len <= 0) return "off";                  // card never came up
-      var copy = new Uint8Array(mod.HEAPU8.subarray(ptr, ptr + len));
-      nvramCache[SIM_KEY] = copy;
-      nvIdbPut(SIM_KEY, copy);
-      simLastWrites = C.simWrites();
-      return "saved";
-    }
-    function loadSimCard() {
-      if (!nvramPersist || !C.simRestore) return false;
-      var u8 = nvramCache[SIM_KEY];
-      if (!u8 || u8.length < 16) return false;
-      var p = mod._malloc(u8.length), ok = 0;
-      try { mod.HEAPU8.set(u8, p); ok = C.simRestore(p, u8.length); }
-      finally { mod._free(p); }
-      if (!ok) {                                           // unmountable -> drop it
-        delete nvramCache[SIM_KEY]; nvIdbDel(SIM_KEY);
-        if (typeof console !== "undefined") console.warn("[dct3] saved SIM rejected — factory card");
-        return false;
-      }
-      // The operator name is a page SETTING (patched into gsm.json before boot),
-      // not card data — so it has to override the SPN carried by the snapshot,
-      // or dct3SetOperatorName() would silently do nothing for a returning visitor.
-      applySpnToCard();
-      if (typeof console !== "undefined") console.log("[dct3] restored", u8.length, "B SIM card");
-      return true;
-    }
-    // Write EF_SPN (7F20/6F46) straight onto the live card from the current knob.
-    function applySpnToCard() {
-      // opName is a `var` declared further down; if a boot ever runs before that
-      // line executes, leave the restored SPN alone rather than blanking it.
-      if (!C.simWriteEf || typeof spnHex !== "function" || typeof opName !== "string") return;
-      var hex = spnHex(opName), n = hex.length / 2;
-      var p = mod._malloc(n);
-      try {
-        for (var i = 0; i < n; i++) mod.HEAPU8[p + i] = parseInt(hex.substr(i * 2, 2), 16);
-        C.simWriteEf(0x7F20, 0x6F46, p, n);
-      } finally { mod._free(p); }
-    }
+    var tray = window.DCT3SimCards.attach(mod, () => nvramPersist);
 
-    // Persist ALL THREE regions; each self-gates on presence + write activity.
     function saveNvram(force) {
-      var r = saveEeprom(force); saveI2cEeprom(force); saveSimCard(force); return r;
+      var r = saveEeprom(force); saveI2cEeprom(force); return r;
     }
 
     setInterval(function () {
       if (C.eepromWrites && C.eepromWrites() !== eeLastWrites) saveEeprom();
       if (C.i2cEepromWrites && C.i2cEepromWrites() !== i2cLastWrites) saveI2cEeprom();
-      if (C.simWrites && C.simWrites() !== simLastWrites) saveSimCard();
     }, 3000);
     document.addEventListener("visibilitychange", function () { if (document.hidden) saveNvram(); });
     window.addEventListener("beforeunload", function () { saveNvram(); });
@@ -663,9 +577,9 @@
     window.dct3SaveEeprom  = function () { return saveNvram(true); };
     window.dct3ResetEeprom = function () {
       nvramSuppress = true;         // the reload's unload-save must not re-persist the wipe
-      delete nvramCache[eeKey()]; delete nvramCache[i2cKey()]; delete nvramCache[SIM_KEY];
+      delete nvramCache[eeKey()]; delete nvramCache[i2cKey()];
       var reload = function () { location.reload(); };
-      Promise.all([nvIdbDel(eeKey()), nvIdbDel(i2cKey()), nvIdbDel(SIM_KEY)]).then(reload, reload);
+      Promise.all([nvIdbDel(eeKey()), nvIdbDel(i2cKey())]).then(reload, reload);
     };
 
     // Devtools: persistence opt-out + wipe.
@@ -712,6 +626,8 @@
     // -------------------------------------------------------------
     // `afterSave` (optional) runs between the outgoing save and the boot+overlay —
     // the game injector uses it to patch the saved snapshot (see dct3InjectGame).
+    const nhm5Booted = window.DCT3Nhm5.bind(mod, C, () => doBoot());
+    var frameLoopStarted = false;
     function doBoot(afterSave) {
       leaveLcdFullscreen();
       resetMacroBootState();
@@ -724,87 +640,48 @@
       C.setEnv("RTC_SYSTEM_TIME", "1");
       C.setEnv("RTC_SYSTEM_TIME_SECONDS", String(
         hostNow.getHours() * 3600 + hostNow.getMinutes() * 60 + hostNow.getSeconds()));
-      C.boot();
-      curFwId = fwIdentity();
+      window.DCT3ShellInput.resetForBoot();
+      cancelForceReset();
+      var rc = C.boot();
+      if (rc === -1) {
+        setStatus("Choose a firmware .fls file to start.");
+        if (fwName) fwName.textContent = "";
+        return;
+      }
+      if (rc !== 0) throw new Error("Firmware boot failed (rc=" + rc + ")");
+      curFwId = window.DCT3FirmwareId.mobile(mod, C);
       loadEeprom();
       loadI2cEeprom();
-      // The card is mounted AFTER boot but before the run loop hands the firmware
-      // its first APDU — boot() itself never talks to the SIM (swSIM is built
-      // lazily), so this is the one safe window to swap the filesystem underneath.
-      loadSimCard();
+      if (C.prepareIdentity) {
+        var identity = new URLSearchParams(location.search).get("rom6identity");
+        C.prepareIdentity(identity === "0" || identity === "off" ? 1 : 0);
+      }
+      nhm5Booted(curFwId, () => nvramPersist && saveEeprom(true) === "saved");
+      // Restore the selected handset's EEPROM and SIM before the first firmware APDU.
+      tray.boot(nvramCache[window.DCT3SimCards.legacyKey]);
       eeLastWrites  = (C.eepromWrites    && C.eepromWrites())    || 0;
       i2cLastWrites = (C.i2cEepromWrites && C.i2cEepromWrites()) || 0;
-      simLastWrites = (C.simWrites       && C.simWrites())       || 0;
       reapplyPostBoot();
       applyModel();
       halted = false;
       lastT = null;
+      setStatus("Running " + lastAppliedModel + ".");
+      if (!frameLoopStarted) {
+        frameLoopStarted = true;
+        requestAnimationFrame(frame);
+      }
     }
 
     // -------------------------------------------------------------
-    // Operator name (SPN). The emulated network is always PLMN 505-01, which
-    // the firmware's built-in table names "Telstra". The SIM's Service
-    // Provider Name (EF_SPN, 6F46) takes precedence on the home network, and
-    // swSIM's filesystem is a plain JSON file in MEMFS — so we patch it there
-    // before boot (swSIM re-reads the file on every dct3_web_boot). This is a
-    // CAPABILITY, not branding: the host page sets the default via
-    // window.DCT3_OPERATOR_NAME (like DCT3_DEFAULT_FW), and anyone can play
-    // with it live via dct3SetOperatorName("Name") (≤16 GSM-alphabet chars;
-    // "" reverts to the firmware's own name) — also in devtools. A user's
-    // choice persists per browser and wins over the host default. No-op on
-    // cores without swSIM.
-    // -------------------------------------------------------------
-    var OPNAME_KEY = "dct3.next.opname";
-    var SWSIM_FS = "/third_party/swsim/gsm.json";
-    var opName = String(window.DCT3_OPERATOR_NAME || "");
-    try { var _on = localStorage.getItem(OPNAME_KEY); if (_on !== null) opName = _on; } catch (_) {}
-    function spnHex(name) {
-      if (!name) return "FF".repeat(17);            // virgin EF → firmware default name
-      // Display-condition 00: "display of registered PLMN NOT required" — the
-      // phone keeps showing the SIM's name after it registers. (01 makes it
-      // swap to the firmware's own PLMN-table name at registration.)
-      var h = "00";
-      for (var i = 0; i < 16; i++) {
-        var c = i < name.length ? name.charCodeAt(i) & 0x7f : 0xff;
-        h += ("0" + c.toString(16)).slice(-2);
-      }
-      return h.toUpperCase();
-    }
-    function patchSpn(name) {
-      try {
-        if (!mod.FS || !mod.FS.readFile) return false;
-        var fs = JSON.parse(new TextDecoder().decode(mod.FS.readFile(SWSIM_FS)));
-        var hits = 0;
-        (function walk(node) {
-          if (Array.isArray(node)) { node.forEach(walk); return; }
-          if (!node || typeof node !== "object") return;
-          if (node.id === "6F46" && node.contents)
-            { node.contents = { type: "hex", contents: spnHex(name) }; hits++; }
-          for (var k in node) walk(node[k]);
-        })(fs);
-        if (!hits) return false;
-        mod.FS.writeFile(SWSIM_FS, new TextEncoder().encode(JSON.stringify(fs)));
-        return true;
-      } catch (e) { return false; }                 // no swSIM fs on this core → no-op
-    }
-    patchSpn(opName);                               // ahead of the first boot
-    // swSIM parses its filesystem ONCE per process (g_ready latch), so a
-    // mid-session change can only land via a full page reload — the pre-boot
-    // patchSpn above then applies the new name.
-    window.dct3SetOperatorName = function (name) {
-      name = String(name == null ? "" : name).slice(0, 16);
-      try { localStorage.setItem(OPNAME_KEY, name); } catch (_) {}
-      location.reload();
-    };
-    var inOpname = document.getElementById("in-opname");
-    var btnOpname = document.getElementById("btn-opname");
-    if (inOpname) inOpname.value = opName;
-    if (btnOpname) btnOpname.addEventListener("click", function () {
-      window.dct3SetOperatorName(inOpname ? inOpname.value : opName);
+    // Provision the selected test card only, on an explicit user action.
+    window.dct3SetOperatorName = name => tray.setProvider(String(name ?? ""));
+    const inOpname = document.getElementById("in-opname");
+    const btnOpname = document.getElementById("btn-opname");
+    if (inOpname) inOpname.value = String(window.DCT3_OPERATOR_NAME || "");
+    if (btnOpname && inOpname) btnOpname.addEventListener("click", () => {
+      window.dct3SetOperatorName(inOpname.value);
     });
 
-    // Fetch a raw .fls into MEMFS at /fw.fls. Used for firmware-free hosting
-    // (no fw baked into dct3.data) and by the model switcher below.
     function loadFwToMemfs(url) {
       return fetch(url).then(function (r) {
         if (!r.ok) throw new Error("fetch " + url + " -> " + r.status);
@@ -831,7 +708,7 @@
         return loadFwToMemfs(window.DCT3_DEFAULT_FW);
       });
     }).then(function () {
-      return nvramReady;            // saved-NVRAM cache must be loaded before boot 1
+      return Promise.all([nvramReady, tray.ready]);            // saved-NVRAM cache must be loaded before boot 1
     }).then(function () {
       setStatus("Booting…");
       try { doBoot(); }                  // boot + NVRAM overlay + shell mount
@@ -840,8 +717,6 @@
         showError("boot", e);
         return;
       }
-      setStatus("Running.");
-      requestAnimationFrame(frame);
     });
 
     // -------------------------------------------------------------
@@ -867,6 +742,7 @@
     var OFF_LIT = [0xcf, 0xe9, 0x84, 0xff];  // background, backlight ON
     var shellBg = null, shellBgLit = null, shellPixel = null;   // per-shell palette (null ⇒ default)
     var shellRoot = null, shellLcdEl = null, shellLitState = -1; // active shell DOM + last panel bg
+    var shellLampImage = null;
     var shellDef = null;                                        // active shell unit (screenshot geometry)
     var rgbStr = function (c) { return "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; };
 
@@ -893,7 +769,8 @@
       document.body.classList.toggle("kbd-lit", !!frontLit);
       // Amber-palette shells follow the front lamp; the default green LCD follows the
       // LCD-backlight bit. (Matches /web/.)
-      var base = (shellRoot && shellBg) ? (frontLit && shellBgLit ? shellBgLit : shellBg)
+      var screenLit = (shellDef && shellDef.lcdLightSource === "lcd") ? backlight : frontLit;
+      var base = (shellRoot && shellBg) ? (screenLit && shellBgLit ? shellBgLit : shellBg)
                                         : (backlight ? OFF_LIT : OFF);
       var onc  = (shellRoot && shellPixel) ? shellPixel : ON;
       // The glass panel brightens with the canvas so the whole screen changes
@@ -1243,7 +1120,6 @@
     function buildKeypad(family) {
       if (!padHost) return;
       family = (family | 0);
-      currentFamily = family;
       padHost.innerHTML = "";
       (PAD[family] || PAD[0]).forEach(function (rowarr) {
         var r = document.createElement("div"); r.className = "padrow";
@@ -1260,7 +1136,7 @@
     // scroll doesn't flood the encoder.
     var rollAt = 0;
     window.addEventListener("wheel", function (e) {
-      if (currentFamily !== 3) return;
+      if (currentFamily !== 3 || !e.deltaY) return;
       var t = e.target;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
       e.preventDefault();
@@ -1402,10 +1278,14 @@
         btnLcdFullscreen.setAttribute("aria-pressed", fullscreenActive ? "true" : "false");
       }
     }
+    function lcdRenderHeight(width, fallback) {
+      var aspect = C.lcdPixelAspect && C.lcdPixelAspect();
+      return aspect ? Math.round(width * LCDH / (LCDW * aspect)) : fallback;
+    }
     function sizeFullscreenLcd() {
       if (!fullscreenActive || !fullscreenScreen) return;
       var w = LCDW || canvas.width || 84;
-      var h = LCDH || canvas.height || 48;
+      var h = lcdRenderHeight(w, LCDH || canvas.height || 48);
       var availableW = fullscreenScreen.clientWidth || window.innerWidth || w;
       var availableH = fullscreenScreen.clientHeight || window.innerHeight || h;
       var scale = Math.floor(Math.min(availableW / w, availableH / h));
@@ -1560,8 +1440,12 @@
     }
     function pickShell(model) {
       if (!model || !shellHost) return null;
+      if (new URLSearchParams(location.search).get("shell") === "photo") {
+        const photo = window.DCT3ShellPhotos.pick(model);
+        if (photo) return photo;
+      }
       if (SHELLS[model]) return SHELLS[model];
-      var alias = (window.DCT3_SHELL_ALIASES || {})[model];   // shared body (3330→3310)
+      var alias = (window.DCT3_SHELL_ALIASES || {})[model];   // physical alias
       if (alias && SHELLS[alias]) return SHELLS[alias];
       for (var k in SHELLS) if (model.indexOf(k) >= 0) return SHELLS[k];
       return null;
@@ -1574,7 +1458,11 @@
     // deferred release is skipped if the key was pressed again meanwhile.
     var KEY_MIN_HOLD_MS = 20;            // ~> one firmware keypad-scan period (~17 ms @13 MHz)
     var keyHeldAt = {};                  // label -> down timestamp (ms); absent = released
+    var starSeat = window.DCT3ShellInput.starLatch();
     function pressLogical(label, down) {
+      if (down && shellRoot && shellRoot.handsetSlide && shellRoot.handsetSlide.blocks(label)) return false;
+      var zone = shellRoot && shellRoot.querySelector('.shell-zone[data-key="' + label + '"]');
+      if (zone) zone.classList.toggle("active", down);
       if (label === "pwr") {
         // Off → on: the run loop is parked while halted, so toggling the power
         // line alone does nothing. Cold-reboot instead — same path the panel
@@ -1582,6 +1470,7 @@
         if (down && halted) {
           tryDo("shell-power-on", function () {
             doBoot();
+            C.power(1);
             setStatus("Booting…");
           });
           return;
@@ -1589,6 +1478,7 @@
         tryDo("shell-power", function () { C.power(down ? 1 : 0); });
         return;
       }
+      if (currentFamily === 4) label = starSeat(label, down, keyHeldAt.shift != null);
       var id = KK[label];
       if (id == null) return;
       var raw = C.keyLogicalRaw;
@@ -1607,17 +1497,11 @@
         var elapsed = performance.now() - t0;
         var release = function () { if (keyHeldAt[label] == null) tryDo("shell-key-up", function () { raw(id, 0); }); };
         if (elapsed >= KEY_MIN_HOLD_MS) release();
-        else setTimeout(release, Math.ceil(KEY_MIN_HOLD_MS - elapsed));
+        else window.DCT3ShellInput.deferKeyRelease(release, Math.ceil(KEY_MIN_HOLD_MS - elapsed));
       }
     }
     function bindZone(b, label) {
-      var z = false;
-      function down(e) { e.preventDefault(); if (z) return; z = true; b.classList.add("active"); pressLogical(label, true); }
-      function up(e)   { if (e) e.preventDefault(); if (!z) return; z = false; b.classList.remove("active"); pressLogical(label, false); }
-      b.addEventListener("pointerdown", down);
-      b.addEventListener("pointerup", up);
-      b.addEventListener("pointercancel", up);
-      b.addEventListener("pointerleave", up);
+      window.DCT3ShellInput.bindPointer(b, label, pressLogical, "active");
     }
     // Size the grid-mode #lcd to the ACTIVE model's real aspect ratio (the CSS
     // default only fits the 84×48 3310; a 96×65 7110 would otherwise stretch). Fixed
@@ -1627,7 +1511,7 @@
       if (document.body.classList.contains("shell-mode")) return;
       var w = LCDW || 84, h = LCDH || 48;
       canvas.style.width  = GRID_LCD_W + "px";
-      canvas.style.height = Math.round(GRID_LCD_W * h / w) + "px";
+      canvas.style.height = lcdRenderHeight(GRID_LCD_W, Math.round(GRID_LCD_W * h / w)) + "px";
     }
     function teardownShell() {
       document.body.classList.remove("shell-mode");
@@ -1642,9 +1526,9 @@
       if (shellHost) { shellHost.innerHTML = ""; shellHost.style.width = ""; shellHost.style.height = ""; }
       shellRoot = null;
       shellDef = null;
+      shellLampImage = null;
     }
-    function buildShell(def) {
-      shellHost.innerHTML = "";                   // detaches #lcd if it lived here — re-added below
+    function fitShell(root, def) {
       // Fit the phone to the viewport in BOTH axes so tall candybars (3310/3410)
       // never overflow. On narrow (mobile) screens use most of the width and leave
       // headroom for page chrome / a menu bar; on desktop cap the width.
@@ -1653,12 +1537,23 @@
       var maxW = mobile ? vw * 0.96 : SHELL_MAX_W;
       var maxH = vh * (mobile ? 0.70 : 0.92);
       var s = Math.min(1, maxW / def.w, maxH / def.h);
-      var root = document.createElement("div");
-      root.className = "shell-root";
-      root.style.width = def.w + "px"; root.style.height = def.h + "px";
       root.style.transform = "scale(" + s + ")";
       shellHost.style.width = Math.round(def.w * s) + "px";
       shellHost.style.height = Math.round(def.h * s) + "px";
+    }
+    function buildShell(def, model) {
+      // A power-on reboot must keep the pressed button mounted until release.
+      if (shellRoot && shellDef === def && shellRoot.dataset.model === model) {
+        if (shellRoot.handsetSlide) shellRoot.handsetSlide.sync();
+        return;
+      }
+      shellHost.innerHTML = "";                   // detaches #lcd if it lived here — re-added below
+      var root = document.createElement("div");
+      root.className = "shell-root";
+      root.dataset.model = model;
+      root.style.setProperty("--glyph-blend", def.glyphBlend || "screen");
+      root.style.width = def.w + "px"; root.style.height = def.h + "px";
+      fitShell(root, def);
       root.style.setProperty("--shell-light", def.light || "#ffc24d");
       shellBg    = def.lcdColor   ? hexRgba(def.lcdColor)   : null;
       shellPixel = def.pixelColor ? hexRgba(def.pixelColor) : null;
@@ -1667,10 +1562,16 @@
       shellLitState = -1;
 
       var pimg = document.createElement("img");
+      window.DCT3ShellPhotos.watch(model, def, pimg, () => {
+        if (shellRoot === root) buildShell(pickShell(model), model);
+      });
       pimg.className = "shell-photo"; pimg.src = ASSET(def.img); pimg.draggable = false; pimg.alt = "";
       root.appendChild(pimg);
 
+      shellLampImage = null;
       if (def.mask) {                             // backlight glow through the glyph mask
+        shellLampImage = new Image();
+        shellLampImage.src = ASSET(def.mask);
         ["bloom", "sharp"].forEach(function (cls) {
           var dd = document.createElement("div");
           dd.className = "shell-light " + cls;
@@ -1685,43 +1586,44 @@
       var L = def.lcd;
       lcd.style.left = L.left + "px"; lcd.style.top = L.top + "px";
       lcd.style.width = L.w + "px";   lcd.style.height = L.h + "px";
+      if (L.outline) lcd.style.clipPath = 'path("' + L.outline + '")';
       if (L.radius != null) lcd.style.borderRadius = L.radius + "px";
       root.appendChild(lcd);
       shellLcdEl = lcd;
+      lcd.style.setProperty("--lcd-offset-y", (L.canvasOffsetY || 0) + "px");
       if (L.canvasW) canvas.style.width = L.canvasW + "px";
-      if (L.canvasH) canvas.style.height = L.canvasH + "px";
+      canvas.style.height = lcdRenderHeight(L.canvasW || L.w, L.canvasH || L.h) + "px";
       lcd.appendChild(canvas);                    // reseat the shared #lcd canvas
 
       (def.zones || []).forEach(function (zz) {
         var b = document.createElement("button");
         b.className = "shell-zone" + (zz.key === "pwr" ? " pwr" : "");
         if (zz.path && zz.path.length) {
-          // Vector hit-zone (angled/perspective photos, e.g. 3310/3410): each node is
-          // [x, y, inX, inY, outX, outY]; use the anchor points. Position a button at the
-          // node bounding box and clip its hit-area to the polygon through the anchors.
-          var xs = zz.path.map(function (n) { return n[0]; });
-          var ys = zz.path.map(function (n) { return n[1]; });
-          var minX = Math.min.apply(null, xs), minY = Math.min.apply(null, ys);
-          var maxX = Math.max.apply(null, xs), maxY = Math.max.apply(null, ys);
-          b.style.left = minX + "px"; b.style.top = minY + "px";
-          b.style.width = (maxX - minX) + "px"; b.style.height = (maxY - minY) + "px";
-          var poly = zz.path.map(function (n) {
-            return (n[0] - minX) + "px " + (n[1] - minY) + "px";
-          }).join(",");
-          b.style.webkitClipPath = "polygon(" + poly + ")";
-          b.style.clipPath = "polygon(" + poly + ")";
+          // Use the complete key contour, including the curve of the scroll rocker.
+          var path = "M " + zz.path[0][0] + " " + zz.path[0][1];
+          zz.path.forEach(function (n, i) {
+            var next = zz.path[(i + 1) % zz.path.length];
+            path += " C " + [n[4], n[5], next[2], next[3], next[0], next[1]].join(" ");
+          });
+          b.style.left = b.style.top = "0";
+          b.style.width = b.style.height = "100%";
+          b.style.borderRadius = "0";
+          b.style.clipPath = b.style.webkitClipPath = 'path("' + path + ' Z")';
         } else {
           b.style.left = zz.left + "px"; b.style.top = zz.top + "px";
           b.style.width = zz.w + "px"; b.style.height = zz.h + "px";
           b.style.borderRadius = zz.r || "50%";
         }
-        b.setAttribute("aria-label", zz.key);
+        b.dataset.key = zz.key;
+        b.setAttribute("aria-label", zz.label || zz.key);
+        if (zz.label) b.title = zz.label;
         bindZone(b, zz.key);
         root.appendChild(b);
       });
 
       shellHost.appendChild(root);
       shellRoot = root;
+      window.DCT3ShellSlide.attach(root, def, C.slide, key => window.DCT3ShellInput.releaseContact(key, pressLogical));
       shellDef = def;                             // geometry source for dct3Screenshot()
       document.body.classList.add("shell-mode");
     }
@@ -1730,6 +1632,7 @@
     var lastAppliedModel = "";
     function applyModel() {
       syncLcdGeometry();
+      currentFamily = (C.kpFamily && C.kpFamily()) | 0;
       var model = String((C.model && C.model()) || "3310");
       if (lastAppliedModel && lastAppliedModel !== model) {
         trackEvent("phone/select/" + model.toLowerCase().replace(/[^a-z0-9-]+/g, "-"));
@@ -1758,12 +1661,11 @@
       }
       var def = tryDo("pickShell", function () { return pickShell(model); });
       try {
-        if (def) { buildShell(def); }
+        if (def) { buildShell(def, model); }
         else {
           // No photo shell → the model-aware grid. Build the keypad for this model's
           // VISUAL family (7110 = Navi roller) and reseat/size the screen above it.
-          var fam = tryDo("kpFamily", function () { return (C.kpFamily && C.kpFamily()) | 0; }) || 0;
-          buildKeypad(fam);
+          buildKeypad(currentFamily);
           teardownShell();
         }
       }
@@ -1782,17 +1684,6 @@
     // never leaves the device. Host pages get the API surface
     // (window.dct3Screenshot) plus window.DCT3_SHOT_PREFIX for the filename.
     // -------------------------------------------------------------
-    function shotRect(c, x, y, w, h, r) {
-      if (!r) { c.rect(x, y, w, h); return; }
-      if (c.roundRect) { c.roundRect(x, y, w, h, r); return; }
-      r = Math.min(r, w / 2, h / 2);              // pre-roundRect browsers
-      c.moveTo(x + r, y);
-      c.arcTo(x + w, y, x + w, y + h, r);
-      c.arcTo(x + w, y + h, x, y + h, r);
-      c.arcTo(x, y + h, x, y, r);
-      c.arcTo(x, y, x + w, y, r);
-      c.closePath();
-    }
     // Draw the LCD canvas into dst at the given box, centred and unsmoothed so
     // the 84×48 framebuffer stays a crisp pixel grid instead of a blur.
     function shotDrawLcd(c, x, y, w, h) {
@@ -1804,37 +1695,26 @@
     function shotCompose() {
       var out = document.createElement("canvas");
       var c, photo = shellRoot && shellRoot.querySelector("img.shell-photo");
-      // --- Shell mode: photo + glass + screen, in the shell's own coordinates
-      // (the photos are authored at exactly def.w × def.h, so this is native
-      // resolution — the on-screen transform:scale is a viewport fit only).
       if (shellDef && photo && photo.complete && photo.naturalWidth) {
-        var L = shellDef.lcd;
-        out.width = shellDef.w; out.height = shellDef.h;
-        c = out.getContext("2d");
-        c.drawImage(photo, 0, 0, shellDef.w, shellDef.h);
-        c.save();
-        c.beginPath();
-        shotRect(c, L.left, L.top, L.w, L.h, L.radius || 0);
-        c.clip();
-        // The panel background IS the backlight state (render() keeps it in
-        // sync); reuse it so a screenshot of a dark phone looks dark.
-        c.fillStyle = (shellLcdEl && shellLcdEl.style.background) || rgbStr(OFF);
-        c.fillRect(L.left, L.top, L.w, L.h);
-        var cw = L.canvasW || L.w, ch = L.canvasH || L.h;
-        shotDrawLcd(c, L.left + (L.w - cw) / 2, L.top + (L.h - ch) / 2, cw, ch);
-        c.restore();
-        return out;
+        var L = shellDef.lcd, width = L.canvasW || L.w;
+        return window.DCT3ShellRender.screenshot(shellDef, photo, canvas, {
+          slide: shellRoot.handsetSlide && shellRoot.handsetSlide.screenshot(),
+          lamp: (C.leds() & 2) ? shellLampImage : null,
+          glass: shellLcdEl.style.background || rgbStr(OFF),
+          width: width, height: lcdRenderHeight(width, L.canvasH || L.h)
+        });
       }
       // --- Grid mode (no photo shell): the screen alone, upscaled to something
       // worth sharing, on a border of the current LCD background.
       var scale = Math.max(2, Math.round(600 / (canvas.width || 84)));
       var pad = 12 * (scale / 4 < 1 ? 1 : Math.round(scale / 4));
       out.width = canvas.width * scale + pad * 2;
-      out.height = canvas.height * scale + pad * 2;
+      var drawnHeight = lcdRenderHeight(canvas.width * scale, canvas.height * scale);
+      out.height = drawnHeight + pad * 2;
       c = out.getContext("2d");
       c.fillStyle = (shellRoot && shellLcdEl && shellLcdEl.style.background) || rgbStr(OFF);
       c.fillRect(0, 0, out.width, out.height);
-      shotDrawLcd(c, pad, pad, canvas.width * scale, canvas.height * scale);
+      shotDrawLcd(c, pad, pad, canvas.width * scale, drawnHeight);
       return out;
     }
     function shotName() {
@@ -1910,34 +1790,13 @@
     var FLIP = { "1":"7","2":"8","3":"9","7":"1","8":"2","9":"3" };
     var kbFlip = false;
     try { kbFlip = localStorage.getItem("dct3.kbflip") === "1"; } catch (_) {}
-    function mapKey(k) { return (kbFlip && FLIP[k]) ? FLIP[k] : k; }
-    var held = {};
-    var releaseTimer = {};
-    var AUTOREPEAT_MS = 90;
-    window.addEventListener("keydown", function (e) {
-      // Don't intercept while focus is in a text/number input (dev panel).
+    function mapKey(k) { return window.DCT3ShellInput.modelKey(currentFamily, k, shellDef || pickShell(lastAppliedModel)) || KMAP[(kbFlip && FLIP[k]) || k]; }
+    window.DCT3ShellInput.bindKeyboard(function (e) {
       var t = e.target;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
-      var label = KMAP[mapKey(e.key)];
-      if (!label) return;
-      e.preventDefault();
-      if (releaseTimer[e.key]) { clearTimeout(releaseTimer[e.key]); releaseTimer[e.key] = 0; }
-      if (e.repeat || held[e.key]) return;
-      held[e.key] = label;                 // remember the label pressed so a mid-hold flip still releases it
-      pressLogical(label, true);
-    });
-    window.addEventListener("keyup", function (e) {
-      var t = e.target;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
-      if (!held[e.key] && !KMAP[mapKey(e.key)]) return;
-      e.preventDefault();
-      var label = held[e.key] || KMAP[mapKey(e.key)];
-      releaseTimer[e.key] = setTimeout(function () {
-        releaseTimer[e.key] = 0;
-        held[e.key] = false;
-        pressLogical(label, false);
-      }, AUTOREPEAT_MS);
-    });
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" ||
+                t.tagName === "SELECT" || t.isContentEditable)) return;
+      return mapKey(e.key);
+    }, pressLogical);
 
     // Keypad-flip toggle button.
     var kbFlipBtn = document.getElementById("btn-kbflip");
@@ -1998,17 +1857,17 @@
         // Arm the force-reset timer on every press. Whether the phone
         // is on, off, in the menu, or crashed, holding 15 s reboots.
         cancelForceReset();
-        pwrForceTimer = setTimeout(forceReset, POWER_FORCE_RESET_MS);
-
         if (halted) {
           // Off → on. Cold reboot for a fresh power-up state.
           tryDo("power-on-reboot", function () {
             doBoot();
+            C.power(1);
             setStatus("Booting…");
           });
-          return;
+        } else {
+          tryDo("power-down", function () { C.power(1); });
         }
-        tryDo("power-down", function () { C.power(1); });
+        pwrForceTimer = setTimeout(forceReset, POWER_FORCE_RESET_MS);
       });
       btnPower.addEventListener("mouseup", function () {
         cancelForceReset();
@@ -2035,6 +1894,7 @@
     // -------------------------------------------------------------
     var fwFile = document.getElementById("fw-file");
     var fwName = document.getElementById("fw-name");
+    window.DCT3Mu4.picker(mod, C.model, doBoot);
     if (fwFile) fwFile.addEventListener("change", function (e) {
       var f = e.target.files && e.target.files[0];
       if (!f) return;
@@ -2049,8 +1909,7 @@
         catch (err) { showError("fw-write", err); if (fwName) fwName.textContent = "Load failed — see console"; return; }
         tryDo("fw-boot", doBoot);       // re-detect model → swap shell + canvas geometry
         var model = (C.model && C.model()) || "?";
-        if (fwName) fwName.textContent = f.name + " · " + (buf.length / 1048576).toFixed(1) + " MB · " + model;
-        setStatus("Running " + model + ".");
+        if (fwName) fwName.textContent = f.name + " · " + (buf.length / 1048576).toFixed(1) + " MB";
         // eslint-disable-next-line no-console
         if (typeof console !== "undefined") console.log("[dct3] firmware override:", f.name, buf.length, "bytes → model", model);
       }).catch(function (err) {
@@ -2520,7 +2379,7 @@
     var _refitT = 0;
     window.addEventListener("resize", function () {
       clearTimeout(_refitT);
-      _refitT = setTimeout(function () { if (shellRoot) applyModel(); }, 150);
+      _refitT = setTimeout(function () { if (shellRoot && shellDef) fitShell(shellRoot, shellDef); }, 150);
     });
 
     // -------------------------------------------------------------

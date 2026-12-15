@@ -26,7 +26,8 @@ MAX_ARCHIVE_BYTES=MAX_TOTAL_BYTES+2*1024*1024
 NETWORK_OBJECTS=('src/net/gsm_link_worker.o','src/net/gsm_link_agent.o',
                  'src/net/gsm_link_sms_client.o','src/gsm/bts/gsm_link_endpoint.o')
 HOT_OBJECTS=(
-    'third_party/c54x/calypso_c54x.o','src/dsp/c54x/dct3_dsp54.o',
+    'src/lib/c54/run.o','src/dsp/c54x/chips/baseband/mad2_dsp.o',
+    'src/dsp/c54x/dsp54_device.o',
     'src/dsp/c54x/dsp54_bridge_tick.o',
     'src/core/dct3_core.o','src/gsm/radio/gsm_radio_tx_receive.o',
     'src/gsm/radio/gsm_radio_tch_fill.o','src/gsm/bts/gsm_bts.o',

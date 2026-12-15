@@ -1,10 +1,6 @@
 // Nokia 5510 model profile — SCAFFOLD (bring-up in progress).
 //
-// Built "4 MB 3310-based": the boot/platform scaffold reuses the 3310 HW base
-// (84x48 PCD8544 LCD) with the 5510's own 4 MB memory map. NB the real
-// 5510 hardware is physically unusual for a DCT3 — a landscape "music" phone with a full
-// QWERTY keyboard and a wide display — so the LCD geometry is the 3310 scaffold, NOT the
-// 5510's true panel; it does not gate boot (refine the LCD wiring once it renders).
+// The 5510 combines an 84x48 display and a split QWERTY keyboard in a landscape case.
 // The KEYMAP is done (keymap.c): MAD2 matrix proven PWR-only, all 54 other physical
 // keys delivered via the EXT-UI daughterboard bridge (KP_FAMILY_5510).
 //
@@ -40,7 +36,7 @@ const uint32_t extui_mcu_version_base = 0x2001FCu;
 
 const ModelProfile model_5510 = {
     .name = "5510",
-    .description = "Nokia 5510 (NPM-5, MAD2, 4 MB) — 3310-based scaffold (LCD/keypad TBD)",
+    .description = "Nokia 5510 (NPM-5, MAD2, 4 MB) — landscape display and split QWERTY keyboard",
     .mem = {
         .flash_base  = 0x00200000u,
         .flash_size  = 0x00400000u,   // 4 MB
@@ -56,10 +52,9 @@ const ModelProfile model_5510 = {
         // (top 64 KB = 8x 8 KB parameter blocks) at 0x5F0000..0x600000.
     },
     .lcd = {
-        // 3310 scaffold geometry (84x48 PCD8544). The real 5510 panel is wider/landscape
-        // — UNVERIFIED; refine once it renders. ctrl_* stay 0 (controller == visible here).
+        // Physical dot pitch from the active area in the Club Nokia front view.
         .controller = LCD_PCD8544,
-        .width = 84, .height = 48, .banks = 6,
+        .width = 84, .height = 48, .banks = 6, .pixel_aspect = 0.845f,
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
     .keypad = {
@@ -75,16 +70,12 @@ const ModelProfile model_5510 = {
         .imei14 = "49015420551001",
     },
     .rom6_identity = 1,
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NPM5_HEADSET,
     .battery = {
-        // BLB-2 Li-ion pack (NOT the 3310 NiMH BMC-3). BSI 0x100 sits in the 5510's
-        // window [218,270] (deciders 0x335B74/0x39175C) — keep. Temp MUST read <348:
-        // with the 3310 scaffold 0x200=512 the MMI aux decider 0x335B74 returns 0 @
-        // ~54.9M, posting RTOS (task 1, msg 7) -> task-B INIT -> 2nd-loop barrier
-        // drain -> msg 116 -> WDT=0 power-off @55.57M. 0x140 is the BLB-2-family
-        // mid-window temp (5210/8210/8850 precedent) and lands centered in the
-        // 5510's own temp window [307,348) (decider 0x39175C); real 5510s (which
-        // don't power off ~11s after boot) necessarily read in-window.
-        .vbatt = 0x220, .bsi = 0x100, .temp = 0x140, .charger = 0x000,
+        // MA4 uses the switched CHAPS divider and the BLC-2 pack.
+        .vbatt = 0x244, .bsi = 0x2A1, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_NHM5,
+        .pack = DCT3_BATTERY_PACK_BLC2_950,
     },
     .asic = {
         .irq_sources = 8,           // MAD2 default
@@ -94,6 +85,7 @@ const ModelProfile model_5510 = {
         // release RMW and set the mask — see the 3410 bring-up §5 method.
         .dsp_reset_running = 0,
         .dsp_release_mask  = 0,     // 0 -> mad2 default 0x01 (bit0), like the 3310
+        .dsp_accif_baud = 115200,   // Service-link rate pending an internal MU4 timing capture.
     },
     // Power-on cause: the v3.5x boot power classifier (case-10 @0x391716) reads CCONT
     // reg 0x0E after the ADC/keypad gates and does a CLEAN POWER-OFF (WDT=0 @3.0M,

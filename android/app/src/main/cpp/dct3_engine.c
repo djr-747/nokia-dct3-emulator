@@ -201,6 +201,8 @@ int dct3and_boot(const char* path) {
     free(b);
     dct3_fix_mcu_checksum(g_core);
 
+    SimState retained;
+    machine_save_sim_tray(&g_mach, &retained);
     memset(&g_mach.mad2, 0, sizeof g_mach.mad2);
     {
         Dsp54ImageRequest image_request;
@@ -211,11 +213,9 @@ int dct3and_boot(const char* path) {
         machine_set_runtime_identity(&g_mach, identity_report.msid,
                                     identity_report.have_msid,
                                     identity_report.cobba, 1);
-    // machine_init() already defaults sim_present=1 with a synthetic ISO-7816/GSM-11.11
-    // SIM (genuine ATR, SELECT/GET_RESPONSE/READ, A3/A8 auth — see src/hw/sim/sim.c)
-    // and sim_pin_enabled=0 (no PIN prompt) — leave that alone so the phone actually
-    // reaches standby/menus. (Only src/web/main.c's browser driver forces sim_present=0
-    // for anonymous first-time visitors; that choice doesn't apply to a real device.)
+    // A restart replaces the handset session and retains the mounted card.
+    if (sim_image_size(&retained.card))
+        machine_restore_sim_tray(&g_mach, &retained);
     g_mach.mad2.mem = g_core->ram;
     g_mach.mad2.mem_mask = DCT3_RAM_MASK;
     g_mach.mad2.pcm_sink = pcm_sink_cb;

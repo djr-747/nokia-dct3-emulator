@@ -66,13 +66,14 @@ int gsm_ua_lu_request_valid(const uint8_t sabm[GSM_UA_L2_BYTES])
      * Real DCT3 firmware varies the classmark octet (7110 NSE-5 sends
      * 0x33: ES IND + A5/1, RF power class 4; 5130 NSK-1 sends 0x20,
      * captured from a cosim air decode whose SABM info the BTS UA echoes
-     * as ...FFFE 20 08595010...), so only explicitly observed classmark
-     * values are admitted; extend the set with captured bytes, never by
+     * as ...FFFE 20 08595010...; 6150 NSM-1 sends 0x30 on DCS 1800),
+     * so only explicitly observed classmark values are admitted.
+     * Extend the set with captured bytes, never by
      * relaxing to any-octet. */
     if (!sabm || !gsm_ua_sabm_valid(sabm) || sabm[2] != 0x49u ||
         sabm[3] != 0x05u || sabm[4] != 0x08u ||
         (sabm[11] != 0x23u && sabm[11] != 0x33u &&
-         sabm[11] != 0x20u) ||
+         sabm[11] != 0x20u && sabm[11] != 0x30u) ||
         sabm[12] != 0x08u ||
         sabm[21] != 0x2Bu || sabm[22] != 0x2Bu)
         return 0;

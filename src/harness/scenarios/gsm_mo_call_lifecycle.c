@@ -14,6 +14,7 @@ extern void dct3_mt_timeline_note(const char *, const char *) __attribute__((wea
 /* Same five-second network policy as the SMS release adapters. This clock
  * keeps advancing if the handset stops transmitting; no host/MMI clock. */
 #define RELEASE_QUIET_CYCLES (UINT64_C(5) * 13000000u)
+#define CC_GUARD_CYCLES (UINT64_C(30) * 13000000u)
 
 static unsigned release_phase(const GsmMoCallP1Adapter *a)
 {
@@ -61,7 +62,6 @@ static void retire_release(GsmMoCallP1Adapter *a, unsigned phase)
     a->network_disconnect_result_pending = 0u;
     a->network_release_complete_result_pending = 0u;
     a->network_channel_release_result_pending = 0u;
-    a->channel_release_dup_source = 0u;
     a->active = a->traffic_assigned = a->codec_valid = 0u;
     a->sacch_stream_on = 0u;
     /* This logical leg may already have lost RF ownership to another
@@ -95,9 +95,23 @@ static unsigned cc_phase(const GsmMoCallP1Adapter *a)
     }
 }
 
+bool gsm_mo_call_lifecycle_quiet_through(const GsmMoCallP1Adapter *a,
+                                         uint64_t through)
+{
+    uint64_t now = a->rf->bts.clock.cycle;
+    unsigned cc = cc_phase(a);
+    unsigned release = release_phase(a);
+    return through >= now && cc == a->cc_guard_phase &&
+           release == a->release_guard_phase &&
+           (!cc || (now >= a->cc_guard_since_cycle &&
+                    through - a->cc_guard_since_cycle < CC_GUARD_CYCLES)) &&
+           (!release || (now >= a->release_guard_since_cycle &&
+                         through - a->release_guard_since_cycle < RELEASE_QUIET_CYCLES));
+}
+
 static int cc_tick(GsmMoCallP1Adapter *a)
 {
-    const uint64_t interval = UINT64_C(30) * 13000000u;
+    const uint64_t interval = CC_GUARD_CYCLES;
     const uint64_t grace = UINT64_C(5) * 13000000u;
     uint64_t now;
     unsigned phase = cc_phase(a);

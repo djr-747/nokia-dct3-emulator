@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "mad2/cobba.h"
+#include "gsm/bts/gsm_bts_ports.h"
 #include "gsm/radio/radio.h"
 #include "gsm/radio/radio_ports.h"
 #include "gsm/radio/gsm_radio_tx.h"
@@ -342,7 +343,8 @@ static int cobba_rf_tx_service_impl(
     return 1;
 }
 
-int cobba_rf_tx_service(CobbaRfOwner *o, const CobbaRfTxTiming *timing)
+int cobba_rf_tx_service_observed(CobbaRfOwner *o, const CobbaRfTxTiming *timing,
+                                 struct TxEventMonitor *monitor)
 {
     CobbaRfState *rf = o->state;
     GsmRadioTxServicePort port = {
@@ -351,7 +353,12 @@ int cobba_rf_tx_service(CobbaRfOwner *o, const CobbaRfTxTiming *timing)
         &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg
     };
 
-    return cobba_rf_tx_service_impl(&port, timing, NULL);
+    return cobba_rf_tx_service_impl(&port, timing, monitor);
+}
+
+int cobba_rf_tx_service(CobbaRfOwner *o, const CobbaRfTxTiming *timing)
+{
+    return cobba_rf_tx_service_observed(o, timing, NULL);
 }
 
 int cobba_rf_tx_service_with_monitor(
@@ -364,4 +371,18 @@ int cobba_rf_tx_service_with_monitor(
         return 0;
     local = *port;
     return cobba_rf_tx_service_impl(&local, timing, monitor);
+}
+
+uint64_t cobba_rf_next_wake(const CobbaRfState *rf)
+{
+    return rf && rf->bts_on ? gsm_bts_facch_dl_next_cycle(&rf->bts, rf->bts_phase_qs)
+                            : UINT64_MAX;
+}
+
+void cobba_rf_service_wake(CobbaRfState *rf, uint64_t cycle,
+                           const struct GsmRadioTxIqObserver *observer)
+{
+    CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
+    cobba_rf_master_cycle(&owner, cycle, NULL);
+    cobba_rf_rach_service_observed(&owner, observer);
 }

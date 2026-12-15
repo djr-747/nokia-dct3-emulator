@@ -140,6 +140,8 @@ static void setup_12345(uint8_t *frame, uint8_t ti_pd)
     frame[10] = 0xf5u; /* semi-octets 5, F */
 }
 
+#include "test_gsm_mo_call_emergency.h"
+
 /* Live 5110 v5.30 SETUP captured on the native SDCCH.  Its CC message type
  * carries the legal 0x40 flag (0x45), and the bearer-capability IE precedes
  * the called-party BCD IE. */
@@ -408,6 +410,7 @@ static void test_handset_disconnect_preanswer(void)
 int main(void)
 {
     test_held_network_clear_sequence();
+    test_emergency_setup();
     GsmMoCall call, before;
     GsmMoCallResult result;
     uint8_t u[GSM_MO_CALL_FRAME_BYTES];
@@ -465,6 +468,15 @@ int main(void)
     assert(result.outbound_valid && result.outbound[1] == 0x21u &&
            result.outbound[3] == GSM_MO_CALL_FILL &&
            call.state == GSM_MO_CALL_WAIT_SETUP);
+
+    /* Stock 8890 includes tag-only CLIR suppression before CC Capabilities. */
+    const uint8_t clir_setup[GSM_MO_CALL_FRAME_BYTES] = {
+        0x01, 0x32, 0x49, 0x03, 0x45, 0x04, 0x04, 0x60, 0x02, 0x00, 0x81,
+        0x5e, 0x04, 0x81, 0x21, 0x43, 0xf5, 0xa1, 0x15, 0x01, 0x01, 0x2b, 0x2b,
+    };
+    assert(gsm_mo_call_prepare(&call, clir_setup, &result));
+    assert(result.after == GSM_MO_CALL_WAIT_PROCEEDING_ACK && result.outbound_valid &&
+           result.called_number_valid && !strcmp(result.called_number, "12345"));
 
     /* Native CC SETUP carries called-party BCD IE 0x5E = 12345. */
     setup_12345(u, 0x93u);
@@ -755,12 +767,10 @@ int main(void)
         assert(gsm_mo_call_admit_physical_delivery(
                    &net, GSM_MO_CALL_DELIVERY_NETWORK_RELEASE_COMPLETE, seq));
         assert(net.state == GSM_MO_CALL_WAIT_NETWORK_CHANNEL_RELEASE);
-        /* Air-faithfulness (194M post-MO-voice wedge): the NSE-1 firmware
-         * drops an I-frame Channel Release on the teardown FACCH (no L3
-         * response, RLF supervision follows); the UI form — byte-identical
-         * to gsm_ua_build_rr_release, which the phone accepts — is required. */
+        /* RELEASE COMPLETE used N(S)=2. A stale N(S)=1 provokes REJ(3)
+         * on the 3310. Channel Release must carry N(S)=3 and N(R)=3. */
         assert(gsm_mo_call_prepare_network_channel_release(&net, &result) &&
-               result.outbound[0] == 0x03u && result.outbound[1] == 0x02u &&
+               result.outbound[0] == 0x03u && result.outbound[1] == 0x66u &&
                result.outbound[2] == 0x0du && result.outbound[3] == 0x06u &&
                result.outbound[4] == 0x0du && result.outbound[5] == 0x00u &&
                result.delivery == GSM_MO_CALL_DELIVERY_NETWORK_CHANNEL_RELEASE);
@@ -891,7 +901,7 @@ int main(void)
                    rc_result.after ==
                        GSM_MO_CALL_WAIT_CHANNEL_RELEASE_DELIVERY &&
                    rc_result.outbound[0] == 0x03u &&
-                   rc_result.outbound[1] == 0x02u &&
+                   rc_result.outbound[1] == 0x84u &&
                    rc_result.outbound[2] == 0x0du &&
                    rc_result.outbound[3] == 0x06u &&
                    rc_result.outbound[4] == 0x0du &&
@@ -968,12 +978,12 @@ int main(void)
         }
 
         /* The 0x56 Release Complete retry is accepted as the same first
-         * handset I-frame and produces the UI Channel Release. */
+         * handset I-frame. The numbered Channel Release sets the poll bit. */
         release_complete_frame(0x93u, 0x56u, u);
         assert(gsm_mo_call_prepare(&call, u, &result) && result.outbound_valid &&
                result.after == GSM_MO_CALL_WAIT_CHANNEL_RELEASE_DELIVERY &&
                result.delivery == GSM_MO_CALL_DELIVERY_CHANNEL_RELEASE &&
-               result.outbound[0] == 0x03u && result.outbound[1] == 0x02u &&
+               result.outbound[0] == 0x03u && result.outbound[1] == 0x94u &&
                result.outbound[2] == 0x0du && result.outbound[3] == 0x06u &&
                result.outbound[4] == 0x0du && result.outbound[5] == 0x00u);
         {
@@ -984,7 +994,7 @@ int main(void)
             /* LAPDm checkpoint recovery: the NSE-1 T200-reposts RELEASE
              * COMPLETE (duplicate consumed N(S)=3, P=1: 0x56) while our
              * Channel Release is still undelivered (C2 DL burst loss).
-             * The network answers the poll by re-airing the same UI
+             * The network repeats the outstanding numbered
              * frame (byte-identical); LAPDm counters do not advance on
              * a duplicate and the stale first-delivery token dies. */
             {
@@ -995,7 +1005,7 @@ int main(void)
                 uint8_t rtx_expect[GSM_MO_CALL_FRAME_BYTES];
                 fill(rtx_expect);
                 rtx_expect[0] = 0x03u;
-                rtx_expect[1] = 0x02u;
+                rtx_expect[1] = 0x94u;
                 rtx_expect[2] = 0x0du;
                 rtx_expect[3] = 0x06u;
                 rtx_expect[4] = 0x0du;
@@ -1025,7 +1035,7 @@ int main(void)
                            &rtx, rtx_seq));
                 assert(rtx.state == GSM_MO_CALL_WAIT_DISC);
             }
-            /* The P=0 duplicate re-air takes the same path with identical bytes. */
+            /* A P=0 duplicate preserves both numbers with the poll bit clear. */
             {
                 GsmMoCall rtx = call;
                 GsmMoCallResult rtx_result;
@@ -1033,7 +1043,7 @@ int main(void)
                 assert(gsm_mo_call_prepare(&rtx, u, &rtx_result) &&
                        rtx_result.outbound_valid &&
                        rtx_result.outbound[0] == 0x03u &&
-                       rtx_result.outbound[1] == 0x02u &&
+                       rtx_result.outbound[1] == 0x84u &&
                        rtx_result.outbound[2] == 0x0du &&
                        rtx_result.after ==
                            GSM_MO_CALL_WAIT_CHANNEL_RELEASE_DELIVERY);
@@ -1294,13 +1304,22 @@ int main(void)
                nat.state == GSM_MO_CALL_WAIT_SETUP);
     }
 
-    /* WCRD guard-time release: CHANNEL RELEASE is a UI frame — no L2
-     * ack exists in reality, so a real network deactivates on
-     * guard-timer after airing it instead of waiting for a
-     * self-consume acknowledgement.  The scheduler owns the timer;
-     * this boundary only crosses WCRD->RELEASED.  Seeded (cf. the
-     * malformed-message cases above); WCRD reachability is covered
-     * by the teardown tests. */
+    /* After timeout the link may be near a sequence wrap. Use its
+     * current numbers and reserve exactly one new network frame. */
+    {
+        GsmMoCall timeout = { .state = GSM_MO_CALL_WAIT_RELEASE_COMPLETE,
+                              .cc_ti_pd_valid = 1u, .tx_ns = 7u, .rx_ns = 5u };
+        GsmMoCallResult cleared;
+        assert(gsm_mo_call_prepare_timeout(&timeout,
+                   GSM_CALL_TIMEOUT_RELEASE_EXHAUSTED, &cleared));
+        assert(cleared.outbound[1] == 0xaeu && cleared.outbound[3] == 0x06u &&
+               cleared.outbound[4] == 0x0du);
+        assert(gsm_mo_call_commit_timeout(&timeout,
+                   GSM_CALL_TIMEOUT_RELEASE_EXHAUSTED, &cleared));
+        assert(timeout.tx_ns == 0u && timeout.rx_ns == 5u);
+    }
+
+    /* Only a pending Channel Release can expire under this guard. */
     {
         GsmMoCall guard, guard_before;
         int s;
@@ -1621,33 +1640,6 @@ int main(void)
         assert(gsm_mo_call_commit(&complete_held, &ch_result));
         assert(complete_held.state == GSM_MO_CALL_WAIT_CONNECT_ACK &&
                complete_held.tx_ns == 1u && complete_held.rx_ns == 1u);
-    }
-
-    /* Proactive UA after the Channel Release duplicate delivers: same
-     * bytes/sequence as the DISC-answered UA, without the uplink. */
-    {
-        GsmMoCall pro;
-        GsmMoCallResult pro_result;
-        int s;
-        assert(!gsm_mo_call_prepare_proactive_ua(0, &pro_result));
-        assert(!gsm_mo_call_prepare_proactive_ua(&pro, 0));
-        for (s = GSM_MO_CALL_READY; s <= GSM_MO_CALL_FAILED; ++s) {
-            gsm_mo_call_init(&pro);
-            pro.state = (GsmMoCallState)s;
-            pro.source_sequence = 41u;
-            if (s == GSM_MO_CALL_WAIT_DISC) {
-                assert(gsm_mo_call_prepare_proactive_ua(&pro, &pro_result));
-                assert(pro_result.outbound_valid &&
-                       pro_result.outbound[1] == 0x73u &&
-                       pro_result.delivery == GSM_MO_CALL_DELIVERY_UA &&
-                       pro_result.after == GSM_MO_CALL_WAIT_UA_DELIVERY &&
-                       pro_result.source_sequence == 42u &&
-                       pro_result.reason == GSM_MO_CALL_REASON_NONE);
-            } else {
-                assert(!gsm_mo_call_prepare_proactive_ua(&pro, &pro_result));
-                assert(pro_result.reason == GSM_MO_CALL_REASON_OUT_OF_ORDER);
-            }
-        }
     }
 
     test_handset_disconnect_preanswer();

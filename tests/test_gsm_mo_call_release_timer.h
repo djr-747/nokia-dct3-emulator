@@ -1,4 +1,4 @@
-/* A real CHREL has aired. The final duplicate/UA report may never arrive.
+/* A real CHREL has aired. The final DISC/UA exchange may never arrive.
  * The BTS must retire its old bearer without inventing a mobile reply. */
 typedef struct MoReleaseTimerFixture {
     uint64_t cycle, qs;
@@ -46,8 +46,7 @@ static MoReleaseTimerFixture mo_timer_begin(GsmMoCallP1Adapter *a,
            state == GSM_MO_CALL_WAIT_RELEASE_COMPLETE);
     if (state == GSM_MO_CALL_WAIT_DISC) {
         assert(!a->sacch_stream_on);
-        if (a->channel_type == 1u)
-            assert(a->pending.pending && a->channel_release_dup_source);
+        assert(!a->pending.pending && !a->ua_result_pending);
     } else if (state == GSM_MO_CALL_WAIT_CHANNEL_RELEASE_DELIVERY) {
         /* A still-pending SACCH cannot add a new transmission to this
          * isolated release-timer fixture. Restore the backend afterward. */
@@ -77,7 +76,7 @@ static void mo_timer_released(const GsmMoCallP1Adapter *a)
 {
     assert(a->call.state == GSM_MO_CALL_RELEASED && !a->active &&
            !a->pending.pending && !a->retry_valid && !a->traffic_assigned &&
-           !a->ua_result_pending && !a->channel_release_dup_source &&
+           !a->ua_result_pending &&
            !a->tchfill_on && !a->sacch_stream_on &&
            !a->release_guard_phase);
 }

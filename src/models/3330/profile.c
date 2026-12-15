@@ -33,6 +33,7 @@ static const KeyLine keylines_3330[] = {
 const ModelProfile model_3330 = {
     .flash_pins = { .vpp_port = 0x33, .vpp_mask = 0x01 }, // MADos flashvpp=0
     .name = "3330",
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NHM5_JANETTE, // Nokia UB4v12, A5-3/A5-4
     .description = "Nokia 3330 (NHM-6, MAD2, 84x48 LCD, 4 MB) — 3310 HW, bring-up scaffold",
     .mem = {
         .flash_base  = 0x00200000u,
@@ -53,6 +54,7 @@ const ModelProfile model_3330 = {
         // controller-RAM split (controller == visible), so ctrl_* stay 0.
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = 13.0f / 16.0f,  // shared panel, checked against the NHM-6 front photo
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
     .keypad = {
@@ -69,8 +71,10 @@ const ModelProfile model_3330 = {
     },
     .rom6_identity = 1,
     .battery = {
-        // 3310 NiMH wedge-clean defaults (same HW family as the 3310).
-        .vbatt = 0x220, .bsi = 0x100, .temp = 0x200, .charger = 0x000,
+        // BMC-3 NiMH. The calibrated BSI selects approximately 900 mAh.
+        .vbatt = 0x244, .bsi = 0x044, .temp = 0x200, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_NHM5,
+        .pack = DCT3_BATTERY_PACK_BMC3,
     },
     .asic = {
         .irq_sources = 8,           // MAD2 default

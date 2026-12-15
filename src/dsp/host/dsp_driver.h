@@ -32,8 +32,8 @@ typedef struct DspDriverState {
     uint8_t  selftest_replied; // self-test result delivered (one-shot guard)
     uint8_t  st_req;         // MDISND {0x70,0x0D} self-test request observed
     uint8_t  running;        // DSP code running latch (first real block acked)
-    uint8_t  no_keepalive;   // suppress the perpetual MDIRCV keep-alive heartbeat
     // Preserve the MCORE and engine snapshots' retired diagnostic slots.
+    uint8_t  reserved_keepalive;
     uint8_t  reserved_msg_injected;
     uint64_t reserved_msg_deadline;
     uint8_t  reserved_siml[41];

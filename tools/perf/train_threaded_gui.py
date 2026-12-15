@@ -5,18 +5,21 @@ import json
 import os
 import platform
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
 import tempfile
 
 import gui_binary
-from profile_corpus import PROFILE_WEIGHTS, blend_profiles, verify_corpora
+from profile_corpus import PROFILE_WEIGHTS, blend_llvm_profiles, blend_profiles, verify_corpora
 from qualify_threaded_gui import qualify, steady_rows, rate
 from threaded_call import FW, FW_HASH, ROM4, ROOT, call, logged, require
 
 TRAINING_WORKLOADS = ("rom6-ordinary", "rom6-file", "rom4-four-leg",
                       "rom6-network-mo-early-answer", "rom6-network-mt")
+LLVM_NETWORK_FUNCTIONS = ("gsm_link_worker_main", "gsm_link_agent_step",
+                          "gsm_link_sms_client_poll", "gsm_link_endpoint_set_enabled")
 TRAINING_FILES = (
     FW.relative_to(ROOT), ROM4.relative_to(ROOT),
     Path("tests/fixtures/gui_threaded_mt_call.c"),
@@ -49,10 +52,12 @@ def qualification_inputs():
 def train_rom4(work, generator):
     # Replay both calls and both SMS transactions on the instrumented native
     # ROM4 core. A completed four-leg verdict and speech pin are required.
+    # The handset and handsfree passes can take over an hour together with
+    # Clang's atomic profile counters, even on the realtime qualification host.
     logged(work / "train-rom4-four-leg.log",
            ["python3", ROOT / "tools/guards/check_5110_four_leg.py",
             "--out", work / "train-rom4-four-leg", "--binary", generator],
-           timeout=3600)
+           timeout=5400)
 
 
 def prepare_call_input(work):
@@ -69,9 +74,38 @@ def prepare_call_input(work):
     return input_so, pcm
 
 
-def profile_inputs(graph):
+def training_build_identity(root):
+    from profile_bundle import compiler_info
+    from shared_gui_profiles import configured_build
+
+    build = configured_build(root)
+    command = build.pop("compiler_command")
+    merger = build.get("llvm_profdata")
+    if not merger:
+        return build, compiler_info(command)
+
+    compiler = shlex.split(command)
+
+    def output(argv):
+        return subprocess.check_output(argv, text=True, timeout=10).strip()
+
+    description = output([*compiler, "--version"]).splitlines()[0]
+    version = output([*compiler, "-dumpversion"])
+    merger_version = output([*merger, "--version"])
+    require("clang version" in description.lower() and
+            re.search(r"\bversion " + re.escape(version.split(".")[0]) + r"\.", merger_version),
+            "llvm-profdata/Clang version mismatch")
+    return build, dict(version=version, target=output([*compiler, "-dumpmachine"]),
+                       description=description, merger_version=merger_version)
+
+
+def profile_inputs(graph, build):
+    profiles = graph / "profiles/gui/lean"
+    if build.get("llvm_profdata"):
+        return {"gui.profdata": gui_binary.digest(profiles / "gui.profdata")}
+
     from profile_bundle import consumed_profile
-    objects, profiles = graph / "obj", graph / "profiles/gui/lean"
+    objects = graph / "obj"
     result = {}
     for obj in sorted(objects.rglob("*.o")):
         relative = str(obj.relative_to(objects))
@@ -81,12 +115,54 @@ def profile_inputs(graph):
     return result
 
 
+def merge_training_profiles(work, graph, build, compiler):
+    def run(command):
+        logged(work / "blend.log", command, timeout=120)
+
+    local = work / "local-profiles"
+    network = work / "network-profiles"
+    profiles = graph / "profiles"
+    merger = build.get("llvm_profdata")
+    if merger:
+        version = compiler["merger_version"]
+        blend = blend_llvm_profiles(local, network, profiles, merger, version, run)
+        network_counts = {}
+        for name in LLVM_NETWORK_FUNCTIONS:
+            result = subprocess.check_output([*merger, "show", "--counts", "--function=" + name,
+                                               str(network / "network.profdata")], text=True, timeout=30)
+            function = rf"^  (?:[^\n]+;)?{re.escape(name)}:\n"
+            blocks = re.findall(function + r"(?:    [^\n]+\n)*?    Block counts: \[([0-9, ]+)\]",
+                                result, re.MULTILINE)
+            count = sum(int(value) for row in blocks for value in row.split(","))
+            require(count > 0, "Internet training did not execute " + name)
+            network_counts[name] = count
+        return blend, network_counts, version
+
+    blend = blend_profiles(local, network, profiles, compiler["version"], run)
+    from profile_bundle import NETWORK_OBJECTS, consumed_profile, has_executed_arcs
+    dump_name = 'gcov-dump-' + compiler['version'].split('.')[0]
+    dump_tool = shutil.which(dump_name) or 'gcov-dump'
+    version = subprocess.check_output([dump_tool, '-v'], text=True, timeout=10).strip()
+    require(compiler['version'] in version, 'gcov-dump/compiler version mismatch')
+    dsp_path = consumed_profile(graph / 'obj', profiles / 'gui/lean', 'src/lib/c54/run.o')
+    require(dsp_path.is_file() and has_executed_arcs(dsp_path, dump_tool),
+            'Training did not execute the C54x interpreter')
+    network_counts = {}
+    for name in NETWORK_OBJECTS:
+        path = consumed_profile(graph / 'obj', profiles / 'gui/lean', name)
+        require(path.is_file() and has_executed_arcs(path, dump_tool),
+                'Internet training did not execute ' + name)
+        network_counts[name] = gui_binary.digest(path)
+    return blend, network_counts, version
+
+
 def main():
-    from shared_gui_profiles import build_identity
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--retrain", action="store_true", help="replace even a current qualified build")
     parser.add_argument('--train-only', action='store_true',
                         help='retain the trained candidate for separate qualification; do not install or export counts')
+    parser.add_argument('--no-export', action='store_true',
+                        help='install the local GUI without exporting a shared profile bundle')
     parser.add_argument("--qualify-built", type=Path, metavar="EVIDENCE_DIR",
                         help="retry checks for an intact trained candidate")
     parser.add_argument('--accept-current-speed',action='store_true',
@@ -98,7 +174,8 @@ def main():
         from networked_gui import relay_inputs
         relay_inputs(ROOT)  # Fail before expensive training when an export needs its relay.
     if args.qualify_built:
-        qualify_build(args.qualify_built.resolve(),accept_current_speed=args.accept_current_speed)
+        qualify_build(args.qualify_built.resolve(), export_profiles=not args.no_export,
+                      accept_current_speed=args.accept_current_speed)
         return
     require(not args.accept_current_speed,'current-speed acceptance requires --qualify-built')
     if not args.retrain and not args.train_only and gui_binary.select(ROOT) == gui_binary.OPTIMIZED:
@@ -106,8 +183,11 @@ def main():
         validation = record.get("validation", {})
         measured = validation.get("measurements", {})
         pacing = validation.get("pacing", {})
+        current_build, current_compiler = training_build_identity(ROOT)
         if (set(measured) == {"ordinary", "file", "idle"} and
                 set(pacing) == {"file", "idle"} and
+                validation.get("profile_build") == current_build and
+                validation.get("profile_compiler") == current_compiler and
                 validation.get("training_workloads") == list(TRAINING_WORKLOADS) and
                 training_inputs_match(validation) and
                 validation.get("qualification_inputs") == qualification_inputs()):
@@ -134,7 +214,7 @@ def main():
     require(source_after_build == source_before_build,
             "Build inputs changed while compiling the normal GUI")
     normal_hash = gui_binary.digest(normal)
-    profile_build, profile_compiler = build_identity(ROOT)
+    profile_build, profile_compiler = training_build_identity(ROOT)
     graph = work / "graph"
     gui_binary.bind_sdk(ROOT, graph)
     make = ["make", "-j2", "C54X_BUILD=lean", "THREADED_PGO=1",
@@ -157,31 +237,18 @@ def main():
     local_profiles = work / "local-profiles"
     network_profiles = work / "network-profiles"
     (graph / "profiles").rename(local_profiles)
+    (graph / "profiles/gui/lean").mkdir(parents=True)
     import networked_gui
     network_work = work / "train-network"
     network_work.mkdir(mode=0o700)
     network_training = networked_gui.train(network_work, generator, pcm,
                                           steady_rows, rate, root=ROOT)
     (graph / "profiles").rename(network_profiles)
-    profile_blend = blend_profiles(local_profiles, network_profiles, graph / "profiles",
-                                  profile_compiler["version"],
-                                  lambda command: logged(work / "blend.log", command, timeout=120))
-    profiles = list((graph / "profiles").rglob("*.gcda"))
-    require(any("calypso_c54x.gcda" in p.name for p in profiles), "Missing DSP profile")
-    profile_hashes = profile_inputs(graph)
-    from profile_bundle import NETWORK_OBJECTS, consumed_profile, has_executed_arcs
-    dump_name = 'gcov-dump-' + profile_compiler['version'].split('.')[0]
-    dump_tool = shutil.which(dump_name) or 'gcov-dump'
-    dump_version = subprocess.check_output([dump_tool, '-v'], text=True, timeout=10)
-    require(profile_compiler['version'] in dump_version, 'gcov-dump/compiler version mismatch')
-    network_profile_counts = {}
-    for name in NETWORK_OBJECTS:
-        require(name in profile_hashes and has_executed_arcs(
-            consumed_profile(graph / 'obj', graph / 'profiles/gui/lean', name), dump_tool),
-            'Internet training did not execute ' + name)
-        network_profile_counts[name] = profile_hashes[name]
-    logged(work / "use.log", [*make, "PGO_REQUIRE_PROFILES=" + " ".join(sorted(profile_hashes)),
-                              "pgo-gui-use"])
+    profile_blend, network_profile_counts, dump_version = merge_training_profiles(
+        work, graph, profile_build, profile_compiler)
+    profile_hashes = profile_inputs(graph, profile_build)
+    required = "" if profile_build.get("llvm_profdata") else " ".join(sorted(profile_hashes))
+    logged(work / "use.log", [*make, "PGO_REQUIRE_PROFILES=" + required, "pgo-gui-use"])
     logged(work / "layout.log", [*make, "pgo-gui-check"])
     candidate = graph / "dct3_boot_trace_gui_pgo_use"
     require(gui_binary.inputs(ROOT) == initial and gui_binary.digest(normal) == normal_hash,
@@ -195,22 +262,22 @@ def main():
                   training_workloads=list(TRAINING_WORKLOADS), training_inputs=initial_training,
                   network_training=network_training,
                   profile_blend=profile_blend,
-                  network_profile_counts=network_profile_counts, profile_dump_version=dump_version.strip(),
+                  network_profile_counts=network_profile_counts, profile_dump_version=dump_version,
                   training_driver_sha256=initial_driver,
                   profile_sha256=profile_hashes,
                   profile_build=profile_build, profile_compiler=profile_compiler,
-                  profile_files=len(profiles), machine=platform.machine(),
-                  cc_version=subprocess.check_output(["cc", "--version"], text=True).splitlines()[0])
+                  profile_files=len(profile_hashes), machine=platform.machine(),
+                  cc_version=profile_compiler["description"])
     (work / "trained.json").write_text(json.dumps(record, indent=2) + "\n")
     if args.train_only:
         print(f"Trained candidate retained: {candidate} sha256={record['binary_sha256']}; not qualified or installed",
               flush=True)
         return
-    qualify_build(work)
+    qualify_build(work, export_profiles=not args.no_export)
 
 
 def qualify_build(work, *, export_profiles=True, accept_current_speed=False):
-    from shared_gui_profiles import build_identity, export_qualified
+    from shared_gui_profiles import export_qualified
     record = json.loads((work / "trained.json").read_text())
     graph = work / "graph"
     candidate = graph / "dct3_boot_trace_gui_pgo_use"
@@ -227,9 +294,9 @@ def qualify_build(work, *, export_profiles=True, accept_current_speed=False):
                 "Required local/Internet profile blend is missing")
         require(qualification_inputs() == initial_qualification,
                 "Qualification tools changed during validation")
-        require(build_identity(ROOT) == (record["profile_build"], record["profile_compiler"]),
+        require(training_build_identity(ROOT) == (record["profile_build"], record["profile_compiler"]),
                 "Compiler/build changed since training")
-        require(profile_inputs(graph) == record["profile_sha256"],
+        require(profile_inputs(graph, record["profile_build"]) == record["profile_sha256"],
                 "Counts changed since the profile-use build")
         if record.get("shared_profile_receipt"):
             require(gui_binary.digest(work / "consumed.json") == record["shared_profile_receipt"],
@@ -251,7 +318,7 @@ def qualify_build(work, *, export_profiles=True, accept_current_speed=False):
     report = evidence / "validation.json"
     report.write_text(json.dumps(dict(record, qualification_inputs=initial_qualification,
                                      **proof), indent=2) + "\n")
-    if export_profiles:
+    if export_profiles and not record["profile_build"].get("llvm_profdata"):
         export_qualified(work, record, json.loads(report.read_text()))
     gui_binary.publish(ROOT, candidate, report)
     require(gui_binary.select(ROOT) == gui_binary.OPTIMIZED, "Installed GUI failed selection")

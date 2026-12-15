@@ -726,7 +726,13 @@ CobbaRfWindowAdmission cobba_rf_enqueue_diagnostic_window(
     return COBBA_RF_WINDOW_OK;
 }
 
-void cobba_rf_clock_block(CobbaRfOwner *o, uint16_t cell_arfcn, unsigned words) {
+void cobba_rf_clock_block(CobbaRfOwner *o, uint16_t cell_arfcn, unsigned words)
+{
+    cobba_rf_clock_block_at(o, cell_arfcn, words, o->state->bts.clock.qs);
+}
+
+void cobba_rf_clock_block_at(CobbaRfOwner *o, uint16_t cell_arfcn,
+                             unsigned words, uint64_t end_qs) {
     CobbaRfState *rf = o->state;
     rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
     rf->handset.fifo_clocked = 1;
@@ -735,7 +741,7 @@ void cobba_rf_clock_block(CobbaRfOwner *o, uint16_t cell_arfcn, unsigned words) 
      * hardware edges without coupling the FIFO to the bridge's INT0 state. */
     uint32_t source_block = ++rf->handset.fifo_block_generation;
     rf_reentrytrace(&rf->bts, &rf->radio, &rf->handset, &rf->observer, rf->bts_emit_qs, rf->ctsi_sync_pending, rf->ctsi_release_resync, "fifo-block");
-    uint64_t cursor_master = rf->bts.clock.qs;
+    uint64_t cursor_master = end_qs < rf->bts.clock.qs ? end_qs : rf->bts.clock.qs;
     uint64_t cursor_start = cursor_master > (uint64_t)words
                           ? cursor_master - (uint64_t)words : 0u;
     uint64_t cursor_before = rf->bts_emit_qs;

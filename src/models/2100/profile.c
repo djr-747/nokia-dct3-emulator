@@ -2,7 +2,7 @@
 //
 // "essentially the 5210, but with the LCD of the 3410." So this profile
 // reuses the 5210's NSM-class personality — NSM Family-A keypad (== 8850/5210),
-// BLB-2 Li-ion battery window, orange backlight, shared MAD2 DSP responder — but
+// BLB-2 Li-ion battery window, shared MAD2 DSP responder — but
 // swaps in the 3410's larger graphical panel (96x65 visible / 102x72 controller
 // RAM) and a 2 MB memory map (the 5210 is 4 MB; the 2100 is a 2 MB part).
 //
@@ -30,6 +30,7 @@
 const ModelProfile model_2100 = {
     .flash_pins = { .vpp_port = 0x33, .vpp_mask = 0x01 }, // MADos flashvpp=0
     .name = "2100",
+    .audio_connector = DCT3_AUDIO_CONNECTOR_GENIO_JANETTE, // DF9_01 sheets 2–3
     .description = "Nokia 2100 (NAM-2, MAD2, 2 MB) — SCAFFOLD (5210 personality, 3410 LCD)",
     .mem = {
         .flash_base  = 0x00200000u,
@@ -73,6 +74,7 @@ const ModelProfile model_2100 = {
         // offsets (shared MAD2 bus).
         .controller = LCD_PCD8544,
         .width = 96, .height = 65, .banks = 9,                 // visible
+        .pixel_aspect = 0.924f, // Width/height from registered working NAM-2 panels.
         .io_data = 0x2E, .io_cmd = 0x6E,
         .ctrl_width = 102, .ctrl_height = 72, .ctrl_banks = 9, // controller RAM
         .x_mirror = 1,   // 2100 panel has REVERSED segment order, like the 5210 — text renders backwards without this.
@@ -86,8 +88,8 @@ const ModelProfile model_2100 = {
         .scan = KP_SCAN_DIR_AWARE,
         .uif_irq = 1,                 // matrix IRQ-source decode (8850-class)
     },
-    // Period-correct orange backlight (shared with the 5210).
-    .led = { .lcd_rgb = 0xFFA040, .kbd_rgb = 0xFFA040 },
+    // White illumination documented on the original handset.
+    .led = { .lcd_rgb = 0xFFFFFF, .kbd_rgb = 0xFFFFFF },
     // Factory identity — MINTED, pinned; see tools/dct3_identity.py and
     //. COBBA s/n 00210042, IMEI 490154202100014.
     .identity = {
@@ -96,13 +98,12 @@ const ModelProfile model_2100 = {
     },
     .rom6_identity = 1,
     .battery = {
-        // NSM Li-ion (BLB-2) battery-type window — SHARED across the NSM family
-        // (5210 / 8210 / 8250 / 8850). Mid-window values give a valid battery type so
-        // the pre-MMI boot verdict doesn't read a clean power-off and tear down. See the
-        // 5210 profile for the full RE narrative. (2100 battery type unconfirmed; reuse
-        // the family window as the scaffold default.)
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        // DF9, BLD-3. Equivalent BSI from the firmware capacity curve.
+        .vbatt = 0x244, .bsi = 0x30D, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
+        .pack = DCT3_BATTERY_PACK_BLD3,
     },
+    .ccont_poweron_int = 0x02, // DF9 power key S300 signals CCONT PWRONX.
     .asic = {
         .irq_sources = 8,           // MAD2 default
         .asic_version = 0,          // unknown -> read falls through to RAM

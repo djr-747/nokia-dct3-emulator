@@ -208,6 +208,12 @@ static void test_ldm_io(void) {
             CHECK_EQ("unaligned LDM does not rotate", dct3_reg(c, 1), raw[0]);
             CHECK_EQ("LDM single memory cycle", cycles, 8);
             CHECK_EQ("unaligned LDM writeback", wb, 0x405);
+            p.io_count = 0;
+            dct3_set_io_hooks(c, &p, 0x400, 0x404, ldm_io_read, NULL);
+            c->cpu.memory.loadMultiple(&c->cpu, 0x401, 2, LSM_IA, NULL);
+            CHECK_EQ("unaligned LDM device address", p.io_addr[0], 0x400);
+            CHECK_EQ("unaligned LDM device read count", p.io_count, 1);
+            CHECK_EQ("unaligned LDM device word", dct3_reg(c, 1), raw[0] ^ 0xA55A0000u);
             dct3_core_destroy(c);
         }
     }

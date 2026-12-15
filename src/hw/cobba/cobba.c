@@ -56,6 +56,7 @@
 //   DSP54_RF_SCHPROV_MAX=<N>       observer row cap per SCH/correlation stream
 
 #include "mad2/cobba.h"
+#include "hw/cobba/cobba_rf_sch.h"
 #include "gsm/l1/gsm_dl.h"
 #include "gsm/l1/gsm_gmsk.h"
 #include "gsm/l1/gsm_pch.h"
@@ -221,9 +222,7 @@ void cobba_rf_sample_observe_returned(
 // instance.
 /* Departure-anchor lifetime: disarms state recorded by a previous RF
  * lifetime. Defined next to the anchor; called from state_init below. */
-static void rf_same_cell_anchor_disarm(void);
 /* Dwell-holdover lifetime: same boundary, defined next to the latch. */
-static void rf_dwell_holdover_disarm(void);
 
 /* 0x8E4-advance payload-hash guard (test-only oracle, no production
  * behavior). The DSP commits D2M frames by advancing the MDIRCV producer
@@ -271,14 +270,10 @@ int cobba_d2m_span_records(const uint16_t *words, unsigned n)
 }
 
 void cobba_rf_state_init(CobbaRfState *st) {
-    /* Fresh RF runtime: no prior acquisition exists, so a departure anchor
-     * recorded by a previous lifetime (earlier boot, earlier test machine)
-     * is meaningless here. Disarm it: otherwise the first same-cell tune
-     * of the new lifetime could restore a lock it never earned. */
-    rf_same_cell_anchor_disarm();
-    rf_dwell_holdover_disarm();
     if (!st) return;
     memset(st, 0, sizeof *st);
+    st->radio.bcch_hold.armed = 1u;
+    st->radio.burst_gain.fn = UINT32_MAX;
     st->lastch = 0xFFFFFFFFu;
     st->handset.synth_arfcn = 0xFFFFu;
     for (unsigned i = 0; i < RF_FIFO_WORDS; ++i)
@@ -301,6 +296,17 @@ void cobba_rf_apply_model_profile(CobbaRfState *st,
         profile && profile->rf_topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU);
     st->radio.rf_offchannel_noise =
         (uint8_t)(profile && profile->rf_offchannel_noise);
+    st->observer.fs_dbm = profile ? profile->rf_adc_full_scale_dbm : 0;
+}
+
+void cobba_rf_use_independent_ccch(CobbaRfState *st)
+{
+    st->radio.independent_ccch = 1;
+}
+
+void cobba_rf_settle_rx_gain(CobbaRfOwner *o)
+{
+    o->radio->acquisition.agc_settled = 1;
 }
 
 /* Audible lab-cell default follows the installed BTS carrier. The install
@@ -367,14 +373,6 @@ void rf_sch_provenance_record(GsmBtsState *bts, CobbaRadio *radio, CobbaObserver
                                      uint32_t pos);
 
 
-/* The only transmitter-side channel configuration accepted by the native
- * bridge is the complete op02 transaction.  Keep this v3-prefix structure's
- * layout unchanged: registered-idle machine snapshots serialize it raw.  The
- * fields proven after v3 live in the separately serialized extension below. */
-
-
-
-
 /* Frozen receiver assignment, installed by the BTS/IA owner rather than
  * borrowed from the AGCH fixture.  TX scheduling never consults this state. */
 
@@ -407,13 +405,6 @@ int rf_disc_enqueue(GsmBtsState *bts, CobbaRadio *radio,
                     int bts_on, uint32_t bts_phase_qs,
                     const GsmUlBlock *decoded);
 void rf_p1_generation_bump(CobbaRadio *radio);
-
-/* Drop only the receiver-owned assignment tuple.  The scheduler/collector
- * lifecycle is reset by the caller at the same boundary, but keeping this
- * small helper separate makes it impossible for a native op02 replacement to
- * leave an old TSC/ARFCN record looking valid while the rest of the bridge is
- * being reinitialized. */
-/* Assignment-invalidate-state folded into cobba_svc.c (Phase 9.9b). */
 
 /* AGCH-pending-clear folded into cobba_svc.c (Phase 9.9c). */
 
@@ -664,7 +655,10 @@ void rf_lazy(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset,
      * becomes meaningful only after the first receive-block edge. */
     handset->fifo_clocked = 0;
     handset->rx_enabled = 0;
-    obs->noise_dbm = -110; obs->fs_dbm = -40; obs->raw_amp = -1;
+    obs->noise_dbm = -110;
+    if (!obs->fs_dbm)
+        obs->fs_dbm = -40;
+    obs->raw_amp = -1;
     obs->burst_amp = -1; obs->tone_step = 1;
     *lcg = 0x1234567u;
     /* The serving identity is installed by mad2_init immediately after the
@@ -1178,6 +1172,11 @@ void cobba_rf_clock_scan_block(CobbaRfOwner *o, uint16_t tuned_arfcn, unsigned w
     CobbaObserverState *observer = o->observer;
     if (!radio || !handset || !observer)
         return;
+    if (observer->reentrytrace_on && o->state) {
+        const CobbaRfState *rf = o->state;
+        rf_reentrytrace(o->bts, radio, handset, observer, rf->bts_emit_qs,
+                        rf->ctsi_sync_pending, rf->ctsi_release_resync, "scan-block");
+    }
     /* Explicit physical selection wins over any caller's historical tap. */
     if (handset->synth_arfcn == COBBA_RF_ARFCN_NO_MATCH)
         tuned_arfcn = COBBA_RF_ARFCN_NO_MATCH;
@@ -1460,6 +1459,8 @@ static int rf_bts_ccch_burst(uint32_t fn, unsigned *burst)
 
 /* Paging + BTS air samples moved to cobba_page.c (Phase 9.8l). */
 void rf_bts_ccch_init(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs);
+void rf_bts_ccch_wave(CobbaRadio *radio, CobbaHandset *handset,
+                      uint8_t bsic, uint8_t fill, int16_t wave[4][336][2]);
 
 /* DISC air sampler folded into cobba_page.c (Phase 9.8u). */
 
@@ -1480,11 +1481,6 @@ void rf_bts_ccch_init(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset
  * UA/LU/Release handlers remain first in rf_generate_sample(), so a queued
  * transaction response owns its exact block and cannot be overwritten by
  * SACCH filling. */
-/* SACCH air sampler folded into cobba_page.c (Phase 9.8u). */
-int rf_bts_sacch_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, int bts_locked, uint32_t fn, uint32_t pos, uint16_t arfcn,
-                        int16_t *direct_sample);
-int rf_bts_tch_sacch_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, int bts_locked, uint32_t fn, uint32_t pos, uint16_t arfcn,
-                        int16_t *direct_sample);
 int rf_bts_assigned_idle_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, int bts_on, uint32_t fn, uint32_t pos,
                                 uint16_t arfcn, int16_t *direct_sample);
 
@@ -1531,26 +1527,16 @@ int rf_bts_assigned_idle_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandse
  * AGCH installed while away (unheard, so unconfirmed): the same intact
  * timing check then also releases the phone-side claim and restores the
  * lock, so idle TS0 captures resume for the next attempt. */
-static struct {
-    int armed;
-    uint16_t arfcn;
-    uint8_t bts_source;
-    uint32_t bts_epoch;
-    uint32_t phase_qs;
-    uint32_t rpf;
-} rf_same_cell_anchor;
-
 static void rf_same_cell_anchor_record(const GsmBtsState *bts,
-                                       const CobbaRadio *radio,
+                                       CobbaRadio *radio,
                                        int bts_on, uint32_t bts_phase_qs,
                                        uint16_t arfcn)
 {
-    rf_same_cell_anchor.armed = 1;
-    rf_same_cell_anchor.arfcn = arfcn;
-    rf_same_cell_anchor.bts_source = (uint8_t)(bts_on != 0);
-    rf_same_cell_anchor.bts_epoch = bts->epoch;
-    rf_same_cell_anchor.phase_qs = bts_phase_qs;
-    rf_same_cell_anchor.rpf = (uint32_t)(unsigned)radio->acquisition.rpf;
+    radio->retune_anchor = (CobbaRfRetuneAnchor){
+        .armed = 1, .arfcn = arfcn, .bts_source = (uint8_t)(bts_on != 0),
+        .bts_epoch = bts->epoch, .phase_qs = bts_phase_qs,
+        .rpf = (uint32_t)(unsigned)radio->acquisition.rpf,
+    };
 }
 
 static int rf_same_cell_anchor_intact(const GsmBtsState *bts,
@@ -1558,23 +1544,16 @@ static int rf_same_cell_anchor_intact(const GsmBtsState *bts,
                                       int bts_on, uint32_t bts_phase_qs,
                                       uint16_t arfcn)
 {
-    return rf_same_cell_anchor.armed &&
+    const CobbaRfRetuneAnchor *anchor = &radio->retune_anchor;
+    return anchor->armed &&
            arfcn == bts->cfg.arfcn &&
-           rf_same_cell_anchor.arfcn == bts->cfg.arfcn &&
+           anchor->arfcn == bts->cfg.arfcn &&
            bts->frozen && bts->epoch != 0u &&
-           rf_same_cell_anchor.bts_source == (uint8_t)(bts_on != 0) &&
-           rf_same_cell_anchor.bts_epoch == bts->epoch &&
-           rf_same_cell_anchor.phase_qs == bts_phase_qs &&
-           rf_same_cell_anchor.rpf != 0u &&
-           rf_same_cell_anchor.rpf ==
-               (uint32_t)(unsigned)radio->acquisition.rpf;
-}
-
-/* Lifetime boundary for the departure anchor (forward-declared near the top
- * of this file): a fresh RF runtime has no prior acquisition, so disarm. */
-static void rf_same_cell_anchor_disarm(void)
-{
-    rf_same_cell_anchor.armed = 0;
+           anchor->bts_source == (uint8_t)(bts_on != 0) &&
+           anchor->bts_epoch == bts->epoch &&
+           anchor->phase_qs == bts_phase_qs &&
+           anchor->rpf != 0u &&
+           anchor->rpf == (uint32_t)(unsigned)radio->acquisition.rpf;
 }
 
 /* In-flight BCCH dwell holdover.  The timed-output path flickers the
@@ -1599,47 +1578,6 @@ static void rf_same_cell_anchor_disarm(void)
 #define COBBA_DWELL_STREAK_WORDS (51u * 5000u)
 #define COBBA_DWELL_HOLD_FRAMES 16u
 #define COBBA_DWELL_RESET_WORDS (51u * 5000u)
-static struct {
-    uint16_t carrier;
-    uint32_t streak;
-    uint32_t other_run;
-    uint32_t last_fn;
-} rf_dwell_holdover;
-
-/* ROM6 BCCH dwell hold.  The ROM6 timed-output path never validates SCH, so
- * the P04 latch never fires and P27 BCCH reads land off the B window (the
- * B branch below never takes them): the 80/33 readout stays garbage and the
- * MCU never camps.  Once a genuine on-cell dwell reaches BCCH age (the DSP
- * has SCH-locked and is Viterbi-waiting), hold the BCCH branch open with a
- * genuine live-cell SI rotation so the misaligned reads still collect
- * decodable codewords.  One shot per tune; S/F/C (sync, PCH/AGCH) always
- * pass through untouched.  Non-PLUSSA topologies only (ROM6); ROM4 never
- * arms it. */
-#define COBBA_BHOLD_DWELL_FN 900u
-#define COBBA_BHOLD_LEN_WORDS 2000000u
-static struct {
-    uint16_t carrier;
-    uint32_t first_fn;
-    uint32_t hold_start_streak;
-    uint32_t hold_idx;
-    uint8_t armed;
-    uint8_t active;
-} rf_bhold = { 0u, 0u, 0u, 0u, 1u, 0u };
-
-static void rf_dwell_holdover_disarm(void)
-{
-    rf_dwell_holdover.carrier = 0u;
-    rf_dwell_holdover.streak = 0u;
-    rf_dwell_holdover.other_run = 0u;
-    rf_dwell_holdover.last_fn = 0u;
-    rf_bhold.carrier = 0u;
-    rf_bhold.first_fn = 0u;
-    rf_bhold.hold_start_streak = 0u;
-    rf_bhold.hold_idx = 0u;
-    rf_bhold.armed = 1u;
-    rf_bhold.active = 0u;
-}
-
 void cobba_rf_receiver_tune(CobbaRfOwner *o, uint16_t arfcn)
 {
     GsmBtsState *bts = o->bts;
@@ -1660,16 +1598,15 @@ void cobba_rf_receiver_tune(CobbaRfOwner *o, uint16_t arfcn)
     uint64_t *master_qs = o->rf_master_service_qs;
     int *master_valid = o->rf_master_service_valid;
     rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
-    if (!radio->on || (arfcn > 1023u && arfcn != COBBA_RF_ARFCN_NO_MATCH))
+    if (!radio->on || handset->synth_arfcn == arfcn ||
+        (arfcn > 1023u && arfcn != COBBA_RF_ARFCN_NO_MATCH))
         return;
     /* The synthesizer is handset-side RX state; the frozen assignment is
      * BTS-owned uplink receiver state.  Dedicated-mode neighbour measurements
      * may retune RX away from the serving carrier and back without releasing
      * the BTS assignment.  Only an unassigned handset retune starts a fresh
-     * acquisition.  Native op02/release/BTS lifecycle edges remain the owners
-     * of assignment replacement and clearing. */
-    if (handset->synth_arfcn != arfcn &&
-        !radio->rx_assignment.valid) {
+     * acquisition. */
+    if (!radio->rx_assignment.valid) {
         /* Departure from validated on-cell timing with no dedicated
          * assignment is a neighbour-measurement excursion, not a loss:
          * snapshot the anchor and SUSPEND instead of resetting, so the
@@ -1740,28 +1677,13 @@ void cobba_rf_receiver_tune(CobbaRfOwner *o, uint16_t arfcn)
                 *bts_locked = 1;
                 radio->timing_map.valid = 1u;
             }
-            rf_same_cell_anchor.armed = 0;
-            CobbaRfOwner cobba_owner2 = *o;
-            cobba_owner2.bts = bts;
-            cobba_owner2.radio = radio;
-            cobba_owner2.handset = handset;
-            cobba_owner2.observer = obs;
-            cobba_owner2.bts_on = bts_on;
-            cobba_owner2.bts_phase_qs = bts_phase_qs;
-            cobba_owner2.ctsi_oracle = ctsi_oracle;
-            cobba_owner2.ctsi_bcch_sch = ctsi_bcch_sch;
-            cobba_owner2.log_on = log_on;
-            cobba_owner2.lcg = lcg;
-            cobba_owner2.bts_locked = bts_locked;
-            cobba_owner2.ctsi_sync_pending = ctsi_sync_pending;
-            cobba_owner2.ctsi_release_resync = ctsi_release_resync;
-            cobba_rf_ctsi_ts0_return_arm(&cobba_owner2, 1);
+            radio->retune_anchor.armed = 0;
+            cobba_rf_ctsi_ts0_return_arm(o, 1);
         }
     }
-    else if (handset->synth_arfcn != arfcn &&
-             arfcn == bts->cfg.arfcn &&
+    else if (arfcn == bts->cfg.arfcn &&
              bts->cfg.arfcn != 0u && bts->cfg.arfcn <= 1023u &&
-             rf_same_cell_anchor.armed) {
+             radio->retune_anchor.armed) {
         /* Assigned same-cell return after an unassigned departure: an AGCH
          * delivered while the receiver was away installed an assignment the
          * handset never heard (the synth was off-cell, so no SCH commit
@@ -1786,9 +1708,14 @@ void cobba_rf_receiver_tune(CobbaRfOwner *o, uint16_t arfcn)
             *bts_locked = 1;
             radio->timing_map.valid = 1u;
         }
-        rf_same_cell_anchor.armed = 0;
+        radio->retune_anchor.armed = 0;
     }
     handset->synth_arfcn = arfcn;
+    /* The handset can bind TCH during a neighbour measurement. Only
+     * reconsider the serving anchor once the synthesizer is back. */
+    if (arfcn == bts->cfg.arfcn && radio->rx_assignment.channel_type == 1u &&
+        (!*bts_locked || !radio->timing_map.valid))
+        cobba_rf_dedicated_sync_inherit(o);
 }
 
 uint16_t cobba_rf_receiver_channel(CobbaRfOwner *o)
@@ -1984,6 +1911,7 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
      * the on-cell burst.  The hunt, which never dwells, and any concrete
      * other-carrier tune keep honest noise.  ROM4 never programs NO_MATCH,
      * so its path is untouched by construction. */
+    CobbaRfDwellHoldover *dwell = &radio->dwell_holdover;
     /* Dwell-streak accounting: words materialized while the synthesizer
      * sits on the serving carrier extend the dwell streak (a carrier switch
      * restarts it).  NO_MATCH, untuned, and dormant words are neutral:
@@ -1994,29 +1922,29 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
      * marking a genuine departure. */
     if (bts && bts->cfg.arfcn >= 1u && bts->cfg.arfcn <= 1023u) {
         if (handset->synth_arfcn == bts->cfg.arfcn) {
-            if (rf_dwell_holdover.carrier != bts->cfg.arfcn) {
-                rf_dwell_holdover.carrier = bts->cfg.arfcn;
-                rf_dwell_holdover.streak = 0u;
+            if (dwell->carrier != bts->cfg.arfcn) {
+                dwell->carrier = bts->cfg.arfcn;
+                dwell->streak = 0u;
             }
-            if (rf_dwell_holdover.streak < UINT32_MAX)
-                rf_dwell_holdover.streak++;
-            rf_dwell_holdover.other_run = 0u;
-            rf_dwell_holdover.last_fn = radio->fn;
+            if (dwell->streak < UINT32_MAX)
+                dwell->streak++;
+            dwell->other_run = 0u;
+            dwell->last_fn = radio->fn;
         }
         else if (handset->synth_arfcn != COBBA_RF_ARFCN_NO_MATCH &&
                  handset->synth_arfcn != COBBA_RF_ARFCN_UNTUNED &&
                  handset->synth_arfcn != 0xFFFFu) {
-            if (rf_dwell_holdover.other_run < UINT32_MAX)
-                rf_dwell_holdover.other_run++;
-            if (rf_dwell_holdover.other_run >= COBBA_DWELL_RESET_WORDS) {
-                rf_dwell_holdover.carrier = 0u;
-                rf_dwell_holdover.streak = 0u;
-                rf_dwell_holdover.other_run = 0u;
-                rf_dwell_holdover.last_fn = 0u;
+            if (dwell->other_run < UINT32_MAX)
+                dwell->other_run++;
+            if (dwell->other_run >= COBBA_DWELL_RESET_WORDS) {
+                dwell->carrier = 0u;
+                dwell->streak = 0u;
+                dwell->other_run = 0u;
+                dwell->last_fn = 0u;
             }
         }
         else {
-            rf_dwell_holdover.other_run = 0u;
+            dwell->other_run = 0u;
         }
     }
     /* Dwell-holdover consult: the NO_MATCH episode continues a demonstrated
@@ -2027,11 +1955,11 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
      * concrete carrier, reconfigured cell, stale episode) falls through to
      * honest noise. */
     int rx_dwell_holdover =
-        bts && rf_dwell_holdover.carrier == bts->cfg.arfcn &&
+        bts && dwell->carrier == bts->cfg.arfcn &&
         bts->frozen && bts->epoch != 0u &&
-        rf_dwell_holdover.streak >= COBBA_DWELL_STREAK_WORDS &&
-        radio->fn >= rf_dwell_holdover.last_fn &&
-        radio->fn - rf_dwell_holdover.last_fn <= COBBA_DWELL_HOLD_FRAMES;
+        dwell->streak >= COBBA_DWELL_STREAK_WORDS &&
+        radio->fn >= dwell->last_fn &&
+        radio->fn - dwell->last_fn <= COBBA_DWELL_HOLD_FRAMES;
     int rx_on_cell_fallback = handset->synth_arfcn == COBBA_RF_ARFCN_NO_MATCH &&
                               bts && (*bts_locked || rx_dwell_holdover) &&
                               bts->frozen &&
@@ -2040,49 +1968,13 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                                               : handset->synth_arfcn;
     if (rx_on_cell_fallback)
         arfcn = bts->cfg.arfcn;
-    /* ROM6 BCCH dwell-hold trigger.  Re-arm on every carrier change; dwell
-     * age is last-on-cell-FN minus tune-start FN (FN-walk, not word count,
-     * so a slow/stalling P27 drain still measures true dwell).  Fires once
-     * per tune at BCCH age on a frozen serving cell, non-PLUSSA only; the
-     * hold window below is streak-bounded and self-extinguishing. */
-    if (rf_dwell_holdover.carrier != rf_bhold.carrier) {
-        rf_bhold.carrier = rf_dwell_holdover.carrier;
-        rf_bhold.first_fn = rf_dwell_holdover.last_fn;
-        rf_bhold.armed = 1u;
-        rf_bhold.active = 0u;
-        rf_bhold.hold_idx = 0u;
-    }
-    if (rf_bhold.active &&
-        (rf_dwell_holdover.carrier != (bts ? bts->cfg.arfcn : 0u) ||
-         rf_dwell_holdover.streak - rf_bhold.hold_start_streak >=
-             COBBA_BHOLD_LEN_WORDS))
-        rf_bhold.active = 0u;
-    if (rf_bhold.armed && !radio->legacy_rf_rx_window && bts && bts->frozen &&
-        bts->epoch != 0u &&
-        rf_dwell_holdover.carrier == bts->cfg.arfcn &&
-        rf_dwell_holdover.last_fn >= rf_bhold.first_fn &&
-        rf_dwell_holdover.last_fn - rf_bhold.first_fn >= COBBA_BHOLD_DWELL_FN) {
-        rf_bhold.active = 1u;
-        rf_bhold.armed = 0u;
-        rf_bhold.hold_start_streak = rf_dwell_holdover.streak;
-        rf_bhold.hold_idx = 0u;
-    }
-    if (rf_dwell_holdover.last_fn < rf_bhold.first_fn)
-        rf_bhold.first_fn = rf_dwell_holdover.last_fn;
-    /* NOTE: the B-hold fire/dwell trace lived here (TEMP-DIAG-REMOVE);
-     * deleted to keep the RF path env-clean per the hotpath/rfbts gates.
-     * b_hold itself is live logic consumed below. */
-    int b_hold = rf_bhold.active && bts && bts->frozen &&
-                 rf_dwell_holdover.carrier == bts->cfg.arfcn &&
-                 tune_arfcn == bts->cfg.arfcn;
-    /* Optional hardware-faithful frequency discriminator.  The network owns a
-     * frozen BTS channel; until the RF PLL is on that channel, the receiver
-     * sees only deterministic low-level incoherent I/Q, never a coherent
-     * scheduled FCCH/SCH/BCCH burst attenuated to the noise floor.  The switch
-     * is parsed once in rf_lazy(); this comparison deliberately leaves the
-     * immutable BTS clock and all scheduler bookkeeping below untouched. */
-    int incoherent_offchannel = rx_on_cell_fallback ? 0
-        : cobba_rf_receiver_incoherent(handset, bts);
+    /* Alternate broadcast uses the same physical air clock. */
+    const bool on_scan_cell = *bts_on && bts->scan_cell.arfcn != 0u &&
+        tune_arfcn == bts->scan_cell.arfcn && arfcn == tune_arfcn;
+    const GsmBtsConfig *broadcast = on_scan_cell ? &bts->scan_cell : &bts->cfg;
+    const uint16_t bcch_arfcn = broadcast->arfcn;
+    int incoherent_offchannel = !rx_on_cell_fallback && !on_scan_cell &&
+        cobba_rf_receiver_incoherent(handset, bts);
     int dbm = obs->noise_dbm;
     if (obs->raw_amp >= 0) amp = (uint16_t)obs->raw_amp;
     else {
@@ -2117,16 +2009,19 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
         /* The caller-provided tap can change during dedicated-mode neighbour
          * measurements just like the handset RX synthesizer above.  That
          * retunes the sampled downlink, but it cannot release the independent
-         * frozen BTS uplink receiver assignment.  Native op02/release/BTS
-         * lifecycle edges remain the only dedicated-assignment owners.
+         * frozen BTS uplink receiver assignment.
          * While a measurement excursion is suspended (departure anchor
          * armed by the synth commit above), the tap follows the same
          * excursion: skip the reset so the retained serving state survives
-         * the dwell.  The commit owns the excursion lifecycle; an unarmed
-         * tap change still resets exactly as before. */
+         * the dwell. Returning to the verified serving carrier consumes
+         * the anchor before the first sample of that carrier. The current
+         * serving timing map still proves that this tap change is part of
+         * the return. */
         if (*lastch != 0xFFFFFFFFu &&
             !radio->rx_assignment.valid &&
-            !rf_same_cell_anchor.armed)
+            !radio->retune_anchor.armed &&
+            !(*bts_locked && cobba_rf_serving_timing_map_current(
+                bts, radio, handset, *bts_on, *bts_phase_qs, arfcn)))
             cobba_rf_reset_acquisition(&cobba_owner);
         *lastch = arfcn;
         *phase = 0; *parity = 0;
@@ -2134,6 +2029,7 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
         if (*log_on && *nlog < 4096) { (*nlog)++;
             rf_trace_tune(arfcn, dbm, amp); }
     }
+    uint32_t scheduled_tone_pos = UINT32_MAX;
     int step = obs->tone_step;
     int direct = 0;
     int16_t direct_sample = 0;
@@ -2207,39 +2103,21 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                 (tch_mod - (tch_mod >= 12u)) / 4u;
             tch_ready = radio->tchfill.fr_group == tch_group;
         }
-        if (!tch_ready) {
-            CobbaRfOwner cobba_owner2 = { 0 };
-            cobba_owner2.bts = bts;
-            cobba_owner2.radio = radio;
-            cobba_owner2.handset = handset;
-            cobba_owner2.observer = obs;
-            cobba_owner2.bts_on = bts_on;
-            cobba_owner2.bts_phase_qs = bts_phase_qs;
-            cobba_owner2.ctsi_oracle = ctsi_oracle;
-            cobba_owner2.ctsi_bcch_sch = ctsi_bcch_sch;
-            cobba_owner2.log_on = log_on;
-            cobba_owner2.lcg = lcg;
-            cobba_rf_tchfill_advance(&cobba_owner2, radio->fn);
-        }
+        CobbaRfOwner carrier = {
+            .bts = bts, .radio = radio, .handset = handset, .observer = obs,
+            .bts_on = bts_on, .bts_phase_qs = bts_phase_qs, .bts_locked = bts_locked,
+            .ctsi_oracle = ctsi_oracle, .ctsi_bcch_sch = ctsi_bcch_sch,
+            .log_on = log_on, .lcg = lcg
+        };
+        if (!tch_ready)
+            cobba_rf_tchfill_advance(&carrier, radio->fn);
         {
             const GsmBtsRxAssignment *fa = &radio->rx_assignment;
-            CobbaRfOwner cobba_owner3 = { 0 };
-            cobba_owner3.bts = bts;
-            cobba_owner3.radio = radio;
-            cobba_owner3.handset = handset;
-            cobba_owner3.observer = obs;
-            cobba_owner3.bts_on = bts_on;
-            cobba_owner3.bts_phase_qs = bts_phase_qs;
-            cobba_owner3.ctsi_oracle = ctsi_oracle;
-            cobba_owner3.ctsi_bcch_sch = ctsi_bcch_sch;
-            cobba_owner3.log_on = log_on;
-                cobba_owner3.lcg = lcg;
-
             if (!radio->tchfill.on && !radio->tchfill.explicit_disable &&
                 fa->valid && fa->locked && fa->config_frozen &&
                 fa->channel_type == 1u && fa->subslot == 0u &&
                 *bts_on && bts->frozen)
-                cobba_rf_tchfill_enable(&cobba_owner3, fa->tsc);
+                cobba_rf_tchfill_enable(&carrier, fa->tsc);
         }
         int __ded_hit = 0;
         unsigned __ded_who = COBBA_RF_DEDICATED_NONE;
@@ -2272,20 +2150,8 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             (__ded_hit = rf_bts_disc_sample(bts, radio, obs, *bts_on, sched_read64, radio->fn, pos, arfcn,
                                             &direct_sample)))
             { __ded_who = COBBA_RF_DEDICATED_DISC; }
-        CobbaRfOwner cobba_owner4 = { 0 };
-        cobba_owner4.bts = bts;
-        cobba_owner4.radio = radio;
-        cobba_owner4.handset = handset;
-        cobba_owner4.observer = obs;
-        cobba_owner4.bts_on = bts_on;
-        cobba_owner4.bts_phase_qs = bts_phase_qs;
-        cobba_owner4.ctsi_oracle = ctsi_oracle;
-        cobba_owner4.ctsi_bcch_sch = ctsi_bcch_sch;
-        cobba_owner4.log_on = log_on;
-        cobba_owner4.lcg = lcg;
-        cobba_owner4.bts_locked = bts_locked;
         if (!__ded_hit &&
-            (__ded_hit = cobba_rf_sdcch_dl_sample(&cobba_owner4, sched_read64, radio->fn, pos, arfcn,
+            (__ded_hit = cobba_rf_sdcch_dl_sample(&carrier, sched_read64, radio->fn, pos, arfcn,
                                                   &direct_sample)))
             { __ded_who = COBBA_RF_DEDICATED_SDCCH_DL; }
         if (__ded_hit) {
@@ -2300,10 +2166,10 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             dedicated_subprovider = __ded_who;
             sdcch_hit = __ded_who == COBBA_RF_DEDICATED_SDCCH_DL;
         }
-        else if (rf_bts_sacch_sample(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg, *bts_locked, radio->fn, pos, arfcn,
+        else if (rf_bts_sacch_sample(&carrier, sched_read64, radio->fn, pos, arfcn,
                                      &direct_sample) ||
-                 rf_bts_tch_sacch_sample(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg, *bts_locked, radio->fn, pos, arfcn,
-                                     &direct_sample)) {
+                 rf_bts_tch_sacch_sample(&carrier, radio->fn, pos, arfcn,
+                                         &direct_sample)) {
             direct = 1;
             bts_ua_active = 1;
             selected_provider = COBBA_RF_PRODUCER_SACCH;
@@ -2348,28 +2214,23 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             rf_trace_frame(radio->fn, bt ? bt : '-',
                            (unsigned long long)sched_read64);
         }
-        // The FCCH tone rotation is FIXED BY THE DETECTOR, not chosen: the hunt ISR's
-        // 8-tap FIR (0x330C-0x3322) accumulates even port words into A and odd into B and
-        // emits ONE complex word pair per SYMBOL (32 reads = 16 complex in, 8 complex out
-        // — a 2:1 decimation), then the correlator at 0x332B-0x3342 consumes 4 of those
-        // complex outputs as
-        //     re = I0 + Q1 - I2 - Q3 ,  im = Q0 - I1 - Q2 + I3
-        // which is exactly "multiply sample k by (-j)^k and sum" = a coherent derotation
-        // of -90 degrees PER SYMBOL. So the tone it integrates to DC is +1/4 turn per
-        // symbol (+67.7 kHz, the textbook FCCH). Our `step` is in 1/16 turns per COMPLEX
-        // SAMPLE and there are 2 samples per symbol, so step = +2. (The old 14 = -2 gave
-        // -1/4 turn per symbol; against a -90 deg/symbol derotator that alternates +-1 and
-        // sums to zero — measured: [0x1344] never incremented once in a 300M run.)
-        // DSP54_RF_FCCHSTEP=<k> overrides for A/B.
-        /* UNFAITHFULL legacy capture-derived origin: handset capture arming
-         * moves transmitted SCH from 0 to 56 quarter symbols, even with the
-         * independent BTS enabled. Separate the handset capture window from
-         * BTS airtime before removing this dependency. The historical offset
-         * aligned correlator peaks; it does not establish transmitter timing.
-         * The explicit diagnostic override also applies while unarmed. */
-        unsigned sch_burst_q = radio->acquisition.sch_capture_armed ? 56u : 0u;
-        if (handset->sch_burst_q_set)
-            sch_burst_q = (unsigned)handset->sch_burst_q;
+        /* FCCH advances one quarter turn per symbol, or two sixteenth
+         * turns per complex sample at two samples per symbol. The resident
+         * FIR decimates to symbols and the correlator derotates each by -j. */
+        unsigned sch_burst_q = 0u;
+        unsigned sch_words = COBBA_RF_SCH_BURST_QS;
+        if (bt == 'S') {
+            /* HAGAR's scheduled SCH begins at TS0. Capture arming only
+             * controls the legacy receive-window rendering. */
+            if (handset->sch_burst_q_set) {
+                sch_burst_q = (unsigned)handset->sch_burst_q;
+                sch_words = 672u;
+            } else if (radio->acquisition.sch_capture_armed &&
+                       (!*bts_on || hold_struct || radio->legacy_rf_rx_window)) {
+                sch_burst_q = 56u;
+                sch_words = 672u;
+            }
+        }
         /* A dedicated response is already a complete physical sample for this
          * exact FN/TN window.  Do not let the TS0/default source chain below
          * replace it merely because the same frame is F/S/B/C or idle. */
@@ -2382,12 +2243,16 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             radio->forced_reads++;
         }
         else if (bt == 'F' && pos < (uint32_t)radio->acquisition.fcch_len &&
-                 (bts->cfg.arfcn < 1u || bts->cfg.arfcn > 1023u ||
-                  tune_arfcn == bts->cfg.arfcn ||
-                  tune_arfcn == 0xFFFFu)) step = radio->acquisition.fcch_step;
+                 (bcch_arfcn < 1u || bcch_arfcn > 1023u ||
+                  tune_arfcn == bcch_arfcn ||
+                  tune_arfcn == 0xFFFFu)) {
+            step = radio->acquisition.fcch_step;
+            if (*bts_on && !hold_struct)
+                scheduled_tone_pos = pos;
+        }
         else if (hold_struct && bt == 'F' &&
-                 (bts->cfg.arfcn < 1u || bts->cfg.arfcn > 1023u ||
-                  tune_arfcn == bts->cfg.arfcn ||
+                 (bcch_arfcn < 1u || bcch_arfcn > 1023u ||
+                  tune_arfcn == bcch_arfcn ||
                   tune_arfcn == 0xFFFFu)) {
             /* Structured-hold FCCH guard: the burst window above carries the
              * tone; the guard period and idle slots are exact-zero air — the
@@ -2403,8 +2268,8 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
         else if (bt == 'S' &&
                  !radio->acquisition.sch_capture_armed &&
                  handset->sch_burst_q_set &&
-                 (bts->cfg.arfcn < 1u || bts->cfg.arfcn > 1023u ||
-                  tune_arfcn == bts->cfg.arfcn ||
+                 (bcch_arfcn < 1u || bcch_arfcn > 1023u ||
+                  tune_arfcn == bcch_arfcn ||
                   tune_arfcn == 0xFFFFu) &&
                  pos < sch_burst_q) {
             /* Hunt-phase placement guard: with an explicit pre-sync origin,
@@ -2415,46 +2280,36 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             direct_sample = 0;
             direct = 1;
         }
-        /* UNFAITHFULL legacy extent: handset capture arming also extends the
-         * transmitted SCH window from 592 to 672 quarter symbols on the
-         * independent BTS path. Capture margins belong in the receiver window,
-         * separately from BTS airtime. */
         else if (bt == 'S' &&
-                 (bts->cfg.arfcn < 1u || bts->cfg.arfcn > 1023u ||
-                  tune_arfcn == bts->cfg.arfcn ||
+                 (bcch_arfcn < 1u || bcch_arfcn > 1023u ||
+                  tune_arfcn == bcch_arfcn ||
                   tune_arfcn == 0xFFFFu) &&
                  pos >= sch_burst_q &&
-                 pos < ((radio->acquisition.sch_capture_armed ||
-                         handset->sch_burst_q_set) ?
-                        672u + sch_burst_q :
-                        592u)) {
+                 pos - sch_burst_q < sch_words) {
             /* Feed SCH through the same BT=0.3 two-pulse Laurent GMSK model
              * as normal bursts.  The former rectangular-MSK phase steps had
              * the right symbols but the wrong pulse response, so the resident
              * synchronization equalizer rejected virtually every burst. */
-            static uint32_t sb_fn = UINT32_MAX;
-            static unsigned sb_mode = UINT32_MAX;
-            static int16_t sb_wave[336][2];
+            static _Thread_local uint32_t sb_fn = UINT32_MAX;
+            static _Thread_local unsigned sb_mode = UINT32_MAX;
+            static _Thread_local uint8_t sb_bsic;
+            static _Thread_local int16_t sb_wave[336][2];
             unsigned mode = (radio->acquisition.sch_capture_armed ? 1u : 0u) |
                             (handset->wavephase_set ? (unsigned)handset->wavephase << 2 : 0u) |
                             (handset->c1legacy_presync ? 8u : 0u);
-            if (sb_fn != radio->fn || sb_mode != mode) {
+            if (sb_fn != radio->fn || sb_mode != mode || sb_bsic != broadcast->bsic) {
                 sb_fn = radio->fn;
                 sb_mode = mode;
+                sb_bsic = broadcast->bsic;
                 uint8_t bits[148];
-                gsm_sch_burst(radio->fn, bts->cfg.bsic, bits);
-                rf_sch_provenance_record(bts, radio, obs, *bts_locked, *bts_phase_qs, bts_lock_fn, bts_lock_read, *ctsi_sync_pending, sched_read64, radio->fn, pos);
+                gsm_sch_burst(radio->fn, broadcast->bsic, bits);
+                if (!on_scan_cell)
+                    rf_sch_provenance_record(bts, radio, obs, *bts_locked, *bts_phase_qs, bts_lock_fn, bts_lock_read, *ctsi_sync_pending, sched_read64, radio->fn, pos);
                 /* Differential precoding now lives inside
                  * rf_gmsk_laurent_2sps_at_qs (true-bits contract); the old
                  * call-site XOR diagnostic is gone — it would double-precode. */
                 rf_gmsk_laurent_2sps(radio, handset, bits, sb_wave);
             }
-            /* The Calypso SCH window is intentionally wider than the air
-             * burst: OsmocomBB documents a 23-symbol margin on each side
-             * (L1_SB_MARGIN_Q = 23*4) and subtracts 23 from the DSP TOA.
-             * Place the shaped burst after that leading margin.  Acquisition
-             * retains its already-proven origin until the real SCH capture is
-             * armed. */
             unsigned wave_pos = pos - sch_burst_q;
             unsigned cs = wave_pos >> 1;
             unsigned component = wave_pos & 1u;
@@ -2483,13 +2338,12 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
          * UNPROGRAMMED synth (0xFFFF: direct-API and dormant-tune flows that
          * never call receiver_tune) keeps the old behavior — only a synth
          * programmed to a different carrier suppresses. */
-        else if (((radio->acquisition.xcch_on ||
+        else if ((radio->acquisition.xcch_on ||
                    (*bts_on &&
-                    (tune_arfcn == bts->cfg.arfcn ||
+                    (tune_arfcn == bcch_arfcn ||
                      tune_arfcn == 0xFFFFu))) &&
-                  bt == 'B' && pos >= rx_window_origin &&
-                  pos < rx_window_origin + 672u) ||
-                 (b_hold && bt != 'S' && bt != 'F' && bt != 'C')) {
+                 bt == 'B' && pos >= rx_window_origin &&
+                 pos < rx_window_origin + 672u) {
             if (obs->transport_bcch) {
                 uint32_t n = (*transport_seq)++;
                 uint16_t v = (uint16_t)(0x1357u + n * 0x9e37u);
@@ -2502,43 +2356,39 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                                     1u, 0u, COBBA_RF_DEDICATED_NONE, 0u, v);
                 return v;
             }
-            /*
-             * Frames 2..5 are one complete BCCH control block.  Until this branch
-             * existed the scheduler advertised `B`, but the sample source fell
-             * through to noise for all four bursts: the resident xCCH decoder had
-             * literally never been given a BCCH codeword.
-             *
-             * Broadcast the same coherent GSM-900 system-information set used by the
-             * registering ROM-4 HLE oracle.  The eight-TC schedule is the BCCH-Norm
-             * mapping across consecutive 51-frame multiframes; selecting here changes
-             * only the air payload, not the proven capture/modulation/DSP path.
-             *
-             * L2 payloads come from the centralized Phase-7 builders
-             * (gsm_bts_si*_l2) fed by a snapshot of the frozen cell config;
-             * coding/modulation below is untouched.
-             */
-            static uint8_t si_l2[4][23];
-            static int16_t nb_wave[4][4][336][2];
-            static unsigned ready_epoch = UINT_MAX;
-            if (ready_epoch != bts->epoch) {
-                GsmBtsConfig cfg;
-                cobba_rf_bts_config_snapshot(bts, &cfg);
-                gsm_bts_si1_l2(&cfg, si_l2[0]);
-                gsm_bts_si2_l2(&cfg, si_l2[1]);
-                gsm_bts_si3_native_l2(&cfg, si_l2[2]);
-                if (rf_bts_cbch_enabled(bts))
-                    gsm_bts_si4_cbch_l2(&cfg, si_l2[3]);
+            /* Normal BCCH carries one SI block per 51-frame multiframe. */
+            static _Thread_local int16_t nb_wave[4][4][336][2];
+            static _Thread_local unsigned ready_epoch = UINT_MAX;
+            static _Thread_local GsmBtsConfig ready_config;
+            static _Thread_local int ready_cbch;
+            static _Thread_local unsigned ready_waveform;
+            const int cbch = !on_scan_cell && rf_bts_cbch_enabled(bts);
+            const unsigned legacy = !radio->acquisition.sch_capture_armed && handset->c1legacy_presync;
+            const unsigned waveform = (rf_gmsk_laurent_sample_offset(radio, handset, 0u) << 1) | legacy;
+            /* Cell epochs are local to each BTS. Distinct configurations
+             * can reach this sample path at the same epoch. */
+            if (ready_epoch != bts->epoch || ready_cbch != cbch || ready_waveform != waveform ||
+                memcmp(&ready_config, broadcast, sizeof ready_config) != 0) {
+                uint8_t si_l2[4][23];
+                gsm_bts_si1_l2(broadcast, si_l2[0]);
+                gsm_bts_si2_l2(broadcast, si_l2[1]);
+                gsm_bts_si3_native_l2(broadcast, si_l2[2]);
+                if (cbch)
+                    gsm_bts_si4_cbch_l2(broadcast, si_l2[3]);
                 else
-                    gsm_bts_si4_l2(&cfg, si_l2[3]);
+                    gsm_bts_si4_l2(broadcast, si_l2[3]);
                 for (unsigned si = 0; si < 4u; si++) {
                     uint8_t coded[4][114];
                     gsm_bcch_encode(si_l2[si], coded);
                     for (unsigned b = 0; b < 4u; b++) {
                         uint8_t bits[148];
-                        gsm_normal_burst(coded[b], bts->cfg.bsic, bits);
+                        gsm_normal_burst(coded[b], broadcast->bsic, bits);
                         rf_gmsk_laurent_2sps(radio, handset, bits, nb_wave[si][b]);
                     }
                 }
+                memcpy(&ready_config, broadcast, sizeof ready_config);
+                ready_cbch = cbch;
+                ready_waveform = waveform;
                 ready_epoch = bts->epoch;
             }
             /* A logical BCCH request is metadata from the receiver.  An
@@ -2549,19 +2399,6 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                                 : (radio->bcch_fn_valid ? radio->bcch_fn : radio->fn);
             unsigned tc = (unsigned)((logical_fn / 51u) & 7u);
             unsigned si = gsm_bts_si_bcch_tc(tc);
-            /* ROM6 dwell-hold override.  A genuine in-window B keeps its own
-             * FN-derived indices; a hold-taken read walks a genuine live-cell
-             * SI rotation (same nb_wave codewords the normal path serves),
-             * advancing one word per hold-served read so the DSP collects
-             * consecutive decodable bursts despite the off-window timing. */
-            unsigned hold_lane = pos & 1u;
-            int hold_override = b_hold && !(bt == 'B' &&
-                                            pos >= rx_window_origin &&
-                                            pos < rx_window_origin + 672u);
-            if (hold_override) {
-                tc = (unsigned)((rf_bhold.hold_idx / 2688u) & 7u);
-                si = gsm_bts_si_bcch_tc(tc);
-            }
             /* Diagnostic only: replay one known-good BCCH payload across all
              * traffic-channel counters to separate codeword sensitivity from
              * capture/equalizer lifecycle.  Production leaves the resident
@@ -2569,8 +2406,6 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             if (handset->force_si_valid)
                 si = (unsigned)handset->force_si;
             unsigned burst = (unsigned)(radio->fn % 51u) - 2u;
-            if (hold_override)
-                burst = (unsigned)((rf_bhold.hold_idx % 2688u) / 672u);
             /* Receiver-window origin is topology-derived; waveform position
              * zero follows the start of this physical receive interval. */
             if (handset->xcchmap_on && pos == rx_window_origin &&
@@ -2582,12 +2417,7 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                                            tc, si, burst);
             }
             unsigned cs = (pos - rx_window_origin) >> 1;
-            if (hold_override) {
-                cs = (unsigned)((rf_bhold.hold_idx % 672u) >> 1);
-                hold_lane = rf_bhold.hold_idx & 1u;
-                rf_bhold.hold_idx++;
-            }
-            direct_sample = nb_wave[si][burst][cs][hold_lane];
+            direct_sample = nb_wave[si][burst][cs][pos & 1u];
             direct = 1;
             selected_provider = COBBA_RF_PRODUCER_BCCH;
             selected_hit = 1u;
@@ -2616,13 +2446,14 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
          * handset synchronization. Receiver tuning and receive/capture gates
          * still determine which physical samples reach the DSP. */
         else if (*bts_on && bt == 'C' &&
-                 (tune_arfcn == bts->cfg.arfcn ||
+                 (on_scan_cell || tune_arfcn == bts->cfg.arfcn ||
                   tune_arfcn == 0xFFFFu) &&
-                 (!radio->legacy_rf_rx_window || *bts_locked) &&
+                 (!radio->legacy_rf_rx_window || radio->independent_ccch || *bts_locked) &&
                  pos >= rx_window_origin &&
                  pos < rx_window_origin + 672u) {
             unsigned burst = 0;
-            int page_hit = rf_bts_page_sample(bts, radio, *bts_on, radio->fn, pos, &direct_sample);
+            int page_hit = !on_scan_cell && rf_bts_page_sample(
+                bts, radio, *bts_on, radio->fn, pos, &direct_sample);
             if (page_hit) {
                 /* A queued Paging Request Type 1 owns its subscriber paging
                  * block the same way; rf_page_service() marks delivery. */
@@ -2655,7 +2486,6 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                             bts, radio, handset, obs, *bts_on, radio->fn,
                             pos, &direct_sample);
                 } else {
-                    rf_bts_ccch_init(bts, radio, handset, obs);
                     /* The explicit diagnostic shift is relative to the
                      * zero-origin air waveform, not a receiver margin. */
                     int64_t relative_pos = (int64_t)pos -
@@ -2664,14 +2494,28 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                     if (relative_pos >= 0 && relative_pos < 672) {
                         unsigned wave_pos = (unsigned)relative_pos;
                         unsigned cs = wave_pos >> 1;
-                        int16_t (*fs_wave)[336][2] = NULL;
-                        if (obs->fill_fs && radio->capture_replay &&
+                        bool fs_fill = obs->fill_fs && radio->capture_replay &&
                             (bt0 == 'F' || bt0 == 'S') &&
-                            obs->ccch_fillfsbyte != obs->ccch_fillbyte)
-                            fs_wave = radio->ccch_fs_wave;
-                        direct_sample = fs_wave
-                            ? fs_wave[burst][cs][wave_pos & 1u]
-                            : radio->ccch_wave[burst][cs][wave_pos & 1u];
+                            obs->ccch_fillfsbyte != obs->ccch_fillbyte;
+                        int16_t (*wave)[336][2];
+                        if (on_scan_cell) {
+                            static _Thread_local int16_t alternate_wave[4][336][2];
+                            static _Thread_local unsigned alternate_key = UINT_MAX;
+                            const uint8_t fill = fs_fill ? obs->ccch_fillfsbyte : obs->ccch_fillbyte;
+                            const unsigned phase = rf_gmsk_laurent_sample_offset(radio, handset, 0u);
+                            const unsigned legacy = !radio->acquisition.sch_capture_armed &&
+                                handset->c1legacy_presync;
+                            const unsigned key = (broadcast->bsic << 10) | (fill << 2) | (phase << 1) | legacy;
+                            if (alternate_key != key) {
+                                rf_bts_ccch_wave(radio, handset, broadcast->bsic, fill, alternate_wave);
+                                alternate_key = key;
+                            }
+                            wave = alternate_wave;
+                        } else {
+                            rf_bts_ccch_init(bts, radio, handset, obs);
+                            wave = fs_fill ? radio->ccch_fs_wave : radio->ccch_wave;
+                        }
+                        direct_sample = wave[burst][cs][wave_pos & 1u];
                     }
                 }
             }
@@ -2778,52 +2622,22 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                 sample += (int32_t)handset->schdc_i;
             }
         }
-        /* Burst-boundary RX-gain latch (delivery, not model).  The DSP
-         * programs the RX gain asynchronously on its own hunt cadence;
-         * applying a program the instant it arrives tears an in-flight
-         * Viterbi burst (observed: a 4096->2048 program landing mid-SCH
-         * halves the second-half level, 46dB->11dB half-burst SNR,
-         * undecodable).  Hardware latches gain to burst/strobe
-         * boundaries, so hold the active gain across a contiguous
-         * S/B/C burst window (one FN, pos<672) and adopt newly
-         * programmed gain at window/frame boundaries.  Same wave, same
-         * programmed values, only boundary-aligned in time. */
-        static uint32_t latch_fn = UINT32_MAX;
-        static uint32_t latch_pos = 0u;
-        static char latch_burst = '-';
-        static uint32_t latch_gain_q15 = 32768u;
-        static int latch_gain_valid = 0;
-        int latch_continue =
-            (producer_fn == latch_fn) &&
-            (producer_pos >= latch_pos) &&
-            (producer_pos < 672u) &&
-            (latch_burst == 'S' || latch_burst == 'B' ||
-             latch_burst == 'C') &&
-            (radio->last_burst == latch_burst);
-        int live_valid = handset->rx_gain_valid ? 1 : 0;
-        if (!latch_continue || live_valid != latch_gain_valid) {
-            latch_gain_q15 = handset->rx_gain_q15;
-            latch_gain_valid = live_valid;
-        }
-        latch_fn = producer_fn;
-        latch_pos = producer_pos;
-        latch_burst = radio->last_burst ? radio->last_burst : '-';
         int16_t scaled;
-        if (latch_gain_valid) {
-            int64_t latched =
-                (int64_t)sample * (int64_t)latch_gain_q15 / 32768;
+        if (handset->rx_gain_valid) {
+            int64_t amplified =
+                (int64_t)sample * handset->rx_gain_q15 / 32768;
             /* ROM6 STH gain restores the measured dedicated burst level
              * when the programmed analog gain sits at its lowest ordinal.
              * The handset's BCCH/CCCH configuration ends the boost even
              * while the BTS retains the assignment for its release timer. */
             if (radio->rx_assignment.valid && radio->rx_assignment.locked &&
                 !rf_native_channel_idle_configured(radio))
-                latched *= 16;
-            if (latched > 32767)
-                latched = 32767;
-            else if (latched < -32768)
-                latched = -32768;
-            scaled = (int16_t)latched;
+                amplified *= 16;
+            if (amplified > 32767)
+                amplified = 32767;
+            else if (amplified < -32768)
+                amplified = -32768;
+            scaled = (int16_t)amplified;
         } else {
             if (sample > 32767)
                 sample = 32767;
@@ -2870,19 +2684,24 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
     // serialization differs. The hunt correlator consumes this tone, so hunt-phase
     // presentation A/B (order swap, rotation, sign) must reach it here; mode 0 is
     // bit-identical to the historical serialization.
-    int16_t ti = rf_cos16[*phase & 15u], tq = rf_cos16[(*phase - 4u) & 15u];
+    /* The scheduled burst starts at one phase on the air. Random-access
+     * capture reads and live reads use the same position and I/Q lane. */
+    const bool scheduled_tone = scheduled_tone_pos != UINT32_MAX;
+    const unsigned serial_parity = scheduled_tone ? scheduled_tone_pos & 1u : *parity;
+    const unsigned tone_phase = scheduled_tone ? (scheduled_tone_pos >> 1) * (unsigned)step : *phase;
+    const int16_t ti = rf_cos16[tone_phase & 15u], tq = rf_cos16[(tone_phase - 4u) & 15u];
     int16_t c;
     switch (radio->acquisition.iqmode) {
-    case 1: c = *parity ? ti : tq;  break; /* Q,I */
-    case 2: c = *parity ? tq : -ti; break; /* -I,Q */
-    case 3: c = *parity ? -tq : ti; break; /* I,-Q */
-    case 4: c = *parity ? -tq : -ti; break; /* -I,-Q */
-    case 5: c = *parity ? -ti : -tq; break; /* -Q,-I */
-    case 6: c = *parity ? -ti : tq; break; /* Q,-I */
-    case 7: c = *parity ? ti : -tq; break; /* -Q,I */
-    default: c = *parity ? tq : ti; break; /* I,Q */
+    case 1: c = serial_parity ? ti : tq;  break; /* Q,I */
+    case 2: c = serial_parity ? tq : -ti; break; /* -I,Q */
+    case 3: c = serial_parity ? -tq : ti; break; /* I,-Q */
+    case 4: c = serial_parity ? -tq : -ti; break; /* -I,-Q */
+    case 5: c = serial_parity ? -ti : -tq; break; /* -Q,-I */
+    case 6: c = serial_parity ? -ti : tq; break; /* Q,-I */
+    case 7: c = serial_parity ? ti : -tq; break; /* -Q,I */
+    default: c = serial_parity ? tq : ti; break; /* I,Q */
     }
-    if (sample_lane) *sample_lane = rf_serial_lane(radio, *parity);
+    if (sample_lane) *sample_lane = rf_serial_lane(radio, serial_parity);
     if (*parity) *phase = (*phase + (unsigned)step) & 15u;
     *parity ^= 1u;
     uint16_t scaled = (uint16_t)cobba_rf_adc_scale(
@@ -3395,6 +3214,12 @@ void cobba_rf_fifo_flush_capture(CobbaRfOwner *o) {
     rf->handset.fifo_count = 0;
     memset(rf->handset.fifo_fcch_already_observed, 0,
            sizeof rf->handset.fifo_fcch_already_observed);
+}
+
+void cobba_rf_discard_closed_capture(CobbaRfOwner *o)
+{
+    if (cobba_rf_fifo_count(o))
+        cobba_rf_fifo_flush_capture(o);
 }
 
 uint32_t cobba_rf_transport_last_seq(uint32_t last_seq)

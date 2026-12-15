@@ -63,6 +63,36 @@ static inline uint32_t instr_pc(struct ARMCore* cpu) {
 static inline int in_io(DCT3Core* c, uint32_t a) {
     return (a >= c->io_lo && a < c->io_hi) || (a >= c->io2_lo && a < c->io2_hi);
 }
+
+bool dct3_thumb_wait_decode(DCT3Core *core, unsigned phase,
+                            Dct3ThumbWait *wait)
+{
+    struct ARMCore *cpu = &core->cpu;
+    const uint32_t spin = (uint32_t)cpu->gprs[ARM_PC] - 2u - phase;
+    if (phase >= 8u || (phase & 1u) || (spin & 1u) ||
+        spin < 2u || spin > DCT3_RAM_SIZE - 10u)
+        return false;
+
+    wait->spin = spin;
+    for (unsigned i = 0; i < 4u; ++i)
+        wait->ops[i] = ARMFetch16(cpu, spin + 2u * i);
+    const unsigned dest = wait->ops[0] & 7u;
+    const unsigned base = (wait->ops[0] >> 3) & 7u;
+    const unsigned offset = (wait->ops[0] >> 6) & 31u;
+    const uint32_t exit = spin + 8u + 2 * (int8_t)wait->ops[2];
+    if (dct3_thumb_wait_phase(wait->ops[0]) != 0u ||
+        wait->ops[1] != (0x2800u | (dest << 8)) ||
+        dct3_thumb_wait_phase(wait->ops[2]) != 4u ||
+        exit - spin < 8u || dct3_thumb_wait_phase(wait->ops[3]) != 6u ||
+        base == dest || cpu->prefetch[0] != wait->ops[phase >> 1])
+        return false;
+
+    wait->gate = (uint32_t)cpu->gprs[base] + offset;
+    wait->value_register = dest;
+    const uint32_t gate = wait->gate;
+    return gate < DCT3_RAM_SIZE && (!core->io_read || !in_io(core, gate));
+}
+
 // True for the device-owned range, where the core must NOT write RAM itself.
 static inline int in_io2(DCT3Core* c, uint32_t a) {
     return c->io2_hi && a >= c->io2_lo && a < c->io2_hi;
@@ -164,7 +194,7 @@ static uint32_t mem_loadMultiple(struct ARMCore* cpu, uint32_t base, int mask,
             // Each block word uses the device/read-observer path, like LDR.
             // Keep LDM's aligned backing read (no scalar-LDR rotation) and
             // trace before assigning PC; the ISA's POST_BODY reloads it.
-            uint32_t value = io_rd(c, addr, 4, ram_rd32(c, addr));
+            uint32_t value = io_rd(c, addr & ~3u, 4, ram_rd32(c, addr));
             trace_rd(c, addr, 4, value);
             cpu->gprs[i] = (int32_t)value;
             addr += 4;

@@ -342,11 +342,15 @@ class LauncherDefaultsTest(unittest.TestCase):
         self.firmware = self.root / "fixture.fls"
         self.firmware.touch()
         self.output = self.root / "seen.json"
+        for directory in ("src", "third_party", "tools", "mk"):
+            (self.root / directory).mkdir()
+        (self.root / "Makefile").touch()
         for binary in (gui.NORMAL, gui.OPTIMIZED, Path("build/dct3_boot_trace")):
             exe = self.root / binary
             exe.parent.mkdir(parents=True, exist_ok=True)
-            exe.write_text("#!/usr/bin/env python3\nimport json, os\n"
-                           "with open(os.environ['SEEN'], 'w') as f: json.dump(dict(os.environ), f)\n")
+            exe.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
+                           "settings = dict(os.environ, TEST_BINARY=sys.argv[0])\n"
+                           "with open(os.environ['SEEN'], 'w') as f: json.dump(settings, f)\n")
             exe.chmod(0o755)
 
     def launch(self, *args, **knobs):
@@ -359,14 +363,44 @@ class LauncherDefaultsTest(unittest.TestCase):
         defaults = self.launch("3310", "gui", "DSP54_COSIM=1")
         self.assertEqual([defaults[k] for k in (
             "DSP54_EXEC", "DSP54_THREAD_SCHED", "DSP54_THREAD_WINDOW",
-            "DSP54_C16_INTRINSIC", "DSP54_JIT")], ["threaded", "parallel", "64", "1", "0"])
+            "DCT3_GUI_MCU_WORKER", "GUICOSIM")],
+            ["inline", "parallel", "64", "1", "1"])
+        self.assertNotIn("GUI_PERF", defaults)
         changed = self.launch("3330", "gui-pgo", "DSP54_THREAD_WINDOW=128",
                               DSP54_COSIM="1", DSP54_THREAD_WINDOW="32",
-                              DSP54_THREAD_SCHED="exact", DSP54_C16_INTRINSIC="0",
-                              DSP54_EXEC="inline", DSP54_JIT="2")
+                              DSP54_THREAD_SCHED="exact", DSP54_EXEC="threaded")
         self.assertEqual([changed[k] for k in (
-            "DSP54_EXEC", "DSP54_THREAD_SCHED", "DSP54_THREAD_WINDOW",
-            "DSP54_C16_INTRINSIC", "DSP54_JIT")], ["inline", "exact", "128", "0", "2"])
+            "DSP54_EXEC", "DSP54_THREAD_SCHED", "DSP54_THREAD_WINDOW")],
+            ["threaded", "exact", "128"])
+
+    def test_5510_gsm_worker_and_overrides(self):
+        # No proprietary music images are needed to test launcher arguments.
+        args = ("5510", "gui", "cosim=1", "MU4_DIR=")
+        defaults = self.launch(*args)
+        keys = ("DSP54_EXEC", "DSP54_THREAD_SCHED", "DSP54_THREAD_WINDOW",
+                "DCT3_GUI_MCU_WORKER")
+        self.assertEqual([defaults[k] for k in keys], ["threaded", "parallel", "64", "1"])
+        self.assertEqual(self.launch(*args, DSP54_EXEC="inline")["DSP54_EXEC"], "inline")
+        self.assertEqual(self.launch(*args, "DSP54_EXEC=inline",
+                                     DSP54_EXEC="threaded")["DSP54_EXEC"], "inline")
+        self.assertNotIn("DSP54_EXEC", self.launch(*args, "cosim=0"))
+
+    def test_cosim_alias_precedence(self):
+        for alias in ("cosim", "COSIM"):
+            self.assertEqual(self.launch("3310", "gui", **{alias: "1"})["DSP54_COSIM"], "1")
+            self.assertEqual(self.launch("3310", "gui", f"{alias}=1", DSP54_COSIM="0")
+                             ["DSP54_COSIM"], "1")
+            self.assertNotIn("DSP54_COSIM", self.launch("3310", "gui", f"{alias}=0", DSP54_COSIM="1"))
+
+    def test_standard_gui_builds_and_gui_budget(self):
+        selector = self.root / "tools/perf/gui_binary.py"
+        selector.parent.mkdir(parents=True, exist_ok=True)
+        selector.write_text(f"print({str(gui.OPTIMIZED)!r})\n")
+        local = Path("build/dct3_boot_trace_gui_cosim")
+        shutil.copy(self.root / gui.NORMAL, self.root / local)
+        env = self.launch("3310", "gui", "4000", "cosim=1")
+        self.assertEqual((env["TEST_BINARY"], env["GUIQUITAT"]), (str(gui.NORMAL), "4000"))
+        self.assertEqual(self.launch("3310", "gui-pgo", "cosim=1")["TEST_BINARY"], str(gui.OPTIMIZED))
 
     def test_cosim_opt_out_and_scope(self):
         for args, env in [
@@ -380,14 +414,14 @@ class LauncherDefaultsTest(unittest.TestCase):
             self.assertNotIn("DSP54_EXEC", actual)
             self.assertNotIn("GUI_RENDER_HZ", actual)
         self.assertEqual(self.launch("3310", "gui", "DSP54_COSIM=0", "DSP54_COSIM=1")
-                         ["DSP54_EXEC"], "threaded")
+                         ["DSP54_EXEC"], "inline")
         for model in ("3310", "3330", "5110", "8290"):
             self.assertNotIn("DSP54_EXEC", self.launch(model, "boot", DSP54_COSIM="1"))
 
     def test_cosim_gui_defaults_across_models(self):
         keys = ("DSP54_COSIM", "DSP54_EXEC", "DSP54_THREAD_SCHED", "DSP54_THREAD_WINDOW",
-                "DSP54_C16_INTRINSIC", "DSP54_JIT", "GUIVSYNC", "GUI_RENDER_HZ")
-        expected = ["1", "threaded", "parallel", "64", "1", "0", "0", "15"]
+                "GUIVSYNC", "GUI_RENDER_HZ")
+        expected = ["1", "inline", "parallel", "64", "0", "15"]
         for model, scenario in (("3330", "gui"), ("5110", "gui-reset"), ("7110", "gui-pgo")):
             with self.subTest(model=model):
                 env = self.launch(model, scenario, "DSP54_COSIM=1")
@@ -406,6 +440,62 @@ class LauncherDefaultsTest(unittest.TestCase):
                             GUI_RENDER_HZ="20", GUIVSYNC="1", GUIREALTIME="0")
         self.assertEqual([knobs[k] for k in ("GUI_RENDER_HZ", "GUIVSYNC", "GUIREALTIME")],
                          ["30", "1", "0"])
+
+    def test_gui_cosim_defaults_to_a51_with_the_software_sim(self):
+        cipher = "GSM_BTS_CIPHER"
+        for model, scenario in (("3310", "gui"), ("3610", "gui-pgo")):
+            self.assertEqual(self.launch(model, scenario, "cosim=1")[cipher], "A5/1")
+        self.assertEqual(self.launch("3310", "gui", "cosim=1", GSM_BTS_CIPHER="A5/0")[cipher], "A5/0")
+        self.assertEqual(self.launch("3310", "gui", "cosim=1", "GSM_BTS_CIPHER=A5/0")[cipher], "A5/0")
+        self.assertEqual(self.launch("3310", "gui", "cosim=1", "SIM_PROFILE=optus")[cipher], "A5/1")
+        for setting in ("SIMABSENT=1", "SIMBRIDGE=/dev/mock"):
+            with self.subTest(setting=setting):
+                key, value = setting.split("=", 1)
+                self.assertNotIn(cipher, self.launch("3310", "gui", "cosim=1", setting))
+                self.assertNotIn(cipher, self.launch("3310", "gui", "cosim=1", **{key: value}))
+        self.assertNotIn(cipher, self.launch("3310", "gui"))
+        self.assertNotIn(cipher, self.launch("3310", "boot", "cosim=1"))
+
+
+class PromotionCompilerTest(unittest.TestCase):
+    def test_promotion_only_reuses_a_matching_compiler_and_build(self):
+        import train_threaded_gui as promotion
+
+        build = {"profile_identity": "llvm-ir-indexed-v1", "target_flags": ["-march=native"]}
+        compiler = {"version": "21.1.8", "target": "x86_64-linux-gnu"}
+        inputs = {"qualification": "current"}
+        cases = (
+            (build, compiler, True),
+            (build, {**compiler, "version": "15.2.0"}, False),
+            ({**build, "target_flags": []}, compiler, False),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "src/relay").mkdir(parents=True)
+            manifest = root / promotion.gui_binary.MANIFEST
+            manifest.parent.mkdir(parents=True)
+            for saved_build, saved_compiler, reusable in cases:
+                with self.subTest(build=saved_build, compiler=saved_compiler):
+                    validation = dict(measurements=dict(ordinary={}, file={}, idle={}),
+                                      pacing=dict(file={}, idle={}), profile_build=saved_build,
+                                      profile_compiler=saved_compiler,
+                                      training_workloads=list(promotion.TRAINING_WORKLOADS),
+                                      qualification_inputs=inputs)
+                    manifest.write_text(json.dumps({"validation": validation}))
+                    with (patch.object(sys, "argv", ["promote"]), patch.dict(os.environ, {}, clear=True),
+                          patch.object(promotion, "ROOT", root),
+                          patch.object(promotion.gui_binary, "select", return_value=promotion.gui_binary.OPTIMIZED),
+                          patch.object(promotion.gui_binary, "digest", return_value="other firmware"),
+                          patch.object(promotion, "training_build_identity", return_value=(build, compiler)),
+                          patch.object(promotion, "training_inputs_match", return_value=True),
+                          patch.object(promotion, "qualification_inputs", return_value=inputs),
+                          patch("builtins.print") as printed):
+                        if reusable:
+                            promotion.main()
+                            printed.assert_called_once_with(f"Already qualified: {promotion.gui_binary.OPTIMIZED}")
+                        else:
+                            with self.assertRaisesRegex(ValueError, "ROM6 and ROM4 fixtures required"):
+                                promotion.main()
 
 
 if __name__ == "__main__":

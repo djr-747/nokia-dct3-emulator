@@ -17,7 +17,7 @@
  * to continue, or a static stop-reason string (caller breaks). */
 typedef struct ReplayRunnerCtx {
     ProvenanceTimeline *tl;
-    Mad2 *mad2;
+    Dct3Machine *mach;
     long steps;
     GsmMixedChain *chain;
     int chain_enabled;

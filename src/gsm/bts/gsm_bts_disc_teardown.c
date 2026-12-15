@@ -27,22 +27,6 @@ static int rf_disc_teardown_facch_in_flight(const GsmBtsState *bts)
              (s->pub.provenance & COBBA_RF_FACCH_DL_TARGET_FLAG) != 0u);
 }
 
-void rf_disc_mo_deferred_teardown(GsmBtsState *bts,
-                                          CobbaRadio *radio,
-                                          CobbaObserverState *obs,
-                                          int bts_on, int bts_locked,
-                                          uint64_t now_s,
-                                          int preserve_history)
-{
-    if (!rf_ua_mo_disc_deferred(bts))
-        return;
-    /* Retire the receiver tuple held by the legacy deferred-MO token before
-     * dropping that one-shot token. */
-    rf_bts_assignment_invalidate_state(bts, radio, NULL, obs,
-                                       bts_on, bts_locked, now_s, 0, 0);
-    rf_ua_mo_disc_deferred_cleanup(bts, radio, preserve_history);
-}
-
 void rf_disc_complete_teardown(GsmBtsState *bts, CobbaRadio *radio,
                                       CobbaObserverState *obs, int bts_on,
                                       int bts_locked, uint64_t now_s)
@@ -55,26 +39,14 @@ void rf_disc_complete_teardown(GsmBtsState *bts, CobbaRadio *radio,
         bts->disc.deferred_teardown_seq = bts->disc.seq;
         return;
     }
-    /* The completed network UA is the physical release boundary in the
-     * port-only path.  Do not wait for an MDI/op02 side channel to clear the
-     * BTS-owned assignment.  Preserve the old deferred-MO cleanup if that
-     * one-shot token is present in a legacy transaction. */
-    if (rf_ua_mo_disc_deferred(bts)) {
-        rf_disc_mo_deferred_teardown(bts, radio, obs, bts_on, bts_locked,
-                                     now_s, 1);
-    } else {
-        rf_bts_assignment_invalidate_state(bts, radio, NULL, obs,
-                                           bts_on, bts_locked, now_s, 0, 0);
-        /* The handset's retained configuration has its own lifetime. */
-    }
+    rf_bts_assignment_invalidate_state(bts, radio, NULL, obs,
+                                       bts_on, bts_locked, now_s, 0, 0);
 }
 
 void rf_disc_teardown_fire_deferred(GsmBtsState *bts, CobbaRadio *radio,
                                     CobbaObserverState *obs, int bts_on,
                                     int bts_locked, uint64_t now_s)
 {
-    int deferred_mo;
-
     if (!bts->disc.deferred_teardown_seq)
         return;
     /* Stale token (ledger wiped or superseded since deferral): drop it. */
@@ -84,18 +56,7 @@ void rf_disc_teardown_fire_deferred(GsmBtsState *bts, CobbaRadio *radio,
         return;
     }
     bts->disc.deferred_teardown_seq = 0u;
-    deferred_mo = rf_ua_mo_disc_deferred(bts);
-    /* An overlapping clear already retired the assignment; without the
-     * one-shot MO token there is nothing left to tear down. */
-    if (!deferred_mo && !radio->rx_assignment.valid)
-        return;
-    /* The FACCH UA this teardown waited for is now complete or gone; run
-     * the same teardown the DISC completion deferred. */
-    if (deferred_mo) {
-        rf_disc_mo_deferred_teardown(bts, radio, obs, bts_on, bts_locked,
-                                     now_s, 1);
-    } else {
+    if (radio->rx_assignment.valid)
         rf_bts_assignment_invalidate_state(bts, radio, NULL, obs,
                                            bts_on, bts_locked, now_s, 0, 0);
-    }
 }

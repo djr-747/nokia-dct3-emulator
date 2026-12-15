@@ -20,8 +20,9 @@ import { join } from "node:path";
 const WEB = process.argv[2] || "web";
 // Canonical assets to fingerprint. dct3.data is only present when the wasm was
 // linked with --preload-file; treat it as optional.
-const ASSETS = ["dct3.js", "dct3.wasm", "dct3.data", "main.js"];
-const HASHED_RE = /^(?:dct3|main)\.[0-9a-f]{12}\.(?:js|wasm|data)$/;
+const SCRIPTS = ["main.js", "sim-cards.js", "mu4.js"];
+const ASSETS = ["dct3.js", "dct3.wasm", "dct3.data", ...SCRIPTS];
+const HASHED_RE = /^(?:dct3|main|sim-cards|mu4)\.[0-9a-f]{12}\.(?:js|wasm|data)$/;
 
 function hash12(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex").slice(0, 12);
@@ -36,7 +37,7 @@ for (const name of readdirSync(WEB)) {
 const files = {};
 let wasmHash = null;
 for (const name of ASSETS) {
-  const src = join(name === "main.js" ? "web" : WEB, name);
+  const src = join(SCRIPTS.includes(name) ? "web" : WEB, name);
   if (!existsSync(src)) continue;
   const h = hash12(src);
   const dot = name.lastIndexOf(".");

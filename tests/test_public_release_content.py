@@ -37,10 +37,14 @@ class ContentTests(unittest.TestCase):
         emulator = {'empty_firmware_layout': True}
         check = release.Inspector(emulator)
         check.inspect(marker, b'')
+        music = 'firmware/5510/NPM-5/dsp/mu4/.gitkeep'
+        check.inspect(music, b'')
         self.assertEqual(check.errors, [])
         for policy, name, data in (
             ({}, marker, b''),
             (emulator, marker, b'renamed payload'),
+            (emulator, music, b'payload'),
+            (emulator, 'firmware/5510/NPM-5/dsp/mu4/ResidentBoot.bin', b''),
             (emulator, 'firmware/dsp/rom6/program.be16', b''),
             (emulator, 'firmware/custom/.gitkeep', b''),
         ):
@@ -159,7 +163,9 @@ class ContentTests(unittest.TestCase):
     def test_flash_controller_source_is_not_a_firmware_image_path(self):
         self.assertIsNone(release.path_error('src/hw/flash/flash.c'))
         self.assertIsNone(release.path_error('src/hw/flash/flash.h'))
-        for name in ('flash/image.txt', 'firmware/image.c', 'src/hw/flash/program.bin'):
+        for name in ('flash/image.txt', 'firmware/image.c', 'src/hw/flash/program.bin',
+                     'sim/test.D3SIM', 'data/card.swiccfs', 'downloads/profile.swsim',
+                     'audio/song.LSE', 'tools/disk.A00', 'a.pages.bin', 'a.pages.BIN.lock'):
             self.assertIsNotNone(release.path_error(name))
 
     def test_private_key_after_header_window(self):

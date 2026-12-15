@@ -104,6 +104,14 @@ static int rf_bts_assigned_capture_slot(GsmBtsState *bts, CobbaRadio *radio, Cob
     *slot_start_qs = frame * rpf + slot_offset;
     return *slot_start_qs >= 8u;
 }
+static bool rf_capture_carrier_available(const CobbaRfState *rf)
+{
+    const uint16_t tuned = rf->handset.synth_arfcn;
+    return tuned == rf->bts.cfg.arfcn ||
+        (!rf->radio.rx_assignment.valid && rf->bts.scan_cell.arfcn != 0u &&
+         tuned == rf->bts.scan_cell.arfcn);
+}
+
 /* Use a completed image when it is available before the compare.
  * An early TS0 arm and a tight dedicated window stream after the setup words. */
 uint64_t cobba_rf_capture_ready_cycle(
@@ -113,7 +121,7 @@ uint64_t cobba_rf_capture_ready_cycle(
     CobbaRfState *rf = owner->state;
     const uint64_t rpf = (uint64_t)(unsigned)rf->radio.acquisition.rpf;
     if (!rpf || !rf->bts_on || !rf->bts_locked ||
-        rf->handset.synth_arfcn != rf->bts.cfg.arfcn)
+        !rf_capture_carrier_available(rf))
         return 0u;
     const uint64_t air = rf->bts.clock.qs + rf->bts_phase_qs;
     uint64_t completed = 0u;
@@ -658,7 +666,7 @@ uint64_t rf_capture_common_frame_advance(const CobbaRfState *rf,
      * before the new frame. At FIFO service the newer bank's corresponding
      * block is eligible once all of its words have arrived. */
     if (!rf->bts_on || !rf->bts_locked || !rpf || words != 32u ||
-        rf->handset.synth_arfcn != rf->bts.cfg.arfcn ||
+        !rf_capture_carrier_available(rf) ||
         rf->handset.capture_shifted_drain || !radio->capture_active ||
         radio->capture_streaming ||
         radio->capture_token_assignment_generation ||

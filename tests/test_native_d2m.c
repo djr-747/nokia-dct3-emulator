@@ -392,6 +392,47 @@ static void test_two_machine_handoff_isolation(void)
     assert(a.native_d2m.supplied_valid == 0);
 }
 
+static uint8_t passive_hpi[0x20000];
+
+static bool fake_observe_d2m_word(const void *ctx, uint32_t addr, uint16_t *out)
+{
+    (void)ctx;
+    assert(addr >= 0x10100u && addr <= 0x101CAu);
+    *out = mdi_r16be(passive_hpi, 0x1FFFFu, addr);
+    return true;
+}
+
+static void test_passive_backend_ring(void)
+{
+    static const DspOps ops = {
+        .read = fake_dsp_read,
+        .observe_d2m_word = fake_observe_d2m_word,
+    };
+    Dct3Machine mach;
+    uint8_t mem[0x20000];
+    const uint8_t body[] = {0x13, 0x42, 0x87};
+    NativeD2mReport report;
+    uint16_t tail = 0xE3u;
+
+    init_machine(&mach, mem);
+    mach.mad2.model = &g_fake_model;
+    mach.dsp_selected = &ops;
+    memset(passive_hpi, 0, sizeof passive_hpi);
+    mdi_w16be(passive_hpi, mach.mad2.mem_mask, mach.mad2.fw.mdircv_head, tail);
+    mdi_w16be(passive_hpi, mach.mad2.mem_mask, mach.mad2.fw.mdircv_tail, tail);
+    g_fake_reads = 0;
+    native_d2m_observer_poll(&mach);
+    append(passive_hpi, mach.mad2.mem_mask, &tail, 0x80u, body, sizeof body);
+    native_d2m_observer_poll(&mach);
+    assert(native_d2m_observer_pop(&mach, &report) == 0);
+    mdi_w16be(passive_hpi, mach.mad2.mem_mask, mach.mad2.fw.mdircv_head, tail);
+    native_d2m_observer_poll(&mach);
+    assert(native_d2m_observer_pop(&mach, &report) == 1);
+    assert(report.op == 0x80u && report.len == sizeof body);
+    assert(memcmp(report.body, body, sizeof body) == 0);
+    assert(g_fake_reads == 0);
+}
+
 static void stage_tch_ledger(Dct3Machine *mach)
 {
     GsmBtsTrafficAssignmentState *ledger =
@@ -457,6 +498,7 @@ int main(void)
     test_tail_head_and_wrap();
     test_stale_and_overflow_fail_closed();
     test_aligned_cursor_reads_once();
+    test_passive_backend_ring();
     test_supplied_snapshot_avoids_backend_reads();
     test_mcu_snapshot_cannot_replace_backend();
     test_supplied_snapshot_consumed_once();

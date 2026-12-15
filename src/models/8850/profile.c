@@ -7,6 +7,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared MAD2 RTOS firmware-address signatures
+#define NSM_A_POWER_MASK 0x10  // POWER is the fifth entry in the special-scan table.
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (RE'd here; now shared
                                     // with 5210/8210/8250/8855 — single source of truth)
 
@@ -29,10 +30,11 @@ const ModelProfile model_8850 = {
         // decode applies directly.
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = 0.773f,  // Dot pitch from independent menu, dial and standby views of the 8850.
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
     .keypad = {
-        .power_special_cols = 0x02,   // boot-hold (works); RE says faithful PWR special idx=4
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,    // Family A: soft keys, up/down, send/end, volume
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
@@ -50,14 +52,13 @@ const ModelProfile model_8850 = {
     },
     .rom6_identity = 1,
     .battery = {
-        // 8850 battery-type detection (fn 0x2FF716, mode 10): reads CCONT A/D ch3
-        // (BSI) + ch4 (temp) and only returns a VALID type (non-zero -> boot; 0 ->
-        // the boot halts at 0x309DA2) when BSI is in [318,370] (0x13E-0x172) AND temp
-        // is in [307,348] (0x133-0x15C). The 3310's NiMH defaults (bsi 0x026, temp
-        // 0x200) fall OUTSIDE both windows -> battery type 0 -> halt. These in-window
-        // values give battery type 5 and let the 8850 boot + draw. (Li-ion BLB-2.)
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        // BLB-2, nominal 68 kΩ BSI. ADC codes include the board calibration.
+        .vbatt = 0x244, .bsi = 0x2F7, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
+        .pack = DCT3_BATTERY_PACK_BLB2_650,
     },
+    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .audio_connector = DCT3_AUDIO_CONNECTOR_RM7L_JANETTE,
     .asic = {
         .irq_sources = 16,   // 8850 noted as needing the 16-source IRQ model
     },

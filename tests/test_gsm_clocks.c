@@ -38,6 +38,24 @@ int main(void) {
     assert(gsm_fn_add(f0, GSM_FN_MODULUS).fn == 0u);
     assert(gsm_fn_add(f0, 51u).fn == 51u);
 
-    puts("gsm clocks: domains/conversions PASS");
+    static const unsigned sacch_first[] = {12, 25, 38, 51, 64, 77, 90, 103};
+    for (unsigned tn = 0; tn < 8; ++tn) {
+        unsigned lanes = 0;
+        for (unsigned phase = 0; phase < 104; ++phase) {
+            const uint32_t frame = GSM_FN_MODULUS - 104u + phase;
+            const int lane = gsm_tchf_sacch_lane(frame, tn);
+            if (lane < 0)
+                continue;
+            assert(lane < 4 && !(lanes & (1u << lane)));
+            lanes |= 1u << lane;
+            assert(phase == (sacch_first[tn] + (unsigned)lane * 26u) % 104u);
+            assert(gsm_tchf_burst_index(frame) < 0);
+        }
+        assert(lanes == 0x0Fu);
+        assert(gsm_tchf_sacch_block_gap(0, tn) == sacch_first[tn]);
+        assert(gsm_tchf_sacch_block_gap(fmax.fn, tn) == (sacch_first[tn] + 1u) % 104u);
+    }
+
+    puts("gsm clocks: domains, conversions and SACCH/F calendar PASS");
     return 0;
 }

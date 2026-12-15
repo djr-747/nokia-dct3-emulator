@@ -1,18 +1,12 @@
-/* dsp54_bridge_prelude: shared context-alias prelude for the bridge TUs.
- *
- * Every TU that touches per-Mad2 bridge state reads it through the
- * active-context accessor behind these g_* spellings, which preserves the
- * historical call-site text verbatim while the storage lives in
- * Dsp54BridgeCtx (Units 3-9).  One private header instead of seven drifting
- * copies: the interleaved-define incidents of slices 10/13 cannot recur.
- * Macros only -- the header-hygiene gate forbids definitions here. */
+/* Private aliases for the bridge bound by the MAD2 lifecycle. */
 #ifndef DSP54_BRIDGE_PRELUDE_H
 #define DSP54_BRIDGE_PRELUDE_H
 
 #include "dsp54_bridge_internal.h"
 
-Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
-#define g_bc (dsp54_bridge_active_ctx())
+/* Borrow the current binding at each use. Only the lifecycle can
+ * rebind it, including when a reset or restore replaces the context. */
+#define g_bc (*dsp54_bridge_binding)
 
 #define g_intrepeat_next_cycle (g_bc->sem.intrepeat_next_cycle)
 #define g_ctsi_port0e_shadow_pending (g_bc->sem.ctsi_port0e_shadow_pending)
@@ -92,7 +86,6 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
 #define g_rf_window_seq (g_bc->sem.rf_window_seq)
 #define g_synth_lo (g_bc->sem.synth.staged_lo)
 #define g_port040b_trace_n (g_bc->sem.port040b_trace_n)
-#define g_bc (dsp54_bridge_active_ctx())
 #define g_ctsi_sch_phase_join (g_bc->sch_phase_join)
 #define g_cmdlevel_state (g_bc->cmdlevel_state)
 #define g_hpivec (g_bc->hpivec)

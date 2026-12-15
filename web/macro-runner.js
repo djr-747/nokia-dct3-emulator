@@ -27,7 +27,7 @@
     wheelup: 22, wheeldown: 23, wheelpress: 24,
     // Names used by the older harness and the 3310's printed soft keys.
     menu: 15, c: 16, names: 16,
-    // 5510 QWERTY board (model.h KK_A..KK_QUESTION). Letter labels are
+    // 5510 QWERTY board (model.h KK_A..KK_SLASH). Letter labels are
     // UPPERCASE: lowercase 'c' above is the Names/Clear alias (soft2) and old
     // macros/bundles depend on it, so every letter uses capitals. In nav
     // scripts: ... -- A B C ... shift chr space radio player plus comma dot ...
@@ -36,7 +36,7 @@
     Q: 41, R: 42, S: 43, T: 44, U: 45, V: 46, W: 47,
     X: 48, Y: 49, Z: 50,
     space: 51, shift: 52, chr: 53, radio: 54, player: 55,
-    plus: 56, comma: 57, dot: 58, colon: 59, question: 60
+    plus: 56, comma: 57, dot: 58, colon: 59, question: 60, slash: 61
   });
 
   function finitePositive(value, fallback) {

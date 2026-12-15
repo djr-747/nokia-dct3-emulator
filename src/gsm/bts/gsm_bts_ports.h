@@ -6,6 +6,7 @@
 #ifndef GSM_BTS_PORTS_H
 #define GSM_BTS_PORTS_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include "gsm/bts/gsm_bts.h"
@@ -86,9 +87,55 @@ int cobba_rf_rach_p27_tx_at(CobbaRfOwner *o, const uint16_t words[15], uint64_t 
 /* Retained low-level scheduler contract for focused tests. */
 int cobba_rf_rach_request(CobbaRfOwner *o, uint16_t w1838, uint16_t ra_word, uint16_t delta_word, uint16_t base_word);
 
+static inline int rf_service_assignment_matches(const GsmBtsState *bts,
+                                         const GsmBtsRxAssignment *a,
+                                         unsigned cfg_epoch,
+                                         unsigned generation,
+                                         uint16_t arfcn, uint8_t bsic,
+                                         uint8_t tn, uint8_t subslot,
+                                         uint8_t tsc)
+{
+    return bts && bts->assignment_generation != 0u &&
+           a && a->valid && a->locked && a->config_frozen &&
+           cfg_epoch != 0u && generation != 0u &&
+           a->config_epoch == cfg_epoch && a->generation == generation &&
+           a->generation == bts->assignment_generation &&
+           a->arfcn == arfcn && a->bsic == bsic && a->tn == tn &&
+           a->subslot == subslot && a->tsc == tsc;
+}
+
+static inline bool gsm_bts_rach_other_service_quiet(const GsmBtsState *bts)
+{
+    return !bts->rach.pending && !bts->rach.air_pending &&
+           !bts->page.pending && !bts->page.air_pending &&
+           !bts->ua.pending && !bts->ua.air_pending &&
+           !bts->lu_accept.pending && !bts->lu_accept.air_pending &&
+           !bts->release.pending && !bts->release.air_pending &&
+           !bts->disc.pending && !bts->disc.air_pending &&
+           !bts->agch.pending && !bts->agch.air_pending;
+}
+
+/* Staged FACCH work is promoted only by an active transaction. */
+static inline bool gsm_bts_rach_service_quiet(const GsmBtsState *bts)
+{
+    return (!bts->facch_dl.valid ||
+            (!bts->facch_dl.pub.pending && !bts->facch_dl.pub.air_pending)) &&
+           gsm_bts_rach_other_service_quiet(bts);
+}
+
+bool rf_facch_dl_serving_tuple(const GsmBtsState *bts, const GsmBtsRxAssignment *assignment);
+bool rf_facch_dl_quiet_through(const GsmBtsState *bts, const CobbaRadio *radio,
+                              int bts_locked, uint64_t through_qs);
+
 /* Service a pending event against the current immutable cursor. */
 void cobba_rf_rach_service(CobbaRfOwner *o);
-void cobba_rf_rach_service_ctx(const GsmRfRachServiceContext *ctx);
+void cobba_rf_rach_service_observed(CobbaRfOwner *o,
+                                   const struct GsmRadioTxIqObserver *observer);
+void cobba_rf_rach_service_ctx(const GsmRfRachServiceContext *ctx,
+                              CobbaRfOwner *owner);
+
+/* Switch network configuration after decoding a burst on the scan cell. */
+int rf_bts_select_rach_cell(CobbaRfOwner *owner, uint16_t arfcn);
 void cobba_rf_rach_ledger(CobbaRfOwner *o, GsmBtsRach *out);
 unsigned cobba_rf_rach_epoch(CobbaRfOwner *o);
 void cobba_rf_agch_ledger(CobbaRfOwner *o, GsmBtsAgch *out);
@@ -122,6 +169,8 @@ int cobba_rf_sdcch_dl_sample(CobbaRfOwner *o, uint64_t air_qs, uint32_t fn, uint
 /* Generic BTS-owned traffic FACCH downlink (eight real normal bursts). */
 int cobba_rf_bts_queue_facch_dl(CobbaRfOwner *o, const CobbaRfFacchDlRequest *request);
 void cobba_rf_facch_dl_ledger(CobbaRfOwner *o, GsmBtsFacchDl *out);
+/* Next immutable downlink edge in owner RTC ticks, or UINT64_MAX. */
+uint64_t gsm_bts_facch_dl_next_cycle(const GsmBtsState *bts, uint32_t phase_qs);
 int cobba_rf_facch_dl_candidate(uint32_t uplink_block_fn, unsigned ordinal,
                                 uint32_t *block_fn);
 int cobba_rf_facch_dl_delivery_fn(uint32_t block_fn, uint32_t *delivery_fn);
@@ -147,6 +196,13 @@ void cobba_rf_tchfill_disable(CobbaRadio *radio);
  * speech group.  No-op unless the env file loaded; returns 1 on re-synthesis. */
 int cobba_rf_tchfill_advance(CobbaRfOwner *o, uint32_t fn);
 void cobba_rf_tchfill_playlist_reset(void);
+int rf_bts_sacch_sample(CobbaRfOwner *o, uint64_t air_qs,
+                         uint32_t fn, uint32_t pos, uint16_t arfcn,
+                         int16_t *direct_sample);
+int rf_bts_tch_sacch_sample(CobbaRfOwner *o, uint32_t fn, uint32_t pos,
+                             uint16_t arfcn, int16_t *direct_sample);
+int rf_bts_sacch_prepare(CobbaRfOwner *o, const GsmBtsRxAssignment *assignment,
+                          uint32_t block_fn, unsigned kind);
 /* TCH carrier serve (DSP sync/training source). timing_map_valid gates the
  * production timing-map check; tests pass 1. */
 int rf_bts_tchfill_sample(GsmBtsState *bts, CobbaRadio *radio,
@@ -170,7 +226,7 @@ void rf_observer_env_refresh(CobbaHandset *handset, CobbaObserverState *obs, int
 
 /* BTS-owned RACH helpers used across the session units. */
 uint64_t cobba_rf_rach_scheduled_qs(GsmBtsState *bts, uint32_t bts_phase_qs);
-int cobba_rf_rach_lock_valid(GsmBtsState *bts, int bts_on, int bts_locked);
+int cobba_rf_rach_lock_valid(const GsmBtsState *bts, int bts_on, int bts_locked);
 
 /* Hub-defined helpers consumed by the session units (definitions stay in
  * the hw package; declarations ride here so protocol files need no

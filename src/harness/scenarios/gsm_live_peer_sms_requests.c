@@ -1,8 +1,6 @@
 /* SMS construction, local loopback and physical completion. */
 #include "harness/scenarios/gsm_live_peer_internal.h"
 #include "harness/scenarios/gsm_live_peer_retry.h"
-#include "harness/diagnostics/contract.h"
-#include "hw/cobba/cobba.h"
 #include <string.h>
 extern void gsm_live_peer_prepare_mt_sms_request(GsmLivePeer *, int)
     __attribute__((weak));
@@ -162,32 +160,6 @@ int gsm_live_peer_i_finish_mt_sms(GsmLivePeer *peer)
     peer->progress = GSM_LIVE_PEER_PROGRESS_COMPLETE;
     peer->state = GSM_LIVE_PEER_READY;
     return gsm_live_peer_i_reset_mo_detectors(peer);
-}
-
-int gsm_live_peer_i_loopback_safe_idle(const GsmLivePeer *peer)
-{
-    CobbaRfContractState contract;
-    const GsmBtsRxAssignment *assignment;
-    const GsmBtsSdcchDl *ledger;
-    const GsmBtsLuAccept *lu_accept;
-
-    if (!peer || !peer->ports.opaque_owner || !peer->ports.radio ||
-        !peer->ports.bts)
-        return 0;
-    memset(&contract, 0, sizeof contract);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(peer->ports.opaque_owner);
-    cobba_rf_contract_peek_state(&cobba_owner, &contract);
-    assignment = &peer->ports.radio->rx_assignment;
-    ledger = &peer->ports.bts->sdcch_dl.pub;
-    lu_accept = &peer->ports.bts->lu_accept;
-    return contract.serving_bsic_valid &&
-           peer->ports.bts->assignment_generation >
-               peer->mo_sms.assignment_generation &&
-           !assignment->valid &&
-           !ledger->pending &&
-           !ledger->air_pending &&
-           !lu_accept->pending &&
-           !lu_accept->air_pending;
 }
 
 int gsm_live_peer_request_mt_sms(GsmLivePeer *peer,

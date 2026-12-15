@@ -40,14 +40,26 @@ static int synth_selector_tx_kind(RfSynthModel model, uint16_t p0c,
 
     if (!selector || !selector->available ||
         selector->tx_offset < 4000u || selector->tx_offset > 12000u ||
-        n < selector->tx_offset || selector->tx_channel > 1023u ||
+        selector->tx_channel > 1023u ||
         (selector->tx_flags_a & 0x0200u) ||
         (selector->tx_flags_b & 0x1000u))
         return -1;
+
+    /* The IF73/193 stock formatter complements the DCS transmit divider
+     * with a half-step bit outside the packed divider word. The pair still
+     * belongs to TX even when the current band latch has not switched. */
+    const unsigned channel = selector->tx_channel;
+    if (model == RF_SYNTH_DUAL_IF73_193 && channel >= 512u && channel <= 885u &&
+        n == 4363u + (channel + 514u) / 2u)
+        return (int)channel;
+
+    if (n < selector->tx_offset)
+        return -1;
     tx_channel = n - selector->tx_offset;
-    if ((model == RF_SYNTH_NSK || model == RF_SYNTH_NSB ||
+    const int gsm_runt = model == RF_SYNTH_DUAL_IF73_193 && channel == 0u;
+    if ((model == RF_SYNTH_NSK || model == RF_SYNTH_NSB || gsm_runt ||
          model == RF_SYNTH_LEGACY || (p0c & 0x0010u) != 0u) &&
-        tx_channel == selector->tx_channel)
+        tx_channel == channel)
         return (int)tx_channel;
     if (selector->rx_available &&
         selector->tx_channel == selector->rx_channel)
@@ -90,9 +102,9 @@ int dsp54_rf_synth_rom6_unpack(uint16_t lo, uint16_t hi, uint32_t *value)
 static int rom6_pcs_channel(uint32_t value, uint16_t *channel)
 {
     uint32_t candidate;
-    if (!channel || value < 0x23B3u)
+    if (!channel || value < DSP54_HAGAR_PCS_BASE)
         return 0;
-    candidate = value - 0x23B3u;
+    candidate = value - DSP54_HAGAR_PCS_BASE;
     if (candidate < 512u || candidate > 810u)
         return 0;
     *channel = (uint16_t)candidate;
@@ -331,6 +343,31 @@ int dsp54_rf_synth_rom6_deliver(Dsp54Rom6SynthState *state,
     if (result)
         *result = r;
     return 1;
+}
+
+Dsp54Rom6RxEffect dsp54_rf_synth_rom6_rx_effect(
+    const Dsp54Rom6SynthState *state, uint16_t hi,
+    const Dsp54Rom6SynthResult *result)
+{
+    switch (hi) {
+    case 0x4680u:
+        if (dsp54_rf_synth_rom6_gain_phase(state) == DSP54_ROM6_GAIN_ORDINAL)
+            return (Dsp54Rom6RxEffect){
+                .kind = DSP54_ROM6_RX_EFFECT_GAIN, .gain_q15 = state->gain_q15,
+            };
+        break;
+    case 0x4400u:
+    case 0x6000u:
+    case 0x4a80u:
+        if (result->status == DSP54_ROM6_SYNTH_RESOLVED)
+            return (Dsp54Rom6RxEffect){
+                .kind = DSP54_ROM6_RX_EFFECT_TUNE, .channel = result->channel,
+            };
+        if (result->status == DSP54_ROM6_SYNTH_NO_MATCH)
+            return (Dsp54Rom6RxEffect){ .kind = DSP54_ROM6_RX_EFFECT_NO_CARRIER };
+        return (Dsp54Rom6RxEffect){ .kind = DSP54_ROM6_RX_EFFECT_UNTUNE };
+    }
+    return (Dsp54Rom6RxEffect){0};
 }
 
 int dsp54_rf_synth_decode(RfSynthModel model, uint16_t p0c,

@@ -1,129 +1,78 @@
-# Native profile-guided builds
+# Profile-guided builds for the native GUI
 
-PGO counts describe this emulator's compiled code, not handset firmware. They
-are compiler-, source- and build-specific. Never reuse the development repo's
-archive after exporting a different source tree. No private candidate or
-performance waiver is supplied as a qualified public profile.
+The regular SDL build runs without training. On Linux, Clang can also
+collect execution counts while the emulator runs real handset workloads.
+A second build uses those counts to optimize the interpreter and the
+code that handles audio, radio events and the network connection.
 
-The automated workload/qualification driver currently targets GNU/Linux with
-GCC, GDB and SDL2. Its macOS qualification path is not validated. Native Clang
-generate/use targets exist, but a compiler-plumbing smoke test is not proof of
-call performance or correct audio.
+## What you need
 
-## Compile and exercise a local candidate
+- The [native build dependencies](README.md#build-the-sdl-app), Clang,
+  a matching `llvm-profdata`, LLD, GDB and a Linux systemd user session
+  with cgroup v2 memory limits. The qualification path uses Linux. The
+  example below uses the versioned Clang 21 toolchain.
+- Your own stock 3310 NHM-5 v5.79 and 5110 NSE-1 v5.30 firmware in the
+  [standard folders](README.md#firmware-and-dsp-images). Supply both
+  ROM4 and ROM6 program and data image pairs. Training exercises C54x
+  co-simulation.
+- A local build of the [standalone relay](https://github.com/djr-747/nokia-dct3-relay)
+  and its storage worker. The driver runs its own local relay and peer.
+  It needs no public account or invitation. Allow several hours and
+  keep the host idle during measurements.
 
-Install normal build dependencies and your own firmware/DSP inputs first.
-Run one build/emulator at a time. On the Linux development workflow, use the
-bounded wrapper for builds and captures. A basic local profile can be generated
-with the following targets; exercise representative calls before rebuilding
-with the counts:
+## Train, measure and install
 
-```sh
-tools/safe_run.sh --kind build -- make -j2 THREADED_PGO=1 pgo-gui-gen
-tools/safe_run.sh --kind run -- tools/cap.sh /tmp/my-pgo-training.log -- \
-  env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 \
-  DISPLAY="${DISPLAY-}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY-}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR-}" \
-  DSP54_COSIM=1 DSP54_EXEC=threaded DSP54_THREAD_SCHED=parallel \
-  DSP54_THREAD_WINDOW=64 DSP54_JIT=0 GUI=1 \
-  build/pgo/gui/lean/dct3_boot_trace_gui_pgo_gen \
-  'firmware/3310/NHM-5/v5.79/Factory Reset 3310 NR1 v5.79.fls' 400000000
-tools/safe_run.sh --kind build -- make -j1 THREADED_PGO=1 pgo-gui-use pgo-gui-check
-```
-
-Set runtime variables inside the bounded command; a systemd user manager can carry its own
-environment. A local candidate can be chosen explicitly with `gui-pgo`. That
-does not mark it qualified or make it the automatic default. Ordinary `gui`
-selects an optimized executable only with a matching validation manifest.
-
-## Complete training and qualification
-
-This workflow requires a build of the standalone relay server, which is
-pending a separate release. Install GDB and the GCC-matching
-`gcov-tool`/`gcov-dump` tools. The helper consumes the documented 3310/ROM6 and
-5110/ROM4 firmware inputs, deterministic PCM/probes, key replays, native local
-calls and real networked MO/MT calls. Keep both user-supplied firmware sets at
-the paths documented by `run`.
+Run this from the project root. Set the relay paths for your installation.
+Only run one build or emulator at a time. This make target launches
+`tools/safe_run.sh` itself.
 
 ```sh
-tools/safe_run.sh --kind build --runtime 90m -- \
-  env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 \
-  DCT3_PGO_RELAY_BIN=/path/to/relay/build/dct3_link_relayd \
-  DCT3_PGO_RELAY_WORKER=/path/to/relay/tools/gsm_link_storage_worker.py \
-  python3 tools/perf/train_threaded_gui.py --retrain
+mkdir -p build/tmp
+export TMPDIR="$PWD/build/tmp"
+export DCT3_PGO_RELAY_BIN=/path/to/relay/build/dct3_link_relayd
+export DCT3_PGO_RELAY_WORKER=/path/to/relay/tools/gsm_link_storage_worker.py
+make pgo-gui-promote GUI_CC=/usr/bin/clang-21 PGO_PROMOTE_ARGS="--retrain --no-export"
+python3 tools/perf/gui_binary.py select
+./run 3310 gui-pgo cosim=1
 ```
 
-The relay binary and its own storage worker are required. The driver builds
-only client tools in the emulator checkout, records relay/runtime hashes and
-accounts for the relay and peer's same-host CPU use. Network calls must use
-the production worker and BTS-observed progression; they cannot be skipped to
-obtain a pass. The threaded DSP schedule remains parallel with window 64.
+The training driver builds a separate instrumented GUI. It records ordinary
+and file-fed 3310 calls, a 5110 replay with calls and texts, and outgoing
+and incoming 3310 relay calls. It merges the profiles and builds the
+optimized GUI. The tests compare audio transcripts and PCM, check boot
+and call state, and measure the same active call interval in emulated
+and elapsed wall time. A realtime factor of 1.00× means that a second
+on the phone took one second on the host. Paced runs check whether the
+GUI keeps normal time. Unpaced runs measure available headroom.
 
-Training, compilation and performance qualification are different results.
-Use `--retrain --train-only` to retain the completed five-workload candidate
-and its count/source hashes for a separate qualification run. This option
-never installs the binary or exports counts as qualified. Follow with
-`--qualify-built EVIDENCE_DIR` after reviewing the candidate. Explicit
-accepted-speed qualification is executable-specific and does not imply
-realtime; the default policy remains strict.
+Before running `gui-pgo`, check that the selector prints
+`build/pgo/gui/lean/dct3_boot_trace_gui_pgo_use`. If it prints
+`build/dct3_boot_trace_gui`, the optimized build lacks a matching
+qualification. The ordinary `gui` scenario always runs the standard build.
 
-Without explicit executable-specific speed acceptance, failure to meet the
-absolute/relative performance bars leaves the candidate unpublished. The helper
-does not infer approval for a slower build. Shared
-counts require a matching compiler, source inventory and build settings.
-An explicit local build from producer-qualified shared counts retains that
-producer's evidence; it is not a local realtime measurement.
+## Separate training and qualification
 
-The selector binds native dependencies too: Linux development SDK builds keep
-their SDK link; system-library builds bind their OpenSSL headers and shared
-library. Changing either dependency, qualification tools, source or executable
-invalidates automatic selection. System-library builds need no private SDK.
+To inspect an intermediate build, use the same command with
+`PGO_PROMOTE_ARGS="--retrain --train-only"`. Note the directory printed
+after `Qualification evidence`. To finish, run the target with the same
+compiler, source and relay settings and
+`PGO_PROMOTE_ARGS="--qualify-built /absolute/path/to/evidence --no-export"`.
+Keep the evidence directory intact until the second command finishes.
 
-The [release host dependency recipe](docs/native-release-build.md) records the
-matching Ubuntu development-package extraction, system runtime and serial-LTO
-settings used for the current Linux build. Reproduce those flags and dependency
-hashes before attempting to consume counts produced in that environment.
+The low-level targets `make gui-pgo-gen` and `make gui-pgo` build
+instrumented and profile-use executables. An explicit
+`./run 3310 gui-pgo cosim=1` requests the local profile-use build, even
+when its qualification is missing or stale.
 
-## Linux release measurements
+## Reproducing a result
 
-Training covered ordinary and file-fed ROM6 calls, a ROM4 four-leg replay,
-and outgoing and incoming ROM6 calls through the standalone relay. The
-test host was an x86-64 Linux system with
-an Intel Core i7-1255U and GCC 15.2.0. The profile-use build verified 361
-count files. The SHA-256 of the measured executable was
-`8d89285fc19eefe93bc4b0153cc65c8ebdbdecba7ccb305c9d67cd5598668d8d`.
+Keep the compiler version, optimization flags, profile data and measured
+executable hash together. The Linux x86-64 default uses `-march=native`.
+The selector checks source files, build rules, qualification tools and
+native crypto dependencies. The relay and speech fixtures are also
+part of the measurements. Regenerate counts for this checkout and
+machine. The source release contains no prequalified private profiles.
 
-The table reports emulated time divided by wall-clock time, measured over
-the same guest cycle interval for each build. The active call comparisons
-matched the complete speech records and, for file-fed audio, the PCM record.
-
-| Local workload | Matched guest seconds | Normal | PGO | PGO repeat |
-| --- | ---: | ---: | ---: | ---: |
-| Registered idle | 36.80 | 1.472× | 2.174× | |
-| Ordinary call | 57.50 | 0.743× | 1.060× | 1.046× |
-| File-fed call | 46.65 | 0.740× | 1.039× | 1.046× |
-
-With the GUI clock paced, PGO measured 1.000× while idle and 1.003× during
-the file-fed call. The paced call reproduced the unpaced media record.
-
-The latest network measurements used the standalone relay built against the
-system OpenSSL runtime and a scripted remote peer on the same host. The
-active intervals came from BTS protocol events. Both directions exchanged
-speech and recorded zero resets. The measured relay executable SHA-256 was
-`605b03c5d7413253a3f14179c4fcf1cd21e3debeba516186a19470bf1b57a87a`.
-
-| Network call | Active guest seconds | PGO | Decoded frames |
-| --- | ---: | ---: | ---: |
-| Handset originated | 32.07 | 0.916× | 1,582 |
-| Handset terminated | 32.53 | 0.930× | 1,627 |
-
-The strict outgoing run measured 0.919× over 32.18 active guest seconds
-and missed the 1.0× qualification target. With that earlier relay binary,
-the diagnostic runs measured 0.934× outgoing and 0.950× incoming. The
-immediate-answer test failed to establish the handset leg on its first
-attempt. Its retry connected, and it also passed with the freshly built
-relay, decoding 1,909 frames at 0.960× over 38.42 active guest seconds.
-The subsequent qualification run with the same relay again stalled
-after CONNECT while waiting for handset acknowledgement.
-The measured below-realtime throughput is explicitly accepted for the
-emulator executable identified above. Functional checks still apply, and
-the default realtime requirement applies to other executables.
+Throughput varies with the host, handset and workload. The automated
+measurements cover local loopback networking. They cannot establish
+call behavior over a particular Internet connection.

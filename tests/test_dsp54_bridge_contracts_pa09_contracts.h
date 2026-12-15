@@ -1395,6 +1395,7 @@ static void test_pa09_compare_probe(void)
     run_fresh_contract_child("--p03-sch-window-reject-child");
     run_fresh_contract_child("--pa09-sch-window-child");
     run_fresh_contract_child("--pa09-natural-phase-child");
+    run_fresh_contract_child("--pa09-equal-edge-child");
     {
         pid_t pid = fork();
         int status = 0;

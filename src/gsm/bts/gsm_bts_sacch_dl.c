@@ -10,6 +10,7 @@
 #include "gsm/bts/gsm_bts_ports.h"
 #include "gsm/bts/gsm_bts_si.h"
 #include "gsm/l1/gsm_dl.h"
+#include "gsm/l1/gsm_gmsk.h"
 #include "gsm/l2/gsm_ua.h"
 #include "gsm/radio/radio.h"
 #include "gsm/radio/radio_api.h"
@@ -74,8 +75,7 @@ int cobba_rf_bts_queue_sacch_dl(CobbaRfOwner *o, const CobbaRfSacchDlRequest *re
      * This is the same mapping encoded by OsmoBTS frame_tchf_ts0..ts7.
      * Treating every TN like TN0 put the live TN1 SACCH waveform in its idle
      * position, so correct xCCH bytes could never form a handset block. */
-    while ((f0 % 104u) != 12u + 13u * (unsigned)a->tn)
-        ++f0;
+    f0 += gsm_tchf_sacch_block_gap((uint32_t)(f0 % GSM_FN_MODULUS), a->tn);
     frame_qs = f0 * rpf + (uint64_t)a->tn * RF_SLOT_QS;
     if (frame_qs <= now_qs) { f0 += 26u; frame_qs += 26u * rpf; }
     {
@@ -121,7 +121,11 @@ int cobba_rf_bts_queue_sacch_dl(CobbaRfOwner *o, const CobbaRfSacchDlRequest *re
         gsm_normal_burst(coded[burst], a->tsc, burst_bits);
         rf_cipher_downlink(bts, a->generation, f0 + (uint64_t)burst * 26u,
                            burst_bits);
-        rf_gmsk_laurent_2sps(radio, handset, burst_bits, t->wave[burst]);
+        if (radio->legacy_rf_rx_window)
+            rf_gmsk_laurent_2sps(radio, handset, burst_bits, t->wave[burst]);
+        else
+            rf_gmsk_laurent_2sps_at_qs(radio, handset, burst_bits,
+                                      t->pub.burst_qs[burst], t->wave[burst]);
     }
     rf_master_service_mark_dirty(master_dirty);
     if (rf_ua_trace_take(obs))
@@ -167,10 +171,11 @@ int rf_bts_sacch_dl_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverSta
         if (air_qs < start_qs ||
             air_qs >= start_qs + RF_NORMAL_BURST_END_QS)
             continue;
+        if (!radio->legacy_rf_rx_window)
+            return gsm_gmsk_serial_sample_at_qs(t->wave[burst], RF_GMSK_WAVE_QS / 2u,
+                                                start_qs, air_qs, direct_sample);
         offset = air_qs - start_qs;
-        /* UNFAITHFULL legacy 56-QS waveform lead: this provider still shifts
-         * generated origin-zero normal bursts to slot+56. Pending coherent
-         * physical-origin/extent normalization; receiver margins are separate. */
+        /* PLUSSA samples normal bursts with the legacy receive-window lead. */
         if (offset < 56u)
             *direct_sample = 0;
         else {
@@ -216,5 +221,59 @@ int cobba_rf_bts_build_sacch_si(CobbaRfOwner *o, unsigned system_information, ui
         else
             gsm_bts_si6_l2(&cfg, out);
     }
+    return 1;
+}
+
+int rf_bts_sacch_prepare(CobbaRfOwner *o, const GsmBtsRxAssignment *assignment,
+                          uint32_t block_fn, unsigned kind)
+{
+    GsmBtsState *bts = o->bts;
+    CobbaRadio *radio = o->radio;
+    CobbaHandset *handset = o->handset;
+    /* SDCCH and a reserved TCH can have the same block start. Keep
+     * their interleaving and cipher timing distinct in the wave cache. */
+    unsigned cache_kind = kind | (assignment->channel_type == 1u ? 2u : 0u);
+    uint8_t l2[GSM_UA_L2_BYTES];
+    uint8_t coded[COBBA_RF_TX_LANES][114];
+    uint8_t bits[148];
+
+    if (radio->sacch_wave_valid && radio->sacch_wave_fn == block_fn &&
+        radio->sacch_wave_epoch == bts->epoch &&
+        radio->sacch_wave_kind == cache_kind &&
+        radio->sacch_wave_generation == assignment->generation)
+        return 1;
+
+    if (!cobba_rf_bts_build_sacch_si(o, kind ? 6u : 5u, l2))
+        return 0;
+
+    unsigned stride = assignment->channel_type == 1u ? 26u : 1u;
+    const uint8_t *kc = gsm_bts_cipher_key(bts, assignment->generation,
+                                           block_fn, 0);
+    /* Keep the mode selected at the first burst for the whole SACCH
+     * block, including the four separate multiframes on TCH/F. */
+    gsm_bcch_encode(l2, coded);
+    for (unsigned burst = 0; burst < COBBA_RF_TX_LANES; ++burst) {
+        gsm_normal_burst(coded[burst], assignment->tsc, bits);
+        if (kc) {
+            uint64_t frame = (uint64_t)block_fn + burst * stride;
+            gsm_a5_1_normal_burst(bits, kc,
+                                  (uint32_t)(frame % GSM_FN_MODULUS),
+                                  GSM_A5_DOWNLINK);
+        }
+        if (assignment->channel_type == 8u && !radio->legacy_rf_rx_window) {
+            uint64_t start_qs = ((uint64_t)block_fn + burst) *
+                (unsigned)radio->acquisition.rpf +
+                (uint64_t)assignment->tn * RF_SLOT_QS;
+            rf_gmsk_laurent_2sps_at_qs(radio, handset, bits, start_qs,
+                                      radio->sacch_wave[burst]);
+        } else {
+            rf_gmsk_laurent_2sps(radio, handset, bits, radio->sacch_wave[burst]);
+        }
+    }
+    radio->sacch_wave_fn = block_fn;
+    radio->sacch_wave_epoch = bts->epoch;
+    radio->sacch_wave_kind = cache_kind;
+    radio->sacch_wave_generation = assignment->generation;
+    radio->sacch_wave_valid = 1;
     return 1;
 }

@@ -7,14 +7,13 @@
 
 /* Keep this process-local and fixed-size. This edge owns only quota and
  * formatting; C54x callers submit value snapshots after admission. */
+enum { VOICE_FRAME, VOICE_DAC, VOICE_KIND_COUNT };
 static int g_voice_init;
 static int g_voice_on;
 static unsigned g_voice_max = 256u;
 static unsigned long long g_voice_after;
-static unsigned g_voice_n[3];
+static unsigned g_voice_n[VOICE_KIND_COUNT];
 static unsigned long long g_voice_frame_seq;
-
-enum { VOICE_CONFIG, VOICE_FRAME, VOICE_DAC, VOICE_KIND_COUNT };
 
 static int voice_take(unsigned kind, uint64_t host_cycle)
 {
@@ -35,31 +34,6 @@ static int voice_take(unsigned kind, uint64_t host_cycle)
         return 0;
     ++g_voice_n[kind];
     return 1;
-}
-
-int dsp54_diag_voice_trace_edge_config_admit(uint64_t host_cycle)
-{
-    return voice_take(VOICE_CONFIG, host_cycle);
-}
-
-void dsp54_diag_voice_trace_edge_config(
-    const Dsp54VoiceChannelSnapshot *channel, uint64_t host_cycle,
-    uint64_t rtc_mono, uint64_t dsp_steps, const uint8_t *payload,
-    unsigned length)
-{
-    unsigned n;
-    if (!channel) return;
-    n = length < 16u ? length : 16u;
-    fprintf(stderr, "[dsp54] VOICE NATIVE_CONFIG #%u host=%llu rtc=%llu dsp=%llu "
-                    "len=%u raw=", g_voice_n[VOICE_CONFIG],
-            (unsigned long long)host_cycle, (unsigned long long)rtc_mono,
-            (unsigned long long)dsp_steps, length);
-    for (unsigned i = 0; i < n; ++i)
-        fprintf(stderr, "%02x", payload ? payload[i] : 0u);
-    fprintf(stderr, " gen=%u valid=%u chan=%u tn=%u sub=%u tsc_v=%u arfcn_v=%u\n",
-            channel->generation, channel->valid, channel->channel_type,
-            channel->tn, channel->subslot, channel->tsc_valid,
-            channel->arfcn_valid);
 }
 
 int dsp54_diag_voice_trace_edge_frame_admit(uint64_t host_cycle)
@@ -115,25 +89,6 @@ void dsp54_diag_voice_trace_edge_dac(const Dsp54VoiceDacSnapshot *s,
 }
 
 #else
-
-int dsp54_diag_voice_trace_edge_config_admit(uint64_t host_cycle)
-{
-    (void)host_cycle;
-    return 0;
-}
-
-void dsp54_diag_voice_trace_edge_config(
-    const Dsp54VoiceChannelSnapshot *channel, uint64_t host_cycle,
-    uint64_t rtc_mono, uint64_t dsp_steps, const uint8_t *payload,
-    unsigned length)
-{
-    (void)channel;
-    (void)host_cycle;
-    (void)rtc_mono;
-    (void)dsp_steps;
-    (void)payload;
-    (void)length;
-}
 
 int dsp54_diag_voice_trace_edge_frame_admit(uint64_t host_cycle)
 {

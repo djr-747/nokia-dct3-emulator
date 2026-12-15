@@ -201,6 +201,29 @@ static void test_rom4_actions(void)
             0x273Bu, 0x0030u, DSP54_RF_SYNTH_COMMAND_COMMIT, &selector),
         DSP54_RF_SYNTH_ACTION_RX_TUNE, 11u);
     selector = saved;
+    selector.tx_channel = 512u;
+    selector.rx_channel = 512u;
+    expect_action("6150 DCS formatter TX pair leaves the receive tune",
+        dsp54_rf_synth_rom4_action(RF_SYNTH_DUAL_IF73_193, 0x0020u,
+            0x260Cu, 0x0030u, DSP54_RF_SYNTH_COMMAND_COMMIT, &selector),
+        DSP54_RF_SYNTH_ACTION_TX_CONSUME, 0u);
+    expect_action("6150 following DCS RX pair selects ARFCN 512",
+        dsp54_rf_synth_rom4_action(RF_SYNTH_DUAL_IF73_193, 0x0020u,
+            0x4E07u, 0x0030u, DSP54_RF_SYNTH_COMMAND_COMMIT, &selector),
+        DSP54_RF_SYNTH_ACTION_RX_TUNE, 512u);
+    selector.tx_flags_a = 0x0200u;
+    expect_action("6150 RX selector does not accept DCS TX encoding",
+        dsp54_rf_synth_rom4_action(RF_SYNTH_DUAL_IF73_193, 0x0020u,
+            0x260Cu, 0x0030u, DSP54_RF_SYNTH_COMMAND_COMMIT, &selector),
+        DSP54_RF_SYNTH_ACTION_RX_UNTUNE, 0u);
+    selector = saved;
+    selector.tx_channel = 0u;
+    selector.rx_channel = 512u;
+    expect_action("6150 DCS acquisition consumes its preceding GSM runt",
+        dsp54_rf_synth_rom4_action(RF_SYNTH_DUAL_IF73_193, 0x0020u,
+            0x273Au, 0x0030u, DSP54_RF_SYNTH_COMMAND_COMMIT, &selector),
+        DSP54_RF_SYNTH_ACTION_TX_CONSUME, 0u);
+    selector = saved;
     selector.tx_offset = 1u;
     expect_action("invalid TX offset preserves RX",
         dsp54_rf_synth_rom4_action(RF_SYNTH_DUAL_IF73_193, 0x0010u,
@@ -782,6 +805,39 @@ static void test_rom6_actions(void)
         DSP54_RF_SYNTH_ACTION_RX_TUNE, 11u);
 }
 
+static void test_first_acquisition_receiver_effects(void)
+{
+    Dsp54Rom6SynthState state = {0};
+    Dsp54Rom6SynthResult result = {0};
+    Dsp54Rom6RxEffect effect;
+
+    expect_action("5110 setup pair leaves the receiver unchanged",
+        dsp54_rf_synth_rom4_action(RF_SYNTH_LEGACY, 0x0020u,
+            0x2a04u, 0x0006u, DSP54_RF_SYNTH_COMMAND_COMMIT, NULL),
+        DSP54_RF_SYNTH_ACTION_NONE, 0u);
+    expect_action("5110 first scan pair tunes ARFCN 1",
+        dsp54_rf_synth_rom4_action(RF_SYNTH_LEGACY, 0x0020u,
+            0x2727u, 0x0030u, DSP54_RF_SYNTH_COMMAND_COMMIT, NULL),
+        DSP54_RF_SYNTH_ACTION_RX_TUNE, 1u);
+
+    expect("3310 startup PLL is delivered",
+        dsp54_rf_synth_rom6_deliver(&state, 0x9044u, 0x4400u, &result), 1);
+    effect = dsp54_rf_synth_rom6_rx_effect(&state, 0x4400u, &result);
+    expect("3310 startup PLL leaves the path unresolved",
+        effect.kind, DSP54_ROM6_RX_EFFECT_UNTUNE);
+    expect("3310 first RX configuration is delivered",
+        dsp54_rf_synth_rom6_deliver(&state, 0x0422u, 0x4a80u, &result), 1);
+    effect = dsp54_rf_synth_rom6_rx_effect(&state, 0x4a80u, &result);
+    expect("3310 first RX configuration has no carrier",
+        effect.kind, DSP54_ROM6_RX_EFFECT_NO_CARRIER);
+    expect("3310 first RX gain is delivered",
+        dsp54_rf_synth_rom6_deliver(&state, 0x0024u, 0x4680u, &result), 1);
+    effect = dsp54_rf_synth_rom6_rx_effect(&state, 0x4680u, &result);
+    expect("3310 gain write leaves carrier selection alone",
+        effect.kind, DSP54_ROM6_RX_EFFECT_GAIN);
+    expect("3310 first gain Q15", effect.gain_q15, 4096u);
+}
+
 int main(void)
 {
     Dsp54RfProtocol invalid_protocol = (Dsp54RfProtocol)99;
@@ -823,6 +879,7 @@ int main(void)
     test_rom4_actions();
     test_rom6_inverse_unique_only();
     test_rom6_actions();
+    test_first_acquisition_receiver_effects();
     printf("dsp54 rf synth route/action: %d passed, %d failed\n",
            passes, failures);
     return failures != 0;

@@ -41,9 +41,8 @@ class Registration3310Tests(unittest.TestCase):
             trace.write_text("\n".join(lines), encoding="utf-8")
             env = [
                 "PATH=/usr/bin:/bin", "LC_ALL=C", "TZ=UTC",
-                f"TMPDIR={temp_path}", f"SWSIM_FS_OUT={temp_path / 'swsim'}",
+                f"TMPDIR={temp_path}",
                 "DSP54_COSIM=1", "DSP54_LOG=1", f"DSP54_IMAGE={temp_path / 'rom6.bin'}",
-                "DSP54_RATIO_NUM=7", "DSP54_RATIO_DEN=2",
                 "DSP54_PRIVATE_OBS=1", "DSP54_PRIVATE_OBS_AUDIT=1",
                 "DSP54_PRIVATE_MUTATION_AUDIT=1", "DSP54_HOST_OBS=1",
                 "DSP54_HOST_OBS_AUDIT=1", "RAMWATCH=0x11FD09", "RAMWATCHLEN=1",
@@ -89,6 +88,11 @@ class Registration3310Tests(unittest.TestCase):
         result, output = self.check_lines(self.lines, ["RESET_RECOVER=1"])
         self.assertEqual(result, 1)
         self.assertIn("clean environment has unexpected variables: RESET_RECOVER", output)
+
+    def test_fixed_clock_override_fails(self) -> None:
+        result, output = self.check_lines(self.lines, ["DSP54_RATIO_NUM=7", "DSP54_RATIO_DEN=2"])
+        self.assertEqual(result, 1)
+        self.assertIn("unexpected variables: DSP54_RATIO_DEN,DSP54_RATIO_NUM", output)
 
     def test_nonzero_mutation_audit_fails(self) -> None:
         lines = [

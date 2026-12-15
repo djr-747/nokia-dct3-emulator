@@ -183,6 +183,9 @@ int gsm_live_peer_script_load(GsmLivePeerScript *script,
             bad = !gsm_live_peer_script_number(action->number,
                                             sizeof action->number, arg) ||
                   *gsm_live_peer_script_trim(cursor);
+        } else if (!strcmp(command, "mt-clear")) {
+            action->kind = GSM_LIVE_PEER_SCRIPT_MT_CLEAR;
+            bad = arg != NULL || *gsm_live_peer_script_trim(cursor);
         } else if (!strcmp(command, "mt-sms")) {
             action->kind = GSM_LIVE_PEER_SCRIPT_MT_SMS;
             text = gsm_live_peer_script_trim(cursor);
@@ -250,18 +253,21 @@ void gsm_live_peer_script_report(
     if (!script || !peer || !script->count) return;
     /* Avoid materializing the full snapshot on unchanged instructions. */
     const GsmMoCallP1Adapter *mo_call = &peer->mo_call;
+    const GsmCallP1Adapter *mt_call = &peer->mt_call;
     const uint8_t pending_kind = mo_call->pending.pending ? mo_call->pending.kind : 0u;
     if (script->last_status_valid && script->last_state == peer->state &&
         script->last_reason == peer->reason &&
         script->last_audio_mode == peer->audio_mode &&
         script->last_mo_call_state == mo_call->call.state &&
         script->last_mo_call_pending_kind == pending_kind &&
+        script->last_mt_call_stage == mt_call->call.stage &&
+        script->last_mt_call_state == mt_call->mt_call.state &&
         script->last_mt_sms_state == peer->mt_sms.state)
         return;
     gsm_live_peer_status(peer, &status);
     printf("[gsm-live-script] peer cycle=%llu state=%s reason=%s audio=%s "
            "protocol=%u physical=%u loopback=%u mo_call_active=%u mt_sms_state=%u "
-           "mo_call_state=%s mo_pending=%u mo_pending_fn=%u\n",
+           "mo_call_state=%s mo_pending=%u mo_pending_fn=%u mt_call_stage=%s mt_call_state=%u\n",
            (unsigned long long)cycle,
            status.state_name ? status.state_name : "unknown",
            status.reason_name ? status.reason_name : "unknown",
@@ -270,13 +276,16 @@ void gsm_live_peer_script_report(
            status.loopback_pending, status.mo_call_active,
            (unsigned)peer->mt_sms.state,
            gsm_mo_call_state_name(mo_call->call.state),
-           (unsigned)pending_kind, pending_kind ? mo_call->pending.block_fn : 0u);
+           (unsigned)pending_kind, pending_kind ? mo_call->pending.block_fn : 0u,
+           gsm_call_stage_name(mt_call->call.stage), (unsigned)mt_call->mt_call.state);
     script->last_status_valid = 1u;
     script->last_state = status.state;
     script->last_reason = status.reason;
     script->last_audio_mode = status.audio_mode;
     script->last_mo_call_state = mo_call->call.state;
     script->last_mo_call_pending_kind = pending_kind;
+    script->last_mt_call_stage = mt_call->call.stage;
+    script->last_mt_call_state = mt_call->mt_call.state;
     script->last_mt_sms_state = peer->mt_sms.state;
 }
 
@@ -317,6 +326,10 @@ void gsm_live_peer_script_service(
                 peer, &config, action->payload, action->payload_len);
         } else if (action->kind == GSM_LIVE_PEER_SCRIPT_AUDIO) {
             accepted = gsm_live_peer_set_audio_mode(peer, action->audio_mode);
+        } else if (action->kind == GSM_LIVE_PEER_SCRIPT_MT_CLEAR) {
+            accepted = !gsm_live_peer_service_present(peer) &&
+                gsm_live_peer_state(peer) == GSM_LIVE_PEER_MT_CALL &&
+                gsm_call_p1_start_network_clear(&peer->mt_call);
         } else {
             accepted = 1;
         }

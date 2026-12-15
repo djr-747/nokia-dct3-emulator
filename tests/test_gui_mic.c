@@ -48,13 +48,39 @@ static void idle_then_speak(unsigned source_rate, unsigned callback, unsigned bo
     for (unsigned n = 0; n < 200; ++n) {
         int16_t actual, expected;
         assert(pcm_input_next(&reference,&expected));
-        assert(gui_pcm_source(NULL,1,&actual));
+        assert(gui_pcm_source(NULL, 1, 0, &actual));
         assert(actual == expected);
     }
     assert(reference.metrics.latency_drops == count - bound);
     gui_mic_close(); assert(!gui_pcm_source_active());
     free(source); free(storage);
 }
+static void meter_requires_codec_input(void)
+{
+    rate = 8000; quantum = 64;
+    int16_t samples[128];
+    for (unsigned i = 0; i < 128; ++i)
+        samples[i] = 5000;
+    gui_mic_open(1, 1, 8000);
+    capture.callback(capture.userdata, (Uint8 *)samples, sizeof samples);
+    GuiHostStatus host = {0};
+    gui_mic_status(&host, 0, 100);
+    assert(host.mic_enabled && !host.mic_routed && !host.mic_peak);
+
+    gui_mic_status(&host, 1, 120);
+    assert(host.mic_routed && !host.mic_peak);
+    capture.callback(capture.userdata, (Uint8 *)samples, sizeof samples);
+    gui_mic_status(&host, 1, 140);
+    assert(host.mic_routed && !host.mic_peak);
+    int16_t delivered = 0;
+    assert(gui_pcm_source(NULL, 1, 0, &delivered));
+    gui_mic_status(&host, 1, 160);
+    assert(delivered == 5000 && host.mic_peak == 5000u);
+    gui_mic_status(&host, 0, 161);
+    assert(host.mic_enabled && !host.mic_routed && !host.mic_peak);
+    gui_mic_close();
+}
+
 int main(void)
 {
     assert(!setenv("GUIMIC","1",1)); unsetenv("GUIMIC_RECORD");
@@ -63,6 +89,7 @@ int main(void)
     idle_then_speak(48000,1024,2880);
     idle_then_speak(48000,4096,8192);
     idle_then_speak(96000,4096,8192);
+    meter_requires_codec_input();
     puts("GUI live mic idle backlog: recent speech, quantum margin and FIR preservation PASS");
     return 0;
 }

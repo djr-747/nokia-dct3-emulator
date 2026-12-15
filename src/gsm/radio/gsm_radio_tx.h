@@ -8,6 +8,23 @@
 
 #include "gsm/radio/radio_tx.h"
 
+static inline bool rf_tx_record_is_coded_traffic(const CobbaRfTxLaneRecord *record,
+                                                  int csd)
+{
+    if (record->p39_words != 0u)
+        return false;
+    switch (record->reserved) {
+    case COBBA_RF_TX_SOURCE_CODED_XCCH:
+        return record->steal_mask != 0u;
+    case COBBA_RF_TX_SOURCE_CODED_TCH:
+        return !csd;
+    case COBBA_RF_TX_SOURCE_CODED_F96:
+        return csd && !record->steal_mask;
+    default:
+        return false;
+    }
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -76,6 +93,8 @@ int rf_tx_schedule_record_with_monitor(
 int cobba_rf_tx_service_with_monitor(
     const GsmRadioTxServicePort *port, const CobbaRfTxTiming *timing,
     struct TxEventMonitor *monitor);
+int cobba_rf_tx_service_observed(CobbaRfOwner *owner, const CobbaRfTxTiming *timing,
+                                 struct TxEventMonitor *monitor);
 
 /* The P27 producer has its own real-emission boundary and keeps the legacy
  * declaration in gsm_bts_ports.h.  This sibling declaration carries the
@@ -94,6 +113,17 @@ int gsm_radio_tx_monitor_rach(
     uint8_t timeslot, uint8_t ra, uint8_t bsic,
     const uint8_t *bits, unsigned bit_count);
 
+enum { COBBA_RF_TCH_FS_SUBMIT_COMPLETE = 4 };
+int rf_tx_receive_traffic_speech(struct GsmBtsState *bts, struct CobbaRadio *radio,
+    struct CobbaObserverState *obs, const CobbaRfTxAirEvent *event,
+    const CobbaRfTxReceiverState *receiver, uint32_t burst_fn,
+    const uint8_t *data_bits);
+int rf_tx_traffic_schedule_identity(struct CobbaRadio *radio,
+    const CobbaRfTxLaneRecord *record, int csd, CobbaRfTxLogicalBlock **out);
+
+int rf_tx_p39_stamp_lane(CobbaRfTxLaneCollector *lanes,
+                         const CobbaRfTxCandidateStamp *stamp,
+                         int allow_frame_boundary);
 CobbaRfTxLogicalBlock *rf_tx_traffic_collect_block(struct CobbaRadio *radio,
     uint16_t ready_mask, unsigned *lane, int short_facch_pass);
 int rf_tx_traffic_collect_overlap(struct CobbaRadio *radio,

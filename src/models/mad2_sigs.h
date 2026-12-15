@@ -62,7 +62,7 @@ extern const SigResolve MAD2_SIGS_2100[];
 // no entry, stays 0).
 // Verified single-hit: 5110 v5.30 @0x21FF68 (base 0x109B60), 6110 v5.48 @0x218A1E
 // (base 0x10AAB4); the 6110 serving byte 0x10AAD0 is RAM-confirmed (02->80 at
-// MCU PC 0x218A50, step 43,434,032 — docs/research/rom4-).
+// MCU PC 0x218A50, step 43,434,032 — docs/research/rom4-provisioning-handoff-2026-09-14.md).
 // See mad2_sigs.c.
 extern const SigResolve MAD2_SIGS_MMI_NSE[];
 #define MAD2_N_SIGS_MMI_NSE 2

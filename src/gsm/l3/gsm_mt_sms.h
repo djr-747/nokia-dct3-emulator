@@ -106,6 +106,9 @@ typedef struct GsmMtSmsRx {
     uint8_t frame[GSM_MT_SMS_L2_BYTES];
 } GsmMtSmsRx;
 
+/* Populate the SMS-DELIVER originator from the common numeric/raw address. */
+int gsm_mt_sms_deliver_set_originator(GsmSmsDeliver *deliver,
+                                      const GsmMtSmsAddress *originator);
 int gsm_mt_sms_init(GsmMtSms *sms, const GsmMtSmsConfig *cfg);
 /* Raw validated SMS-DELIVER from the SMSC. Only cfg's SMSC address and
  * CP/RP identifiers are used; originator, PID, DCS, SCTS and UDH remain

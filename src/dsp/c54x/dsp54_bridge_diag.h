@@ -9,7 +9,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "calypso_c54x.h"
 #include "dsp/host/dsp_services.h" /* DspMem for the narrowed initlog tick */
 #include "dsp/host/dsp54_rf_edge_trace.h"
 #include "dsp54_voice_trace.h"
@@ -28,17 +27,6 @@ typedef struct Dsp54DaramTraceRange {
     uint32_t hi;
 } Dsp54DaramTraceRange;
 
-typedef struct Dsp54CoreEventObservation {
-    uint16_t pc;
-    uint16_t st1;
-    uint16_t imr;
-    uint16_t pmst;
-    uint16_t ifr_before;
-    uint16_t ifr_after;
-    uint16_t ifr_known;
-    uint8_t idle;
-} Dsp54CoreEventObservation;
-
 /* The bridge may inspect DSP PC/register/private-DARAM state only through
  * these explicitly diagnostic seams. They fail closed (zeroed status/data)
  * unless DSP54_PRIVATE_OBS=1 explicitly unlocks private observation.
@@ -46,15 +34,6 @@ typedef struct Dsp54CoreEventObservation {
  * require both to remain zero. */
 void dsp54_diag_private_observation_audit_init(void);
 int dsp54_diag_private_observation_enabled(void);
-void dsp54_diag_install_core_observers(Dsp54RfProtocol selected_protocol);
-/* DARAMREADTRACE: bounded, read-only DATA-space observer.  The bridge installs
- * it on the existing C54x edge hook only when DSP54_DARAMREADTRACE parses
- * successfully and DSP54_PRIVATE_OBS=1 unlocks live PC/state output. */
-void dsp54_diag_daramreadtrace_install(struct Dsp54 *dsp);
-void dsp54_diag_daramreadtrace_edge(void *opaque, int space, int access,
-                                    uint32_t addr, uint16_t value);
-int dsp54_diag_core_pointer_clock_stamp(uint64_t *dsp_steps,
-                                        uint64_t *host_cycle);
 uint64_t dsp54_diag_private_observation_count(void);
 void dsp54_diag_status(const struct Dsp54 *dsp, struct Dsp54Status *out);
 uint16_t dsp54_diag_data_peek(const struct Dsp54 *dsp, uint16_t addr);
@@ -68,24 +47,10 @@ uint16_t dsp54_diag_pc(void);
  * core state and is never consulted by execution paths. */
 int dsp54_diag_p39_local_observe(const struct Dsp54 *dsp,
                                  uint16_t local[4], uint16_t *pc);
-/* COREPCWHEN policy at the exact pre-instruction boundary. Private observation
- * is redacted unless DSP54_PRIVATE_OBS=1; the five A4 targets retain their
- * narrow live-RAM rows, while the 0x220B RSSI row also requires the exact
- * selected ROM6 protocol. Other profiles keep the legacy row. */
-C54xCorePointerDecision dsp54_diag_core_pointer_observe_profile(
-    const struct C54xState *state,
-    C54xCorePointerObservation *observation,
-    int selected_rom6_profile);
 uint32_t dsp54_diag_mcu_pc(const struct Mad2 *m);
-int dsp54_diag_core_event_observe(const struct C54xState *state,
-                                  uint16_t ifr_before, uint16_t ifr_after,
-                                  Dsp54CoreEventObservation *out);
-
 /* Private-DARAM mutation is a separate diagnostic authority. Poke
  * experiments fail closed unless DSP54_PRIVATE_MUTATION=1; the audit counts
  * both attempted and admitted mutations. */
-int dsp54_diag_api_poke(struct Dsp54 *dsp, uint16_t word_offset,
-                        uint16_t value);
 int dsp54_diag_data_poke(struct Dsp54 *dsp, uint16_t addr, uint16_t value);
 
 /* Host/BTS cursor and contract snapshots are likewise diagnostic-only. They
@@ -268,13 +233,6 @@ void pcm_capture_codec_frame(struct Mad2* m, uint16_t pa, uint16_t val,
                              uint64_t cycle, uint32_t rate);
 int  pcm_capture_active(void);   /* sink file open? (periphmap "modeled" flag) */
 
-/* Step-function seam (Unit 11 item 5): the tick body's pre-step diag.
- * GATELOG is a read-only sampler; SPLEAK, when armed, PERFORMS the
- * ratio-1 DSP slice itself and returns 1 so the caller skips its
- * canonical step and post-slice services (legacy semantics). */
 void dsp54_diag_gatelog_tick(struct Dsp54 *dsp, uint64_t dsp_steps);
-int  dsp54_diag_spleak_enabled(void);
-int  dsp54_diag_spleak_step(struct Dsp54 *dsp, uint64_t dsp_steps, int run,
-                            unsigned ratio1_steps);
 
 #endif /* DSP54_BRIDGE_DIAG_H */

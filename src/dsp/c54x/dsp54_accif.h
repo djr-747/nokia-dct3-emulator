@@ -1,0 +1,122 @@
+#ifndef DSP54_ACCIF_H
+#define DSP54_ACCIF_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "dsp/host/dsp_mu4_fbus.h"
+
+enum {
+    DSP54_ACCIF_P1_TX = 0x0100u,
+    DSP54_ACCIF_P1_RX = 0x0200u,
+    DSP54_ACCIF_P1_SERIAL = DSP54_ACCIF_P1_TX | DSP54_ACCIF_P1_RX,
+    DSP54_ACCIF_TX_PORT = 0x34u,
+    DSP54_ACCIF_RX_PORT = 0x35u,
+};
+
+/* The observed FBUS mode transfers two characters per DSP data access.
+ * The clock period is provided by the machine, in its monotonic RTC domain.
+ * A zero deadline means the corresponding shifter is idle. */
+typedef struct Dsp54Accif {
+    uint64_t tx_due;
+    uint64_t rx_due;
+    uint16_t tx_shift;
+    uint16_t rx_shift;
+    uint16_t rx_data;
+    bool rx_full;
+} Dsp54Accif;
+
+typedef struct Dsp54AccifEvents {
+    uint16_t requests;
+    uint16_t transmitted;
+} Dsp54AccifEvents;
+
+typedef struct Dsp54Mu4Link {
+    uint16_t frame_xor;
+    uint16_t frame_words;
+    uint16_t wire_words;
+    uint8_t frame[MU4_FBUS_REQUEST_SIZE];
+    uint16_t reply[(MU4_FBUS_ACK_SIZE / 2u) + 1u];
+    uint8_t reply_next;
+    uint8_t reply_end;
+    uint64_t powerup_due;
+    uint8_t powerup_next;
+    uint8_t startup_phase;
+    bool finish_registration;
+    Mu4FbusKeys keys;
+} Dsp54Mu4Link;
+
+struct Mu4Board;
+typedef struct Dsp54Mu4Controller {
+    struct Mu4Board *board;
+    uint64_t reply_due;
+    uint16_t reply[46];
+    uint8_t count, next, sequence;
+    bool ready : 1;
+    bool stereo_reported : 1;
+    uint8_t key_sequence : 3;
+    bool mono_reported : 1;
+    bool processing : 1;
+    uint8_t frame[MU4_FBUS_APP_FRAME_MAX];
+    uint8_t last_request_seq, last_request_transaction;
+    bool last_request_valid;
+    uint8_t last_request_command;
+} Dsp54Mu4Controller;
+
+bool dsp54_mu4_link_queue_key(Dsp54Mu4Link *link, uint64_t now, uint8_t raw, bool down);
+void dsp54_mu4_link_transmitted(Dsp54Mu4Link *link, uint64_t now, uint16_t word);
+void dsp54_mu4_controller_transmitted(Dsp54Mu4Link *link, Dsp54Mu4Controller *controller,
+                                      uint64_t now, uint16_t word);
+void dsp54_mu4_controller_bind(Dsp54Mu4Controller *controller, struct Mu4Board *board);
+bool dsp54_mu4_controller_set_stereo(Dsp54Mu4Controller *controller, bool inserted);
+void dsp54_mu4_controller_set_mono(Dsp54Mu4Controller *controller, bool inserted);
+void dsp54_mu4_controller_service(Dsp54Mu4Controller *controller, uint64_t now);
+void dsp54_mu4_controller_tick(Dsp54Mu4Controller *controller, uint64_t now,
+                               bool wire_busy, uint64_t startup_due);
+void dsp54_mu4_controller_sync(Dsp54Mu4Controller *controller);
+void dsp54_mu4_link_receive_next(Dsp54Mu4Link *link, Dsp54Accif *serial,
+                                uint64_t now, uint32_t word_clocks);
+void dsp54_mu4_controller_receive_next(Dsp54Mu4Link *link, Dsp54Mu4Controller *controller,
+                                      Dsp54Accif *serial, uint64_t now, uint32_t word_clocks);
+bool dsp54_mu4_controller_jack_pending(const Dsp54Mu4Controller *controller);
+void dsp54_mu4_controller_queue_jacks(Dsp54Mu4Controller *controller, uint64_t now);
+/* Only a still-processing application reply leaves the serial port free.
+ * Registration, jack reports and frames in flight retain priority. */
+static inline bool dsp54_mu4_key_turn(const Dsp54Mu4Controller *c, uint64_t now)
+{
+    return !c || !c->count || (c->ready && c->processing && !c->next && now < c->reply_due);
+}
+uint8_t dsp54_mu4_key_sequence(const Dsp54Mu4Controller *controller, const Mu4FbusKeys *keys);
+void dsp54_mu4_key_started(Dsp54Mu4Controller *controller, uint8_t sequence);
+bool dsp54_mu4_controller_request(Dsp54Mu4Controller *controller, uint64_t now,
+                                  const uint8_t *frame, size_t length, uint8_t *ack);
+
+/* Preserve the serial, link and controller order of the native snapshot. */
+typedef struct Dsp54AccessoryPort {
+    Dsp54Accif serial;
+    Dsp54Mu4Link link;
+    Dsp54Mu4Controller controller;
+    struct DspFbus *external;
+} Dsp54AccessoryPort;
+
+uint64_t dsp54_mu4_rejoin_deadline(const struct DspFbus *bus);
+void dsp54_mu4_rejoin(Dsp54Mu4Controller *controller, struct DspFbus *bus,
+                      uint64_t now, bool busy, uint32_t wire_delay);
+uint64_t dsp54_accessory_deadline(const Dsp54AccessoryPort *port);
+bool dsp54_accessory_read(Dsp54AccessoryPort *port, uint32_t baud, uint16_t *value);
+bool dsp54_accessory_write(Dsp54AccessoryPort *port, uint32_t baud, uint16_t value, uint64_t rtc);
+void dsp54_accessory_set_mask(Dsp54AccessoryPort *port, uint16_t mask);
+void dsp54_accessory_ack_rx(Dsp54AccessoryPort *port, uint32_t baud, uint64_t rtc);
+void dsp54_accessory_power_on(Dsp54AccessoryPort *port, uint32_t baud);
+uint16_t dsp54_accessory_service(Dsp54AccessoryPort *port, uint32_t baud,
+                                 uint64_t rtc, uint16_t pending);
+
+uint64_t dsp54_accif_deadline(const Dsp54Accif *serial);
+uint64_t dsp54_mu4_link_deadline(const Dsp54Mu4Link *link, const Dsp54Accif *serial);
+bool dsp54_accif_transmit(Dsp54Accif *serial, uint64_t now,
+                         uint32_t word_clocks, uint16_t word);
+bool dsp54_accif_receive(Dsp54Accif *serial, uint64_t now,
+                        uint32_t word_clocks, uint16_t word);
+bool dsp54_accif_read(Dsp54Accif *serial, uint16_t *word);
+Dsp54AccifEvents dsp54_accif_service(Dsp54Accif *serial, uint64_t now);
+
+#endif

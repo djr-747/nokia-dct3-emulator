@@ -1,18 +1,58 @@
 {
   "schema": 1,
   "forbidden_sha1": [
+    "022e617c535b854d375bdcebb37788f959e5efad",
+    "074be6dd786099355dcfc4784725c3e6b45eb1de",
     "07e99673126c14a7f8e875b01ee7822b053419a6",
+    "0ac4c221342cf11f67630baf7fa7c082c1529920",
+    "0b419004109ebdfe0272789be68f4796a001daf1",
+    "117be1ebd587584ff785274069ab93ba3b711fc8",
+    "11b153012af9552ec698b1049c67c20a6db8fbb4",
+    "3dcf56c5ead4e4fc19eefd9cc6aee7f09125539a",
+    "43c4418f24f319740713562f749202753ec4134b",
+    "52144323a41c6bca6be1f0b433c627e0ec81f8b5",
+    "5ff0b99c8d93b6ef2cda0bcd002810a4ab7a0e8f",
+    "670875199a4027614bb527ff8d152b4712fa4493",
+    "67be8568bcb3e46ed699eb9170607fa2032e942e",
     "6e24786bb44800d72655d90b854984259eabf1c7",
+    "8dd17d9d40c0dfb7af121973459a42dc0038079c",
+    "9f069d0358a442dc134e079b603dd5ea2e35e856",
     "a05a1e96a8c36ec5a47e1ea059d15afa54ca5739",
-    "e78c67ee23404f83c4d1b93e35f5821fbf1ed9e9"
+    "a760340bbcdf5be5acac66a6f1ba17306a236136",
+    "b54f6d2c4078cb180dccb0656f0d57bda96ae5c2",
+    "cd27b0059ff55471a0074b1580e572d85411d284",
+    "df706f9fd7fbc532a55b2aa8b4080bd9c54047a9",
+    "e78c67ee23404f83c4d1b93e35f5821fbf1ed9e9",
+    "ece1cd828dddb6e8e84c4e30c077934090b27de0",
+    "f2d282ce155b4ee57b32be36a950a3823c177c5c"
   ],
   "forbidden_sha256": [
+    "0174cb7eaf89298f340e6cf50ce15a02a72832997ae3867ae3eab30051846397",
+    "09f43b41b84fd952a2191963aab55ee8a999ebae67a261b94bc61d731752d60b",
     "0e64f8b15ccc46dd17eb72995cd3079432af7afe69e284237d7f962f534d8e1b",
+    "14cc8c5dec5cb69f4ca41bab18008ffce9661eefada22845247857ef406f6faf",
+    "1be63c456f2b85f931e95ca9759d6b46d1aa4586b6eb4d745b8e4c24342df666",
+    "2b921de171acf8f9235516184080aef1e3d8eff689f5896ad5a418f2983de530",
+    "4018cd47579c02847c69352093aaa008e58d04dc713f12e2dfb0cf576c506afa",
+    "418a42bde40a479be3e30de171bebfc9b79e4a0736a4bdcf28264f3c4f6313fe",
     "4a7a9ba9b3b90c732dce8b2f36522ea49249a7b0d1ecbb4538f7fdbb9c51504f",
+    "547a1dd02b4ecd1ecbfb9b2749462122e90345fa3c37e7a7927e1d02b0c6b175",
+    "5757fe3091592eca360fc3339e8db16df55001852fa34416f9af5cb8ca8139fa",
+    "6392f4a9196221b878104581b418cd623ef62c42c2776460a8a9eb4393d5775b",
+    "65118e00dfd8d78726a45e781e2c7c96714228ec025bc5ccb141d445d85db094",
+    "66236c3f6de214237f158c6526c8fcb5818a0ab8da0b2fa120745613185f0c64",
     "6dcb794862da4d37faad3173ee02cb277a99317b6599ee15c268edc0ad7eb71e",
+    "7edd2cc519e4a3219ae9960d9b099afd859094743b5a9c5a820680b497def37a",
+    "8240fc14b3683dee1018426359e74fc9cb1bb5d0ed438685312015b14e79fe4c",
     "92778c5f51ded38ef395cc45aa5e40abbc51340b3eec9ff30827bfc481647d0c",
     "998f006dd06c3d73adb1ac7401e50dc42496a95dc3e3a396cf8f0bfad38f5055",
-    "e6a6da69c466c815bcc99ad33f6479f6a70bf3e2f029229269de96ac608d3a3e"
+    "9bf4c598d4d9275cf9e4cfeacb9ebfe6319c95e0205b6af51edcf9ec485ebbdd",
+    "c0dfdd43e4dee8d4ba7e04052648e56140d386cafb0d4490e6054e9f08cd057b",
+    "c3b80f5283159f8dfaa02e766d661fec4496be1ee1cf1d94ed1b36dcb6ad79c4",
+    "c88f86087a5e38b784da932f722929154a6b7669f47ad4b4cb96b86752f482eb",
+    "e448458638ae0b15e272edff57746333a2739f16311f3ec2c9fe3a3922166930",
+    "e6a6da69c466c815bcc99ad33f6479f6a70bf3e2f029229269de96ac608d3a3e",
+    "fad9a4d8c340c91fc06355ba18b42cdff9f2682ed48abb88903344d281b89d99"
   ],
   "binary_approvals": {
     "android/app/src/main/res/mipmap-hdpi/ic_launcher.webp": {
@@ -91,48 +131,6 @@
       "sha256": "76805e32c009c0cf0dd5d206bddc9fb22ea42e84db904b764f3047de095493f3",
       "source": "Gradle 9.0.0 / 9.1.0 wrapper JAR; official checksum at https://gradle.org/release-checksums/ (the separately pinned distribution target is 9.5.0)"
     },
-    "web/shells/3310/key-glyphs-mask.png": {
-      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
-      "review": "Owner explicitly instructed leave as is. Valid PNG 500 1139; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
-      "rights_status": "owner-retained; original provenance unverified",
-      "sha256": "c6e31f57c85ebe0509f58d29b54f694de99844fc58d5a542c1393c5a072b5374",
-      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/web/shells/3310/key-glyphs-mask.png"
-    },
-    "web/shells/3310/nokia-3310.png": {
-      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
-      "review": "Owner explicitly instructed leave as is. Valid PNG 500 1139; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
-      "rights_status": "owner-retained; original provenance unverified",
-      "sha256": "4415a95f0f3f15afec20e9193b0741a9672d7689754d724d5b4a382b2d9b390f",
-      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/web/shells/3310/nokia-3310.png"
-    },
-    "web/shells/3410/key-glyphs-mask.png": {
-      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
-      "review": "Owner explicitly instructed leave as is. Valid PNG 432 1000; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
-      "rights_status": "owner-retained; original provenance unverified",
-      "sha256": "736910fa6edec36142c3c1ffbd3a29805fed241593a6da6afd4ba68bd0f66e79",
-      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/web/shells/3410/key-glyphs-mask.png"
-    },
-    "web/shells/3410/nokia-3410.png": {
-      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
-      "review": "Owner explicitly instructed leave as is. Valid PNG 432 1000; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
-      "rights_status": "owner-retained; original provenance unverified",
-      "sha256": "10ed955d129d75376954db20db8dce0222e093ee613d51a153d70252078a4c7f",
-      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/web/shells/3410/nokia-3410.png"
-    },
-    "web/shells/5210/key-glyphs-mask.png": {
-      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
-      "review": "Owner explicitly instructed leave as is. Valid PNG 380 806; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
-      "rights_status": "owner-retained; original provenance unverified",
-      "sha256": "1514cceaa70f9637a559c0394a9557cb6b7f0125efedb763f8ee4ce22f627fcb",
-      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/web/shells/5210/key-glyphs-mask.png"
-    },
-    "web/shells/5210/nokia-5210.png": {
-      "license": "Existing project artwork retained unchanged at owner direction; original image source/licence not separately established; no new licence grant asserted",
-      "review": "Owner explicitly instructed leave as is. Valid PNG 380 806; bytes match existing public release. Hash approval covers content retention, not a new rights-clearance claim.",
-      "rights_status": "owner-retained; original provenance unverified",
-      "sha256": "c919980fb7f292b513e927bbb34656c6aec70434b1c77e571a42f5e6a371b097",
-      "source": "https://github.com/djr-747/nokia-dct3-emulator/blob/2b4c10ffd6b22a2d021c7f515f27ceb2fb6c78cd/web/shells/5210/nokia-5210.png"
-    },
     "src/models/eeprom_blobs.c!/c-byte-array-0": {
       "sha256": "90d6eee9de586f869676e62e1053f3a059a641b57e43dca19612be5819fd26d6",
       "source": "src/models/eeprom_blobs.c: EE_NSE1; earlier public src/mad2/ext_eeprom_blobs.c",
@@ -180,6 +178,552 @@
       "review": "2026-11-27: owner identifies these as I2C device userdata, not executable code; retain current device defaults. Four payloads match prior public release; EE_NSE1 contains subsequent device-state corrections. Exact bytes pinned; changed payloads require review.",
       "content_kind": "i2c-eeprom-userdata"
     },
+    "tests/fixtures/sim/legacy-boot.fixture": {
+      "license": "GPL-2.0",
+      "review": "8,663 bytes. Version 1 header, the same 6,979-byte synthetic card with three location bytes changed, then 1,664 bytes of emulator SIM protocol state. No user card or handset code.",
+      "sha256": "862e2ab56a97cb625ad367476cfa1dadf83a6f03b8ccbf5090ed61ad9787e959",
+      "source": "Generated by tools/perf/bench_sim_boot.sh workload at ff05aff with the offline 3310 test network and default subscription"
+    },
+    "tests/fixtures/sim/legacy-raw.fixture": {
+      "license": "GPL-2.0",
+      "review": "6,979 bytes of offline synthetic SIM file records. test_sim_migration compares each file and complete converted image against the default profile. No user card or handset code.",
+      "sha256": "6fa17ffe53cd47a65527802a248730baf59b62cf350212359550c82657fb98d2",
+      "source": "Generated by tools/perf/sim_bench.c --vectors at ff05aff using the historical default test subscription"
+    },
+    "web/shells/3310/body.png": {
+      "source": "web/shells/3310/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Handset drawing with keypad and blank display. RGBA PNG, 768 \u00d7 1808. The SVG uses editable shapes and contains no embedded photograph.",
+      "sha256": "baff1b960053da96ca32f3b6d8dfdb3363baf535cc983c3d2e293bf77d6e1bf2"
+    },
+    "web/shells/3310/glass.png": {
+      "source": "web/shells/3310/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "White alpha mask for the curved glass aperture. RGBA PNG, 548 \u00d7 396. The SVG uses editable shapes and contains no embedded photograph.",
+      "sha256": "ea6c9407c86a9c13f8fa9759c848f02ecd6880e668afd3b4985cd06c74e6039f"
+    },
+    "web/shells/3310/legends.png": {
+      "source": "web/shells/3310/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "White alpha mask for keypad lettering and symbols. RGBA PNG, 768 \u00d7 1808. The SVG uses editable shapes and contains no embedded photograph.",
+      "sha256": "f710ce1936130650bbf5082aed257e4b496d1667103c150ab20093c8058f225a"
+    },
+    "web/shells/3330/body.png": {
+      "source": "web/shells/3310/handset.svg and web/shells/3330/palette.json, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Silver and navy colour variant of the shared editable handset drawing. RGBA PNG, 768 \u00d7 1808. The SVG contains no embedded photograph.",
+      "sha256": "5bfdb48c15b096b4aa1c5b1602d37dc52effcc1317fcfdb64588ce7604a12492"
+    },
+    "web/shells/5510/body.png": {
+      "source": "web/shells/5510/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for the design references and lettering credit.",
+      "review": "Melody Blue landscape handset with a blank display. RGBA PNG, 1440 \u00d7 622.",
+      "sha256": "878865c76d52e3ceb5abc0e22e4cd022136cd637d2dd18018d0be0f38292c541"
+    },
+    "web/shells/5510/glass.png": {
+      "source": "web/shells/5510/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for the design references and lettering credit.",
+      "review": "White alpha mask for the curved LCD aperture. RGBA PNG, 392 \u00d7 280.",
+      "sha256": "3c98ab41d6c1ff8cfe94118533431b03dc380c43d5e2205760a816382da0add5"
+    },
+    "web/shells/5510/legends.png": {
+      "source": "web/shells/5510/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for the design references and lettering credit.",
+      "review": "White alpha mask for the split keyboard legends. RGBA PNG, 1440 \u00d7 622.",
+      "sha256": "a030d17d0a4eb329d2ea984927f7039649335c8efe042f4e26e73f8709ab1371"
+    },
+    "web/shells/3410/body.png": {
+      "source": "web/shells/3410/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Turquoise handset with silver continuous key strips. RGBA PNG, 768 \u00d7 1778.",
+      "sha256": "01757a1b6dcb888d155a90300fff57e9e95ba09fb7615289e1ee055ea2323156"
+    },
+    "web/shells/3410/glass.png": {
+      "source": "web/shells/3410/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 518 \u00d7 374.",
+      "sha256": "36a457dba5680c4c115cec2ea551b2f00cb6dbf4d2aff01f7e7ddedd9785aa05"
+    },
+    "web/shells/3410/legends.png": {
+      "source": "web/shells/3410/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 768 \u00d7 1778.",
+      "sha256": "75cb454fff162e9a36dddfda518bf075893bacf63e8f0384bd6ff301b50a6285"
+    },
+    "web/shells/3350/body.png": {
+      "source": "web/shells/3350/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Blue and silver handset with triangular dial caps. RGBA PNG, 768 \u00d7 1784.",
+      "sha256": "ba64c2ac2ea8483dcd1e58a57ca9fab961731fe3496b7f654dccdcc559090c09"
+    },
+    "web/shells/3350/glass.png": {
+      "source": "web/shells/3350/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 560 \u00d7 404.",
+      "sha256": "97e1c4505eb5f9cb505f3ec30715582eafd1301c182f5a91cac048082b50b7c6"
+    },
+    "web/shells/3350/legends.png": {
+      "source": "web/shells/3350/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 768 \u00d7 1784.",
+      "sha256": "79170a6f82c0eaf33ed3de648f77acad59fe4dba32b02793859c67722a6fa9a6"
+    },
+    "web/shells/5210/body.png": {
+      "source": "web/shells/5210/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Orange rugged handset with a two-part cover and chrome navigation keys. RGBA PNG, 768 \u00d7 1628.",
+      "sha256": "a3348f046aac5eed884ac10be67ab0d921a3adb87c5e0d6b7e26c5c72d04a24d"
+    },
+    "web/shells/5210/glass.png": {
+      "source": "web/shells/5210/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 418 \u00d7 322.",
+      "sha256": "df8ef2abdce3c75c53a80a34760d15dac9160ba77075be9ff29d36184e70614f"
+    },
+    "web/shells/5210/legends.png": {
+      "source": "web/shells/5210/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 768 \u00d7 1628.",
+      "sha256": "404245c0595f379a357215152224eb0d01ecf88fba958d65df65ef1da92f790b"
+    },
+    "web/shells/8850/body.png": {
+      "source": "web/shells/8850/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Brushed metal fixed housing and exposed chrome keypad. RGBA PNG, 704 \u00d7 1914.",
+      "sha256": "64751358cf0518f72d1a4661f87c402dceac77b269693aed127a4c9d84a0cffa"
+    },
+    "web/shells/8850/cover.png": {
+      "source": "web/shells/8850/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Movable brushed metal keypad cover. RGBA PNG, 704 \u00d7 1914.",
+      "sha256": "8f563dafa114c2173ad1dc9599886aa1b47771f60e763d3f4382f78a683185e1"
+    },
+    "web/shells/8850/glass.png": {
+      "source": "web/shells/8850/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 454 \u00d7 338.",
+      "sha256": "e93295ecbba288f84000e8abe3c1db1091e7982a20b744115a23d2e2e5a4d62a"
+    },
+    "web/shells/8850/legends.png": {
+      "source": "web/shells/8850/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 704 \u00d7 1914.",
+      "sha256": "c9bb647601d45d84b9a7326dd02dd0d82eb756deb05f1558fee8a16e7d164bd9"
+    },
+    "web/shells/8855/body.png": {
+      "source": "web/shells/8855/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Blue fixed housing and exposed stroke-entry keypad. RGBA PNG, 704 \u00d7 1906.",
+      "sha256": "e91a13a3c6e59a43d1cca645669237555f36d70b05f187f5a20d0a077c4760b3"
+    },
+    "web/shells/8855/cover.png": {
+      "source": "web/shells/8855/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Movable blue keypad cover. RGBA PNG, 704 \u00d7 1906.",
+      "sha256": "b4a6bc9e54d11dcd38f91511886a0e3508ea10a757a5acb21660d85b0e4d1ff7"
+    },
+    "web/shells/8855/glass.png": {
+      "source": "web/shells/8855/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 426 \u00d7 344.",
+      "sha256": "45b46495576b50235637c16bb14713972a260a3f3faba43738b8553fc7d28e52"
+    },
+    "web/shells/8855/legends.png": {
+      "source": "web/shells/8855/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 704 \u00d7 1906.",
+      "sha256": "5030c49ef0edc6f9e410f80790c8206e6157d67617fa0ce32a2712ba620da7e5"
+    },
+    "web/shells/8890/body.png": {
+      "source": "web/shells/8890/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Brushed metal fixed housing and exposed chrome keypad. RGBA PNG, 704 \u00d7 1866.",
+      "sha256": "e9497524c13961c88ad33db886795ea83a6a9903afa3142d985cd003c1cc3065"
+    },
+    "web/shells/8890/cover.png": {
+      "source": "web/shells/8890/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Movable brushed metal keypad cover. RGBA PNG, 704 \u00d7 1866.",
+      "sha256": "6a7849d1cdea4f8d77ce0ff153a0253654b2a5ff6b3288b7e2b92cfcc78f1267"
+    },
+    "web/shells/8890/glass.png": {
+      "source": "web/shells/8890/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 454 \u00d7 338.",
+      "sha256": "0fa956c1b07c1351892bc73c22b6bcf48d521c0ca64d9b6ad38ac162d19c2f2d"
+    },
+    "web/shells/8890/legends.png": {
+      "source": "web/shells/8890/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 704 \u00d7 1866.",
+      "sha256": "d1ec37779ea90304a8cc5ba92149cca4b7572cfca033a025c389c98ea28cb1d9"
+    },
+    "web/shells/8210/body.png": {
+      "source": "web/shells/8210/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Indigo handset with silver display surround and ivory dial caps. RGBA PNG, 704 \u00d7 1560.",
+      "sha256": "ffaced36b6584693f53013f376a9e51deae7c3b83f9fdcc24038eaff2b7e6330"
+    },
+    "web/shells/8210/glass.png": {
+      "source": "web/shells/8210/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 450 \u00d7 316.",
+      "sha256": "22232d9cb652fe340a643d05c4adad2cfd0d644756f105a3c9518a46b3e20dd3"
+    },
+    "web/shells/8210/legends.png": {
+      "source": "web/shells/8210/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 704 \u00d7 1560.",
+      "sha256": "347fc89d09dc2ca316b61688dbf4c1bb2723adb8b32978141682dfd32a36f186"
+    },
+    "web/shells/3315/body.png": {
+      "source": "web/shells/3315/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "White and teal handset with joined dial strips. RGBA PNG, 768 \u00d7 1698.",
+      "sha256": "990430a2a2a468dbc72868a991fa148f6e95911b70681f7023ab185d04e5acc4"
+    },
+    "web/shells/3315/glass.png": {
+      "source": "web/shells/3315/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 506 \u00d7 348.",
+      "sha256": "33a709eecc773228e98c067df9105f52862eae548784bc25ae1bb79a41dce739"
+    },
+    "web/shells/3315/legends.png": {
+      "source": "web/shells/3315/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 768 \u00d7 1698.",
+      "sha256": "54fef81fbddd3713a3f927c4621ef5b98bfd375bc1b39802e4a3e6d70c473abd"
+    },
+    "web/shells/7110/body.png": {
+      "source": "web/shells/7110/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Iridescent case, Navi Roller and exposed dial pad. RGBA PNG, 640 \u00d7 2196.",
+      "sha256": "7fb237e046977009a973dbd442531f574e0a1cd1c5fdf2550cc86107d1a30ab7"
+    },
+    "web/shells/7110/cover.png": {
+      "source": "web/shells/7110/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Sliding microphone cover with satin rim. RGBA PNG, 640 \u00d7 2196.",
+      "sha256": "db397cb6ac32c3b6d9958e4a37ff59ac0f25d7c55a177c9e70b38b956d441b43"
+    },
+    "web/shells/7110/glass.png": {
+      "source": "web/shells/7110/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 448 \u00d7 380.",
+      "sha256": "48cf8b37ef4c3c08a054ca01c746f639badf3cd1d2311398e74fba2b6e2dd91d"
+    },
+    "web/shells/7110/legends.png": {
+      "source": "web/shells/7110/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 640 \u00d7 2196.",
+      "sha256": "b4ee2e3873d3e507525f928b95ceb3eba1b99bd1cd91cc49188f16fc9d723aaf"
+    },
+    "web/shells/8250/body.png": {
+      "source": "web/shells/8250/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Silver handset with four-contact butterfly moulding and smoky centre dial caps. RGBA PNG, 704 \u00d7 1618.",
+      "sha256": "13992187c39ffb14e1a4c77361ca6da803c612c9cae99fd1cc258ef1aac21dfc"
+    },
+    "web/shells/8250/glass.png": {
+      "source": "web/shells/8250/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 480 \u00d7 332.",
+      "sha256": "ecbfd611cf35324d00a28559b62449beaf07d0b2134c63b4fb731b3babbf2071"
+    },
+    "web/shells/8250/legends.png": {
+      "source": "web/shells/8250/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 704 \u00d7 1618.",
+      "sha256": "6c57bbf7138f6cd8bf2f94420f69b7e0a0b6b0bcb569bb74444349601eb47d28"
+    },
+    "web/shells/8290/body.png": {
+      "source": "Generated from web/shells/8210/handset.svg and web/shells/8290/palette.json by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md.",
+      "review": "Red 8290 fixed housing. RGBA PNG, 704 \u00d7 1560.",
+      "sha256": "2ec203b45aedfd9fe8315347fc98aac9e2a1e28561af6576c2ac2d1739553d26"
+    },
+    "web/shells/5110i/body.png": {
+      "source": "web/shells/5110i/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "navy and silver handset and translucent keymat. RGBA PNG, 600 \u00d7 1788.",
+      "sha256": "4dedbd14d238129972f095da257eb3673745b185ef3d259b00bc42f17e003d42"
+    },
+    "web/shells/5110i/glass.png": {
+      "source": "web/shells/5110i/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 412 \u00d7 284.",
+      "sha256": "9f0346dd28b5a63ee42185cfec843214651bea61ff5975b65fa74c99c6ee1f41"
+    },
+    "web/shells/5110i/legends.png": {
+      "source": "web/shells/5110i/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Transmissive cap surface mask with cut-outs for opaque legends. RGBA PNG, 600 \u00d7 1788.",
+      "sha256": "140389c75259a8a698c6790dd2be8f8b764344680d438114cc3f963fc8ed0a65"
+    },
+    "web/shells/5130/body.png": {
+      "source": "web/shells/5110/handset.svg with web/shells/5130/variant.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "blue handset and translucent keymat. RGBA PNG, 600 \u00d7 1680.",
+      "sha256": "d3dcaea8f7adb0aa753ef0173c7602bfa122d28dfee18a9f2b881de1475965cf"
+    },
+    "web/shells/5130/glass.png": {
+      "source": "web/shells/5110/handset.svg with web/shells/5130/variant.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 400 \u00d7 276.",
+      "sha256": "452ced6e0b8c91f584a69169466c271406898917960e4bc372854a6c498919d3"
+    },
+    "web/shells/5130/legends.png": {
+      "source": "web/shells/5110/handset.svg with web/shells/5130/variant.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Transmissive cap surface mask with cut-outs for opaque legends. RGBA PNG, 600 \u00d7 1680.",
+      "sha256": "d90653c1c69b81fc1a176ed8e2541d6dad26329bb81d9bda4855712fff48bd36"
+    },
+    "web/shells/5190/body.png": {
+      "source": "web/shells/5110/handset.svg with web/shells/5190/variant.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "VoiceStream graphite handset and translucent keymat. RGBA PNG, 600 \u00d7 1714.",
+      "sha256": "db0e27cda70dc8bc29da0e24e36ff07afe71d21258d133bc786915d7a9053cd5"
+    },
+    "web/shells/5190/glass.png": {
+      "source": "web/shells/5110/handset.svg with web/shells/5190/variant.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 400 \u00d7 278.",
+      "sha256": "24e24ed6df2c8c517c863476ce196ccec9fb0a480a7dc1d1838cecb727732983"
+    },
+    "web/shells/5190/legends.png": {
+      "source": "web/shells/5110/handset.svg with web/shells/5190/variant.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Transmissive cap surface mask with cut-outs for opaque legends. RGBA PNG, 600 \u00d7 1714.",
+      "sha256": "d78e282897566b58607f6fcf2bfeec1c243a6227992136b87eef988de46388a7"
+    },
+    "web/shells/6130/body.png": {
+      "source": "web/shells/6130/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Graphite housing, mirrored outer keys and individually fitted key seats. RGBA PNG, 608 \u00d7 1774.",
+      "sha256": "39b7f4cf2676ba125e228e10b98a4ebd9de48e636fc2079fcbe4dfc9a732006b"
+    },
+    "web/shells/6130/glass.png": {
+      "source": "web/shells/6130/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 404 \u00d7 282.",
+      "sha256": "b6a4a49f9c7836f9a3f08f1f790f70024d38f049d570018592526c8d5e509f09"
+    },
+    "web/shells/6130/legends.png": {
+      "source": "web/shells/6130/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 608 \u00d7 1774.",
+      "sha256": "e70486a447dc7230212fc8b503d68750ac8bb115f205aeb1c3f09ed1757aba01"
+    },
+    "web/shells/6150/body.png": {
+      "source": "web/shells/6150/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Pearl blue housing, symmetric crown and paired dial caps. RGBA PNG, 608 \u00d7 1764.",
+      "sha256": "d7ad86d7da85d8965722866b6051bd4b2b5cacf7089c2c2b6f083f3c7a4c7e69"
+    },
+    "web/shells/6150/glass.png": {
+      "source": "web/shells/6150/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 400 \u00d7 280.",
+      "sha256": "57ce70eef620d72545d1be26a5605a80b5f50ca5156f5a92a92c8e23afb3f972"
+    },
+    "web/shells/6150/legends.png": {
+      "source": "web/shells/6150/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 608 \u00d7 1764.",
+      "sha256": "ca537795fe68b18957d495b49fcdfa4a1ad29004cb2f90a20ee57576eaf4e31e"
+    },
+    "web/shells/6190/body.png": {
+      "source": "web/shells/6110/handset.svg with web/shells/6190/variant.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "satin silver Omnipoint housing and two-way scroll rocker. RGBA PNG, 608 \u00d7 1796.",
+      "sha256": "649dc3ad701d4afdc363126924ee2b2f044b849c1fba229aa8ccfd52b618c1e4"
+    },
+    "web/shells/6190/glass.png": {
+      "source": "web/shells/6110/handset.svg with web/shells/6190/variant.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 402 \u00d7 278.",
+      "sha256": "8831f238c2a7fa626be39f0c8d815a97017d437e6569951b43efdb59d5f8b88b"
+    },
+    "web/shells/6190/legends.png": {
+      "source": "web/shells/6110/handset.svg with web/shells/6190/variant.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 608 \u00d7 1796.",
+      "sha256": "9d0a61f2482763d7c3bcdc83b1b6b50e57651a86b24779f71a0b38e4054b1d87"
+    },
+    "web/shells/8810/body.png": {
+      "source": "web/shells/8810/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Chrome frame, dark face and exposed rubber keypad. RGBA PNG, 704 \u00d7 2084.",
+      "sha256": "7b2159046ddcccc50e7b201b6e303bde1a9dc5623b6dfbd7985528e1d672599a"
+    },
+    "web/shells/8810/cover.png": {
+      "source": "web/shells/8810/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Glossy chrome sliding microphone cover. RGBA PNG, 704 \u00d7 2084.",
+      "sha256": "3e63fcca7af89d7a198a2f9d2e5c897d64f54deafcda19da216cb7f44b8e6396"
+    },
+    "web/shells/8810/glass.png": {
+      "source": "web/shells/8810/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 476 \u00d7 326.",
+      "sha256": "7770a84e7829d0ed30a878d9057ac7c6cd2fce1abd58597b005d34abb0c9548f"
+    },
+    "web/shells/8810/legends.png": {
+      "source": "web/shells/8810/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 704 \u00d7 2084.",
+      "sha256": "7c559f53a70cf39adc98828725d8e63dcd4b3cdc2550cf6d6b472eb5f65356f8"
+    },
+    "web/shells/5110/body.png": {
+      "source": "web/shells/5110/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "graphite handset and translucent keymat. RGBA PNG, 600 \u00d7 1824.",
+      "sha256": "1ef5b7ae9f0b777be6f446a931c47bd98766d2fd495c3905293d74e654a21173"
+    },
+    "web/shells/5110/glass.png": {
+      "source": "web/shells/5110/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 400 \u00d7 278.",
+      "sha256": "145da8c451c7283b8293e900a20aeb168a5deeb14081d59c0c6d72f5ffc39cbd"
+    },
+    "web/shells/5110/legends.png": {
+      "source": "web/shells/5110/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Transmissive cap surface mask with cut-outs for opaque legends. RGBA PNG, 600 \u00d7 1824.",
+      "sha256": "734e78bedc756277d4b6e05ec9d3c4b4d651f8dea35ed6aee2936df8f465b69b"
+    },
+    "web/shells/6110/body.png": {
+      "source": "web/shells/6110/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "metallic blue-green housing and two-way scroll rocker. RGBA PNG, 608 \u00d7 1796.",
+      "sha256": "978c4b3ad9cdb20e50abe63147c3018765b09b86b17edd83811f969aff468fdf"
+    },
+    "web/shells/6110/glass.png": {
+      "source": "web/shells/6110/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 402 \u00d7 278.",
+      "sha256": "8831f238c2a7fa626be39f0c8d815a97017d437e6569951b43efdb59d5f8b88b"
+    },
+    "web/shells/6110/legends.png": {
+      "source": "web/shells/6110/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 608 \u00d7 1796.",
+      "sha256": "e79becb1cbcdd42321ac5fed7f116d3a2ca79d5eb1140f7a3ecf0c9ad2646477"
+    },
+    "web/shells/6210/body.png": {
+      "source": "web/shells/6210/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Graphite blue body, silver front and clear-lit dial legends. RGBA PNG, 600 \u00d7 1586.",
+      "sha256": "eb071ad67c24a8bc2504044f3db13a54acb47f67e58027ae10ce5a54a1f00290"
+    },
+    "web/shells/6210/glass.png": {
+      "source": "web/shells/6210/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 408 \u00d7 326.",
+      "sha256": "50b021f69246f18c1d9ee7819bb71f34a88570b2c24e31f7144c3507ef5ecbd3"
+    },
+    "web/shells/6210/legends.png": {
+      "source": "web/shells/6210/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 600 \u00d7 1586.",
+      "sha256": "ccc3e7f52f402ea99b5e873dd2a95841f5c548eeea79939c25eb36e9d09d9fff"
+    },
+    "web/shells/6250/body.png": {
+      "source": "web/shells/6250/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Slate blue face, black protective bumper and translucent dial legends. RGBA PNG, 608 \u00d7 1434.",
+      "sha256": "cac0260755c94a2b523b1154ea6e4595c3151db1666161582b605e131d153b31"
+    },
+    "web/shells/6250/glass.png": {
+      "source": "web/shells/6250/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 336 \u00d7 272.",
+      "sha256": "0578123fa392747e759e35ae3826cb3ac5864d580561a93b006a532c9bad0c31"
+    },
+    "web/shells/6250/legends.png": {
+      "source": "web/shells/6250/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for backlit keypad legends. RGBA PNG, 608 \u00d7 1434.",
+      "sha256": "596421ee08a0ea4be91b5d824bd75bda0509505642f80ad298b23254c36025b7"
+    },
+    "web/shells/2100/body.png": {
+      "source": "web/shells/2100/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "CC BY-SA 4.0. See ASSET-NOTICES.md for source attribution and modifications.",
+      "review": "Deep blue housing, silver face, curved dial bands and surface markings. RGBA PNG, 600 \u00d7 1424.",
+      "sha256": "6c1b2b0332cadaf0c30b94ea9f13c099f456cc8e4721055eddc1ffbe693f5220"
+    },
+    "web/shells/2100/glass.png": {
+      "source": "web/shells/2100/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "CC BY-SA 4.0. See ASSET-NOTICES.md for source attribution and modifications.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 380 \u00d7 284.",
+      "sha256": "911c57d9aea0a9fd70d8666f94012785d577b58857d68e8530fcb2dfb0a3b576"
+    },
+    "web/shells/2100/legends.png": {
+      "source": "web/shells/2100/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "CC BY-SA 4.0. See ASSET-NOTICES.md for source attribution and modifications.",
+      "review": "Alpha mask for translucent key surfaces with opaque legend cut-outs. RGBA PNG, 600 \u00d7 1424.",
+      "sha256": "969d32db3903c11a280241837126b722314a8faa5a9d62434d4535bab28f08a9"
+    },
+    "web/shells/3210/body.png": {
+      "source": "web/shells/3210/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Graphite body, silver faceplate and twelve separately fitted dial keys. RGBA PNG, 600 \u00d7 1438.",
+      "sha256": "de307cd0992e5063c4c3c1b9b2d97a478f4a051368fc6c94aa4f34041c4cc197"
+    },
+    "web/shells/3210/glass.png": {
+      "source": "web/shells/3210/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 400 \u00d7 284.",
+      "sha256": "e44d1fcfad5b0c48ab527a10bd865bd32c81e0233c64c7ebc0c93951cd82408f"
+    },
+    "web/shells/3210/legends.png": {
+      "source": "web/shells/3210/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references and lettering credit.",
+      "review": "Green transmissive legends on pale keycaps. RGBA PNG, 600 \u00d7 1438.",
+      "sha256": "652918b99b08383569f149fbb1bea18c93517e84109feb87008b881e6100f732"
+    },
+    "web/shells/3610/body.png": {
+      "source": "web/shells/3610/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references.",
+      "review": "Pearl housing, silver ring-pattern face and three tapering key stacks. RGBA PNG, 600 \u00d7 1424.",
+      "sha256": "fea15a3de500f68407afc25e49ce83da19a2318f9642196d0adf2e897b277d4d"
+    },
+    "web/shells/3610/glass.png": {
+      "source": "web/shells/3610/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references.",
+      "review": "Alpha mask for the LCD aperture. RGBA PNG, 398 \u00d7 286.",
+      "sha256": "f6f5c64648ef3b7a8923d1e94efd5149162f0f7413a6ba80a12f595077717924"
+    },
+    "web/shells/3610/legends.png": {
+      "source": "web/shells/3610/handset.svg, rendered by tools/generate_handset_shells.py",
+      "license": "Project artwork. See ASSET-NOTICES.md for design references.",
+      "review": "Alpha mask for translucent key surfaces with opaque legend cut-outs. RGBA PNG, 600 \u00d7 1424.",
+      "sha256": "12fca7f59bd5b7f7908e24e9e654165a6e5badf2d13d8fc8424a74a213e5dd04"
+    },
+    "assets/5510/01-she-dreams-in-blue.mp3": {
+      "license": "CC BY 4.0 https://creativecommons.org/licenses/by/4.0/",
+      "review": "She Dreams In Blue by Josh Woodward. Complete CC recording transcoded to 128 kbps stereo. All bytes verified as 44.1 kHz MPEG frames. Attribution and modification notice in assets/5510/CREDITS.md.",
+      "sha256": "0d1c8310b8bdef13ee837d119d76e24df51db597b3225d1cba98dfcd52e76343",
+      "source": "https://freemusicarchive.org/music/Josh_Woodward/Only_Whispering/JoshWoodward-NQC-03-SheDreamsInBlue_1500/"
+    },
+    "assets/5510/02-cipher.mp3": {
+      "license": "CC BY 4.0 https://creativecommons.org/licenses/by/4.0/",
+      "review": "Cipher by Kevin MacLeod. Complete CC recording transcoded to 128 kbps stereo. All bytes verified as 44.1 kHz MPEG frames. Attribution and modification notice in assets/5510/CREDITS.md.",
+      "sha256": "9e4236cda14da5509c1f9d5ee83717dc90809cd60fe21746f554194bd71c62b2",
+      "source": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100844"
+    },
+    "assets/5510/03-fixing-my-brain.mp3": {
+      "license": "CC BY-SA 3.0 https://creativecommons.org/licenses/by-sa/3.0/",
+      "review": "Fixing My Brain by Brad Sucks. Complete CC recording transcoded to 128 kbps stereo. All bytes verified as 44.1 kHz MPEG frames. Attribution and modification notice in assets/5510/CREDITS.md.",
+      "sha256": "23fad1e00629e0645a751fe0f42dea2bb9e6419071147332f3a8cff27558ade1",
+      "source": "https://commons.wikimedia.org/wiki/File:03_-_Brad_Sucks_-_Fixing_My_Brain.ogg"
+    },
+    "assets/5510/04-electrodoodle.mp3": {
+      "license": "CC BY 4.0 https://creativecommons.org/licenses/by/4.0/",
+      "review": "Electrodoodle by Kevin MacLeod. Complete CC recording transcoded to 128 kbps stereo. All bytes verified as 44.1 kHz MPEG frames. Attribution and modification notice in assets/5510/CREDITS.md.",
+      "sha256": "ad383b3b5395021900ee3f392662ee6d60dd2978f5e473687c771866b72f37d4",
+      "source": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1200079"
+    },
     "tests/fixtures/gsm-fr-audio/fish.fr": {
       "sha256": "7bbb7ff5081baf1baa324940af969cf48019580cc791b5de127b04381fd8a62a",
       "source": "tools/generate_test_audio.py sha256:f0104ac64ef4b0b61e39ec4e175dd5a37074cb2b13cab56428724dce1ab422f0",
@@ -223,15 +767,15 @@
       "review": "Procedural signal only; regenerated bit-for-bit; no recording, firmware or external vector input"
     },
     "web/dct3.wasm": {
-      "sha256": "0799a13d2fa72e9a47d4b38c076dd6113a0f1288e074ca90bd59bf1cf0020631",
-      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:015389ebb4e8c9548f61f70e60c706b5e9b881b23430e94c5d8fea48ffd451b1",
+      "sha256": "0f2248684f41a8ddac8b142c29ea9d3c71b37a840d01c9aa736e0119debe86a4",
+      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:1ee1dfd302c3b60926227f99db0f766e131cedb5618b4f051ab91a4814e45698",
       "compiler": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 5.0.7 (263db4cffa6f9fc2ec514a70abac81362ea41849)",
       "license": "See LICENSE and retained third_party dependency notices",
-      "review": "WEB_FW= WEB_COSIM=0; JS/WASM byte-identical rebuild; module smoke passed; complete I2C userdata verified in initialized memory",
+      "review": "WEB_FW= WEB_COSIM=1 WEB_HLE=1; JS/WASM byte-identical rebuild; module smoke passed; complete I2C userdata verified in initialized memory",
       "content_kind": "firmware-free-web-module",
       "reviewed_userdata_headers": [
         {
-          "offset": 770197,
+          "offset": 1773074,
           "length": 17,
           "sha256": "deb8d06fda3c15395a83dde34be6ed5a86580534141601391f5c42350995224d",
           "userdata_sha256": "6dab027439d12ae188b7e9ee14c6eb44fb160f0eec731c7479d5a016cf880ee6"

@@ -1,8 +1,7 @@
 #include "dsp54_bridge_diag.h"
-#include "dsp54_backend_internal.h"
+#include "dsp54_device_internal.h"
 #include "dsp54_bridge_internal.h"
 #include "dsp54_bridge_port_trace.h"
-#include "dsp54_core_pointer_observer.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +17,10 @@
 #include "harness/diagnostics/dsp54_diag_edge_io.h"
 #include "machine/dsp_domain.h"
 
-static Dsp54PrivateObservationPolicy g_private_obs_policy;
+static struct {
+    uint64_t count, allowed_count;
+    int audit, unlocked;
+} g_private_obs_policy;
 static int g_diag_policy_initialized;
 static int g_private_mutation_audit;
 static int g_private_mutation_unlocked;
@@ -42,106 +44,6 @@ static int g_ctsi_free_frame_trace = -1;
 static unsigned g_ctsi_free_frame_trace_n;
 
 
-/* DARAMREADTRACE observes the core's committed DATA-read edge.  Selection and
- * quota policy are supplied by the harness diagnostic edge. */
-typedef struct {
-    int initialized;
-    int active;
-    int pc_filter;
-    uint32_t lo;
-    uint32_t hi;
-    uint32_t pc_lo;
-    uint32_t pc_hi;
-    uint64_t max;
-    uint64_t emitted;
-} Dsp54DaramReadTrace;
-
-static Dsp54DaramReadTrace g_daramreadtrace;
-
-static void daramreadtrace_init(void)
-{
-    const Dsp54DiagEdgeConfig *config;
-
-    if (g_daramreadtrace.initialized)
-        return;
-    g_daramreadtrace.initialized = 1;
-    config = dsp54_diag_edge_config();
-    /* A live PC is private DSP state.  Refuse the whole observer unless the
-     * explicit private-observation authority is present; redacted rows would
-     * not satisfy this observer's exact-PC contract. */
-    if (!dsp54_diag_private_observation_enabled())
-        return;
-    g_daramreadtrace.lo = config->daramread_lo;
-    g_daramreadtrace.hi = config->daramread_hi;
-    g_daramreadtrace.pc_filter = config->daramread_pc_filter;
-    g_daramreadtrace.pc_lo = config->daramread_pc_lo;
-    g_daramreadtrace.pc_hi = config->daramread_pc_hi;
-    g_daramreadtrace.max = config->daramread_max;
-    g_daramreadtrace.active = config->daramread_on;
-}
-
-static int daramreadtrace_match(uint32_t addr, uint16_t pc)
-{
-    if (!g_daramreadtrace.active || g_daramreadtrace.emitted >= g_daramreadtrace.max)
-        return 0;
-    if (addr < g_daramreadtrace.lo || addr > g_daramreadtrace.hi)
-        return 0;
-    if (g_daramreadtrace.pc_filter &&
-        (pc < g_daramreadtrace.pc_lo || pc > g_daramreadtrace.pc_hi))
-        return 0;
-    return 1;
-}
-
-void dsp54_diag_daramreadtrace_edge(void *opaque, int space, int access,
-                                    uint32_t addr, uint16_t value)
-{
-    Dsp54 *dsp = (Dsp54 *)opaque;
-    Dsp54Status status;
-    Dsp54BridgeCtx *ctx;
-    uint64_t host_cycle = 0u;
-    uint64_t rtc_mono = 0u;
-
-    /* DARAM is the on-chip data window; MMR and DROM/peripheral reads are not
-     * part of this observer even if a caller supplied a broad address range. */
-    if (space != C54X_EDGE_SPACE_DATA || access != C54X_EDGE_ACCESS_READ ||
-        addr < 0x0080u || addr >= C54X_OVLY_END_DEFAULT || !dsp)
-        return;
-    daramreadtrace_init();
-    if (!g_daramreadtrace.active)
-        return;
-    dsp54_diag_status(dsp, &status);
-    if (!daramreadtrace_match(addr, status.pc) ||
-        !dsp54_diag_daramread_insn_admit(dsp54_insn_count(dsp)))
-        return;
-    ctx = dsp54_bridge_active_ctx();
-    if (ctx) {
-        host_cycle = ctx->sem.host_cycle;
-        rtc_mono = ctx->tick_svc.clock.rtc_mono;
-    }
-    ++g_daramreadtrace.emitted;
-    Dsp54DiagEdgeEvent event = { .kind = DSP54_DIAG_EDGE_DARAMREAD };
-    event.data.daramread.insn = dsp54_insn_count(dsp);
-    event.data.daramread.host = host_cycle;
-    event.data.daramread.rtc = rtc_mono;
-    event.data.daramread.pc = status.pc;
-    event.data.daramread.addr = (uint16_t)(addr & UINT16_MAX);
-    event.data.daramread.value = value;
-    dsp54_diag_edge_emit(&event);
-}
-
-void dsp54_diag_daramreadtrace_install(struct Dsp54 *dsp)
-{
-    daramreadtrace_init();
-    if (!g_daramreadtrace.active || !dsp || !dsp->s)
-        return;
-    /* c54x exposes one edge slot.  Preserve a pre-existing tape/edge
-     * observer rather than silently replacing it; the read trace remains
-     * fail-closed in that composition. */
-    if (dsp->s->edge_hook &&
-        dsp->s->edge_hook != dsp54_diag_daramreadtrace_edge)
-        return;
-    c54x_set_edge_hook(dsp->s, dsp54_diag_daramreadtrace_edge, dsp);
-}
 static int ctsi_free_frame_trace_enabled(void)
 {
     if (g_ctsi_free_frame_trace < 0)
@@ -174,55 +76,6 @@ int dsp54_diag_ctsi_freeframe_admit(void)
 void dsp54_diag_ctsi_install_reset(void)
 {
     g_ctsi_install_log_n = 0u;
-}
-
-static void core_rf_state(C54xHostRfDiagState *out)
-{
-    CobbaRfContractState rf;
-
-    if (!out)
-        return;
-    memset(out, 0, sizeof *out);
-    dsp54_diag_rf_contract_state(&rf);
-    out->sample_seq = rf.sample_seq;
-    out->frame = rf.frame;
-    out->pos = rf.pos;
-    out->fifo_dropped = rf.fifo_dropped;
-    out->fifo_underruns = rf.fifo_underruns;
-    out->fifo_count = rf.fifo_count;
-    out->detector_synced = rf.detector_synced;
-    out->master_cycle = rf.master_cycle;
-    out->master_qs = rf.master_qs;
-    out->emitted_qs = rf.emitted_qs;
-    out->bts_phase_qs = rf.bts_phase_qs;
-    out->burst = rf.burst;
-}
-
-void dsp54_diag_install_core_observers(Dsp54RfProtocol selected_protocol)
-{
-    C54xHostDiagOps ops = {
-        .rf_state = core_rf_state,
-        .rf_last_frame = dsp54_diag_rf_last_frame,
-        .rf_last_pos = dsp54_diag_rf_last_pos,
-        .rf_last_burst = dsp54_diag_rf_last_burst,
-        .rf_time = dsp54_diag_rf_time,
-        .rf_fifo_count = dsp54_diag_rf_fifo_count,
-        .rf_fifo_dropped = dsp54_diag_rf_fifo_dropped,
-        .rf_fifo_underruns = dsp54_diag_rf_fifo_underruns,
-        .rf_transport_last_seq = dsp54_diag_rf_transport_last_seq,
-        .rf_fifo_prov_mode2_enabled = dsp54_diag_rf_fifo_prov_mode2_enabled,
-        .rf_last_sample_provenance = dsp54_diag_rf_last_sample_provenance,
-        .sch_burst = gsm_sch_burst,
-        .core_pointer_clock = dsp54_diag_core_pointer_clock_stamp,
-    };
-
-    dsp54_core_pointer_observer_bind(&ops, selected_protocol);
-    c54x_set_host_diag_ops(&ops);
-    {
-        Dsp54BridgeCtx *ctx = dsp54_bridge_active_ctx();
-        if (ctx)
-            dsp54_diag_daramreadtrace_install(ctx->dsp);
-    }
 }
 
 static void private_obs_report(void)
@@ -274,9 +127,9 @@ int dsp54_diag_private_observation_enabled(void)
     return g_private_obs_policy.unlocked;
 }
 
-Dsp54PrivateObservationPolicy *dsp54_diag_private_observation_policy(void)
+uint64_t dsp54_diag_private_observation_count(void)
 {
-    return &g_private_obs_policy;
+    return g_private_obs_policy.count;
 }
 
 int dsp54_diag_host_observation_enabled(void)
@@ -385,31 +238,6 @@ uint32_t dsp54_diag_mcu_pc(const struct Mad2 *m)
     return m->cur_io_pc & 0x00ffffffu;
 }
 
-int dsp54_diag_core_event_observe(const struct C54xState *state,
-                                  uint16_t ifr_before, uint16_t ifr_after,
-                                  Dsp54CoreEventObservation *out)
-{
-    dsp54_diag_private_observation_audit_init();
-    if (g_private_obs_policy.audit)
-        ++g_private_obs_policy.count;
-    if (!g_private_obs_policy.unlocked || !state || !out) {
-        if (out)
-            memset(out, 0, sizeof *out);
-        return 0;
-    }
-    if (g_private_obs_policy.audit)
-        ++g_private_obs_policy.allowed_count;
-    out->pc = (uint16_t)state->pc;
-    out->st1 = state->st1;
-    out->imr = state->imr;
-    out->pmst = state->pmst;
-    out->ifr_before = ifr_before;
-    out->ifr_after = ifr_after;
-    out->ifr_known = (uint16_t)~state->ifr_unknown;
-    out->idle = (uint8_t)state->idle;
-    return 1;
-}
-
 static int private_mutation_admit(void)
 {
     dsp54_diag_private_observation_audit_init();
@@ -422,20 +250,13 @@ static int private_mutation_admit(void)
     return 1;
 }
 
-int dsp54_diag_api_poke(struct Dsp54 *dsp, uint16_t word_offset,
-                        uint16_t value)
-{
-    if (!private_mutation_admit())
-        return 0;
-    dsp54_api_poke(dsp, word_offset, value);
-    return 1;
-}
-
 int dsp54_diag_data_poke(struct Dsp54 *dsp, uint16_t addr, uint16_t value)
 {
     if (!private_mutation_admit())
         return 0;
-    dsp54_data_poke(dsp, addr, value);
+    if (!dsp || addr < 0x80u)
+        return 0;
+    dsp->chip.data[addr] = value;
     return 1;
 }
 
@@ -796,8 +617,8 @@ void dsp54_diag_commlog_read_cell(struct Dsp54* dsp, uint64_t dsp_steps,
                                   uint32_t addr)
 {
     int lvl = dsp54_diag_commlog_level();
-    if (!lvl || !dsp || addr < DSP54_HPI_LO || addr > DSP54_HPI_HI) return;
-    uint32_t k = dsp54_hpi_word_index(addr);
+    if (!lvl || !dsp || !dsp_hpi_host_contains(addr)) return;
+    uint32_t k = dsp_hpi_host_index(addr);
     int interesting = (k==0x02||k==0x03||k==0x71||k==0x72||k==0xE4||k==0xE5
                        || (lvl>=2 && (k==0x7F||k==0x80||k==0x81)));
     if (!(interesting && k < 0x100)) return;
@@ -840,8 +661,8 @@ void dsp54_diag_commlog_write(uint64_t dsp_steps, uint32_t mcu_pc,
         /* DSPIF HPIC access; the separate MCU ARM FIQ block is at 0x20008..0x2000B. */
         event.kind = DSP54_COMM_TRACE_DSPINT;
         emit = 1;
-    } else if (addr >= DSP54_HPI_LO && addr <= DSP54_HPI_HI) {
-        uint32_t k = (addr - DSP54_HPI_LO) >> 1;
+    } else if (dsp_hpi_host_contains(addr)) {
+        uint32_t k = dsp_hpi_host_index(addr);
         if (lvl >= 2 || cl_is_signal(k)) {
             event.kind = DSP54_COMM_TRACE_HPI_WRITE;
             event.word_index = k;
@@ -1071,48 +892,17 @@ void pcm_capture_codec_frame(Mad2 *m, uint16_t pa, uint16_t val,
                     p, p, g_pcm.win, g_pcm.rate);
         }
     }
-    int16_t s = (int16_t)val;
-    // HAL PCM channel (mad2.h pcm_sink): deliver every sample to the host,
-    // whether or not the PCMCAP file capture is armed.
-    if (m->pcm_sink && (pa == 0x20 || pa == 0x21)) {
-        /* T6: in threaded mode, publish the host-format codec sample to the
-         * domain-owned worker->main queue instead. The main-thread
-         * consumer owns the codec latch, buzzer mix and sink delivery,
-         * so the worker never writes the frontend ring or the shared
-         * buzzer voice state. The PCMCAP diagnostic keeps its legacy
-         * direct path below (explicitly requested, rendezvous-bound). */
-        int queued = 0;
-        if (pa == 0x21u && !g_pcm.f1) {
-            uint32_t rate = (uint32_t)((g_pcm.rate ? g_pcm.rate
-                                                   : (double)DCT3_CODEC_HZ) + 0.5);
-            queued = dsp_domain_publish_codec_frame(machine_from_mad2(m),
-                                                     cycle, sample_rate, rate, s);
-        }
-        if (queued) {
-            /* delivered via the main-thread consumer after the grant */
-        } else {
-        // First codec sample = the codec TAKES the sink: set the producer rate uncondition-
-        // ally (the HLE mixer may have published its own 48 kHz rate up to this point).
-        if (!m->pcm_codec_seen) m->pcm_rate = g_pcm.rate ? g_pcm.rate : (double)DCT3_CODEC_HZ;
-        // Codec owns ch1 from here on: the HLE tone stands down (the codec plays it),
-        // but the buzzer keeps mixing — folded into each ch1 frame at codec cadence
-        // (mixer-grid samples would run ~6x slow here). The two mix on real hardware
-        // too (ringer + earpiece, keypad beep over call audio).
-        m->pcm_codec_seen = 1;
-        m->audio_last_codec_cyc = m->rtc_mono;
-        if (pa == 0x21) {
-            int32_t mixed = (int32_t)s + (int32_t)emu_audio_buzz_codec_step(m);
-            if (mixed >  32767) mixed =  32767;
-            if (mixed < -32768) mixed = -32768;
-            s = (int16_t)mixed;
-        }
-            emu_audio_pcm_emit(m, pa == 0x21 ? 1 : 0, s, m->rtc_mono,
-                               (uint32_t)(m->pcm_rate + 0.5));
-        }
+    const int16_t s = (int16_t)val;
+    if (m->pcm_sink) {
+        // Threaded playback hands the codec sample to the main-thread mixer.
+        // Inline and capture runs use that same mixer so an SDL-owned buzzer
+        // plays once, separately from the codec stream and this capture.
+        const uint32_t rate = (uint32_t)((g_pcm.rate ? g_pcm.rate : DCT3_CODEC_HZ) + 0.5);
+        if (g_pcm.f1 || !dsp_domain_publish_codec_frame(machine_from_mad2(m),
+                                                        cycle, sample_rate, rate, s))
+            emu_audio_mix_codec_frame(m, cycle, rate, s);
     }
     if (!g_pcm.f1) return;
-    if (pa == 0x20) { if (g_pcm.f0) fwrite(&s, 2, 1, g_pcm.f0); return; }
-    if (pa != 0x21) return;
     fwrite(&s, 2, 1, g_pcm.f1);
     g_pcm.n++;
     if ((g_pcm.prev < 0) != (s < 0)) g_pcm.zc++;   // sign change = zero crossing
@@ -1470,10 +1260,6 @@ void hwtrace_cobba_state(void)
 }
 
 
-// PERIPHMAP structural "modeled?" flag (calypso_c54x.c records it at the PORTR/PORTW
-// sites): set 1 ONLY where a real model produced/consumed the value — bare-knob
-// constants and the default rv=0 fall-through stay 0 (= "we silently fake this").
-extern int g_c54x_pmap_handled;
 extern int g_rf_captrace_on;
 
 // === DSP54_RFMODEL — synthetic RF/COBBA RX sample source on port 0x27 ====================
@@ -1482,7 +1268,7 @@ extern int g_rf_captrace_on;
 //
 // TUNED CHANNEL: taken from the RF SYNTHESIZER PROGRAMMING, not from a scratch cell.
 // Three scratch-cell heuristics were tried and all failed (mode cell [0xAC], plausibility,
-// read-site PC — see docs/archive/HANDOFF-); the PLL word is the only source
+// read-site PC — see docs/archive/HANDOFF-5110-rf-input.md §8); the PLL word is the only source
 // that cannot be stale, because it IS what moves the radio. The DSP builds a 32-bit
 // divider word in ROM fn 0x3FFB (RX) / 0x4006 (TX) and ships it as a low/high pair on
 // ports 0x31 / 0x32 — directly from 0x4020/0x4025 when the caller passes AR2=49, or
@@ -1558,59 +1344,4 @@ void dsp54_diag_gatelog_tick(struct Dsp54 *dsp, uint64_t dsp_steps)
             }
         }
     }
-}
-
-/* DSP54_SPLEAK: optional ratio-1 per-PC stack-delta diagnostic. */
-static int g_spleak_enabled = -1; static const char *g_spleak_arg;
-
-int dsp54_diag_spleak_enabled(void)
-{
-    if (g_spleak_enabled < 0) { g_spleak_arg = getenv("DSP54_SPLEAK"); g_spleak_enabled = g_spleak_arg && *g_spleak_arg; }
-    return g_spleak_enabled;
-}
-
-int dsp54_diag_spleak_step(struct Dsp54 *dsp, uint64_t dsp_steps, int run,
-                           unsigned ratio1_steps)
-{
-    // Attribute each ratio-1 slice's stack delta to its PC; exposes a leak.
-    {
-        static int sl_init = 0, sl_on = 0; static uint64_t sl_at = 8000000u;
-        static int32_t *sl = 0; static uint16_t sl_prevpc = 0, sl_prevsp = 0; static int sl_have = 0;
-        if (!sl_init) { sl_init = 1; if (dsp54_diag_spleak_enabled()) { sl_on = 1; long v = strtol(g_spleak_arg,0,0); if (v>1) sl_at=(uint64_t)v; sl = calloc(0x10000,sizeof *sl); } }
-        if (sl_on && sl) {
-            Dsp54Status st0; dsp54_diag_status(dsp, &st0);   // pc/sp BEFORE this step
-            uint16_t pc_before = st0.pc, sp_before = st0.sp;
-            if (run)
-                dsp54_step(dsp, ratio1_steps);
-            Dsp54Status st1; dsp54_diag_status(dsp, &st1);
-            int16_t d = (int16_t)(st1.sp - sp_before);
-            if (d) sl[pc_before] += d;
-            static long long sl_tot = 0; static uint64_t sl_m2=0,sl_m1=0,sl_p1=0,sl_p2=0,sl_other=0;
-            if (d) { sl_tot += d; switch(d){case -2:sl_m2++;break;case -1:sl_m1++;break;case 1:sl_p1++;break;case 2:sl_p2++;break;default:sl_other++;} }
-            (void)sl_prevpc; (void)sl_have; (void)sl_prevsp;
-            if (dsp_steps == sl_at) {
-                fprintf(stderr, "[dsp54] SP-LEAK total net=%lld  hist: push2(-2)=%llu push1(-1)=%llu pop1(+1)=%llu pop2(+2)=%llu other=%llu\n",
-                        sl_tot, (unsigned long long)sl_m2,(unsigned long long)sl_m1,(unsigned long long)sl_p1,(unsigned long long)sl_p2,(unsigned long long)sl_other);
-                fprintf(stderr, "[dsp54] SP-LEAK per-PC net delta (top 20 most-negative) @%lluk:\n",
-                        (unsigned long long)(dsp_steps/1000));
-                long long sum_neg=0, sum_pos=0;
-                for (uint32_t i=0;i<0x10000;i++){ if(sl[i]<0) sum_neg+=sl[i]; else sum_pos+=sl[i]; }
-                fprintf(stderr,"    sum pushes(neg)=%lld sum pops(pos)=%lld\n", sum_neg, sum_pos);
-                fprintf(stderr,"  TOP PUSH PCs (net negative):\n");
-                int32_t saved[40]; uint32_t savedi[40]; int ns=0;
-                for (int k=0;k<12;k++){ int32_t worst=0; uint32_t wi=0;
-                    for (uint32_t i=0;i<0x10000;i++) if (sl[i]<worst){worst=sl[i];wi=i;}
-                    if (!worst) break;
-                    fprintf(stderr,"    pc=0x%04X net=%d\n", wi, worst); saved[ns]=sl[wi]; savedi[ns]=wi; ns++; sl[wi]=0; }
-                fprintf(stderr,"  TOP POP PCs (net positive):\n");
-                for (int k=0;k<12;k++){ int32_t best=0; uint32_t bi=0;
-                    for (uint32_t i=0;i<0x10000;i++) if (sl[i]>best){best=sl[i];bi=i;}
-                    if (!best) break;
-                    fprintf(stderr,"    pc=0x%04X net=+%d\n", bi, best); sl[bi]=0; }
-                for (int k=0;k<ns;k++) sl[savedi[k]]=saved[k];
-            }
-            return 1;
-        }
-    }
-    return 0;
 }

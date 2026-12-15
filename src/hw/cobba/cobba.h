@@ -60,6 +60,7 @@ int dsp54_cosim_subknob_enabled(const char *name);
 
 /* One network-owned serving-cell snapshot install/configure seam. */
 void cobba_rf_install_bts_config(CobbaRfOwner *o, const CobbaRfBtsConfig *config);
+int cobba_rf_install_scan_cell(CobbaRfOwner *o, const CobbaRfBtsConfig *config, int dbm);
 void cobba_rf_reconfigure_bts(CobbaRfOwner *o, const CobbaRfBtsConfig *config);
 
 /* Audible lab-cell default follows the installed BTS carrier (see cobba.c).
@@ -308,9 +309,12 @@ void cobba_rf_sample_observe_returned(
     void *rf, uint16_t cell_arfcn, uint16_t value,
     uint16_t status, CobbaRfSampleObserverContext *context);
 
-/* Clock one hardware RX block into the port-0x27 FIFO.  Air time advances
- * here; port reads only consume the already-clocked words. */
+/* Clock one hardware RX block into the port-0x27 FIFO. The timed form
+ * samples the air interval ending at the compare edge in master QS.
+ * Port reads only consume already-clocked words. */
 void cobba_rf_clock_block(CobbaRfOwner *o, uint16_t cell_arfcn, unsigned words);
+void cobba_rf_clock_block_at(CobbaRfOwner *o, uint16_t cell_arfcn,
+                             unsigned words, uint64_t end_qs);
 
 /* Explicit UNFAITHFULL diagnostic input. This copies one complete 32-word
  * I,Q window into an EMPTY existing FIFO; it neither samples live air nor
@@ -412,6 +416,7 @@ int cobba_rf_xcch_active(CobbaRfOwner *o);
 unsigned cobba_rf_fifo_count(CobbaRfOwner *o);
 uint32_t cobba_rf_fifo_dropped(CobbaRfOwner *o);
 uint32_t cobba_rf_fifo_underruns(CobbaRfOwner *o);
+void cobba_rf_discard_closed_capture(CobbaRfOwner *o);
 void cobba_rf_fifo_flush_capture(CobbaRfOwner *o);
 int cobba_rf_fifo_prov_mode2_enabled(CobbaRfOwner *o);
 int cobba_rf_fifo_prov_sch_enabled(CobbaRfOwner *o);
@@ -426,6 +431,11 @@ uint32_t cobba_rf_transport_last_seq(uint32_t last_seq);
 void cobba_rf_advance(CobbaRfOwner *o, uint32_t quarter_symbols);
 void cobba_rf_skip(CobbaRfOwner *o, uint32_t quarter_symbols);
 void cobba_rf_master_cycle(CobbaRfOwner *o, uint64_t cycle, unsigned *master_count);
+struct GsmRadioTxIqObserver;
+/* Machine-scheduled RF edges. Service at or after the returned deadline. */
+uint64_t cobba_rf_next_wake(const CobbaRfState *rf);
+void cobba_rf_service_wake(CobbaRfState *rf, uint64_t cycle,
+                           const struct GsmRadioTxIqObserver *observer);
 void cobba_rf_master_cycle_after_init(CobbaRfOwner *o, uint64_t cycle, unsigned *master_count);
 #ifdef COBBA_RF_TEST_HOOKS
 unsigned cobba_rf_test_master_service_count(unsigned count);
@@ -491,6 +501,8 @@ void rf_gmsk_laurent_2sps_at_qs(CobbaRadio *radio, CobbaHandset *handset,
     const uint8_t bits[148], uint64_t start_absolute_qs, int16_t out[336][2]);
 /* Per-machine default state + diagnostic-observer routing. */
 void cobba_rf_state_init(CobbaRfState *st);
+void cobba_rf_use_independent_ccch(CobbaRfState *st);
+void cobba_rf_settle_rx_gain(CobbaRfOwner *o);
 struct ModelProfile;
 void cobba_rf_apply_model_profile(CobbaRfState *st,
                                   const struct ModelProfile *profile);

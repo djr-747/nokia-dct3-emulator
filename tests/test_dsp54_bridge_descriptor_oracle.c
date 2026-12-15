@@ -82,10 +82,10 @@ static void descriptor_guard_exit_report(void)
 static void descriptor_oracle_store_request(Dsp54 *core, unsigned raw_fill,
     unsigned kind, unsigned parameter, unsigned work)
 {
-    dsp54_test_data_store(core, 0x022Au, (uint16_t)raw_fill);
-    dsp54_test_data_store(core, 0x022Cu, (uint16_t)kind);
-    dsp54_test_data_store(core, 0x022Du, (uint16_t)parameter);
-    dsp54_test_data_store(core, 0x022Fu, (uint16_t)work);
+    CHECK(dsp54_fixture_guest_store(core, 0x022Au, (uint16_t)raw_fill));
+    CHECK(dsp54_fixture_guest_store(core, 0x022Cu, (uint16_t)kind));
+    CHECK(dsp54_fixture_guest_store(core, 0x022Du, (uint16_t)parameter));
+    CHECK(dsp54_fixture_guest_store(core, 0x022Fu, (uint16_t)work));
 }
 
 static void descriptor_oracle_poll(Dsp54BridgeCtx *bridge, CobbaRfOwner *owner,
@@ -174,7 +174,6 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
         target == DESCRIPTOR_ORACLE_TARGET_KINDC_RESIDENT ||
         target == DESCRIPTOR_ORACLE_TARGET_KINDC_UPLOADED;
 
-    dsp54_test_use_local_snapshot_stage();
     if (!make_oracle_fixture(fixture_dir, sizeof fixture_dir,
                              fixture_raw, sizeof fixture_raw,
                              fixture_manifest, sizeof fixture_manifest, 0,
@@ -234,8 +233,9 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
     if (!c)
         goto done;
     /* Use the exact ROM6 program bytes that the adapter verifies. This direct
-     * core fixture permits a genuine snapshot cache before the opt-in bind. */
-    core = dsp54_create(program, program_size);
+     * fixture saves a real device image before the opt-in bind. */
+    core = dsp54_open_image(dsp54_image_spec(DSP54_IMAGE_ROM6_PROGRAM),
+                            program, program_size, NULL);
     CHECK(core != NULL);
     if (!core)
         goto done;
@@ -250,7 +250,6 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
 
     snap_size = mad2_dsp_c54x.snapshot_size(c);
     CHECK(snap_size > 0u);
-    CHECK(c->snap_cache != NULL && c->snap_len > 0u);
     snapshot = snap_size ? (uint8_t *)malloc(snap_size) : NULL;
     CHECK(snapshot != NULL);
     if (!snapshot)
@@ -274,8 +273,8 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
 
     /* Reset the same bridge/core pair. The host oracle must be rebound from
      * the preserved program identity, while the core's DARAM/API stay live. */
-    dsp54_data_poke(core, 0x022Au, 0x5A5Au);
-    dsp54_data_poke(core, 0x0900u, 0xA55Au);
+    CHECK(dsp54_fixture_guest_store(core, 0x022Au, 0x5A5Au));
+    dsp54_fixture_hpi_write(core, 0x0900u, 0xA55Au);
     {
         DspTickServices tick_services = machine_dsp_tick_services(&mach);
         Dsp54MachineStamp stamp = {mach.mad2.rtc_mono,
@@ -314,31 +313,31 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
     if (target == DESCRIPTOR_ORACLE_TARGET_KIND9) {
         /* Initial kind-1 and kind-2 fills are unrelated. Only a known zero
          * followed by initialized kind-9/parameter-4 may start this target. */
-        dsp54_test_data_store(core, 0x022Au, 1u);
-        dsp54_test_data_store(core, 0x022Cu, 1u);
-        dsp54_test_data_store(core, 0x022Du, 1u);
+        CHECK(dsp54_fixture_guest_store(core, 0x022Au, 1u));
+        CHECK(dsp54_fixture_guest_store(core, 0x022Cu, 1u));
+        CHECK(dsp54_fixture_guest_store(core, 0x022Du, 1u));
         dsp54_bridge_descriptor_oracle_service(c, now, &owner, 12u);
         dsp54_status(core, &status);
         CHECK((status.ifr_known & 1u) != 0u && (status.ifr & 1u) == 0u);
         CHECK(cobba_rf_fifo_count(&owner) == 0u);
 
-        dsp54_test_data_store(core, 0x022Cu, 2u);
+        CHECK(dsp54_fixture_guest_store(core, 0x022Cu, 2u));
         now.mono_cycles += 12u;
         c->tick_svc.clock.rtc_mono = now.mono_cycles;
         dsp54_bridge_descriptor_oracle_service(c, now, &owner, 12u);
         CHECK(cobba_rf_fifo_count(&owner) == 0u);
 
-        dsp54_test_data_store(core, 0x022Au, 0u);
-        dsp54_test_data_store(core, 0x022Cu, 9u);
-        dsp54_test_data_store(core, 0x022Du, 4u);
+        CHECK(dsp54_fixture_guest_store(core, 0x022Au, 0u));
+        CHECK(dsp54_fixture_guest_store(core, 0x022Cu, 9u));
+        CHECK(dsp54_fixture_guest_store(core, 0x022Du, 4u));
         now.mono_cycles += 12u;
         c->tick_svc.clock.rtc_mono = now.mono_cycles;
         dsp54_bridge_descriptor_oracle_service(c, now, &owner, 12u);
         CHECK(cobba_rf_fifo_count(&owner) == 0u);
 
         if (windows == 8u)
-            dsp54_test_data_store(core, 0x022Fu, 1u);
-        dsp54_test_data_store(core, 0x022Au, 1u);
+            CHECK(dsp54_fixture_guest_store(core, 0x022Fu, 1u));
+        CHECK(dsp54_fixture_guest_store(core, 0x022Au, 1u));
         now.mono_cycles += 12u;
         c->tick_svc.clock.rtc_mono = now.mono_cycles;
         dsp54_bridge_descriptor_oracle_service(c, now, &owner, 12u);
@@ -346,21 +345,21 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
                target == DESCRIPTOR_ORACLE_TARGET_KINDC_UPLOADED) {
         /* Kind C begins from a known empty request and C/4 initialized fill.
          * The first 32 real P27 reads then lock resident or uploaded phase. */
-        dsp54_test_data_store(core, 0x022Au, 0u);
-        dsp54_test_data_store(core, 0x022Cu, 0u);
-        dsp54_test_data_store(core, 0x022Du, 0u);
+        CHECK(dsp54_fixture_guest_store(core, 0x022Au, 0u));
+        CHECK(dsp54_fixture_guest_store(core, 0x022Cu, 0u));
+        CHECK(dsp54_fixture_guest_store(core, 0x022Du, 0u));
         descriptor_oracle_poll(c, &owner, &now);
         descriptor_oracle_store_request(core, 1u, 12u, 4u, 1u);
         now.mono_cycles += 12u;
         descriptor_oracle_poll(c, &owner, &now);
     } else {
-        dsp54_test_data_store(core, 0x022Au, 0u);
-        dsp54_test_data_store(core, 0x022Cu, 0u);
-        dsp54_test_data_store(core, 0x022Du, 0u);
+        CHECK(dsp54_fixture_guest_store(core, 0x022Au, 0u));
+        CHECK(dsp54_fixture_guest_store(core, 0x022Cu, 0u));
+        CHECK(dsp54_fixture_guest_store(core, 0x022Du, 0u));
         dsp54_bridge_descriptor_oracle_service(c, now, &owner, 12u);
-        dsp54_test_data_store(core, 0x022Au, 1u);
-        dsp54_test_data_store(core, 0x022Cu, 1u);
-        dsp54_test_data_store(core, 0x022Du, 1u);
+        CHECK(dsp54_fixture_guest_store(core, 0x022Au, 1u));
+        CHECK(dsp54_fixture_guest_store(core, 0x022Cu, 1u));
+        CHECK(dsp54_fixture_guest_store(core, 0x022Du, 1u));
         now.mono_cycles += 12u;
         c->tick_svc.clock.rtc_mono = now.mono_cycles;
         dsp54_bridge_descriptor_oracle_service(c, now, &owner, 12u);
@@ -526,8 +525,8 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
          * still queued. That current row cannot arm window two until all 32
          * real P27 reads consume the first window. */
         if (target == DESCRIPTOR_ORACLE_TARGET_KIND9) {
-            dsp54_test_data_store(core, 0x022Au, 0u);
-            dsp54_test_data_store(core, 0x022Fu, 2u);
+            CHECK(dsp54_fixture_guest_store(core, 0x022Au, 0u));
+            CHECK(dsp54_fixture_guest_store(core, 0x022Fu, 2u));
         }
         now.mono_cycles = due;
         c->tick_svc.clock.rtc_mono = due;
@@ -549,12 +548,12 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
          * kind 9 the preclear above remains current; warm reset must not
          * rewind the host-side cursor or lose the pending continuation. */
         if (target == DESCRIPTOR_ORACLE_TARGET_DEFAULT) {
-            dsp54_test_data_store(core, 0x022Au, 0u);
-            dsp54_test_data_store(core, 0x022Cu, 1u);
-            dsp54_test_data_store(core, 0x022Du, 1u);
+            CHECK(dsp54_fixture_guest_store(core, 0x022Au, 0u));
+            CHECK(dsp54_fixture_guest_store(core, 0x022Cu, 1u));
+            CHECK(dsp54_fixture_guest_store(core, 0x022Du, 1u));
         } else if (windows == 8u) {
             /* Native completion advances work from 2 to 1 before W2. */
-            dsp54_test_data_store(core, 0x022Fu, 1u);
+            CHECK(dsp54_fixture_guest_store(core, 0x022Fu, 1u));
         }
         dsp54_warm_reset(core, 0xFF80u);
         now.mono_cycles = due;
@@ -586,8 +585,8 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
             CHECK(atexit(descriptor_guard_exit_report) == 0);
             /* The guard runs before the diagnostic FIFO pop. A changed
              * transaction must stop here without cursor/FIFO advancement. */
-            dsp54_test_data_store(core, 0x022Cu, 1u);
-            dsp54_test_data_store(core, 0x022Du, 1u);
+            CHECK(dsp54_fixture_guest_store(core, 0x022Cu, 1u));
+            CHECK(dsp54_fixture_guest_store(core, 0x022Du, 1u));
             (void)c54x_port_read(c, 0x27u);
             CHECK(0); /* The typed diagnostic stop must not return. */
             goto done;

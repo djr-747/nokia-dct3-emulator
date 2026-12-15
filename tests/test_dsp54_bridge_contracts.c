@@ -13,6 +13,10 @@
  *
  */
 #include "dsp54_bridge_test_common.h"
+#include "dsp/mdi/mdi.h"
+#include "machine/dsp_boot_mdi.h"
+#include "services/dct3_calcul.h"
+#include "machine/dsp_cold_boot.h"
 #include "dsp54_bridge_diag.h"
 #include "dsp54_coded_xcch_tx.h"
 #include "harness/dsp_image_request.h"
@@ -20,6 +24,7 @@
 #include "gsm/radio/radio_acquisition.h"
 #include "gsm/l1/gsm_dl.h"
 #include "gsm/l1/gsm_gmsk.h"
+#include "gsm/l1/gsm_ul.h"
 #include "hw/cobba/cobba_rf_fcch.h"
 #include "hw/cobba/cobba_rf_phase_contract.h"
 #include "harness/diagnostics/dsp54_diag_edge_io.h"
@@ -35,9 +40,15 @@ extern int dsp54_bridge_rom6_output_contract_tests(void);
 extern int dsp54_ring_snapshot_contract_test(int replacement);
 extern int dsp54_bridge_rom6_request_contract_tests(void);
 extern int dsp54_bridge_synth_p0f_contract_tests(void);
+extern bool dsp_boot_csd_tx_slot_contract_test(void);
+extern bool dsp_boot_rom4_serving_compare_contract_test(void);
+extern bool dsp_boot_paging_contract_test(void);
 extern int dsp54_bridge_descriptor_oracle_contract_tests(void);
 extern int dsp54_bridge_descriptor_oracle_child_dispatch(int argc,
                                                          char **argv);
+extern int c54x_native_tx_timing_or_service_empty(
+    Dsp54BridgeCtx *bridge, Dsp54MachineStamp now,
+    CobbaRfOwner *owner, CobbaRfTxTiming *timing);
 extern void ctsi_rx_block_async_service(Dsp54MachineStamp now,
                                         struct CobbaRfState *rf);
 #if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
@@ -109,26 +120,6 @@ static Dsp54ImageResolveError init_with_env(Dct3Machine *machine,
  * keeps this check deterministic and independent of firmware/RF progress.
  * Output/cap assertions are made by the focused test invocation's stderr
  * contract (the callback itself remains read-only). */
-static void test_daramreadtrace_edge_contract(void)
-{
-    Dsp54 *dsp = dsp54_create(NULL, 0u);
-    CHECK(dsp != NULL);
-    if (!dsp)
-        return;
-    dsp54_set_pc(dsp, 0x1234u);
-    dsp54_diag_daramreadtrace_edge(dsp, C54X_EDGE_SPACE_DATA,
-                                   C54X_EDGE_ACCESS_READ, 0x0100u, 0xCAFEu);
-    dsp54_diag_daramreadtrace_edge(dsp, C54X_EDGE_SPACE_DATA,
-                                   C54X_EDGE_ACCESS_READ, 0x0100u, 0xCAFEu);
-    dsp54_diag_daramreadtrace_edge(dsp, C54X_EDGE_SPACE_DATA,
-                                   C54X_EDGE_ACCESS_READ, 0x0100u, 0xCAFEu);
-    dsp54_diag_daramreadtrace_edge(dsp, C54X_EDGE_SPACE_DATA,
-                                   C54X_EDGE_ACCESS_WRITE, 0x0100u, 0xCAFEu);
-    dsp54_diag_daramreadtrace_edge(dsp, C54X_EDGE_SPACE_PROG,
-                                   C54X_EDGE_ACCESS_READ, 0x0100u, 0xCAFEu);
-    dsp54_destroy(dsp);
-}
-
 static void test_daramtrace_multi_range_contract(void)
 {
     const char *names[] = {
@@ -153,10 +144,10 @@ static void test_daramtrace_multi_range_contract(void)
                                              DSP54_DARAMTRACE_MAX_RANGES) == 2u);
     CHECK(ranges[0].lo == 0x0080u && ranges[0].hi == 0x00cdu);
     CHECK(ranges[1].lo == 0x0518u && ranges[1].hi == 0x0519u);
-    dsp = dsp54_create(NULL, 0u);
+    dsp = dsp54_fixture_blank(DSP54_IMAGE_ROM6_PROGRAM);
     CHECK(dsp != NULL);
     if (dsp) {
-        dsp54_set_pc(dsp, 0x4bb7u);
+        dsp54_warm_reset(dsp, 0x4bb7u);
         dsp54_diag_daramtrace_write(dsp, 0x0080u, 0x0000u, 0x0001u);
         dsp54_diag_daramtrace_write(dsp, 0x0518u, 0x0000u, 0x0002u);
         dsp54_diag_daramtrace_write(dsp, 0x0100u, 0x0000u, 0x0003u);
@@ -214,11 +205,11 @@ static int found2627_child(int admitted)
     }
     dsp54_diag_2627_trace_test_reset();
     dsp54_diag_daramtrace_test_reset();
-    dsp = dsp54_create(NULL, 0u);
+    dsp = dsp54_fixture_blank(DSP54_IMAGE_ROM6_PROGRAM);
     if (!dsp)
         return EXIT_FAILURE;
     if (admitted) {
-        dsp54_set_pc(dsp, 0x220bu);
+        dsp54_warm_reset(dsp, 0x220bu);
         dsp54_diag_daramtrace_write(dsp, 0x2627u, 0x0000u, 0x0080u);
         dsp54_diag_daramtrace_write(dsp, 0x2627u, 0x0000u, 0x0080u);
     } else {
@@ -590,7 +581,6 @@ static void test_backend_lifecycle_reinit(void)
     /* TX lanes are the explicit unresolved-visibility exception. Production
      * P39 must retain its address-level block-epoch callback. */
     CHECK(first->p39.block_commit_cb == cobba_p39_block_commit);
-    CHECK(first->sem.reserved_rf_prov_mode2_armed == 0);
 
     /* destroy clears the ownership root and frees the context */
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
@@ -606,10 +596,8 @@ static void test_backend_lifecycle_reinit(void)
 
     /* reset re-arms lifecycle state without disturbing ownership */
     second->state = 1;
-    second->sem.reserved_rf_prov_mode2_armed = 1;
     machine_dsp_backend_reset(&mach, mad2_active_dsp(m));
     CHECK(second->state == 0);
-    CHECK(second->sem.reserved_rf_prov_mode2_armed == 0);
     CHECK(second->p39.block_commit_cb == cobba_p39_block_commit);
     CHECK(m->dsp_backend == second);
 
@@ -619,31 +607,17 @@ static void test_backend_lifecycle_reinit(void)
     CHECK(m->dsp_backend == 0);
 }
 
-/* ---- MDI keep-alive chain: ring-aware self-test reply + not-full gate --
- * Regression (3310 3-leg, post-TCH-assignment): the MDIRCV queue sits
- * skewed (head=0x84, tail=0x80, zero content) and two gates combined to
- * starve task-4 until the 0xE4 watchdog staged SWDSP reason 0x68:
- * (1) the self-test responder demanded the queue sit EXACTLY at base
- * (head==tail==0x80), so a {0x70,0x0D} arriving at an empty-but-advanced
- * ring never got its {74,0x0D} reply -> selftest_replied stuck 0 ->
- * keep-alive protocol_ready stuck 0; (2) the keep-alive demanded an empty
- * ring, so even armed it could never heal a skewed ring. Fixed: the
- * responder fires on empty-anywhere (SIML parity) and the keep-alive
- * deposits whenever the ring is not full. Scenario A pins the arming rule
- * (silence before the handshake); B runs the whole chain in one tick.
- */
+/* Pass-through self-test replies must respect the current ring cursor. */
 #include "dsp/host/dsp_driver.h"
 extern void dsp_mailbox_tick(Mad2 *m, DspDriverState *drv);
 
-static void test_keepalive_skewed_ring_deposits(void)
+static void test_mailbox_selftest_advanced_ring(void)
 {
     Dct3Machine mach;
     Mad2 *m = &mach.mad2;
     DspDriverState drv;
     uint8_t *mem;
     const uint32_t Q = 0x10100u, HP = 0x101CAu, TP = 0x101C8u;
-
-    /* hermetic cadence: no A/B replay, no skips */
 
     memset(&mach, 0, sizeof mach);
     memset(&drv, 0, sizeof drv);
@@ -658,40 +632,29 @@ static void test_keepalive_skewed_ring_deposits(void)
     m->fw.mdircv_tail = TP;
     m->rtc_mono = 100000000ull;
     m->dsp_selftest_off = 0;
-    /* A: arming — skewed ring, DSP live, but the self-test handshake never
-     * completed (no st_req, selftest_replied==0). The keep-alive must stay
-     * silent: no spontaneous chatter before the DSP-observed protocol
-     * transition. */
+    /* No request pending. Leave the skewed ring untouched. */
     mem[HP] = 0x00; mem[HP + 1] = 0x84;   /* head advanced, zero content */
     mem[TP] = 0x00; mem[TP + 1] = 0x80;   /* tail parked at base: skewed */
     drv.running = 1;
     drv.selftest_replied = 0;
     drv.st_req = 0;
-    drv.hb_next_cyc = 0;
     dsp_mailbox_tick(m, &drv);
     CHECK(mem[TP] == 0x00 && mem[TP + 1] == 0x80);
-    CHECK(drv.hb_pulses == 0);
 
-    /* B: the {0x70,0x0D} request lands while the queue is empty-but-advanced
-     * (0x84/0x84, post-consumption park — the 3310 shape). One tick must run
-     * the whole chain: self-test reply deposited at the 0x84 window
-     * (ring-aware, not base-pinned) AND the keep-alive chatter word behind it
-     * (not-full gate over the now non-empty ring), FIQ0 raised. */
+    /* The request arrives once the consumer has caught up at 0x84.
+     * The reply occupies two words, with no unsolicited data after it. */
     mem[HP] = 0x00; mem[HP + 1] = 0x84;
     mem[TP] = 0x00; mem[TP + 1] = 0x84;   /* empty, advanced */
     m->fiq_pending = 0;
     drv.st_req = 1;                        /* MDISND {0x70,0x0D} observed */
     drv.selftest_replied = 0;
-    drv.hb_pulses = 0;
-    drv.hb_next_cyc = 0;
     dsp_mailbox_tick(m, &drv);
     CHECK(drv.selftest_replied == 1);
     CHECK(drv.st_req == 0);
     CHECK(mem[Q + 8] == 0x02 && mem[Q + 9] == 0x74 &&
               mem[Q + 10] == 0x0D && mem[Q + 11] == 0x00);
-    CHECK(mem[TP] == 0x00 && mem[TP + 1] == 0x87);
-    CHECK(mem[Q + 12] == 0x03);
-    CHECK(drv.hb_pulses == 1);
+    CHECK(mem[TP] == 0x00 && mem[TP + 1] == 0x86);
+    CHECK(mem[Q + 12] == 0x00);
     CHECK((m->fiq_pending & 0x01u) != 0);
     free(mem);
 }
@@ -706,14 +669,22 @@ static void test_hpi_mapping(void)
     const ModelProfile *save;
 
     /* window boundaries */
-    CHECK(dsp54_hpi_in_window(DSP54_HPI_LO));
-    CHECK(dsp54_hpi_in_window(DSP54_HPI_HI));
-    CHECK(!dsp54_hpi_in_window(DSP54_HPI_LO - 1u));
-    CHECK(!dsp54_hpi_in_window(DSP54_HPI_HI + 1u));
+    CHECK(dsp_hpi_host_contains(DSP_HPI_HOST_BASE));
+    CHECK(dsp_hpi_host_contains(DSP_HPI_HOST_LAST));
+    CHECK(!dsp_hpi_host_contains(DSP_HPI_HOST_BASE - 1u));
+    CHECK(!dsp_hpi_host_contains(DSP_HPI_HOST_LAST + 1u));
 
     /* word index: consecutive 16-bit MCU addresses -> consecutive words */
-    CHECK(dsp54_hpi_word_index(DSP54_HPI_LO) == 0);
-    CHECK(dsp54_hpi_word_index(DSP54_HPI_LO + 2u) == 1);
+    CHECK(dsp_hpi_host_index(DSP_HPI_HOST_BASE) == 0);
+    CHECK(dsp_hpi_host_index(DSP_HPI_HOST_BASE + 2u) == 1);
+    CHECK(dsp_hpi_host_index(DSP_HPI_HOST_LAST) == DSP_HPI_WORD_COUNT - 1u);
+
+    DspHpiWrite write = dsp_hpi_decode_write(4, 0xF7BB1357u);
+    CHECK(write.count == 2 && write.words[0] == 0xF7BBu && write.words[1] == 0x1357u);
+    write = dsp_hpi_decode_write(2, 0x2468u);
+    CHECK(write.count == 1 && write.words[0] == 0x2468u);
+    write = dsp_hpi_decode_write(1, 0xABu);
+    CHECK(write.count == 1 && write.words[0] == 0xABu);
     CHECK(dsp54_hpi_shared_dsp_addr(0x0800u));
     CHECK(dsp54_hpi_shared_dsp_addr(0x0fffu));
     CHECK(!dsp54_hpi_shared_dsp_addr(0x07ffu));
@@ -726,17 +697,21 @@ static void test_hpi_mapping(void)
     memset(&prof, 0, sizeof prof);
     m->model = &prof;
     save = m->model;
-    CHECK(dsp54_hpi_norm(m, DSP54_HPI_LO) == DSP54_HPI_LO);
+    CHECK(dsp54_hpi_norm(m, DSP_HPI_HOST_BASE) == DSP_HPI_HOST_BASE);
 
     /* 3210-style bulk-upload alias: MCU 0x11000..0x11FFF folds onto HPI */
     prof.dsp_hpi_alias_base = 0x00110000u;
-    CHECK(dsp54_hpi_norm(m, 0x00110000u) == DSP54_HPI_LO);
-    CHECK(dsp54_hpi_norm(m, 0x00110FFEu) == DSP54_HPI_LO + 0xFFEu);
+    CHECK(dsp54_hpi_norm(m, 0x00110000u) == DSP_HPI_HOST_BASE);
+    CHECK(dsp54_hpi_norm(m, 0x00110FFEu) == DSP_HPI_HOST_BASE + 0xFFEu);
+    CHECK(dsp_hpi_host_address(0x0010FFFFu, prof.dsp_hpi_alias_base) == 0x0010FFFFu);
+    CHECK(dsp_hpi_host_address(0x00111000u, prof.dsp_hpi_alias_base) == 0x00111000u);
     /* inside the alias window only; canonical window passes through */
     CHECK(dsp54_hpi_norm(m, 0x0011000u) == 0x0011000u);
     CHECK(dsp54_hpi_norm(m, 0x00120000u) == 0x00120000u);
     (void)save;
 }
+
+#include "test_dsp54_bridge_contracts_event_boot.h"
 
 /* ---- Physical DSPIF doorbell gating (Unit 5 slice 3) ----------------- */
 
@@ -1251,132 +1226,30 @@ static void test_p0f_zero_transfer(void)
 
 /* ---- DSP tick ratio accumulator (Unit 8 slice 1) ---------------------- */
 
-/* Independent uint64_t reference for the public test seam.  Unsigned
+/* Independent uint64_t reference for the bridge clock conversion.  Unsigned
  * arithmetic intentionally wraps modulo 2^64, matching the production
  * accumulator's historical contract before the fixed-ratio fast path. */
-static int ratio_budget_reference(uint64_t elapsed, uint64_t num,
+static uint64_t ratio_clocks_reference(uint64_t elapsed, uint64_t num,
                                   uint64_t den, uint64_t *remainder)
 {
     uint64_t scaled = elapsed * num + *remainder;
     uint64_t budget = scaled / den;
     *remainder = scaled % den;
-    return budget > 100000u ? 100000 : (int)budget;
+    return budget;
 }
 
-static void test_tick_ratio_budget(void)
-{
-    uint64_t rem = 0;
-
-    /* canonical 7/2 ratio: whole frames first */
-    CHECK(mad2_dsp_c54x_test_tick_ratio_budget(2u, 7, 2, &rem) == 7 && rem == 0);
-
-    /* sub-instruction remainder carries into the next call:
-     * 1 host cycle -> floor(7/2)=3, rem 1; next single cycle ->
-     * (7+1)/2 = 4, rem 0.  Two cycles total: 3+4 = 7 = 2*7/2. */
-    rem = 0;
-    CHECK(mad2_dsp_c54x_test_tick_ratio_budget(1u, 7, 2, &rem) == 3 && rem == 1);
-    CHECK(mad2_dsp_c54x_test_tick_ratio_budget(1u, 7, 2, &rem) == 4 && rem == 0);
-
-    /* zero elapsed: a lone remainder bit is below one instruction --
-     * budget 0, remainder preserved for the next call */
-    rem = 1;
-    CHECK(mad2_dsp_c54x_test_tick_ratio_budget(0u, 7, 2, &rem) == 0 && rem == 1);
-    rem = 0;
-    CHECK(mad2_dsp_c54x_test_tick_ratio_budget(0u, 7, 2, &rem) == 0 && rem == 0);
-
-    /* saturation: a huge stall cannot exceed the slice cap */
-    mad2_dsp_c54x_test_tick_ratio_budget(0xFFFFFFFFFFFFFF00ull, 7, 2, &rem);
-    CHECK(mad2_dsp_c54x_test_tick_ratio_budget(0xFFFFFFFFFFFFFF00ull, 7, 2,
-                                               &rem) == 100000);
-
-    /* Exhaust the low range for both legal remainder states.  This catches
-     * carries across the odd/even boundary and proves the shift/add path is
-     * byte-for-byte equivalent to the reference, not merely long-run close. */
-    {
-        uint64_t elapsed;
-        for (elapsed = 0; elapsed < 8192u; ++elapsed) {
-            uint64_t expected_rem;
-            int expected, actual;
-
-            expected_rem = elapsed & 1u;
-            expected = ratio_budget_reference(elapsed, 7u, 2u,
-                                              &expected_rem);
-            rem = elapsed & 1u;
-            actual = mad2_dsp_c54x_test_tick_ratio_budget(elapsed, 7u, 2u,
-                                                          &rem);
-            CHECK(actual == expected && rem == expected_rem);
-
-            expected_rem = (elapsed + 1u) & 1u;
-            expected = ratio_budget_reference(elapsed, 7u, 2u,
-                                              &expected_rem);
-            rem = (elapsed + 1u) & 1u;
-            actual = mad2_dsp_c54x_test_tick_ratio_budget(elapsed, 7u, 2u,
-                                                          &rem);
-            CHECK(actual == expected && rem == expected_rem);
-        }
-    }
-
-    /* Probe cap transitions and multiplication-wrap edges. */
-    {
-        static const uint64_t values[] = {
-            0u, 1u, 2u, 3u, 28571u, 28572u, 28573u,
-            100000u, 0x100000000ull, 0x7FFFFFFFFFFFFFFFull,
-            0x8000000000000000ull, 0xFFFFFFFFFFFFFF00ull,
-            0xFFFFFFFFFFFFFFFEull, 0xFFFFFFFFFFFFFFFFull
-        };
-        size_t i;
-        for (i = 0; i < sizeof values / sizeof values[0]; ++i) {
-            uint64_t expected_rem, actual_rem;
-            int expected, actual;
-
-            expected_rem = 0u;
-            expected = ratio_budget_reference(values[i], 7u, 2u,
-                                              &expected_rem);
-            actual_rem = 0u;
-            actual = mad2_dsp_c54x_test_tick_ratio_budget(values[i], 7u, 2u,
-                                                          &actual_rem);
-            CHECK(actual == expected && actual_rem == expected_rem);
-
-            /* Denominator-one is an optimized arbitrary-numerator fallback;
-             * even a stale incoming remainder must be discarded exactly as
-             * the reference modulo-1 operation does. */
-            expected_rem = 37u;
-            expected = ratio_budget_reference(values[i], 13u, 1u,
-                                              &expected_rem);
-            actual_rem = 37u;
-            actual = mad2_dsp_c54x_test_tick_ratio_budget(values[i], 13u, 1u,
-                                                          &actual_rem);
-            CHECK(actual == expected && actual_rem == expected_rem);
-        }
-    }
-
-    /* Non-canonical ratios continue through the original divide/modulo path;
-     * exercise equivalent and unrelated pairs over a carried sequence. */
-    {
-        static const uint64_t num[] = { 14u, 35u, 3u, 17u };
-        static const uint64_t den[] = { 4u, 10u, 5u, 9u };
-        static const uint64_t elapsed[] = { 0u, 1u, 2u, 7u, 101u,
-            1000000u, 0xFFFFFFFFFFFFFF00ull };
-        size_t r, i;
-        for (r = 0; r < sizeof num / sizeof num[0]; ++r) {
-            uint64_t expected_rem = 0u;
-            uint64_t actual_rem = 0u;
-            for (i = 0; i < sizeof elapsed / sizeof elapsed[0]; ++i) {
-                int expected = ratio_budget_reference(elapsed[i], num[r],
-                                                       den[r], &expected_rem);
-                int actual = mad2_dsp_c54x_test_tick_ratio_budget(
-                    elapsed[i], num[r], den[r], &actual_rem);
-                CHECK(actual == expected && actual_rem == expected_rem);
-            }
-        }
-    }
-}
+#include "test_dsp54_bridge_clock_grants.h"
 
 /* ---- COBBA free-running re-arm grid ------------------------------------ */
 
 static void test_cobba_arm_next(void)
 {
     const uint64_t P = 1625u;   /* 8 kHz codec at 13 MHz host */
+
+    CHECK(c54x_cobba_quiet_deadline(0, 0u) == UINT64_MAX);
+    CHECK(c54x_cobba_quiet_deadline(0, P) == 0u);
+    CHECK(c54x_cobba_quiet_deadline(1, 0u) == 0u);
+    CHECK(c54x_cobba_quiet_deadline(1, P) == P);
 
     /* Arming catches the next rtc=0-anchored grid edge, never enable+period:
      * enabling the receiver cannot rephase the external free-running clock. */
@@ -1441,6 +1314,8 @@ static void test_dsp54_event_latch(void)
      * ROM upload), so the standard WARNING prints; the release itself is what
      * matters here. */
     mad2_write(&mach, 0u, 0x00020002u, 2, 0x0001u);
+    CHECK(c->selected_image_protocol_valid &&
+          c->selected_image_protocol == DSP54_RF_PROTOCOL_ROM4);
 
     /* Known quiescent state: latch down, ring empty, fully masked (level 0).
      * The first eval adopts the tail cursor; it must NOT set the latch. */
@@ -1592,7 +1467,7 @@ static void test_port1_timer_latch_survives_mcu_write(void)
  * MUST be MCU-visible at [0x100E0] — the FW APICMD gate polls it for "DSP
  * consumed". Single api_ram store, no latch/bank/shadow in between. Uses
  * the true MCU bus path (mad2_write/mad2_read) and the true DSP core store
- * path (dsp54_test_data_store -> data_write). Two rounds rule out
+ * path (guest ST to the shared cell). Two rounds rule out
  * one-shot/counter artifacts of the "Nth clear lost" class. */
 static void test_apicmd_mailbox_clear_sync(void)
 {
@@ -1617,7 +1492,7 @@ static void test_apicmd_mailbox_clear_sync(void)
         CHECK(mad2_read(&mach, 0u, 0x000100E0u, 2, 0u) == 1u);
         CHECK(dsp54_data_peek(c->dsp, 0x0870u) == 1u);
         /* ROM ISR clear: DSP store 0, then the FW gate must read 0. */
-        dsp54_test_data_store(c->dsp, 0x0870u, 0u);
+        CHECK(dsp54_fixture_guest_store(c->dsp, 0x0870u, 0u));
         CHECK(mad2_read(&mach, 0u, 0x000100E0u, 2, 0u) == 0u);
         CHECK(dsp54_data_peek(c->dsp, 0x0870u) == 0u);
     }
@@ -1747,9 +1622,45 @@ static void test_two_mad2_isolation(void)
 
 /* ---- snapshot envelope schema (Unit 10 slice 1) ----------------------- */
 
+/* The in-process envelope accepts the current native layout only.
+ * Use a complete candidate so each rejection exercises the intended field. */
+static void test_snapshot_rejection(Dsp54BridgeCtx *c, uint8_t *snapshot,
+                                    size_t len, const DspHostServices *svc)
+{
+    uint32_t version;
+    memcpy(&version, snapshot + 8, sizeof version);
+    dsp54_hpi_write(c->dsp, 0x000100A8u, 0x3333u);
+    CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, len - 1, svc) != 0);
+    const uint32_t incompatible[] = { 4, 48, 53, 59, 60, version - 1, version + 1 };
+    for (unsigned i = 0; i < sizeof incompatible / sizeof incompatible[0]; ++i) {
+        memcpy(snapshot + 8, &incompatible[i], sizeof version);
+        CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, len, svc) != 0);
+    }
+    memcpy(snapshot + 8, &version, sizeof version);
+    const size_t invalid[] = {
+        offsetof(Dsp54BridgeCtx, accessory.link.reply_next),
+        offsetof(Dsp54BridgeCtx, accessory.link.reply_end),
+        offsetof(Dsp54BridgeCtx, accessory.link.startup_phase),
+        offsetof(Dsp54BridgeCtx, accessory.link.powerup_next),
+        offsetof(Dsp54BridgeCtx, accessory.link.keys.head),
+        offsetof(Dsp54BridgeCtx, accessory.controller.board),
+        offsetof(Dsp54BridgeCtx, accessory.external),
+    };
+    for (unsigned i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        uint8_t *field = snapshot + 16u + invalid[i];
+        const uint8_t saved = *field;
+        *field = 0xffu;
+        CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, len, svc) != 0);
+        CHECK(!c->accessory.controller.board && c->accessory.link.frame_words == 1u);
+        *field = saved;
+    }
+    CHECK(dsp54_hpi_read(c->dsp, 0x000100A8u) == 0x3333u);
+    CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, len, svc) == 0);
+    CHECK(dsp54_hpi_read(c->dsp, 0x000100A8u) == 0x2222u);
+}
+
 static void test_snapshot_schema_and_observer_contracts(void)
 {
-    dsp54_test_use_local_snapshot_stage();
     setenv("DSP54_COSIM", "1", 1);
     Dct3Machine mach;
     Mad2 *m = &mach.mad2;
@@ -1780,56 +1691,9 @@ static void test_snapshot_schema_and_observer_contracts(void)
     memcpy(bad + 8, &ver, 4);
     CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
 
-    /* Historical envelope versions fail closed even with well-formed
-     * framing (snapshot backward compatibility unsupported). */
-    {
-        uint32_t hist;
-        uint32_t cb = (uint32_t)sizeof(Dsp54BridgeCtx);
-        memcpy(bad, "D54SNAP\0", 8);
-        hist = 29;
-        memcpy(bad + 8, &hist, 4);
-        CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-        hist = 30;
-        memcpy(bad + 8, &hist, 4);
-        CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-        hist = 31;
-        memcpy(bad + 8, &hist, 4);
-        CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-        hist = 28;
-        memcpy(bad + 8, &hist, 4);
-        memcpy(bad + 12, &cb, 4);
-        CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-        hist = 27;
-        memcpy(bad + 8, &hist, 4);
-        CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-        hist = 4;
-        memcpy(bad + 8, &hist, 4);
-        CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-    }
-
-    ver = 32;                                  /* prior bridge schema: rejected */
-    memcpy(bad + 8, &ver, 4);
-    {
-        uint32_t cb = (uint32_t)sizeof(Dsp54BridgeCtx);
-        memcpy(bad + 12, &cb, 4);
-    }
-    CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-    ver = 33;                                  /* previous schema: rejected */
-    memcpy(bad + 8, &ver, 4);
-    CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-    ver = 34;                                  /* older schema, rejected */
-    memcpy(bad + 8, &ver, 4);
-    CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-    ver = 35;                                  /* previous schema, short body */
-    memcpy(bad + 8, &ver, 4);
-    CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-    ver = 36;                                  /* current schema, short body */
-    memcpy(bad + 8, &ver, 4);
-    CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-
     /* The appended ROM6 counter registers and selected-image binding travel
      * in the raw D54SNAP context with the existing per-machine timer state. */
-    c->dsp = dsp54_create(NULL, 0);
+    c->dsp = dsp54_fixture_blank(DSP54_IMAGE_ROM6_PROGRAM);
     c->state = c->dsp ? 1 : 0;
     CHECK(c->dsp != NULL);
     if (c->dsp) {
@@ -1904,6 +1768,10 @@ static void test_snapshot_schema_and_observer_contracts(void)
         c->pa09_compare.acquisition_window_count = 992u;
         c->pa09_compare.acquisition_replay_active = 1u;
         c->pa09_compare.acquisition_replay_offset = 960u;
+        CHECK(dsp54_accif_transmit(&c->accessory.serial, 1200u, 2257u, 0x1e28u));
+        dsp54_mu4_link_transmitted(&c->accessory.link, 0u, 0x1e28u);
+        c->accessory.link.powerup_due = MU4_POWERUP_RTC;
+        c->accessory.link.startup_phase = MU4_STARTUP_REGISTRATION;
         snap_len = mad2_dsp_c54x.snapshot_size(c);
         snap = snap_len ? (uint8_t *)malloc(snap_len) : NULL;
         CHECK(snap != NULL);
@@ -1926,13 +1794,23 @@ static void test_snapshot_schema_and_observer_contracts(void)
                   DSP54_BRIDGE_REQUESTS_OK);
             CHECK(request_edge == DSP54_REQUEST_EDGE_POSSIBLE);
             dsp54_host_interrupt_evidence(c->dsp, 18,
-                                          C54X_IRQ_EDGE_POSSIBLE);
+                                          DSP54_REQUEST_EDGE_POSSIBLE);
             dsp54_status(c->dsp, &irq_status);
             CHECK((irq_status.ifr_known & (1u << 2)) == 0u);
 
             /* Restore the earlier real known-low bridge/core/context image. */
+            c->accessory.serial = (Dsp54Accif){0};
+            c->accessory.link = (Dsp54Mu4Link){0};
             CHECK(mad2_dsp_c54x.snapshot_load(
                       c, snap, snap_len, &svc) == 0);
+            CHECK(dsp54_accif_deadline(&c->accessory.serial) == 3457u);
+            Dsp54AccifEvents serial = dsp54_accif_service(&c->accessory.serial, 3457u);
+            CHECK(serial.requests == DSP54_ACCIF_P1_TX);
+            CHECK(serial.transmitted == 0x1e28u);
+            CHECK(c->accessory.link.frame_words == 1u);
+            CHECK(c->accessory.link.frame_xor == 0x1e28u);
+            CHECK(c->accessory.link.powerup_due == MU4_POWERUP_RTC);
+            CHECK(c->accessory.link.startup_phase == MU4_STARTUP_REGISTRATION);
             CHECK(c->sem.synth.rom6.gain_word == 0x801Eu);
             CHECK(c->sem.synth.rom6.gain_present == 1u);
             CHECK(c->sem.synth.rom6.gain_valid == 1u);
@@ -1962,7 +1840,7 @@ static void test_snapshot_schema_and_observer_contracts(void)
                   DSP54_BRIDGE_REQUESTS_OK);
             CHECK(request_edge == DSP54_REQUEST_EDGE_POSSIBLE);
             dsp54_host_interrupt_evidence(c->dsp, 18,
-                                          C54X_IRQ_EDGE_POSSIBLE);
+                                          DSP54_REQUEST_EDGE_POSSIBLE);
             dsp54_status(c->dsp, &irq_status);
             CHECK((irq_status.ifr_known & (1u << 2)) == 0u);
             CHECK(c->requests.line == DSP54_REQUEST_LINE_UNKNOWN);
@@ -1976,9 +1854,8 @@ static void test_snapshot_schema_and_observer_contracts(void)
                  * to an old hardcoded "current" version makes all subsequent
                  * protocol/clock restoration checks exercise a corrupt blob. */
                 memcpy(&current_schema, snap + 8, sizeof current_schema);
-                CHECK(current_schema > 0u && current_schema < 1024u);
-                for (uint32_t prior = 0u;
-                     prior < current_schema && prior < 1024u; ++prior) {
+                CHECK(current_schema >= 51u && current_schema < 1024u);
+                for (uint32_t prior = 0u; prior < 48u; ++prior) {
                     memcpy(snap + 8, &prior, sizeof prior);
                     CHECK(mad2_dsp_c54x.snapshot_load(
                               c, snap, snap_len, &svc) != 0);
@@ -2112,7 +1989,7 @@ static void test_snapshot_schema_and_observer_contracts(void)
                           DSP54_BRIDGE_REQUESTS_OK);
                     CHECK(request_edge == DSP54_REQUEST_EDGE_DEFINITE);
                     dsp54_host_interrupt_evidence(c->dsp, 18,
-                                                  C54X_IRQ_EDGE_DEFINITE);
+                                                  DSP54_REQUEST_EDGE_DEFINITE);
                     CHECK(mad2_dsp_c54x.snapshot_save(
                               c, snap, snap_len) == 0);
 
@@ -2155,6 +2032,7 @@ static void test_snapshot_schema_and_observer_contracts(void)
                     CHECK(c->requests.pending == 0x000Au);
                     CHECK(c->requests.mask == 0xFFFFu);
                     CHECK(c->requests.mask_valid == 1u);
+                    test_snapshot_rejection(c, snap2, snap2_len, &svc);
                     free(snap2);
                 }
             }
@@ -2163,7 +2041,7 @@ static void test_snapshot_schema_and_observer_contracts(void)
     }
 
     CHECK(m->dsp_backend == c && dsp54_snapshot_observer_contract_test() == 0);
-    CHECK(dsp54_core_tmp_path_contract_test() == 0);
+    CHECK(dsp54_core_buffer_contract_test(c->dsp) == 0);
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 }
 
@@ -2478,26 +2356,6 @@ static void test_port0c_mask003c_latch(void)
     CHECK(c54x_port_read(c, 0x13u) == 0u);
     c54x_port_write(c, 0x0Cu, 0x0000u);
     CHECK(c54x_port_read(c, 0x0Cu) == 0u);
-}
-
-/* Ledger Updates 8-9 depend on the "3C"/"0D" knob names enabling just that
- * op; a bare numeric nonzero enables all ops. "0", empty and unset disable.
- * (The atoi-only enable silently dropped the named selections.) */
-static void test_pay5110_knob_selection(void)
-{
-    int en = -1, op = -1;
-    dsp54_pay5110_resolve("3C", &en, &op);
-    CHECK(en == 1); CHECK(op == 0x3C);
-    dsp54_pay5110_resolve("0D", &en, &op);
-    CHECK(en == 1); CHECK(op == 0x0D);
-    dsp54_pay5110_resolve("1", &en, &op);
-    CHECK(en == 1); CHECK(op == 0);
-    dsp54_pay5110_resolve("0", &en, &op);
-    CHECK(en == 0);
-    dsp54_pay5110_resolve("", &en, &op);
-    CHECK(en == 0);
-    dsp54_pay5110_resolve(NULL, &en, &op);
-    CHECK(en == 0);
 }
 
 /* MDISND replay seam (DSP54_MDISND_INJECT): the captured 5110 op=02 must
@@ -3527,6 +3385,9 @@ static void test_native_tx_timing_clock_providers(void)
         CHECK(timing.compare_value == 4889u && timing.compare_valid &&
               timing.compare_armed);
         CHECK(timing.frame_period_cycles == 60000u);
+        test_unassigned_rf_tail(&c, rf_now);
+        test_scan_timing(&c, rf_now);
+        test_live_tx_frame_trim(&c, rf_now);
         /* ATD1: next-due bound is the earlier TX edge, lowered by a
          * pending PA09 compare. */
         CHECK(mad2_dsp_c54x_test_next_due_mono(&c, rf_now, 0u) ==
@@ -3692,7 +3553,10 @@ static void diag_tx_ram_oracle_guest_store_pair(
     /* Seed AR3 with a genuine guest STM, then execute the canonical
      * ROM6 7FF0/7FF1 STH/STL pair. Both stores cross the installed core
      * interest bitmap and production callback; no helper bypass. */
-    static const uint8_t ar3_store[] = { 0x77u, 0x13u, 0x04u, 0x56u };
+    static const uint8_t ar3_store[] = {
+        0x77, 0x13, 0x04, 0x56, /* STM #0456h, AR3 */
+        0xf0, 0x73, 0x7f, 0xf0, /* B 7ff0h */
+    };
     Dsp54Status store_status;
     if (!enabled) {
         /* Replacing only the callback leaves the lifecycle-installed
@@ -3700,18 +3564,16 @@ static void diag_tx_ram_oracle_guest_store_pair(
         dsp54_set_data_write_cb(c->dsp,
             diag_tx_ram_oracle_count_target_store, target_callback_count);
     }
-    dsp54_load_block(c->dsp, 0x3000u, ar3_store, sizeof ar3_store);
-    dsp54_set_pc(c->dsp, 0x3000u);
-    CHECK(dsp54_step(c->dsp, 1) == 1);
-    dsp54_set_pc(c->dsp, 0x7FF0u);
-    CHECK(dsp54_step(c->dsp, 1) == 1);
+    dsp54_fixture_program(c->dsp, ar3_store, sizeof ar3_store);
+    CHECK(dsp54_step_cycles(c->dsp, 6) == 2);
+    CHECK(dsp54_step_cycles(c->dsp, 1) == 1);
     if (enabled && c->sem.rf_runtime) {
         CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.collecting);
         CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.word_count == 1u);
         CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.next_address ==
               DSP54_CODED_XCCH_TX_FIRST_ADDR - 1u);
     }
-    CHECK(dsp54_step(c->dsp, 1) == 1);
+    CHECK(dsp54_step_cycles(c->dsp, 1) == 1);
     dsp54_status(c->dsp, &store_status);
     CHECK(store_status.pc == 0x7FF2u);
     if (enabled && c->sem.rf_runtime) {
@@ -3803,7 +3665,6 @@ static void diag_tx_ram_oracle_lifecycle_child(int mode)
     int rx_enabled = mode == 2;
     int rx_refused = mode == 3;
 
-    dsp54_test_use_local_snapshot_stage();
     setenv("DSP54_COSIM", "1", 1);
     setenv("DSP54_PRIVATE_OBS", "1", 1);
     setenv("DSP54_IMAGE", "firmware/dsp/rom6/program.be16", 1);
@@ -3828,10 +3689,6 @@ static void diag_tx_ram_oracle_lifecycle_child(int mode)
     if (!c)
         goto done;
     CHECK(c->sem.rf_runtime == NULL);
-    CHECK(offsetof(Dsp54Sem, rf_runtime) ==
-          offsetof(Dsp54Sem, reserved_rach_dsp));
-    CHECK(sizeof c->sem.rf_runtime ==
-          sizeof c->sem.reserved_rach_dsp);
     mad2_dsp_c54x_ensure_init(&mach.mad2);
     CHECK(c->dsp != NULL);
     if (!c->dsp)
@@ -3889,7 +3746,11 @@ static void diag_tx_ram_oracle_lifecycle_child(int mode)
             CHECK(saved_pointer == NULL);
         }
         CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, size, &services) == 0);
-        CHECK(c->sem.rf_runtime == NULL);
+        CHECK(c->sem.rf_runtime != NULL);
+        if (c->sem.rf_runtime) {
+            CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.enabled);
+            CHECK(!c->sem.rf_runtime->rx_conjugation.enabled);
+        }
         goto done;
     }
     /* A second default-off bind must not rewrite storage borrowed by the
@@ -3975,14 +3836,18 @@ static void diag_tx_ram_oracle_lifecycle_child(int mode)
         CHECK(saved_pointer == NULL);
     }
     CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, size, &services) == 0);
-    CHECK(c->sem.rf_runtime == NULL);
-    /* The live sidecar must be freed before load; a second load must not
-     * replay/free the old address or resurrect its diagnostic transaction. */
+    /* Repeated restore replaces the bitmap and recovers the partial block. */
     CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, size, &services) == 0);
-    CHECK(c->sem.rf_runtime == NULL);
-    /* The restored core must borrow baseline storage, not the freed sidecar
-     * bitmap. Its actual stores must therefore no longer reach this range. */
-    diag_tx_ram_oracle_guest_store_pair(c, 0, &target_callback_count);
+    CHECK(c->sem.rf_runtime != NULL);
+    if (c->sem.rf_runtime) {
+        CHECK(c->sem.rf_runtime->tx_lane_base == 0x2A84u);
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.enabled);
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.collecting);
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.word_count == 1u);
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.next_address ==
+              DSP54_CODED_XCCH_TX_FIRST_ADDR - 1u);
+        CHECK(!c->sem.rf_runtime->rx_conjugation.enabled);
+    }
     machine_dsp_backend_reset(&mach, mad2_active_dsp(&mach.mad2));
     CHECK(c->sem.rf_runtime == NULL);
     mad2_dsp_c54x_ensure_init(&mach.mad2);
@@ -4199,6 +4064,15 @@ static void test_domain_live_switch(void)
                       inrec.values[0] == 0x04u);
                 CHECK(inrec.addrs[1] == 0x00030001u &&
                       inrec.values[1] == 0x02u);
+
+                before = m->dsp_steps;
+                CHECK(dsp_domain_defer_input(&mach, 0x00030000u, 2, 0x04u) == 1);
+                CHECK(inrec.n == 2u);
+                CHECK(dsp_domain_sync_reason(&mach, DSP_SYNC_SNAPSHOT) == 0);
+                CHECK(m->dsp_steps == before);
+                CHECK(inrec.n == 3u && inrec.addrs[2] == 0x00030000u &&
+                      inrec.values[2] == 0x04u);
+                dsp_domain_set_input_replay(&mach, NULL, NULL);
             }
 
             /* F2: guest-time admission. Deposit two inputs stamped
@@ -4252,11 +4126,11 @@ static void test_domain_live_switch(void)
                 CHECK(f2rec.addrs[1] == 0x00030011u &&
                       f2rec.values[1] == 0xBBu);
 
-                /* F2 epoch: an input deposited under this worker
-                 * generation must be rejected after the generation
-                 * ends, even once guest time passes its stamp; a fresh
-                 * deposit in the new generation still applies. */
+                /* Deliver the due strobe before the first inline grant.
+                 * A later-stamped input must expire with the old worker. */
                 base = m->rtc_mono;
+                CHECK(dsp_domain_defer_input(&mach, 0x00030000u, 2,
+                                             0x04u) == 1);
                 m->rtc_mono = base + 50000u;
                 CHECK(dsp_domain_defer_input(&mach, 0x00030012u, 2,
                                              0xCCu) == 1);
@@ -4267,6 +4141,9 @@ static void test_domain_live_switch(void)
                 mad2_timers_tick(m, mad2_active_dsp(m), cycles);
                 CHECK(m->dsp_steps == before + 1u);
                 CHECK(!dsp_domain_threaded(&mach));
+                CHECK(f2rec.n == 3u);
+                CHECK(f2rec.addrs[2] == 0x00030000u &&
+                      f2rec.values[2] == 0x04u);
                 CHECK(dsp_domain_request_threaded(&mach, 1));
                 before = m->dsp_steps;
                 cycles += 12000u;
@@ -4277,16 +4154,16 @@ static void test_domain_live_switch(void)
                 cycles += 60000u;   /* past the stale input's stamp */
                 mad2_timers_tick(m, mad2_active_dsp(m), cycles);
                 CHECK(m->dsp_steps == before + 1u);
-                CHECK(f2rec.n == 2u);       /* stale deposit rejected */
+                CHECK(f2rec.n == 3u);       /* stale deposit rejected */
                 CHECK(dsp_domain_defer_input(&mach, 0x00030013u, 2,
                                              0xDDu) == 1);
                 before = m->dsp_steps;
                 cycles += 12000u;
                 mad2_timers_tick(m, mad2_active_dsp(m), cycles);
                 CHECK(m->dsp_steps == before + 1u);
-                CHECK(f2rec.n == 3u);
-                CHECK(f2rec.addrs[2] == 0x00030013u &&
-                      f2rec.values[2] == 0xDDu);
+                CHECK(f2rec.n == 4u);
+                CHECK(f2rec.addrs[3] == 0x00030013u &&
+                      f2rec.values[3] == 0xDDu);
             }
         }
 
@@ -4340,6 +4217,14 @@ static void test_domain_live_switch(void)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--clock-grants")) {
+        test_tick_ratio_clocks();
+        test_tick_mcu_issue_offset();
+        test_long_clock_grant();
+        if (!failures)
+            puts("DSP cycle grants: PASS");
+        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
     if (argc == 2 && !strcmp(argv[1], "--tick-services-child")) {
         test_worker_tick_services();
         return failures ? EXIT_FAILURE : EXIT_SUCCESS;
@@ -4372,8 +4257,8 @@ int main(int argc, char **argv)
         test_domain_live_switch();
         return failures ? EXIT_FAILURE : EXIT_SUCCESS;
     }
-    if (argc == 2 && !strcmp(argv[1], "--heartbeat-service-child")) {
-        test_heartbeat_interrupt_service();
+    if (argc == 2 && !strcmp(argv[1], "--native-mdi-ownership-child")) {
+        test_native_mdi_ownership();
         return failures ? EXIT_FAILURE : EXIT_SUCCESS;
     }
     if (argc == 2 && !strcmp(argv[1], "--rom6-output-contracts")) {
@@ -4392,6 +4277,32 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "--domain-switch-child")) {
         test_domain_live_switch();
+        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--pa09-equal-edge-child")) {
+        rf_compare_edge_child(1u, 0u, PA09_ARM_CURRENT);
+        rf_compare_edge_child(2u, 0u, PA09_ARM_CURRENT);
+        rf_compare_edge_child(1u, 5u, PA09_ARM_CURRENT);
+        rf_compare_edge_child(2u, 12u, PA09_ARM_CURRENT);
+        /* The earlier PA27 read must leave all 32 words of the next block. */
+        rf_compare_edge_child(2u, 12u, PA09_ALREADY_ARMED);
+        rf_compare_edge_child(4u, 14u, PA09_ALREADY_ARMED);
+        /* ROM6 SWWSR resets to seven I/O waits. PORTR after PORTR, or
+         * after a posted PORTW and turnaround, issues at DSP clock 11.
+         * Four host clocks at 7:2 put that read on the compare edge. */
+        rf_compare_edge_child(2u, 12u, PA09_ARM_NEXT);
+        rf_compare_edge_child(4u, 12u, PA09_ARM_NEXT);
+        rf_compare_edge_child(2u, 12u, PA09_ARM_WITH_PA04_PENDING);
+        rf_compare_edge_child(2u, 12u, PA04_ALREADY_ARMED);
+        rf_compare_edge_child(4u, 12u, PA04_ALREADY_ARMED);
+        rf_compare_edge_child(2u, 12u, PA04_ARM_NEXT);
+        rf_compare_edge_child(4u, 12u, PA04_ARM_NEXT);
+        rf_compare_edge_child(2u, 12u, PA0F_ALREADY_ARMED);
+        rf_compare_edge_child(4u, 12u, PA0F_ALREADY_ARMED);
+        rf_compare_edge_child(2u, 12u, PA0F_ARM_NEXT);
+        rf_compare_edge_child(4u, 12u, PA0F_ARM_NEXT);
+        rf_compare_edge_child(2u, 12u, PA04_AND_PA0F_ALREADY_ARMED);
+        rf_compare_edge_child(4u, 12u, PA04_AND_PA0F_ALREADY_ARMED);
         return failures ? EXIT_FAILURE : EXIT_SUCCESS;
     }
     if (argc == 2 && !strcmp(argv[1], "--pa09-join-child")) {
@@ -4509,7 +4420,7 @@ int main(int argc, char **argv)
     test_dispatch_write_order();
     test_scheduler_trio_contract();
     test_backend_lifecycle_reinit();
-    test_keepalive_skewed_ring_deposits();
+    test_mailbox_selftest_advanced_ring();
     failures += cobba_serial_contract_test();
     failures += cobba_meas_join_contract_test();
     failures += cobba_meas_engine_contract_test();
@@ -4519,6 +4430,27 @@ int main(int argc, char **argv)
     test_search_hunt_serves_live_air();
     test_lab_carrier_audible_cells_default();
     test_hpi_mapping();
+    test_rom4_dual_band_setup();
+    CHECK(dsp_boot_rom4_serving_compare_contract_test());
+    CHECK(dsp_boot_paging_contract_test());
+    test_rom6_radio_startup();
+    test_rf_temperature_sample();
+    test_mdi_aux_control();
+    test_event_cold_boot(false);
+    test_event_cold_boot(true);
+    test_mdi_rom4_traffic_power();
+    test_csd_uplink_queue_follows_air_diagonal();
+    CHECK(dsp_boot_csd_tx_slot_contract_test());
+    test_csd_downlink_waits_for_full_receive_diagonal();
+    test_mdi_csd_partial_and_wrapped();
+    test_mdi_csd_release_drain();
+    test_mdi_rom6_radio_controls();
+    test_mu4_key_wire();
+    test_rom6_traffic_contracts();
+    test_mdi_setup_wrap();
+    test_mdi_identity_records();
+    test_mdi_simlock_reply();
+    test_mdi_sch_data();
     test_hpi_upload_and_doorbell_gating();
     test_rf_block_deadline_scheduler();
     test_ctsi_frame_roll_strict();
@@ -4526,9 +4458,10 @@ int main(int argc, char **argv)
     test_ctsi_install_boundary_transaction();
     test_p0f_first_dedicated_transient();
     test_p0f_zero_transfer();
-    test_tick_ratio_budget();
+    run_fresh_contract_child("--clock-grants");
     test_codec_adc_word();
     test_codec_frame_rx_word_sourceless();
+    test_codec_input_source_presence();
     test_cobba_arm_next();
     test_cmdlevel_request_word();
     run_fresh_contract_child("--port1-timer-child");
@@ -4539,7 +4472,7 @@ int main(int argc, char **argv)
     failures += dsp54_bridge_rom6_output_contract_tests();
     run_fresh_contract_child("--rom6-request-child");
     run_fresh_contract_child("--domain-switch-child");
-    run_fresh_contract_child("--heartbeat-service-child");
+    run_fresh_contract_child("--native-mdi-ownership-child");
     run_fresh_contract_child("--initlog-domain-child");
     run_fresh_contract_child("--window-probe-domain-child");
     test_parallel_local_windows();
@@ -4554,15 +4487,14 @@ int main(int argc, char **argv)
     failures += dsp54_bridge_typed_fixture_test();
     test_ctsi_counter_sync_selection();
     test_p21_p27_tx_transaction();
-    test_pay5110_knob_selection();
     test_rx_unknown_profile_coverage();
     test_port0c_mask003c_latch();
     test_hub_pcm_presentation_polarity();
+    test_hub_pcm_external_buzzer();
     test_mdisnd_inject_replay_seam();
     test_native_tx_timing_clock_providers();
     test_coded_xcch_two_phase();
     test_diagnostic_p27_window_radio_off();
-    test_daramreadtrace_edge_contract();
 
     if (failures) {
         fprintf(stderr, "bridge contracts: %d check(s) FAILED\n", failures);

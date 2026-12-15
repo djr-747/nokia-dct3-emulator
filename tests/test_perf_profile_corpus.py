@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real GCC arc counts prove weighting; no private firmware is required."""
+"""Prove weighted GCC and Clang profiles without private firmware."""
 from pathlib import Path
 import re
 import shutil
@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/perf"))
-from profile_corpus import blend_profiles, profile_inventory, verify_corpora
+from profile_corpus import blend_llvm_profiles, blend_profiles, profile_inventory, verify_corpora
 
 
 class ProfileCorpusTest(unittest.TestCase):
@@ -105,6 +105,58 @@ class ProfileCorpusTest(unittest.TestCase):
             blend_profiles(self.local, self.network, self.output,
                            self.version.split(".")[0] + ".999.0", self.run_merge)
         self.assertFalse(self.output.exists())
+
+
+class LLVMProfileCorpusTest(unittest.TestCase):
+    def test_real_llvm_weighting_retains_the_network_index(self):
+        compiler = next((path for name in ("clang", "clang-22", "clang-21", "clang-20")
+                         if (path := shutil.which(name))), None)
+        if not compiler:
+            self.skipTest("Clang is unavailable")
+        version = subprocess.check_output([compiler, "-dumpversion"], text=True).strip()
+        major = version.split(".")[0]
+        merger = shutil.which(f"llvm-profdata-{major}") or shutil.which("llvm-profdata")
+        if not merger:
+            self.skipTest("llvm-profdata is unavailable")
+        merger_version = subprocess.check_output([merger, "--version"], text=True).strip()
+        if not re.search(r"\bversion " + re.escape(major) + r"\.", merger_version):
+            self.skipTest("matching llvm-profdata is unavailable")
+
+        def run(command):
+            return subprocess.check_output(command, text=True, timeout=30)
+
+        def blocks(path, name):
+            capture = run([merger, "show", "--counts", "--function=" + name, path])
+            match = re.search(r"Block counts: \[([0-9, ]+)\]", capture)
+            self.assertIsNotNone(match, capture)
+            return [int(x) for x in match[1].split(",")]
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "counts.c"
+            binary = root / "train"
+            source.write_text("int local_path(int x) {return x + 1;}\n"
+                              "int network_path(int x) {return x + 2;}\n"
+                              "int main(int argc, char **argv) {\n"
+                              "    return (argc > 1 ? network_path(argc) : local_path(argc)) == 7;\n"
+                              "}\n")
+            active, local, network, merged = (root / name for name in ("active", "local", "network", "merged"))
+            run([compiler, "-O0", "-fprofile-generate=" + str(active), source, "-o", binary])
+            for corpus, args in ((local, []), (network, ["call"])):
+                active.mkdir(exist_ok=True)
+                subprocess.run([binary, *args], env={"LLVM_PROFILE_FILE": str(active / "default_%m.profraw")},
+                               check=True, timeout=10)
+                active.rename(corpus)
+
+            record = blend_llvm_profiles(local, network, merged, [merger], merger_version, run)
+            index = merged / "gui/lean/gui.profdata"
+            self.assertEqual(blocks(index, "local_path"), [1])
+            self.assertEqual(blocks(index, "network_path"), [4])
+            self.assertEqual(blocks(network / "network.profdata", "network_path"), [1])
+            verify_corpora(record, local, network, merged)
+            (network / "network.profdata").write_bytes(b"stale")
+            with self.assertRaisesRegex(ValueError, "network profile index changed"):
+                verify_corpora(record, local, network, merged)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@
   <!-- OTA settings builder (pure computation, shared with the legacy runner and
        tools/otasettings.mjs); main.js reads window.DCT3_OTA for the WAP button. -->
   <script>document.write('<scr' + 'ipt src="../otasettings.js?v=' + Date.now() + '"></scr' + 'ipt>');</script>
+  <link rel="stylesheet" href="../sim-cards.css">
 </head>
 <body>
   <a class="skip-link" href="#phone">Skip to phone</a>
@@ -126,6 +127,8 @@
       <button id="btn-devtools" class="quick-btn linkish" type="button">Show developer tools</button>
     </div>
 
+    <details class="sim-tray" id="sim-tray"><summary>SIM cards</summary></details>
+
     <!-- ============================ LOAD A JAVA GAME ============================ -->
     <!-- 3410 only: replaces the built-in MIDlet slot with a user-supplied J2ME game,
          re-serialising the phone's on-flash game store, then reboots. The game appears
@@ -170,13 +173,13 @@
 
       <div class="dev-group">
         <h3>Network</h3>
-        <!-- Patches EF_SPN in the software SIM and reboots; the firmware shows
+        <!-- Edits EF_SPN on the selected test SIM; the firmware shows
              it as the operator name on the home network. Empty reverts to the
              firmware's own name for the emulated PLMN. -->
         <label>Operator name
           <input type="text" id="in-opname" maxlength="16" spellcheck="false">
         </label>
-        <button id="btn-opname" class="quick-btn" type="button">Apply (reloads page)</button>
+        <button id="btn-opname" class="quick-btn" type="button">Apply to current SIM</button>
       </div>
 
       <div class="dev-group">
@@ -217,8 +220,17 @@
           Load a raw .fls image
           <input type="file" id="fw-file" accept=".fls,.bin,application/octet-stream">
         </label>
+        <div id="nhm5-variant" hidden><label>Handset <select id="nhm5-handset"><option value="3310">Nokia 3310</option><option value="3315">Nokia 3315</option></select></label>
+          <label hidden>3315 EEPROM <input type="file" id="nhm5-eeprom" accept=".fls,.bin,.eep"></label>
+          <span id="nhm5-eeprom-status" role="status"></span>
+        </div>
         <p id="fw-name" class="fw-name">Built-in: Nokia 3310 NR1 v5.79</p>
         <p class="dev-note">Pick a raw ~2 MB DCT3 dump to boot it here. The matching device shell is selected automatically.</p>
+        <label class="fw-pick">
+          5510 music board
+          <input type="file" id="mu4-files" accept=".bin" multiple aria-describedby="mu4-status">
+        </label>
+        <p class="dev-note" id="mu4-status" role="status">Choose ResidentBoot.bin and FactoryNAND.pages.bin together for the 5510. Both stay in this tab.</p>
       </div>
 
       <div class="dev-group">
@@ -253,6 +265,8 @@
       load("../dct3.js?v=" + v)
         .then(function () { return load("../macro-runner.js?v=" + v); })
         .then(function () { return load("../macro-catalog.js?v=" + v); })
+        .then(function () { return load("../sim-cards.js?v=" + v); })
+        .then(function () { return load("../mu4.js?v=" + v); })
         .then(function () { return load("main.js?v=" + v); })
         .catch(function (err) {
           // Fallback if main.js itself didn't load — wire the banner here so

@@ -1,5 +1,5 @@
 // Nokia 6250 model profile — NHM-3, the ruggedized sibling of the 6210 (NPE-3): a 4 MB MAD2
-// DCT3 (2000) with an in-flash EEPROM partition, 96x65 graphic display, ROM-6 DSP. Clone of
+// DCT3 (2000) with an in-flash EEPROM partition, 96x60 graphic display, ROM-6 DSP. Clone of
 // src/models/6210/profile.c (closest analogue) with per-build differences:
 //
 //   1. Ident "NHM-3" (no canonical 0x1FC header in the image; whole-image string match).
@@ -38,7 +38,7 @@
 
 const ModelProfile model_6250 = {
     .name = "6250",
-    .description = "Nokia 6250 (NHM-3, MAD2, 4 MB, 96x65) — in-flash EEPROM",
+    .description = "Nokia 6250 (NHM-3, MAD2, 4 MB, 96x60) — in-flash EEPROM",
     .mem = {
         .flash_base  = 0x00200000u,
         .flash_size  = 0x00400000u,   // 4 MB
@@ -52,10 +52,11 @@ const ModelProfile model_6250 = {
         .eeprom_size = 0x00060000u,
     },
     .lcd = {
-        // 96x65 graphic display (6210/3410/7110 class), PCD8544-compatible decode over the
+        // 96x60 visible display (Nokia NHM-3 system module, page 20), PCD8544-compatible decode over the
         // MAD2 GENSIO offsets — carried from the 6210; verify controller/wiring at bring-up.
         .controller = LCD_PCD8544,
-        .width = 96, .height = 65, .banks = 9,
+        .width = 96, .height = 60, .banks = 8,
+        .pixel_aspect = 0.775f, // Estimated from two working NHM-3 displays.
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
     .keypad = {
@@ -80,12 +81,16 @@ const ModelProfile model_6250 = {
     .led = { .lcd_rgb = 0x55C955, .kbd_rgb = 0x55C955,
              .lcd_mask = 0x08, .kbd_mask = 0x20 },
     .battery = {
-        // Standard MAD2 CCONT A/D wiring assumed (== 6210 v5.56, verified there); the 6250
-        // shares the 6210 board family. Values sit inside the 6210's accept windows.
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        // SM4v15 A-2, direct CHAPS sense and CHARLIM on PCMIO.
+        .vbatt = 0x260, .bsi = 0x1EE, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_PCMIO,
+        .pack = DCT3_BATTERY_PACK_BLL2,
     },
+    .audio_connector = DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM,
     .asic = {
         .irq_sources = 8,
+        .hookdet_mask = 0x02,
+        .headdet_mask = 0x04,
         // DSP release/ready model carried from the 6210 v5.56 RE (release bit2, poll bit4,
         // status read-back 0x53). Same NPE-3/NHM-3 board family — verify if the v5.00 boot
         // spins at the DSP-release poll.

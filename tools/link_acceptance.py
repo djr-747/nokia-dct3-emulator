@@ -467,8 +467,7 @@ class Run:
             timeout = steps / 1_200_000 + 180
         env = self.emu_env(keys, media, extra_env)
         self.metrics['dsp_environment'] = {key: env[key] for key in
-            ('DSP54_EXEC', 'DSP54_THREAD_SCHED', 'DSP54_THREAD_WINDOW', 'DSP54_JIT',
-             'DSP54_C16_INTRINSIC') if key in env}
+            ('DSP54_EXEC', 'DSP54_THREAD_SCHED', 'DSP54_THREAD_WINDOW') if key in env}
         argv = [binary or BOOT_TRACE, FW, str(steps)]
         if peer_after_registration is not None:
             # provenance_out uses C stdout. A regular-file capture otherwise
@@ -737,7 +736,7 @@ class Ctx:
 
     def dsp_environment(self):
         return dict(THREADED_ENV) if self.dsp_exec == 'threaded' else {
-            'DSP54_EXEC': 'inline', 'DSP54_JIT': '0'}
+            'DSP54_EXEC': 'inline'}
 
     def next_port(self):
         while True:
@@ -971,8 +970,6 @@ THREADED_ENV = {
     "DSP54_EXEC": "threaded",
     "DSP54_THREAD_SCHED": "parallel",
     "DSP54_THREAD_WINDOW": "64",
-    "DSP54_JIT": "0",
-    "DSP54_C16_INTRINSIC": "1",
 }
 
 

@@ -1,16 +1,11 @@
-/* SIMI UART + T=0 SIM model (refactor Phase 10): owned state.
- *
- * A present card with a canned ISO-7816 ATR, a T=0 byte engine, and an
- * in-memory GSM 11.11 EF tree. The machine holds one SimState by value inside
- * Mad2 and seeds it via sim_init; the Phase-10 entry points take the struct
- * plus the cycle clock (never Mad2). EF image tables and the writable-EF
- * overlay stay file-local to sim.c (snapshot via the overlay seam).
- */
+/* SIMI owns byte transport, clocking and card presence. The card owns
+ * media, file selection, CHV, toolkit and outstanding command responses. */
 #ifndef HW_SIM_SIM_H
 #define HW_SIM_SIM_H
 
 #include <stddef.h>
 #include <stdint.h>
+#include "lib/gsm_sim/gsm_sim.h"
 
 typedef struct SimState {
     uint8_t  present;        // 1 = card inserted (controllable via the web UI)
@@ -24,15 +19,15 @@ typedef struct SimState {
     // RX FIFO: bytes the card has emitted, waiting for the firmware to read via
     // SIMI_RXD (0x37); SIMI_RXD_QUE (0x3C) reports the count. Must hold a full
     // record response at once: EF_SMS 6F3C records are 176 bytes.
-    uint8_t  rx[256];
+    uint8_t  rx[512];
     uint16_t rx_head, rx_tail;   // monotonic ring indices (count = tail-head)
     // Byte-paced RX: responses are STAGED here and drip-fed one byte per
     // ~1.042ms (960 char/s T=0) by the tick, so the firmware processes the SIM
     // response over successive FIQ6s (matching real hardware) instead of instantly.
-    uint8_t  rx_stage[256];      // staging FIFO (full response awaiting per-byte release)
+    uint8_t  rx_stage[512];      // staging FIFO (full response awaiting per-byte release)
     uint16_t rx_stage_head, rx_stage_tail;
     uint64_t rx_release_next_cyc;  // cycle clock at which the next staged byte releases
-    int32_t  rx_pace_cyc;          // -1=uninit; 0=instant (legacy); >0=per-byte cadence
+    int32_t  rx_pace_cyc;          // 0=instant, >0=per-byte guest cycles
     // TX assembly: bytes the firmware writes to SIMI_TXD (0x36) accumulate here;
     // a flush (SIMI_TXD_FL -> 0) hands the buffer to the T=0 APDU engine.
     uint8_t  tx[280];
@@ -45,16 +40,11 @@ typedef struct SimState {
                             // 0 = idle; reset on card reset.
     uint8_t  apdu[280];     // running APDU assembly across TX chunks
     uint16_t apdu_len;      // bytes assembled so far
-    // The currently SELECTed file: GSM is stateful (SELECT then READ/GET RESPONSE
-    // operate on the selection). 0 = none/MF.
-    uint16_t sel_file;      // last SELECTed EF/DF file id
-    uint16_t sel_df;        // current DF (0x7F20 = GSM, 0x3F00 = MF)
-    // Active subscriber identity. Seeded from the synthetic/default EF_IMSI at
-    // reset, then replaced by the bytes actually returned by EF_IMSI READ BINARY.
+    // The reader observes the selected file on either transport.
+    uint16_t reader_file;
+    // Subscriber identity for the radio port, refreshed on EF reads.
     char     imsi[16];      // decimal IMSI, NUL terminated (up to 15 digits)
     uint8_t  mnc_digits;    // active EF_AD MNC length (2 or 3; defaults to 2)
-    uint8_t  gr_buf[64];    // GET RESPONSE buffer (FCP / SELECT response)
-    uint8_t  gr_len;        // bytes pending for a GET RESPONSE (0xC0)
     uint8_t  reset_count;   // diagnostic: number of card resets (ATR deliveries)
     uint8_t  atr_pending;   // ATR queued after activate; deliver on the RX poll
     uint64_t apdus;         // diagnostic: APDUs answered (exposed to the web UI)
@@ -62,27 +52,17 @@ typedef struct SimState {
     uint64_t wwt_threshold_cyc;   // cycles between WWT fires (0 = disabled)
     uint64_t wwt_last_active_cyc; // cycle clock at last RX/TX activity
     uint64_t wwt_next_cyc;        // explicit WWT expiry deadline (0 = disarmed)
-    // CHV1 (PIN) state (GSM 11.11 / TS 51.011 §9.2.x).
-    uint8_t  pin[8];        // stored CHV1, ASCII digits + 0xFF padding (default "1234")
-    uint8_t  puk[8];        // stored unblock code, default "12345678"
-    uint8_t  pin_enabled;   // 1 = CHV1 required (advertised + enforced); 0 = disabled
-    uint8_t  pin_verified;  // 1 = CHV1 already verified this session
-    uint8_t  pin_tries;     // remaining CHV1 attempts (3 -> blocked at 0)
-    uint8_t  puk_tries;     // remaining UNBLOCK attempts (10 -> permanently blocked)
+    uint64_t insert_cyc;          // pending live swap, 0 when idle
+    SimCard card;                 // saved by the standalone card codec
+    // Host connection and diagnostics are outside the serialised state.
+    int reader;                   // 0 software, -1 pending, positive fd + 1
+    uint8_t log;
 } SimState;
 
-// Seed presence/PIN/WWT from plain values (machine reads env). present_seen,
-// identity, and protocol state zero with the machine (a boot delivers a fresh
-// card-detect edge; the PLMN selector seeds the IMSI after).
-//
-// State rehome only (Phase 10h): the SIMI/T=0 entry points still take Mad2*
-// (declared below). The opaque move with port narrowing — and the
-// bridge/env/logging split — follows in a later slice.
-void sim_init(SimState *st, int present, const char *pin, const char *puk,
-              int pin_enabled, uint64_t wwt_threshold);
-/* Reset SIM transport/protocol state at an MCU warm-reset boundary while
- * preserving inserted-card identity and PIN/WWT policy. File-local EF overlays
- * are intentionally untouched. */
+void simi_init(SimState *st, int present, const char *pin, const char *puk,
+               int pin_enabled, uint64_t wwt_threshold);
+void simi_close(SimState *st);
+int simi_transport_valid(const SimState *st);
 void sim_warm_reset(SimState *st);
 
 /* SIMI UART offsets within the 0x20000 window — shared by the SIM module and
@@ -105,11 +85,37 @@ void sim_warm_reset(SimState *st);
 #define MAD2_TYPEDEF
 typedef struct Mad2 Mad2;
 #endif
+/* A validated replacement starts with a fresh protocol session. When live,
+ * separate removal and insertion by guest time so firmware sees both edges. */
+int simi_mount(Mad2 *m, const SimCard *card, int live);
 uint32_t sim_read(Mad2* m, uint8_t off);
 void     sim_write(Mad2* m, uint8_t off, uint8_t v);
 uint64_t sim_next_wake(Mad2* m);
+void simi_detect_ack(const SimState *st, uint64_t cycle);
+
+static inline int sim_rx_release_pending(const SimState *s)
+{
+    return s->rx_stage_tail != s->rx_stage_head && s->rx_tail == s->rx_head && s->rx_pace_cyc > 0;
+}
+
+/* A SIMI edge is synchronous. Supply zero for a speculative CPU wait,
+ * or the current RTC for the normal scheduler. The remaining deadlines
+ * are absolute guest times and do not need per-instruction updates. */
+static inline uint64_t sim_transport_deadline(const SimState *s, uint64_t now)
+{
+    if (s->atr_pending || s->present != s->present_seen)
+        return now;
+    if (s->insert_cyc)
+        return s->insert_cyc;
+    return sim_rx_release_pending(s) ? s->rx_release_next_cyc : UINT64_MAX;
+}
+
+/* Zero requests ordinary service. WWT is handled by sim_next_wake(). */
+static inline uint64_t sim_clock_only_deadline(const SimState *s)
+{
+    return s->wwt_threshold_cyc ? 0 : sim_transport_deadline(s, 0);
+}
+
 void     sim_advance_to(Mad2* m, uint64_t cycles);
-/* Run the synthetic A3/A8 with the baked test Ki: RAND[16] -> SRES[4] + Kc[8]. */
-void     sim_run_gsm_algorithm(const uint8_t* rand16, uint8_t* sres4, uint8_t* kc8);
 
 #endif // HW_SIM_SIM_H

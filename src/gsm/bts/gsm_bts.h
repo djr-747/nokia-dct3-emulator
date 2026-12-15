@@ -163,6 +163,9 @@ typedef struct GsmBtsState {
      * from the handset RF state). Bumped on reconfigure and path reset;
      * observed via cobba_rf_rach_epoch. Transient, never serialized. */
     unsigned rach_epoch;
+    /* Appended on the previous BTS struct boundary for snapshot migration. */
+    _Alignas(uint64_t) GsmBtsConfig scan_cell;
+    uint16_t scan_rach_arfcn;  /* Carrier retained until air receive. */
 } GsmBtsState;
 
 /* Zero an owned state (epoch 0, unfrozen, zero config). */

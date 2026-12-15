@@ -60,6 +60,8 @@ struct CobbaRfOwner {
 typedef struct CobbaRfOwner CobbaRfOwner;
 #endif
 
+struct DspRadioPort;
+CobbaRfOwner cobba_rf_owner_from_radio(const struct DspRadioPort *radio);
 CobbaRfOwner cobba_rf_owner_from_state(CobbaRfState *rf);
 
 /* Snapshot the immutable local/phase origin used by coded xCCH producers.

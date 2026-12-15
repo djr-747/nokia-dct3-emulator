@@ -100,7 +100,7 @@ typedef struct CobbaRfState CobbaRfState;
  * functional snapshot restore. Transitional home is this header; the Phase
  * 11 destination is harness/diagnostics. Quarantine of the 9.6j–p
  * observer fields is tracked in
- * docs/architecture/observer-. */
+ * docs/architecture/observer-quarantine-inventory.md. */
 
 /* Owned RF/BTS runtime state (refactor Phase 6).  The anonymous
  * file-static struct in cobba.c, named so machine instances can own

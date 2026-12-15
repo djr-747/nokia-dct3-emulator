@@ -1358,10 +1358,15 @@ static void test_same_cell_return_restores_lock_with_intact_timing(void)
     cobba_rf_receiver_tune(&cobba_owner6, 60u);
     assert(g_test_rf_state.bts_locked == 1);
     assert(g_test_rf_state.radio.timing_map.valid == 1u);
+    g_test_rf_state.handset.rx_enabled = 1;
+    cobba_rf_clock_block(&cobba_owner6, 60u, 32u);
+    assert(g_test_rf_state.lastch == 60u);
 
     /* Intact return: same cell/epoch/phase confirms the retained lock. */
     CobbaRfOwner cobba_owner7 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_receiver_tune(&cobba_owner7, 1u);
+    cobba_rf_clock_block(&cobba_owner7, 1u, 32u);
+    assert(g_test_rf_state.lastch == 1u);
     assert(g_test_rf_state.bts_locked == 1);
     assert(g_test_rf_state.radio.timing_map.valid == 1u);
 
@@ -1530,7 +1535,7 @@ static void test_capture_block_phase_snapshot(void)
            (int)snapshot_size);
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_tx_bridge_reset(&cobba_owner5);
-    assert(cobba_rf_snapshot_load(&g_test_rf_state, snapshot, snapshot_size) == 0);
+    assert(cobba_rf_snapshot_load(&g_test_rf_state, snapshot, snapshot_size, false) == 0);
     free(snapshot);
 
     for (uint32_t fn = 9590u; fn <= 9592u; ++fn) {

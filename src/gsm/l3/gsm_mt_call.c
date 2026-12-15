@@ -212,6 +212,19 @@ static int connect_valid(const uint8_t *u, unsigned n)
     return u && n == 2u && u[3] == 0x83u && u[4] == 0x07u;
 }
 
+int gsm_mt_call_admit_assignment_connect(GsmMtCall *c, const uint8_t *u)
+{
+    unsigned ns, nr, n, pf;
+    if (!c || !c->tch_valid || c->state != GSM_MT_CALL_WAIT_ASSIGNMENT ||
+        c->traffic_link_admitted || c->connect_before_assignment ||
+        parse_i(u, &ns, &nr, &n, &pf) != GSM_MT_CALL_REASON_NONE ||
+        ns != c->rx_ns || nr != c->tx_ns || !connect_valid(u, n))
+        return 0;
+    c->connect_before_assignment = 1u;
+    c->rx_ns = (uint8_t)((c->rx_ns + 1u) & 7u);
+    return 1;
+}
+
 void gsm_mt_call_init(GsmMtCall *c) { if (c) memset(c, 0, sizeof *c); }
 
 int gsm_mt_call_configure_tch(GsmMtCall *c, uint16_t arfcn,
@@ -241,9 +254,20 @@ int gsm_mt_call_configure_ciphering(GsmMtCall *c, unsigned algorithm)
     return 1;
 }
 
+int gsm_mt_call_admit_initial_cipher(GsmMtCall *c)
+{
+    if (!c || c->state != GSM_MT_CALL_READY || !c->tch_valid ||
+        !c->cipher_algorithm)
+        return 0;
+    c->state = GSM_MT_CALL_WAIT_INITIAL_CIPHER;
+    c->tx_ns = 1u;
+    return 1;
+}
+
 int gsm_mt_call_admit_setup(GsmMtCall *c)
 {
-    if (!c || c->state != GSM_MT_CALL_READY || !c->tch_valid)
+    if (!c || c->state != GSM_MT_CALL_READY || !c->tch_valid ||
+        c->cipher_algorithm)
         return 0;
     c->state = GSM_MT_CALL_WAIT_CONFIRMED;
     /* SETUP was transmitted as network I-frame N(S)=0.  The handset must
@@ -296,10 +320,38 @@ static void assignment_command(const GsmMtCall *c, uint8_t *f)
 int gsm_mt_call_build_ciphering_command(const GsmMtCall *c,
                                         uint8_t f[GSM_MT_CALL_FRAME_BYTES])
 {
-    if (!c || !f || c->state != GSM_MT_CALL_WAIT_ALERTING)
+    if (!c || !f)
+        return 0;
+    if (c->state == GSM_MT_CALL_READY && c->tch_valid && c->cipher_algorithm) {
+        ciphering_command(0u, 0u, c->cipher_algorithm, f);
+        return 1;
+    }
+    if (c->state != GSM_MT_CALL_WAIT_ALERTING || c->tx_ns != 1u)
         return 0;
     ciphering_command(c->tx_ns, (unsigned)(c->rx_ns + 1u) & 7u,
                       c->cipher_algorithm, f);
+    return 1;
+}
+
+int gsm_mt_call_prepare_ciphered_setup(const GsmMtCall *c,
+                                      const uint8_t u[GSM_MT_CALL_FRAME_BYTES],
+                                      const uint8_t setup[GSM_MT_CALL_FRAME_BYTES],
+                                      GsmMtCallResult *o)
+{
+    unsigned ns, nr, n, pf;
+
+    if (!c || !u || !setup || !o || c->state != GSM_MT_CALL_WAIT_INITIAL_CIPHER ||
+        parse_i(u, &ns, &nr, &n, &pf) != GSM_MT_CALL_REASON_NONE ||
+        ns != c->rx_ns || nr != c->tx_ns || !cm_complete_valid(u, n))
+        return 0;
+    memset(o, 0, sizeof *o);
+    o->before = c->state;
+    o->after = GSM_MT_CALL_WAIT_CONFIRMED;
+    o->source_sequence = c->source_sequence + 1u;
+    o->outbound_valid = 1u;
+    memcpy(o->outbound, setup, sizeof o->outbound);
+    o->outbound[1] = (uint8_t)((c->tx_ns << 1) | (((ns + 1u) & 7u) << 5) |
+                              (pf << 4));
     return 1;
 }
 
@@ -444,8 +496,12 @@ int gsm_mt_call_prepare(const GsmMtCall *c,
                 o->clear_cause_valid = 1u;
             }
         }
-        else if (!connect_valid(u, n)) {
-            /* An in-sequence (or duplicate) I-frame whose L3 needs no CC
+        else if (!connect_valid(u, n) ||
+                 (c->connect_before_assignment && nr == c->tx_ns)) {
+            /* A CONNECT carried across Assignment can reappear on the
+             * new FACCH with N(R) already acknowledging the CC reply.
+             * Only its link-layer sequence still needs an acknowledgement.
+             * An in-sequence (or duplicate) I-frame whose L3 needs no CC
              * action here — live: CC STATUS cause 98 in the active call.
              * LAPDm still owes the acknowledgement or the handset
              * retransmits at T200 until the link dies (the ROM6
@@ -596,7 +652,7 @@ int gsm_mt_call_prepare(const GsmMtCall *c,
             if (n < 2u || u[3] != 0x83u || u[4] != 0x08u)
                 why = GSM_MT_CALL_REASON_BAD_MESSAGE;
             else {
-                rr(o->outbound, 1u, 0u);
+                rr(o->outbound, (c->rx_ns + 1u) & 7u, 0u);
                 o->outbound_valid = 1u;
                 o->after = GSM_MT_CALL_WAIT_ALERTING;
             }
@@ -608,9 +664,11 @@ int gsm_mt_call_prepare(const GsmMtCall *c,
                  * SSN=1 plus ALERTING (0x40 | 0x01), exactly 0x41. */
                 why = GSM_MT_CALL_REASON_BAD_MESSAGE;
             } else {
-                /* The RR command acknowledges ALERTING at N(S)=1/N(R)=2.
-                 * The diagnostic skip applies only to clear operation. */
-                if (c->no_cipher && !c->cipher_algorithm) {
+                /* An early CMC and SETUP consume two network send slots.
+                 * A saved call from the older sequence can still have
+                 * sent only SETUP and must finish its pending ciphering. */
+                if ((c->cipher_algorithm && c->tx_ns == 2u) ||
+                    (c->no_cipher && !c->cipher_algorithm)) {
                     assignment_command(c, o->outbound);
                     o->outbound_valid = 1u;
                     o->after = GSM_MT_CALL_WAIT_ASSIGNMENT;
@@ -820,7 +878,9 @@ int gsm_mt_call_commit(GsmMtCall *c, const GsmMtCallResult *o)
           (o->before == GSM_MT_CALL_WAIT_UA_DELIVERY &&
            o->after == GSM_MT_CALL_WAIT_UA_DELIVERY)))
         return 0;
-    if (o->after != GSM_MT_CALL_WAIT_ALERTING &&
+    if (!(o->after == GSM_MT_CALL_WAIT_CONFIRMED &&
+          o->before == GSM_MT_CALL_WAIT_INITIAL_CIPHER) &&
+        o->after != GSM_MT_CALL_WAIT_ALERTING &&
         o->after != GSM_MT_CALL_WAIT_CIPHER_COMPLETE &&
         o->after != GSM_MT_CALL_WAIT_LATE_ASSIGNMENT &&
         o->after != GSM_MT_CALL_WAIT_ASSIGNMENT &&
@@ -846,9 +906,11 @@ int gsm_mt_call_commit(GsmMtCall *c, const GsmMtCallResult *o)
         c->clear_cause = o->clear_cause;
         c->clear_cause_valid = 1u;
     }
-    if (o->after == GSM_MT_CALL_WAIT_ALERTING) {
-        c->tx_ns = 1u;
+    if (o->after == GSM_MT_CALL_WAIT_CONFIRMED) {
+        c->tx_ns = 2u;
         c->rx_ns = 1u;
+    } else if (o->after == GSM_MT_CALL_WAIT_ALERTING) {
+        c->rx_ns = (uint8_t)((c->rx_ns + 1u) & 7u);
     } else if (o->after == GSM_MT_CALL_WAIT_CIPHER_COMPLETE) {
         /* Ciphering Mode Command is network I-frame N(S)=1 and
          * acknowledges the handset's ALERTING with N(R)=2. */

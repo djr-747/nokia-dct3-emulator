@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "gsm/bts/gsm_bts.h"
+#include "gsm/bts/gsm_bts_ports.h"
 #include "gsm/l1/gsm_agch.h"
 #include "gsm/radio/radio.h"
 #include "gsm/radio/radio_owner.h"
@@ -114,6 +115,7 @@ int rf_bts_config_copy(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handse
         bts->rach.air_pending = 0;
         bts->rach.config_invalidated_count++;
     }
+    bts->scan_rach_arfcn = 0;
     if (bts->page.pending || bts->page.air_pending) {
         bts->page.pending = 0;
         bts->page.air_pending = 0;
@@ -155,6 +157,49 @@ int rf_bts_config_copy(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handse
     /* The common-control filler is also burst/BSIC encoded, so an explicit
      * network reconfiguration must invalidate it along with the SI cache. */
     radio->ccch_ready = 0;
+    return 1;
+}
+
+int cobba_rf_install_scan_cell(CobbaRfOwner *o, const CobbaRfBtsConfig *config, int dbm)
+{
+    CobbaRfBtsConfig normalized;
+    if (!o || !o->bts || !o->radio || !o->bts->frozen ||
+        (o->bts->rach.air_pending && o->bts->scan_rach_arfcn) ||
+        !rf_bts_config_normalize(config, &normalized) || !normalized.arfcn ||
+        normalized.arfcn > 1023u || normalized.arfcn == o->bts->cfg.arfcn ||
+        normalized.bsic > 63u || normalized.agch_arfcn != normalized.arfcn || dbm < -130 || dbm > 0)
+        return 0;
+    memcpy(&o->bts->scan_cell, &normalized, sizeof o->bts->scan_cell);
+    if (!o->radio->cells_explicit) {
+        o->radio->cell_arfcn[1] = normalized.arfcn;
+        o->radio->cell_dbm[1] = dbm;
+        o->radio->ncells = 2;
+    }
+    return 1;
+}
+
+int rf_bts_select_rach_cell(CobbaRfOwner *o, uint16_t arfcn)
+{
+    GsmBtsState *bts = o->bts;
+    if (arfcn != bts->scan_cell.arfcn ||
+        bts->rach.emitted_bsic != bts->scan_cell.bsic ||
+        !*o->bts_on || o->radio->rx_assignment.valid)
+        return 0;
+
+    const GsmBtsConfig previous = bts->cfg;
+    CobbaRfBtsConfig next;
+    memcpy(&next, &bts->scan_cell, sizeof next);
+    if (!rf_bts_config_copy(bts, o->radio, o->handset, o->observer,
+                            *o->bts_on, *o->bts_locked, *o->bts_emit_qs,
+                            *o->ctsi_sync_pending, *o->ctsi_release_resync,
+                            o->rf_master_service_dirty, o->rf_master_service_qs,
+                            o->rf_master_service_valid, &next))
+        return 0;
+
+    bts->scan_cell = previous;
+    bts->rach.request_cfg_epoch = bts->epoch;
+    rf_trace_bts_config_reconfigure(bts->cfg.plmn, bts->cfg.lac, bts->cfg.cid,
+                                    bts->cfg.arfcn, bts->cfg.bsic);
     return 1;
 }
 

@@ -177,9 +177,8 @@ static void test_reprogram_and_rejected_writes(void)
     CHECK(counter.top == 6000u && counter.loaded_count == 3700u &&
           counter.anchor_tick == 100u && counter.valid);
 
-    /* Bench: reducing the top below live count restarts at zero and counts
-     * one rollover. Loading an out-of-range 16-bit count restarts at zero
-     * without adding a rollover. Neither write is rejected or modulo-folded. */
+    /* Bench B08: reducing top below the live count wraps the counter.
+     * An above-top load is initially visible before normalization. */
     CHECK(dsp54_rf_counter_configure(&counter, 31u, 100u) ==
           DSP54_RF_COUNTER_OK);
     CHECK(counter.top == 31u && counter.loaded_count == 0u);
@@ -189,8 +188,21 @@ static void test_reprogram_and_rejected_writes(void)
           DSP54_RF_COUNTER_OK);
     CHECK(dsp54_rf_counter_load(&counter, 267u, 100u) ==
           DSP54_RF_COUNTER_OK);
+    CHECK(dsp54_rf_counter_read(&counter, 100u, &value) ==
+          DSP54_RF_COUNTER_OK && value == 267u);
     CHECK(dsp54_rf_counter_read(&counter, 101u, &value) ==
+          DSP54_RF_COUNTER_OK && value == 0u);
+    CHECK(dsp54_rf_counter_read(&counter, 102u, &value) ==
           DSP54_RF_COUNTER_OK && value == 1u);
+    {
+        uint64_t tick = 0u;
+        CHECK(dsp54_rf_counter_next_equality_tick(
+                  &counter, 100u, 0u, DSP54_RF_COUNTER_INCLUDE_CURRENT,
+                  &tick) == DSP54_RF_COUNTER_OK && tick == 101u);
+        CHECK(dsp54_rf_counter_next_equality_tick(
+                  &counter, 100u, 17u, DSP54_RF_COUNTER_STRICTLY_FUTURE,
+                  &tick) == DSP54_RF_COUNTER_OK && tick == 118u);
+    }
     CHECK(dsp54_rf_counter_read_rollovers(&counter, 101u, &value) ==
           DSP54_RF_COUNTER_OK && value == 1u);
     CHECK(dsp54_rf_counter_load(&counter, 31u, 101u) ==

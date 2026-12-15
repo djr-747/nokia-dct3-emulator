@@ -46,7 +46,47 @@ static void command(Fixture *f, uint32_t addr, uint16_t value) {
     dct3_step(f->core);
 }
 
+static void test_thumb_wait_decode(void)
+{
+    DCT3Core *core = dct3_core_create();
+    assert(core);
+    const uint32_t loop = 0x2367eu; /* The four instructions cross a 64-byte block edge. */
+    const uint32_t gate = 0x173001u;
+    dct3_write16(core, loop, 0x799du);      /* LDRB r5, [r3, #6] */
+    dct3_write16(core, loop + 2u, 0x2d00u); /* CMP r5, #0 */
+    dct3_write16(core, loop + 4u, 0xd0f0u); /* BEQ outside the loop */
+    dct3_write16(core, loop + 6u, 0xe7fbu); /* B loop */
+    core->cpu.gprs[3] = gate - 6u;
+    Dct3ThumbWait wait;
+    for (unsigned phase = 0; phase < 8u; phase += 2u) {
+        dct3_core_force_pc_cpsr(core, (loop + phase) | 1u, 0x3f, 0);
+        assert(dct3_thumb_wait_phase(core->cpu.prefetch[0]) == phase);
+        assert(dct3_thumb_wait_decode(core, phase, &wait));
+        assert(wait.spin == loop && wait.gate == gate && wait.value_register == 5u);
+    }
+
+    core->ram[gate] = 0x82;
+    dct3_core_force_pc_cpsr(core, loop | 1u, 0x3f, 0);
+    const int32_t cycles = core->cpu.cycles;
+    dct3_run(core, 4);
+    assert(core->cpu.cycles - cycles == 12);
+    assert(core->cpu.gprs[5] == 0x82 && core->cpu.cpsr.c && !core->cpu.cpsr.z);
+    assert((uint32_t)core->cpu.gprs[ARM_PC] == loop + 2u);
+
+    dct3_core_force_pc_cpsr(core, (loop + 6u) | 1u, 0x3f, 0);
+    dct3_set_io_hooks(core, NULL, gate - 1u, gate + 1u, read_flash, NULL);
+    assert(!dct3_thumb_wait_decode(core, 6u, &wait));
+    dct3_set_io_hooks(core, NULL, 0, 0, NULL, NULL);
+    dct3_write16(core, loop + 4u, 0xd0fcu); /* BEQ into the loop */
+    assert(!dct3_thumb_wait_decode(core, 6u, &wait));
+    dct3_write16(core, loop + 4u, 0xd0f0u);
+    dct3_write16(core, loop + 6u, 0xe7fcu); /* Change after it was prefetched. */
+    assert(!dct3_thumb_wait_decode(core, 6u, &wait));
+    dct3_core_destroy(core);
+}
+
 int main(void) {
+    test_thumb_wait_decode();
     Fixture f = {0};
     FlashGeometry geo = { .base = 0x200000, .size = 0x20000,
                           .eeprom_base = 0x210000 };

@@ -13,25 +13,41 @@ static int configured(const GsmLivePeer *peer)
         s->read_monotonic && s->clock_epoch==p->machine_epoch;
 }
 
+static int sms_radio_idle(const GsmLivePeer *peer)
+{
+    if (!peer || !peer->initialized || !peer->ports.bts || !peer->ports.radio ||
+        !peer->ports.bts_on || !*peer->ports.bts_on)
+        return 0;
+
+    const GsmBtsState *bts = peer->ports.bts;
+    const GsmBtsLuAccept *lu = &bts->lu_accept;
+    /* Both receivers use the BTS location-update proof and channel
+     * ownership. Native registration can complete without the RF lock bit. */
+    if (!bts->epoch || !lu->delivered || !lu->history_valid || !lu->seq ||
+        !lu->source_seq || lu->cfg_epoch != bts->epoch ||
+        (peer->config_epoch_floor && peer->config_epoch_floor != bts->epoch))
+        return 0;
+
+    return !peer->ports.radio->rx_assignment.valid && !bts->page.pending &&
+        !bts->page.air_pending && !bts->agch.pending && !bts->agch.air_pending &&
+        !bts->agch.assignment_pending && !bts->agch.staged_valid &&
+        !bts->sdcch_dl.pub.pending && !bts->sdcch_dl.pub.air_pending &&
+        !lu->pending && !lu->air_pending;
+}
+
 int gsm_live_peer_mt_sms_radio_ready(const GsmLivePeer *peer)
 {
-    if (!peer || !peer->initialized || !peer->ports.bts)
-        return 0;
-    const GsmBtsState *b=peer->ports.bts;
-    const CobbaRadio *r=peer->ports.radio;
-    if (!r || !peer->ports.bts_on || !*peer->ports.bts_on ||
-        peer->state!=GSM_LIVE_PEER_READY || peer->mo_owner!=GSM_LIVE_PEER_MO_NONE ||
-        peer->link_mt_offer_pending || peer->link_mt_adapter_wanted ||
-        peer->link_mt_release_wanted || peer->link_mt_busy_out_wanted) return 0;
-    /* Same six BTS fields as gsm_bts_registration_lu_current. No MMI byte,
-     * receiver-sampled verdict, private DSP state or large ledger copy. */
-    if (!b->epoch || !b->lu_accept.delivered || !b->lu_accept.history_valid ||
-        !b->lu_accept.seq || !b->lu_accept.source_seq || b->lu_accept.cfg_epoch!=b->epoch ||
-        (peer->config_epoch_floor && peer->config_epoch_floor!=b->epoch)) return 0;
-    return !r->rx_assignment.valid && !b->page.pending && !b->page.air_pending &&
-        !b->agch.pending && !b->agch.air_pending && !b->agch.assignment_pending &&
-        !b->agch.staged_valid && !b->sdcch_dl.pub.pending && !b->sdcch_dl.pub.air_pending &&
-        !b->lu_accept.pending && !b->lu_accept.air_pending;
+    return peer && peer->state == GSM_LIVE_PEER_READY &&
+        peer->mo_owner == GSM_LIVE_PEER_MO_NONE &&
+        !peer->link_mt_offer_pending && !peer->link_mt_adapter_wanted &&
+        !peer->link_mt_release_wanted && !peer->link_mt_busy_out_wanted &&
+        sms_radio_idle(peer);
+}
+
+int gsm_live_peer_i_loopback_safe_idle(const GsmLivePeer *peer)
+{
+    return peer && peer->ports.opaque_owner && sms_radio_idle(peer) &&
+        peer->ports.bts->assignment_generation > peer->mo_sms.assignment_generation;
 }
 
 static int eligible(const GsmLivePeer *peer)

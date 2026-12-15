@@ -242,7 +242,7 @@ void cobba_rf_traffic_service_note(CobbaRfOwner *o)
 
     rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
     /* P03 is the observed hardware service edge. Bind it to the active
-     * frozen BTS TCH/F assignment; descriptor/op02 state is not RF identity. */
+     * frozen BTS TCH/F assignment; handset descriptor state is not RF identity. */
     if (!bts_on || !rf_bts_tch_assignment_active(bts, a, *bts_on,
                                                   bts_locked))
         return;

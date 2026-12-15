@@ -37,10 +37,8 @@ static inline int      emu_lcd_mode(const Mad2* m)  { return m->display.mode; } 
 static inline uint64_t emu_lcd_dirty(const Mad2* m) { return m->display.data_writes; }  // dirty hint
 
 // ---- Backlight LEDs ----------------------------------------------------------
-static inline int emu_led_lcd(const Mad2* m) { return m->led_lcd ? 1 : 0; }
-static inline int emu_led_kbd(const Mad2* m) { return m->led_kbd ? 1 : 0; }
 // Packed state: bit0 = LCD backlight, bit1 = keypad backlight.
-static inline int emu_led_bits(const Mad2* m) { return emu_led_lcd(m) | (emu_led_kbd(m) << 1); }
+int emu_led_bits(struct Dct3Machine *mach);
 // Period-correct backlight colour, 0xRRGGBB (0 = harness's classic yellow-green default).
 // which: 0 = LCD glow, 1 = keypad buttons (falls back to the LCD colour).
 static inline uint32_t emu_led_rgb(const Mad2* m, int which) {
@@ -56,6 +54,9 @@ static inline uint8_t  emu_buzzer_vol(const Mad2* m) { return m->buzz_vol; }
 // A capable frontend can render the independent ringer from timestamped
 // controls. Binding transfers buzzer presentation away from codec mixing.
 void emu_set_buzzer_sink(Mad2 *m, void (*sink)(uint64_t, uint16_t, uint8_t));
+// Observe earpiece and external mono PCM before host mixing. This may run
+// on the DSP thread. Binding leaves the playback and capture streams intact.
+void emu_set_codec_output_sink(Mad2 *m, void (*sink)(int16_t earpiece, int16_t external));
 // Sub-frame chirp latch (so a beep between two frame polls is never missed): rising-edge
 // count (low byte) packed with the divider-at-edge (high 16); READS AND CLEARS the count.
 static inline int      emu_buzzer_chirp_drain(Mad2* m) {
@@ -80,6 +81,14 @@ static inline void     emu_clear_audio_input(Mad2 *m, Dct3AudioInput source)
 {
     if (m->pcm_source == source) m->pcm_source = 0;
 }
+/* Clock one microphone sample. A present silent sample succeeds with zero;
+ * an absent source leaves the existing host latch untouched. */
+int emu_audio_codec_sample_input(Mad2 *m, uint64_t sample_cycle,
+                                  int16_t *sample);
+bool emu_audio_cobba_mic_connected(Mad2 *m, uint16_t control, uint16_t gain, uint16_t pdata);
+bool emu_audio_cobba_speaker_connected(Mad2 *m, uint16_t control, uint16_t pdata);
+// Route one sample to the board outputs and return a single copy for playback.
+int16_t emu_audio_cobba_output(Mad2 *m, uint16_t control, uint16_t pdata, int16_t sample);
 static inline double   emu_pcm_rate(const Mad2* m)   { return m->pcm_rate ? m->pcm_rate : (double)DCT3_CODEC_HZ; }
 // Unified audio mixer (emu_audio.c): render the PWM buzzer voice into the pcm_sink stream
 // up to the current rtc_mono, at DCT3_CODEC_HZ, so the buzzer and the DSP codec arrive on

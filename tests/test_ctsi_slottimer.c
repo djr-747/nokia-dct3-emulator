@@ -23,7 +23,7 @@
 #include "machine/machine.h"
 #include "models/model.h"
 #include "mad2/cobba.h"
-#include "dct3_dsp54.h"
+#include "dsp54_test_device.h"
 #include "dsp54_bridge_internal.h"
 
 extern const ModelProfile model_5110;
@@ -49,7 +49,7 @@ static void fixture_init(struct slot_fixture *f, uint64_t rtc,
     f->m = &f->mach.mad2;
     f->ctx = (Dsp54BridgeCtx *)f->m->dsp_backend;
     dsp54_bridge_activate_ctx(f->ctx);
-    f->ctx->dsp = dsp54_create(NULL, 0);
+    f->ctx->dsp = dsp54_fixture_blank(DSP54_IMAGE_ROM4_PROGRAM);
     f->ctx->dsp_run = 1;
     f->ctx->slottimer_knob = 1;
     f->ctx->slottimer_scale = 12;
@@ -385,8 +385,12 @@ static void test_rom6_local_counter(void)
     CHECK(f.ctx->slottimer_deadline == 0u);
     c54x_port_write(f.ctx, 0x0Fu, 1000u);
     CHECK(f.ctx->slottimer_deadline == first_deadline + 1000u * 12u);
-    /* An out-of-range fine load restarts without a coarse rollover. */
+    /* B08: an above-top load is visible until the next quarter-symbol.
+     * The correction edge restarts fine at zero and holds coarse. */
     c54x_port_write(f.ctx, 0x0Du, 3700u);
+    CHECK(c54x_port_read(f.ctx, 0x0Du) == 3700u);
+    CHECK(c54x_port_read(f.ctx, 0x10u) == 1u);
+    f.ctx->tick_svc.clock.rtc_mono += 12u;
     CHECK(c54x_port_read(f.ctx, 0x0Du) == 0u);
     CHECK(c54x_port_read(f.ctx, 0x10u) == 1u);
     c54x_port_write(f.ctx, 0x0Fu, 2000u);

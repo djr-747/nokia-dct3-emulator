@@ -84,6 +84,40 @@ static void test_csd_data_waits_for_cipher_writeback(void)
     expect_traffic_cipher_writeback(current, 0, wire);
 }
 
+static void test_coded_f96_uses_csd_air_slot(void)
+{
+    CobbaRfState *rf = &g_test_rf_state;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
+    const uint8_t bits[1][114] = {{1u}};
+    CobbaRfTxCandidateStamp stamp = {
+        .valid = 1u, .air_origin_valid = 1u,
+        .host_cycle = 60000u, .local_qs = 5000u, .local_frame = 1u
+    };
+
+    configure_csd_receiver();
+    GsmBtsRxAssignment *assignment = &rf->radio.rx_assignment;
+    assignment->native_config_epoch = 1u;
+    rf->bts.traffic_assignment.pub.l2[10] = 1u;
+    assert(!cobba_rf_tx_publish_traffic_f96_lane(
+        &owner, bits, 1u, assignment->generation, assignment->config_epoch,
+        assignment->native_config_epoch, &stamp));
+    rf->bts.traffic_assignment.pub.l2[10] = 3u;
+    assert(cobba_rf_tx_publish_traffic_f96_lane(
+        &owner, bits, 1u, assignment->generation, assignment->config_epoch,
+        assignment->native_config_epoch, &stamp));
+
+    CobbaRfTxTiming timing = timing_at(stamp.host_cycle);
+    cobba_rf_tx_service(&owner, &timing);
+    assert(rf->radio.scheduler.stats.scheduled == 1u);
+    assert(rf->radio.scheduler.last_deadline == 90000u);
+
+    timing.now_cycle = 100000u;
+    CobbaRfTxReceiverState receiver = assigned_receiver_at(timing.now_cycle);
+    cobba_rf_tx_service(&owner, &timing);
+    cobba_rf_tx_bts_receive_service(&owner, &timing, &receiver);
+    assert(rf->radio.tch_f96_generation == assignment->generation);
+}
+
 static void test_captured_traffic_cipher_writebacks(void)
 {
     /* 3310 v5.79, ciphered FACCH lane and ciphered unstolen TCH lane. */

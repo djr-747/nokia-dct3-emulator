@@ -1,0 +1,524 @@
+#include "machine/dsp_boot_radio.h"
+
+#if DCT3_HAS_C54X
+#include "machine/dsp_boot_radio_internal.h"
+
+#include <string.h>
+
+_Static_assert(sizeof(int32_t[ROM4_DUAL_SWEEP_CHANNELS]) <= sizeof(DspBootRom6Sweep),
+               "ROM4 dual-band measurements must fit the saved sweep slot");
+
+_Static_assert(sizeof(DspBootRom4ManualSweep) ==
+                   offsetof(DspBootRom4ManualSweep, displaced) + 5,
+               "post-sweep state must fit the reserved alignment space");
+
+enum {
+    ROM4_DCS_TUNE_TO_OPEN_RTC = 45,
+    ROM4_DCS_FIRST_OPEN_TO_BLOCK_RTC = 14868,
+    ROM4_DCS_RETUNE_RTC = 106,
+    ROM4_DCS_HALF_SWEEP_SETTLE_RTC = 14445,
+    ROM4_DUAL_BAND_SETTLE_RTC = 2820,
+    ROM4_SWEEP_PAIR_SETUP_RTC = 5400,
+    ROM4_SWEEP_REPORT_RTC = 13000,
+    ROM4_MANUAL_DCS_REFERENCE = 2624,
+    ROM4_MANUAL_EARLY = 43956,
+    ROM4_MANUAL_LATE = 14598,
+    ROM4_MANUAL_PAGING_OFFSET = 20228,
+    ROM4_MANUAL_FIRST_EARLY_BLOCK = 394,
+    ROM4_MANUAL_FIRST_LATE_BLOCK = 2125,
+    ROM4_MANUAL_CLOSE_TAIL = 77,
+    ROM4_MANUAL_REPORT_FROM_POST_SWEEP_EARLY = 10763,
+};
+
+static void rom4_manual_begin(DspBootRadio *radio, uint64_t first, uint64_t rtc, bool dcs)
+{
+    if (dcs)
+        memset(radio->rom4_dual_level_sum, 0, sizeof radio->rom4_dual_level_sum);
+    radio->rom4_manual = (DspBootRom4ManualSweep){
+        .deadline = first, .early_rtc = first, .phase = ROM4_MANUAL_OPEN, .dcs = dcs,
+    };
+    dsp_boot_radio_rom4_bcch_setup(radio, rtc, radio->rom4_bcch_setup.enabled);
+}
+
+bool dsp_boot_radio_rom4_manual_start(DspBootRadio *radio, uint64_t rtc, bool dcs)
+{
+    DspBootRom4ManualSweep *sweep = &radio->rom4_manual;
+    if (!dsp_boot_radio_rom4_idle(radio) || radio->rom4_candidates.phase ||
+        radio->rom4_neighbour_sch.phase || radio->rom4_neighbour_bcch.phase)
+        return false;
+    if (sweep->phase != ROM4_MANUAL_IDLE)
+        return true;
+    const uint64_t first = frame_after(radio->rom4_clock_rtc, rtc) +
+                           FRAME_RTC + ROM4_MANUAL_EARLY;
+    if (!sweep->post_sweep_phase) {
+        rom4_manual_begin(radio, first, rtc, dcs);
+    } else if (dcs && !sweep->dcs && !sweep->pending_dcs) {
+        /* Open the second band on its frame schedule after the previous
+         * scan's final receive windows have closed. */
+        sweep->pending_dcs = 1;
+        sweep->deadline = first;
+    }
+    return true;
+}
+
+static void rom4_manual_schedule(DspBootRadio *radio)
+{
+    DspBootRom4ManualSweep *sweep = &radio->rom4_manual;
+    const bool late = sweep->observations % 2u;
+    if (!late)
+        sweep->early_rtc += FRAME_RTC;
+    uint64_t open = sweep->early_rtc;
+    sweep->displaced = 0;
+    if (late) {
+        open += ROM4_MANUAL_LATE;
+        const DspBootBcch *paging = &radio->rom4_bcch;
+        const uint64_t serving_open = dsp_boot_radio_rom4_block_open(paging);
+        const uint64_t serving_end = serving_open +
+            (DSP_BOOT_BCCH_CAPTURE_WORDS + 2u * DSP_BOOT_RX_WORDS) * GSM_QS_PER_MCU_CYCLE;
+        if (open < serving_end && serving_open <= open +
+            ROM4_MANUAL_FIRST_LATE_BLOCK + ROM4_POWER_BLOCKS * BLOCK_RTC) {
+            open = paging->frame_rtc + ROM4_MANUAL_PAGING_OFFSET;
+            sweep->displaced = 1;
+        }
+    }
+    sweep->deadline = open;
+    sweep->phase = ROM4_MANUAL_OPEN;
+}
+
+DspBootRadioAction dsp_boot_radio_rom4_manual_advance(DspBootRadio *radio, uint64_t rtc)
+{
+    DspBootRom4ManualSweep *sweep = &radio->rom4_manual;
+    DspBootRadioAction action = { .rtc = rtc };
+    switch (sweep->phase) {
+    case ROM4_MANUAL_OPEN:
+        /* The resident measurement index advances independently of the
+         * receiver's completed PLL state. Read the currently selected input. */
+        action.op = DSP_BOOT_RADIO_OPEN;
+        sweep->power = (DspBootRom4Power){
+            .arfcn = (sweep->dcs ? ROM4_DCS_SCAN_FIRST : 1u) +
+                     sweep->observations % rom4_manual_channels(sweep),
+            .gain = sweep->dcs ? ROM4_MANUAL_DCS_START_GAIN : ROM4_START_GAIN,
+        };
+        sweep->phase = ROM4_MANUAL_SAMPLE;
+        sweep->deadline = rtc + (sweep->observations % 2u && !sweep->displaced
+            ? ROM4_MANUAL_FIRST_LATE_BLOCK : ROM4_MANUAL_FIRST_EARLY_BLOCK);
+        break;
+    case ROM4_MANUAL_SAMPLE:
+        action.op = DSP_BOOT_RADIO_ROM4_MANUAL_BLOCK;
+        /* The P29 transaction completes between the fifth and sixth
+         * block edges. The next serial read selects the finite image. */
+        action.rom4_capture_handoff = sweep->power.blocks == 5u;
+        sweep->deadline = rtc + BLOCK_RTC;
+        if (++sweep->power.blocks == ROM4_POWER_BLOCKS) {
+            sweep->phase = ROM4_MANUAL_CLOSE;
+            sweep->deadline = rtc + ROM4_MANUAL_CLOSE_TAIL;
+        }
+        break;
+    case ROM4_MANUAL_CLOSE:
+        action.op = DSP_BOOT_RADIO_CLOSE;
+        if (++sweep->observations == ROM4_MANUAL_PASSES * rom4_manual_channels(sweep)) {
+            sweep->phase = ROM4_MANUAL_REPORT;
+            /* The scan report lands between the next early and late
+             * receive windows. Their samples do not contribute to ranking. */
+            sweep->post_sweep_phase = ROM4_POST_SWEEP_EARLY_OPEN;
+            sweep->post_sweep_rtc = sweep->early_rtc + FRAME_RTC;
+            sweep->deadline = sweep->post_sweep_rtc + ROM4_MANUAL_REPORT_FROM_POST_SWEEP_EARLY;
+            dsp_boot_radio_rom4_bcch_setup(radio, rtc, radio->rom4_bcch_setup.enabled);
+        } else {
+            rom4_manual_schedule(radio);
+        }
+        break;
+    case ROM4_MANUAL_REPORT:
+    case ROM4_MANUAL_IDLE:
+        sweep->deadline = 0;
+        break;
+    }
+    return action;
+}
+
+bool dsp_boot_radio_rom4_manual_capture_active(const DspBootRadio *radio)
+{
+    const DspBootRom4ManualSweep *sweep = &radio->rom4_manual;
+    return sweep->post_sweep_phase ||
+        (sweep->phase >= ROM4_MANUAL_OPEN && sweep->phase <= ROM4_MANUAL_CLOSE);
+}
+
+static uint64_t rom4_next_bcch_setup(const DspBootRadio *radio, uint64_t rtc)
+{
+    const uint64_t origin = radio->rom4_clock_rtc - ROM4_BCCH_SETUP_LEAD;
+    const uint64_t next = frame_after(origin, rtc);
+    if (dsp_boot_radio_rom4_manual_capture_active(radio))
+        return next;
+    /* The latch is written just before the next frame. During the BCCH
+     * schedule the setup covers phases 49 through 4 across the wrap. */
+    const unsigned phase = (radio->rom4_clock_frame + (next - origin) / FRAME_RTC +
+                            ROM4_FRAMES_PER_MULTIFRAME - 1u) % ROM4_FRAMES_PER_MULTIFRAME;
+    const unsigned wait = phase < 49u && phase > 4u ? 49u - phase : 0u;
+    return next + wait * (uint64_t)FRAME_RTC;
+}
+
+void dsp_boot_radio_rom4_bcch_setup(DspBootRadio *radio, uint64_t rtc, bool enabled)
+{
+    radio->rom4_bcch_setup.enabled = enabled;
+    const bool manual = dsp_boot_radio_rom4_manual_capture_active(radio);
+    radio->rom4_bcch_setup.deadline = (enabled || manual) && dsp_boot_radio_rom4_idle(radio) &&
+        radio->rom4_clock_rtc > ROM4_BCCH_SETUP_LEAD && rtc >= radio->rom4_clock_rtc
+        ? rom4_next_bcch_setup(radio, rtc) : 0;
+}
+
+
+DspBootRadioAction dsp_boot_radio_rom4_bcch_setup_advance(DspBootRadio *radio, uint64_t rtc)
+{
+    DspBootRadioAction action = { .rtc = rtc };
+    radio->rom4_bcch_setup.deadline = rom4_next_bcch_setup(radio, rtc);
+    if (!radio->open) {
+        action.op = DSP_BOOT_RADIO_ROM4_CAPTURE_SETUP;
+        action.capture_port4 = 0x0834u;
+    }
+    return action;
+}
+
+DspBootRadioAction dsp_boot_radio_rom4_post_sweep_advance(DspBootRadio *radio, uint64_t rtc)
+{
+    DspBootRom4ManualSweep *sweep = &radio->rom4_manual;
+    DspBootRadioAction action = { .rtc = rtc };
+    const bool late = sweep->post_sweep_phase >= ROM4_POST_SWEEP_LATE_OPEN;
+    switch (sweep->post_sweep_phase) {
+    case ROM4_POST_SWEEP_EARLY_OPEN:
+    case ROM4_POST_SWEEP_LATE_OPEN:
+        action.op = DSP_BOOT_RADIO_OPEN;
+        sweep->post_sweep_phase = late ? ROM4_POST_SWEEP_LATE_READ : ROM4_POST_SWEEP_EARLY_READ;
+        sweep->post_sweep_blocks = 0;
+        sweep->post_sweep_rtc += late ? ROM4_MANUAL_FIRST_LATE_BLOCK : ROM4_MANUAL_FIRST_EARLY_BLOCK;
+        break;
+    case ROM4_POST_SWEEP_EARLY_READ:
+    case ROM4_POST_SWEEP_LATE_READ:
+        action.op = DSP_BOOT_RADIO_ROM4_POST_SWEEP_BLOCK;
+        action.rom4_capture_handoff = late && sweep->post_sweep_blocks == 5u;
+        if (++sweep->post_sweep_blocks == ROM4_POWER_BLOCKS) {
+            sweep->post_sweep_phase = late ? ROM4_POST_SWEEP_LATE_CLOSE : ROM4_POST_SWEEP_EARLY_CLOSE;
+            sweep->post_sweep_rtc += ROM4_MANUAL_CLOSE_TAIL;
+        } else {
+            sweep->post_sweep_rtc += BLOCK_RTC;
+        }
+        break;
+    case ROM4_POST_SWEEP_EARLY_CLOSE:
+        action.op = DSP_BOOT_RADIO_CLOSE;
+        sweep->post_sweep_phase = ROM4_POST_SWEEP_LATE_OPEN;
+        sweep->post_sweep_rtc += ROM4_MANUAL_LATE - ROM4_MANUAL_FIRST_EARLY_BLOCK -
+                               (ROM4_POWER_BLOCKS - 1u) * BLOCK_RTC - ROM4_MANUAL_CLOSE_TAIL;
+        break;
+    case ROM4_POST_SWEEP_LATE_CLOSE:
+        action.op = DSP_BOOT_RADIO_CLOSE;
+        sweep->post_sweep_phase = ROM4_POST_SWEEP_IDLE;
+        sweep->post_sweep_blocks = 0;
+        sweep->post_sweep_rtc = 0;
+        if (sweep->pending_dcs)
+            rom4_manual_begin(radio, sweep->deadline, rtc, true);
+        else
+            dsp_boot_radio_rom4_bcch_setup(radio, rtc, radio->rom4_bcch_setup.enabled);
+        break;
+    }
+    return action;
+}
+
+unsigned dsp_boot_radio_rom4_scan_passes(const DspBootRadio *radio)
+{
+    if (dsp_boot_radio_rom4_pcs_sweep(radio))
+        return ROM4_PCS_SWEEP_PASSES;
+    if (dsp_boot_radio_rom4_dcs_sweep(radio))
+        return ROM4_DCS_SWEEP_PASSES;
+    return dsp_boot_radio_rom4_dual_sweep(radio) ? ROM4_DUAL_SWEEP_PASSES : ROM4_SWEEP_PASSES;
+}
+
+unsigned dsp_boot_radio_rom4_scan_count(const DspBootRadio *radio)
+{
+    if (dsp_boot_radio_rom4_pcs_sweep(radio))
+        return ROM4_PCS_SWEEP_CHANNELS;
+    if (dsp_boot_radio_rom4_dcs_sweep(radio))
+        return ROM4_DCS_SWEEP_CHANNELS;
+    return dsp_boot_radio_rom4_dual_sweep(radio) ? ROM4_DUAL_SWEEP_CHANNELS : radio->rom4_channels;
+}
+
+static uint16_t scan_channel(const DspBootRadio *radio, unsigned index)
+{
+    if (dsp_boot_radio_rom4_dcs_sweep(radio) || dsp_boot_radio_rom4_pcs_sweep(radio))
+        return ROM4_DCS_SCAN_FIRST + index;
+    return index < DSP_BOOT_ROM4_GSM900_CHANNELS ? index + 1u
+        : 512u + index - DSP_BOOT_ROM4_GSM900_CHANNELS;
+}
+
+static unsigned scan_index(const DspBootRadio *radio, uint16_t channel)
+{
+    if (dsp_boot_radio_rom4_dcs_sweep(radio) || dsp_boot_radio_rom4_pcs_sweep(radio))
+        return channel - ROM4_DCS_SCAN_FIRST;
+    return channel < 512u ? channel - 1u : DSP_BOOT_ROM4_GSM900_CHANNELS + channel - 512u;
+}
+
+void dsp_boot_radio_rom4_scan_measure(DspBootRadio *radio, int32_t level)
+{
+    const unsigned index = scan_index(radio, radio->rom4_power.arfcn);
+    if (dsp_boot_radio_rom4_wide_sweep(radio))
+        radio->rom4_dual_level_sum[index] += level;
+    else
+        radio->rom4_channel_sum[index] += floor_divide(level, 4);
+}
+
+static int32_t scan_level(const DspBootRadio *radio, unsigned index)
+{
+    return dsp_boot_radio_rom4_wide_sweep(radio) ? radio->rom4_dual_level_sum[index]
+                                               : radio->rom4_channel_sum[index];
+}
+
+DspBootRadioAction dsp_boot_radio_rom4_scan_advance(DspBootRadio *radio, uint64_t rtc)
+{
+    DspBootRadioAction action = { .rtc = rtc };
+    const bool dual = dsp_boot_radio_rom4_dual_sweep(radio);
+    const bool dcs = dsp_boot_radio_rom4_dcs_sweep(radio);
+    const bool pcs = dsp_boot_radio_rom4_pcs_sweep(radio);
+    const uint16_t first_channel = scan_channel(radio, 0);
+    const unsigned channel_count = dsp_boot_radio_rom4_scan_count(radio);
+    const uint16_t last = channel_count ? scan_channel(radio, channel_count - 1u) : 0;
+    const bool first = !radio->rom4_passes && radio->rom4_power.arfcn == first_channel;
+    switch (radio->rom4_phase) {
+    case ROM4_SCAN_TUNE:
+        if (radio->open) {
+            action.op = DSP_BOOT_RADIO_CLOSE;
+            radio->open = 0;
+            radio->rx_deadline = rtc + 44857u;
+        } else {
+            action.op = DSP_BOOT_RADIO_SYNTH;
+            const bool probe = dsp_boot_radio_rom4_probe_active(radio);
+            const uint16_t previous = radio->rom4_power.arfcn;
+            const uint16_t next = previous == last || !previous ? first_channel
+                : dual && previous == DSP_BOOT_ROM4_GSM900_CHANNELS ? 512u : previous + 1u;
+            const uint16_t channel = probe ? radio->rom4_fcch.channel : next;
+            if (!probe)
+                radio->rom4_power = (DspBootRom4Power){ .arfcn = channel, .gain = ROM4_START_GAIN };
+            action.effect = (Dsp54Rom6RxEffect){
+                .kind = DSP54_ROM6_RX_EFFECT_TUNE,
+                .channel = channel,
+            };
+            radio->rom4_phase = probe ? ROM4_PROBE_OPEN : ROM4_SCAN_OPEN;
+            radio->rx_deadline = rtc + ((dcs || pcs) ? ROM4_DCS_TUNE_TO_OPEN_RTC : 48u);
+        }
+        break;
+    case ROM4_SCAN_OPEN:
+        action.op = DSP_BOOT_RADIO_OPEN;
+        radio->open = 1;
+        radio->rom4_phase = ROM4_SCAN_BLOCK;
+        radio->rx_deadline = rtc + (first
+            ? ((dcs || pcs) ? ROM4_DCS_FIRST_OPEN_TO_BLOCK_RTC : 15095u) : BLOCK_RTC);
+        break;
+    case ROM4_SCAN_BLOCK: {
+        /* The initial P04 scan clock is replaced by the short block clock
+         * after the first P03 close. The search reduction still runs. */
+        action.op = first ? DSP_BOOT_RADIO_POWER_BLOCK : DSP_BOOT_RADIO_BLOCK;
+        radio->rx_deadline = rtc + (first ? ROM4_POWER_PERIOD : BLOCK_RTC);
+        ++radio->frames;
+        if (++radio->rom4_power.blocks == ROM4_POWER_BLOCKS) {
+            radio->rom4_phase = ROM4_SCAN_CLOSE;
+            radio->rx_deadline = rtc + (first ? 91u : 86u);
+        }
+        break;
+    }
+    case ROM4_SCAN_CLOSE:
+        action.op = DSP_BOOT_RADIO_CLOSE;
+        radio->open = 0;
+        radio->rx_deadline = UINT64_MAX;
+        const uint16_t channel = radio->rom4_power.arfcn;
+        const bool pass_complete = channel == last;
+        if (pass_complete)
+            ++radio->rom4_passes;
+        if (radio->rom4_passes < dsp_boot_radio_rom4_scan_passes(radio)) {
+            radio->rom4_phase = ROM4_SCAN_TUNE;
+            radio->rx_deadline = rtc + ((dcs || pcs) && !first ? ROM4_DCS_RETUNE_RTC : 98u);
+            if ((dcs || pcs) && pass_complete &&
+                radio->rom4_passes == dsp_boot_radio_rom4_scan_passes(radio) / 2u)
+                radio->rx_deadline += ROM4_DCS_HALF_SWEEP_SETTLE_RTC;
+            else if (dual && (channel == DSP_BOOT_ROM4_GSM900_CHANNELS || pass_complete))
+                radio->rx_deadline += ROM4_DUAL_BAND_SETTLE_RTC;
+            else if (!dual && !dcs && !pcs && pass_complete && radio->rom4_passes % 2u == 0)
+                radio->rx_deadline += ROM4_SWEEP_PAIR_SETUP_RTC;
+        } else {
+            radio->rom4_phase = ROM4_SCAN_REPORT;
+            radio->rx_deadline = rtc + ROM4_SWEEP_REPORT_RTC;
+        }
+        break;
+    case ROM4_SCAN_REPORT:
+    case ROM4_PROBE_REPORT:
+    case ROM4_PROBE_NOTIFY:
+        radio->rx_deadline = UINT64_MAX;
+        break;
+    default:
+        break;
+    }
+    return action;
+}
+
+bool dsp_boot_radio_rom4_manual_report(const DspBootRadio *radio,
+                                       uint8_t report[DSP_BOOT_SWEEP_REPORT_BYTES])
+{
+    const DspBootRom4ManualSweep *sweep = &radio->rom4_manual;
+    if (sweep->phase != ROM4_MANUAL_REPORT || sweep->deadline)
+        return false;
+    const unsigned page = sweep->dcs ? DSP_BOOT_ROM4_GSM900_CHANNELS : 0;
+    const unsigned channels = rom4_manual_channels(sweep);
+    const int32_t reference = sweep->dcs ? ROM4_MANUAL_DCS_REFERENCE : ROM4_SERVING_REFERENCE;
+    int32_t level[ROM4_DUAL_SWEEP_CHANNELS] = {0};
+    uint16_t order[ROM4_DUAL_SWEEP_CHANNELS];
+    /* The resident DCS insertion sort can move entries into the preceding
+     * zeroed GSM table. The reply still starts at the fixed DCS table offset. */
+    for (unsigned i = 0; i < page; ++i)
+        order[i] = (uint16_t)i;
+    for (unsigned i = 0; i < channels; ++i) {
+        const int32_t sum = sweep->dcs ? radio->rom4_dual_level_sum[i] : sweep->sum[i];
+        const int32_t average = ((sum < 0 ? -sum : sum) / 16) / ROM4_MANUAL_PASSES;
+        const unsigned index = page + i;
+        level[index] = floor_divide((sum < 0 ? -average : average) -
+                                     reference / 16 + 2, 4);
+        unsigned at = index;
+        while (at && level[order[at - 1u]] < level[index]) {
+            order[at] = order[at - 1u];
+            --at;
+        }
+        order[at] = (uint16_t)index;
+    }
+    report[0] = 0;
+    report[1] = sweep->dcs ? 0x20 : 0x10;
+    for (unsigned i = 0; i < DSP_BOOT_SWEEP_REPORT_ENTRIES; ++i) {
+        const unsigned index = order[page + i];
+        const uint16_t dbm = (uint16_t)level[index];
+        const unsigned offset = 2u + 4u * i;
+        const uint16_t arfcn = index < page ? 0 :
+            (sweep->dcs ? ROM4_DCS_SCAN_FIRST : 1u) + index - page;
+        report[offset] = (uint8_t)(arfcn >> 8);
+        report[offset + 1u] = (uint8_t)arfcn;
+        report[offset + 2u] = (uint8_t)(dbm >> 8);
+        report[offset + 3u] = (uint8_t)dbm;
+    }
+    return true;
+}
+
+void dsp_boot_radio_rom4_manual_posted(DspBootRadio *radio)
+{
+    radio->rom4_manual.phase = ROM4_MANUAL_IDLE;
+}
+
+bool dsp_boot_radio_rom4_report_ready(const DspBootRadio *radio)
+{
+    return radio->rom4_phase == ROM4_SCAN_REPORT && radio->rx_deadline == UINT64_MAX &&
+           radio->rom4_measured_blocks == dsp_boot_radio_rom4_scan_count(radio) *
+               dsp_boot_radio_rom4_scan_passes(radio) * ROM4_POWER_BLOCKS;
+}
+
+void dsp_boot_radio_rom4_report(const DspBootRadio *radio,
+                                uint8_t report[DSP_BOOT_SWEEP_REPORT_BYTES])
+{
+    /* Rank the signed accumulated values before quantizing them. Keep
+     * original channel order when two accumulated values compare equal. */
+    uint16_t order[ROM4_DUAL_SWEEP_CHANNELS];
+    const unsigned count = dsp_boot_radio_rom4_scan_count(radio);
+    const bool wide = dsp_boot_radio_rom4_wide_sweep(radio);
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned at = i;
+        const int32_t level = scan_level(radio, i);
+        while (at && scan_level(radio, order[at - 1]) < level) {
+            order[at] = order[at - 1];
+            --at;
+        }
+        order[at] = (uint16_t)i;
+    }
+
+    report[0] = 0;
+    report[1] = radio->rom4_report_flags;
+    for (unsigned i = 0; i < DSP_BOOT_SWEEP_REPORT_ENTRIES; ++i) {
+        const uint16_t channel = scan_channel(radio, order[i]);
+        const int32_t sum = scan_level(radio, order[i]);
+        const int32_t normalized = wide
+            ? floor_divide((int64_t)sum * 4, dsp_boot_radio_rom4_scan_passes(radio)) : sum;
+        const uint16_t dbm = (uint16_t)floor_divide(normalized - 4 * 2752, 256);
+        const unsigned offset = 2 + 4 * i;
+        report[offset] = (uint8_t)(channel >> 8);
+        report[offset + 1] = (uint8_t)channel;
+        report[offset + 2] = (uint8_t)(dbm >> 8);
+        report[offset + 3] = (uint8_t)dbm;
+    }
+}
+
+uint16_t dsp_boot_radio_rom4_scan_best(const DspBootRadio *radio)
+{
+    unsigned best = 0;
+    const unsigned count = dsp_boot_radio_rom4_scan_count(radio);
+    for (unsigned i = 1; i < count; ++i) {
+        if (scan_level(radio, i) > scan_level(radio, best))
+            best = i;
+    }
+    return scan_channel(radio, best);
+}
+
+bool dsp_boot_radio_rom4_scan_selected(const DspBootSearch *search, uint16_t channel)
+{
+    unsigned bit;
+    if (search->rom4.control == 0x10u && channel <= DSP_BOOT_ROM4_GSM900_CHANNELS) {
+        bit = channel - 1u;
+    } else if (search->rom4.control == 0x20u && rom6_dcs_channel(channel)) {
+        /* The imported bitmap includes the threshold word. In the
+         * 32-word imported view, ARFCN 512 occupies bit 128. */
+        bit = channel - ROM4_DCS_SCAN_FIRST + 128u;
+    } else if (search->rom4.control == 0x40u && channel >= ROM4_DCS_SCAN_FIRST &&
+               channel < ROM4_DCS_SCAN_FIRST + ROM4_PCS_SWEEP_CHANNELS) {
+        bit = channel - ROM4_DCS_SCAN_FIRST + ROM4_PCS_BITMAP_BASE;
+        /* Only the PCS carrier range forms the bitmap for this request. */
+        for (unsigned i = ROM4_PCS_BITMAP_BASE;
+             i < ROM4_PCS_BITMAP_BASE + ROM4_PCS_SWEEP_CHANNELS; ++i)
+            if (i != bit && (search->rom4.bitmap[31u - i / 16u] & (1u << (i % 16u))))
+                return false;
+    } else {
+        return false;
+    }
+    return bit < 16u * (sizeof search->rom4.bitmap / sizeof search->rom4.bitmap[0]) &&
+           (search->rom4.bitmap[31u - bit / 16u] & (1u << (bit % 16u)));
+}
+
+#ifdef DSP54_TEST_HOOKS
+bool dsp_boot_rom4_gsm_selection_contract_test(void)
+{
+    DspBootRadio radio = {
+        .rom4_bcch = { .frame_rtc = 60u },
+        .rom4_fcch = { .channel = 1u },
+    };
+    const DspBootSearch selection = {
+        .rom4 = {
+            .control = 0x10u, .channels = 1u,
+            .bitmap = { [30] = 0x0800u },
+        },
+    };
+    return dsp_boot_radio_rom4_selected(&radio, &selection, 120u) &&
+           radio.rom4_fcch.channel == 28u && !radio.rom4_bcch.frame_rtc &&
+           radio.rom4_phase == ROM4_SELECTED_CLOSE && radio.rx_deadline == 120u;
+}
+
+bool dsp_boot_rom4_pcs_selection_contract_test(void)
+{
+    DspBootRadio radio = {
+        .rom4_bcch = { .frame_rtc = 60u },
+        .rom4_fcch = { .channel = 600u },
+    };
+    DspBootSearch selection = {
+        .rom4 = {
+            .control = 0x40u, .channels = 3u,
+            /* ARFCNs 600 and 601 plus a bit outside the PCS bitmap. */
+            .bitmap = { [18] = 0x0300u, [31] = 1u },
+        },
+    };
+    if (dsp_boot_radio_rom4_selected(&radio, &selection, 120u))
+        return false;
+    selection.rom4.channels = 2u;
+    selection.rom4.bitmap[18] = 0x0100u;
+    return dsp_boot_radio_rom4_selected(&radio, &selection, 120u) &&
+           radio.rom4_fcch.channel == 600u && !radio.rom4_bcch.frame_rtc;
+}
+#endif
+
+#endif

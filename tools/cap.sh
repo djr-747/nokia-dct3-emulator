@@ -4,7 +4,8 @@
 # Usage: tools/cap.sh [-m MAX_MB] LOGFILE -- command [args...]
 #
 # Runs the command with stdout+stderr to LOGFILE under `ulimit -f`, so the
-# log cannot exceed MAX_MB (default 500). Past the cap the command dies
+# log cannot exceed MAX_MB (default 500) or an inherited file-size limit.
+# Past the cap the command dies
 # with SIGXFSZ instead of wedging the filesystem (three
 # unfiltered MDILOG captures wrote 16 GB and took / to 100%, killing the
 # run being observed and wedging unrelated writes).
@@ -24,5 +25,11 @@ case "$max_mb" in ''|*[!0-9]*|0*) echo "cap.sh: -m needs a positive integer (MB)
 # Bash uses KiB for -f, or 512-byte blocks in POSIX mode.
 blocks_per_mb=1024
 if shopt -oq posix; then blocks_per_mb=2048; fi
-ulimit -f $((max_mb * blocks_per_mb))
+limit=$((max_mb * blocks_per_mb))
+for inherited in "$(ulimit -Sf)" "$(ulimit -Hf)"; do
+    if [[ "$inherited" != unlimited ]] && (( inherited < limit )); then
+        limit=$inherited
+    fi
+done
+ulimit -f "$limit"
 exec "$@" > "$log" 2>&1

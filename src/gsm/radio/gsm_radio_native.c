@@ -7,6 +7,7 @@
 
 #include "gsm/bts/gsm_bts.h"
 #include "gsm/bts/gsm_bts_rx_assignment.h"
+#include "gsm/l2/gsm_ua.h"
 #include "gsm/radio/radio.h"
 #include "gsm/radio/radio_ports.h"
 
@@ -14,38 +15,24 @@
 static int rf_bts_rx_assignment_store(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, 
     const GsmBtsRxAssignment *assignment, int bind_native_epoch);
 
-int cobba_rf_native_channel_parse(const uint8_t *payload, unsigned length,
-                                   CobbaRfNativeChannelConfig *out)
-{
-    if (!payload || !out || length < 12u)
-        return 0;
-    memset(out, 0, sizeof *out);
-    out->logical_channel = payload[8];
-    out->arfcn = (uint16_t)(((uint16_t)payload[10] << 8) | payload[11]);
-    if (!out->arfcn || out->arfcn > 1023u)
-        return 0;
-    if (out->logical_channel == 0x60u) {
-        /* Serving BCCH/CCCH, including return from a dedicated channel. */
-        return 1;
-    } else if (out->logical_channel == 0x80u) {
-        /* Live SDCCH op02 records carry no channel description in byte 3.
-         * The locked IA assignment supplies type/TN/subslot at configure. */
-        return 1;
-    } else if (out->logical_channel >= 0xC0u) {
-        out->channel_type = 1u;
-        out->tn = (uint8_t)(out->logical_channel & 0x07u);
-        out->subslot = 0u;
-    } else {
-        return 0;
-    }
-    return out->tn < 8u && out->subslot < 8u;
-}
-
 int rf_native_channel_idle_configured(const CobbaRadio *radio)
 {
     return radio && radio->native_channel.generation != 0u &&
            radio->native_channel_ext.arfcn_valid &&
            radio->native_channel_ext.logical_channel == 0x60u;
+}
+
+static void rf_native_channel_store(CobbaRadio *radio,
+                                    const CobbaRfNativeChannelConfig *config)
+{
+    radio->native_channel.valid = 1u;
+    radio->native_channel.channel_type = config->channel_type;
+    radio->native_channel.tn = config->tn;
+    radio->native_channel.subslot = config->subslot;
+    radio->native_channel.arfcn_valid = 1u;
+    radio->native_channel_ext.arfcn = config->arfcn;
+    radio->native_channel_ext.logical_channel = config->logical_channel;
+    radio->native_channel_ext.arfcn_valid = 1u;
 }
 
 int cobba_rf_native_channel_configure(CobbaRfOwner *o,
@@ -91,12 +78,16 @@ int cobba_rf_native_channel_configure(CobbaRfOwner *o,
     had_assignment = serving->valid != 0u;
     effective = *config;
     if (config->logical_channel == 0x80u) {
-        /* SDCCH op02 is an identity confirmation.  Never trust the stale
-         * payload byte where older variants encoded a channel description. */
+        /* The receiver and the grant must agree on the dedicated slot. */
         if (!had_assignment || !serving->locked ||
             !serving->config_frozen || serving->channel_type < 4u ||
             serving->channel_type > 15u || serving->tn >= 8u ||
             serving->subslot >= 8u)
+            return 0;
+        if (config->channel_type &&
+            (config->channel_type != serving->channel_type ||
+             config->tn != serving->tn || config->subslot != serving->subslot ||
+             config->arfcn != serving->arfcn))
             return 0;
         effective.channel_type = serving->channel_type;
         effective.tn = serving->tn;
@@ -106,13 +97,7 @@ int cobba_rf_native_channel_configure(CobbaRfOwner *o,
     if (!next_generation)
         next_generation = 1u;
 
-    /* Identical re-post (the MCU's op-02 retry while it still awaits DL) is
-     * an idempotent success.  Reprogramming identical registers on real
-     * hardware changes nothing, so no new native epoch starts here: minting
-     * one would retire the live binding, wipe the queued SDCCH DL the retry
-     * is waiting for, and flap every epoch-gated observer (chain credit,
-     * TCH-retune bridge) for no physical change.  A genuinely new channel
-     * still takes the full path below. */
+    /* An identical configuration preserves any downlink still in flight. */
     if (radio->native_channel.valid &&
         radio->native_channel.channel_type == effective.channel_type &&
         radio->native_channel.tn == effective.tn &&
@@ -127,9 +112,7 @@ int cobba_rf_native_channel_configure(CobbaRfOwner *o,
         serving->native_config_epoch == radio->native_channel.generation)
         return 1;
 
-    /* A dedicated op02 is allowed to bind only the assignment which is
-     * already active in the BTS ledger.  IA delivery itself never reaches
-     * this function, and a stale/mismatched config remains fail-closed. */
+    /* A typed SDCCH selection must refer to the active grant. */
     if (had_assignment && effective.logical_channel == 0x80u &&
         serving->native_config_epoch == 0u && serving->source_seq != 0u &&
         serving->transaction_seq != 0u && serving->generation != 0u &&
@@ -144,23 +127,17 @@ int cobba_rf_native_channel_configure(CobbaRfOwner *o,
             effective.logical_channel, effective.channel_type, effective.tn,
             effective.arfcn, next_generation, &traffic_assignment, &reason);
 
-    /* Every accepted op02 starts a native epoch.  Clear old physical state
+    /* Changing channels starts a new receive epoch. Clear physical state
      * and queued uplink evidence before publishing the new identity. */
     rf_p1_ul_queue_reset(radio);
     rf_native_channel_invalidate(radio);
-    rf_sdcch_dl_invalidate(bts);
+    /* The delivered Assignment Command still belongs to the SDCCH epoch.
+     * Keep its delivery history visible when the handset programs TCH
+     * before the service owner has polled that last SDCCH interval. */
+    if (!bind_traffic || bts->sdcch_dl.pub.pending || bts->sdcch_dl.pub.air_pending)
+        rf_sdcch_dl_invalidate(bts);
 
-    /* A valid accepted config is a native channel even when it cannot bind
-     * the active BTS assignment.  The assignment lifecycle below is the
-     * separate provenance gate. */
-    radio->native_channel.valid = 1u;
-    radio->native_channel.channel_type = effective.channel_type;
-    radio->native_channel.tn = effective.tn;
-    radio->native_channel.subslot = effective.subslot;
-    radio->native_channel.arfcn_valid = 1u;
-    radio->native_channel_ext.arfcn = effective.arfcn;
-    radio->native_channel_ext.logical_channel = effective.logical_channel;
-    radio->native_channel_ext.arfcn_valid = 1u;
+    rf_native_channel_store(radio, &effective);
 
     if (bind_traffic) {
         uint32_t serving_generation = serving->generation;
@@ -325,6 +302,71 @@ void rf_native_channel_invalidate(CobbaRadio *radio)
     radio->native_channel.arfcn_valid = 0;
     memset(&radio->native_channel_ext, 0,
            sizeof radio->native_channel_ext);
+}
+
+int rf_sdcch_assignment_ack(const GsmBtsTrafficAssignment *p,
+                             const GsmUlBlock *block, uint32_t delivery_fn)
+{
+    /* The station may carry N(R) on its next in-sequence I-frame
+     * instead of sending an empty RR. Neither proves TCH reception. */
+    const int rr = block->lapdm.kind == GSM_UL_LAPDM_RR &&
+        block->l2[0] == 0x03u && (block->l2[1] & 0x1fu) == 1u && block->l2[2] == 1u;
+    const int data = block->lapdm.kind == GSM_UL_LAPDM_I &&
+        block->l2[0] == 0x01u && !(block->l2[1] & 1u) &&
+        ((block->l2[1] >> 1) & 7u) == (p->l2[1] >> 5) &&
+        block->lapdm.info_len > 0u && block->lapdm.info_len <= 20u &&
+        block->l2[2] == (block->lapdm.info_len << 2 | 1u);
+    if ((!rr && !data) || block->lapdm.sapi ||
+        (block->l2[1] >> 5) != (((p->l2[1] >> 1) + 1u) & 7u) ||
+        block->meta.block_fn >= GSM_UA_FN_MODULUS || delivery_fn >= GSM_UA_FN_MODULUS)
+        return 0;
+    /* A delayed acknowledgement can have the same three-bit N(R). */
+    const uint32_t elapsed = (block->meta.block_fn + GSM_UA_FN_MODULUS -
+                              delivery_fn) % GSM_UA_FN_MODULUS;
+    return elapsed && elapsed < GSM_UA_FN_MODULUS / 2u;
+}
+
+/* A grant reserves the SDCCH. The station's first valid SABM establishes
+ * the link. Record its identity before publishing that block to consumers.
+ * Return true only for the last SDCCH acknowledgement of this assignment. */
+int rf_sdcch_uplink_received(const GsmBtsState *bts, CobbaRadio *radio,
+                             const GsmUlBlock *block)
+{
+    GsmBtsRxAssignment *a = &radio->rx_assignment;
+    const GsmBtsTrafficAssignment *p = &bts->traffic_assignment.pub;
+
+    if (!a->valid || !a->locked || !a->config_frozen ||
+        a->channel_type < 8u || a->channel_type > 15u ||
+        !a->generation || a->generation != bts->assignment_generation ||
+        !a->config_epoch || a->config_epoch != bts->epoch || !bts->frozen ||
+        !a->source_seq || !a->transaction_seq || !block->meta.source_seq ||
+        block->decode_result != GSM_UL_DECODE_OK || block->lapdm.sapi ||
+        block->meta.cfg_epoch != a->generation || block->meta.arfcn != a->arfcn ||
+        block->meta.bsic != a->bsic || block->meta.tn != a->tn ||
+        block->meta.subslot != a->subslot || block->meta.tsc != a->tsc)
+        return 0;
+
+    if (!a->native_config_epoch) {
+        if (block->lapdm.kind != GSM_UL_LAPDM_SABM || !gsm_ua_sabm_valid(block->l2))
+            return 0;
+        const CobbaRfNativeChannelConfig config = {
+            .channel_type = a->channel_type, .tn = a->tn, .subslot = a->subslot,
+            .arfcn = a->arfcn, .logical_channel = 0x80u,
+        };
+        rf_native_channel_invalidate(radio);
+        rf_native_channel_store(radio, &config);
+        a->native_config_epoch = radio->native_channel.generation;
+        rf_p1_generation_bump(radio);
+        return 0;
+    }
+
+    if (!p->physically_delivered || !p->history_valid ||
+        !radio->native_channel.valid ||
+        radio->native_channel.generation != a->native_config_epoch)
+        return 0;
+    const GsmBtsRxAssignment *target = gsm_bts_reserved_traffic(
+        &bts->traffic_assignment, a, bts->epoch, bts->assignment_generation);
+    return target && rf_sdcch_assignment_ack(p, block, target->delivery_fn);
 }
 
 void cobba_rf_native_channel_state(CobbaRadio *radio, CobbaRfNativeChannelState *out)
@@ -536,7 +578,7 @@ int rf_bts_parse_ia(GsmBtsState *bts, const uint8_t *l2, unsigned length, uint8_
  * AGCH transaction currently crossing the BTS air queue.  In particular,
  * this path does not call the public IA installer: that installer is the HLE
  * MDI receive seam and intentionally binds its caller's handset epoch.  A
- * native AGCH response is BTS-owned and has no handset/op02 provenance. */
+ * native AGCH response is BTS-owned and has no handset provenance. */
 int rf_agch_activate_pending_assignment(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs)
 {
     GsmBtsRxAssignment parsed;

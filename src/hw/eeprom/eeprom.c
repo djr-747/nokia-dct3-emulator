@@ -35,7 +35,7 @@ void ext_eeprom_write(Mad2* m, uint8_t off, uint8_t v) {
     // mad2_bus case 0x20, but for the serial family that case never runs (this hook
     // claims 0x20 first), so the backlight must be latched here. (MADos led scheme 2:
     // PUP_GENIO bit6 = the EL backlight; bit5/0x20 = the LCD-module DISP line, not it.)
-    {
+    if (!m->model || !m->model->led.cobba_lcd_mask) {
         uint8_t lmask = (m->model && m->model->led.lcd_mask) ? m->model->led.lcd_mask : 0x40;
         m->led_lcd = (v & lmask) ? 1 : 0;
         if (m->model && m->model->led.single_backlight)

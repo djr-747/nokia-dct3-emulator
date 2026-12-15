@@ -90,6 +90,30 @@ int dct3_fix_mcu_checksum(DCT3Core* core);
 void     dct3_step(DCT3Core* core);        // execute one instruction
 void     dct3_run(DCT3Core* core, int n);  // execute n instructions
 
+/* Keep the original MCU clocks and DSP/interrupt sample at each Thumb
+ * instruction. Derive the loop and RAM operand from the live code. */
+typedef struct {
+    uint32_t spin;
+    uint32_t gate;
+    unsigned value_register;
+    uint16_t ops[4];
+} Dct3ThumbWait;
+
+static inline unsigned dct3_thumb_wait_phase(uint16_t opcode)
+{
+    if ((opcode & 0xf800u) == 0x7800u)  /* LDRB Rd, [Rn, #imm5] */
+        return 0u;
+    if ((opcode & 0xf8ffu) == 0x2800u)  /* CMP Rd, #0 */
+        return 2u;
+    if ((opcode & 0xff00u) == 0xd000u)  /* BEQ exit */
+        return 4u;
+    if (opcode == 0xe7fbu)              /* B back three instructions */
+        return 6u;
+    return 8u;
+}
+
+bool dct3_thumb_wait_decode(DCT3Core *core, unsigned phase, Dct3ThumbWait *wait);
+
 // Phase 2 bring-up helpers.
 void dct3_set_io_hooks(DCT3Core* core, void* ctx, uint32_t lo, uint32_t hi,
                        dct3_io_read_fn read, dct3_io_write_fn write);

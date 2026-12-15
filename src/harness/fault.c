@@ -2,8 +2,8 @@
 // inline detector soup so BOTH drivers classify identically (no reimplementation,
 // no CLI-vs-web drift). Maps the live CPU + model state to a HarnessStatus:
 //
-//   wild-PC (PC left flash, >= 0x400000)            -> FAULT_HALT  (severity-split:
-//                                                      a high PC fires ON SIGHT, never
+//   wild-PC (fetch beyond the fitted flash)        -> FAULT_HALT  (severity-split:
+//                                                      an invalid fetch fires immediately, never
 //                                                      sample-gated — the web version,
 //                                                      memory spin-detector-false-
 //                                                      positive-bounded-loops; the bare
@@ -30,19 +30,16 @@ HarnessStatus harness_classify(HarnessConfig* cfg, Mad2* m, DCT3Core* core,
     // (1) Deliberate clean power-off — graceful run-end, NOT a fault. Wins over all
     // fault checks (Pitfall 4: never render a fault dump for a deliberate shutdown).
     if (m->power_off) {
-        cfg->fault_reason = "POWER-OFF (clean shutdown, WDT=0)";
+        cfg->fault_reason = m->ccont.battery_removed
+            ? "POWER-OFF (battery removed)" : "POWER-OFF (clean shutdown, WDT=0)";
         return HARNESS_POWERED_OFF;
     }
 
-    // (2) Wild-PC: the PC left the flash code window [flash_base, flash_base+flash_size).
-    // A high PC fires ON SIGHT — this is a hard memory-corruption / wild-branch signal,
-    // never a bounded loop. (Web severity-split; the bare CLI version conflated this with
-    // spin.) The upper bound is MODEL-AWARE: 2 MB images (3310/3410/5110) cap at 0x400000
-    // as before, but 4 MB images (6210/7110/5210) legitimately execute code in the upper
-    // bank (e.g. 6210 v5.56 reboot_fn/fatal/assert all live at 0x4Fxxxx-0x50xxxx) — a fixed
-    // 0x400000 ceiling false-tripped every call into that bank.
-    uint32_t flash_hi = m->model->mem.flash_base + m->model->mem.flash_size;
-    if (cfg->wild_pc_armed && step >= cfg->wild_pc_after && pc >= flash_hi) {
+    // (2) The NPM-5 charger UI uses the high byte of a saved Thumb
+    // return address as a local. Check the address seen by the bus.
+    const uint32_t fetch = harness_fetch_address(pc);
+    const uint32_t flash_hi = m->model->mem.flash_base + m->model->mem.flash_size;
+    if (cfg->wild_pc_armed && step >= cfg->wild_pc_after && fetch >= flash_hi) {
         cfg->fault_reason = "WILD-PC (PC left flash)";
         return HARNESS_FAULT_HALT;
     }
@@ -51,7 +48,7 @@ HarnessStatus harness_classify(HarnessConfig* cfg, Mad2* m, DCT3Core* core,
     // steps. Sample-gated (the counter only trips after a long dwell) so legitimate
     // bounded loops don't false-fire. A reset lifecycle reinitializes this window;
     // IRQ delivery remains the driver's interrupt boundary.
-    uint32_t block = pc & ~0x3Fu;
+    uint32_t block = fetch & ~0x3Fu;
     if (block == cfg->spin_anchor) {
         if (++cfg->spin_count > cfg->spin_limit) {
             cfg->fault_reason = "SPIN (tight loop)";

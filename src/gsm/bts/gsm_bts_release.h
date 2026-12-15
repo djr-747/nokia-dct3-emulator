@@ -8,10 +8,6 @@
  * observed MO Channel Release edge and is consumed by the DISC owner. */
 #define GSM_BTS_RELEASE_DISC_GATE_RR 1u
 #define GSM_BTS_RELEASE_DISC_GATE_MO 2u
-/* The handset op02 clear was observed after an MO DISC was queued.  Keep the
- * existing latch field as the bounded owner marker until DISC air delivery;
- * this adds no serialized fields or snapshot layout changes. */
-#define GSM_BTS_RELEASE_DISC_DEFERRED_MO 3u
 /* Provenance carried by the queued, call-owned Channel Release FACCH.  Keep
  * this in the BTS/RF layer so admission validates the producer identity
  * supplied by the adapter rather than embedding a harness-only literal. */

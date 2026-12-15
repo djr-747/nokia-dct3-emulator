@@ -12,4 +12,21 @@ void mad2_dsp_c54x_warm_reset(void *ctx,
                               const DspTickServices *tick_services,
                               Dsp54MachineStamp stamp, uint16_t pc);
 
+
+struct Mu4Board;
+/* The native machine owner retains the music board through this binding. */
+bool mad2_dsp_c54x_bind_mu4(void *ctx, struct Mu4Board *board);
+
+typedef struct Dsp54GrantStats {
+    uint64_t grants;
+    uint64_t clocks_granted;
+    uint64_t clocks_elapsed;
+    uint64_t instructions_retired;
+    uint64_t hpi_stall_clocks;
+} Dsp54GrantStats;
+#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
+void mad2_dsp_c54x_collect_grant_stats(int enabled);
+Dsp54GrantStats mad2_dsp_c54x_grant_stats(void);
+#endif
+
 #endif

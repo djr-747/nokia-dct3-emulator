@@ -85,22 +85,14 @@ int dsp54_bridge_pa09_scheduler_owned(const Dsp54BridgeCtx *ctx)
 static Dsp54RfCounterStatus pa09_probe_deadline(Dsp54BridgeCtx *ctx,
                                                Dsp54MachineStamp now)
 {
-    /* PROVISIONAL physical capture-comparator encoding: allow a negative
-     * full-word phase within one counter cycle. Query a local copy so the
-     * raw PA09 target and live P0F compare/delivery state remain untouched. */
-    Dsp54BridgeRfCounter query = ctx->rf_frame_counter;
     uint64_t deadline;
-    Dsp54RfCounterStatus status;
-    query.compare = ctx->pa09_compare.target;
-    query.compare_valid = 1u;
-    status = dsp54_bridge_rf_counter_signed_phase_deadline(&query, now.mono_cycles,
+    Dsp54RfCounterStatus status = dsp54_rf_counter_capture_deadline(
+        &ctx->rf_frame_counter.counter, ctx->pa09_compare.target, now.mono_cycles,
         DSP54_RF_COUNTER_INCLUDE_CURRENT, &deadline);
-    if (status == DSP54_RF_COUNTER_OK) {
-        /* Equality includes the current QS. Do not move time backwards
-         * when the host is already inside that QS. */
-        ctx->pa09_compare.deadline_rtc_mono = deadline < now.mono_cycles
-            ? now.mono_cycles : deadline;
-    }
+    /* A write inside the matching quarter-symbol is due immediately.
+     * Keep its counter deadline as the origin for subsequent blocks. */
+    if (status == DSP54_RF_COUNTER_OK)
+        ctx->pa09_compare.deadline_rtc_mono = deadline;
     ctx->pa09_compare.pending = status == DSP54_RF_COUNTER_OK;
     return status;
 }

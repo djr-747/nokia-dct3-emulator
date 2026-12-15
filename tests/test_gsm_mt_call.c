@@ -123,8 +123,9 @@ static void drive_to_wait_alerting(GsmMtCall *c)
 
 static void test_required_a5_1(void)
 {
-    static const uint8_t command[] = {0x03, 0x42, 0x0d, 0x06, 0x35, 0x01};
-    uint8_t uplink[GSM_MT_CALL_FRAME_BYTES];
+    static const uint8_t command[] = {0x03, 0x00, 0x0d, 0x06, 0x35, 0x01};
+    static const uint8_t cli[] = {0x03, 0x05, 0x5c, 0x02, 0x81, 0x21};
+    uint8_t uplink[GSM_MT_CALL_FRAME_BYTES], frame[GSM_MT_CALL_FRAME_BYTES];
     GsmMtCall call;
     GsmMtCallResult result;
 
@@ -133,14 +134,44 @@ static void test_required_a5_1(void)
     assert(gsm_mt_call_configure_ciphering(&call, 1));
     gsm_mt_call_set_no_cipher(&call, 1);
     assert(gsm_mt_call_configure_tch(&call, 1, 5, 1));
-    assert(gsm_mt_call_admit_setup(&call));
+    assert(!gsm_mt_call_admit_setup(&call));
+    assert(gsm_mt_call_build_ciphering_command(&call, frame));
+    assert(memcmp(frame, command, sizeof command) == 0);
+    assert(gsm_mt_call_admit_initial_cipher(&call));
     assert(!gsm_mt_call_configure_ciphering(&call, 0));
+
+    assert(gsm_mt_call_build_setup_cli(frame, cli, sizeof cli));
     confirmed(uplink);
+    assert(!gsm_mt_call_prepare_ciphered_setup(&call, uplink, frame, &result));
+    cm_complete(uplink);
+    assert(!gsm_mt_call_prepare_ciphered_setup(&call, uplink, frame, &result));
+    uplink[1] = 0x20u;
+    assert(gsm_mt_call_prepare_ciphered_setup(&call, uplink, frame, &result));
+    assert(call.state == GSM_MT_CALL_WAIT_INITIAL_CIPHER);
+    assert(result.outbound[1] == 0x22u);
+    assert(memcmp(result.outbound + 3, cli, sizeof cli) == 0);
+    assert(gsm_mt_call_commit(&call, &result));
+    assert(call.state == GSM_MT_CALL_WAIT_CONFIRMED && call.tx_ns == 2 && call.rx_ns == 1);
+
+    confirmed(uplink);
+    uplink[1] = 0x42u;
     assert(gsm_mt_call_step(&call, uplink, &result));
+    assert(result.outbound[1] == 0x41u);
+    alerting(uplink);
+    uplink[1] = 0x44u;
+    assert(gsm_mt_call_step(&call, uplink, &result));
+    assert(call.state == GSM_MT_CALL_WAIT_ASSIGNMENT);
+    assert(result.outbound[1] == 0x64u && result.outbound[4] == 0x2eu);
+
+    /* A checkpoint from the previous sequence may contain a clear SETUP
+     * on a call configured for A5/1. Finish its original negotiation. */
+    drive_to_wait_alerting(&call);
+    call.cipher_algorithm = 1u;
     alerting(uplink);
     assert(gsm_mt_call_step(&call, uplink, &result));
     assert(call.state == GSM_MT_CALL_WAIT_CIPHER_COMPLETE);
-    assert(memcmp(result.outbound, command, sizeof command) == 0);
+    assert(result.outbound[1] == 0x42u && result.outbound[4] == 0x35u &&
+           result.outbound[5] == 0x01u);
 }
 
 static void drive_to_wait_connect(GsmMtCall *c)
@@ -1008,6 +1039,55 @@ int main(void)
                t.tx_ns == 3u && t.rx_ns == 3u &&
                t.clear_cause_valid && t.clear_cause == 16u);
     }
+    /* A rapid Answer on a 3310 can put CONNECT on the last SDCCH
+     * I-frame, whose N(R) also acknowledges the Assignment Command. */
+    drive_to_wait_alerting(&c);
+    alerting(u);
+    assert(gsm_mt_call_step(&c, u, &r));
+    cm_complete(u);
+    assert(gsm_mt_call_step(&c, u, &r));
+    assert(c.state == GSM_MT_CALL_WAIT_ASSIGNMENT);
+    {
+        GsmMtCall old = c;
+        connect_frame(u, 0x46u);
+        assert(!gsm_mt_call_admit_assignment_connect(&c, u));
+        connect_frame(u, 0x64u);
+        assert(!gsm_mt_call_admit_assignment_connect(&c, u));
+        connect_frame(u, 0x66u);
+        u[3] = 0x03u;
+        assert(!gsm_mt_call_admit_assignment_connect(&c, u));
+        connect_frame(u, 0x66u);
+        u[5] = 0x00u;
+        assert(!gsm_mt_call_admit_assignment_connect(&c, u));
+        assert(!memcmp(&c, &old, sizeof c));
+    }
+    connect_frame(u, 0x66u);
+    assert(gsm_mt_call_admit_assignment_connect(&c, u));
+    assert(!gsm_mt_call_admit_assignment_connect(&c, u));
+    assert(c.connect_before_assignment && c.state == GSM_MT_CALL_WAIT_ASSIGNMENT &&
+           !c.traffic_link_admitted && c.tx_ns == 3u && c.rx_ns == 4u);
+    assignment_complete(u);
+    assert(!gsm_mt_call_prepare(&c, u, &r));
+    assert(gsm_mt_call_admit_traffic_link(&c));
+    assert(c.tx_ns == 0u && c.rx_ns == 0u);
+    assert(gsm_mt_call_step(&c, u, &r) && r.late_assignment &&
+           !memcmp(r.outbound, late_connect_ack, sizeof late_connect_ack));
+    assert(c.state == GSM_MT_CALL_COMPLETE && c.tx_ns == 1u && c.rx_ns == 1u);
+
+    /* Repeating CONNECT under the new sequence space while acknowledging
+     * the network CC reply only needs RR. Mirror the poll on a retry. */
+    connect_frame(u, 0x26u);
+    assert(!gsm_mt_call_prepare(&c, u, &r));
+    connect_frame(u, 0x42u);
+    assert(!gsm_mt_call_prepare(&c, u, &r));
+    connect_frame(u, 0x22u);
+    assert(gsm_mt_call_step(&c, u, &r) && r.supervisory && r.retransmit);
+    assert(r.outbound[0] == 1u && r.outbound[1] == 0x41u && r.outbound[2] == 1u);
+    assert(c.tx_ns == 1u && c.rx_ns == 2u);
+    connect_frame(u, 0x32u);
+    assert(gsm_mt_call_step(&c, u, &r) && r.supervisory && r.outbound[1] == 0x51u);
+    assert(c.state == GSM_MT_CALL_COMPLETE && c.tx_ns == 1u && c.rx_ns == 2u);
+
     /* ROM6 late assignment: CONNECT is the next in-sequence SDCCH frame
      * after ALERTING and acknowledges the A5/0 command at LAPDm.  Preserve
      * it while Assignment establishes a fresh FACCH link, then combine the

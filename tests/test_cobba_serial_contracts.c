@@ -81,11 +81,9 @@ static void test_backend_lazy_config_reinit(void)
     Dsp54BridgeCtx *first, *second;
     Dsp54HotEnv saved_hot_env = g_hot_env;
     char *saved_env[sizeof env_names / sizeof env_names[0]] = {0};
-    uint8_t *cached_core = NULL;
-    size_t cached_core_len = 0;
-    const uint32_t loader1_mcu = DSP54_HPI_LO + (0x0F00u - 0x0800u) * 2u;
+    const size_t state_size = dsp54_device_state_size();
+    const uint32_t loader1_mcu = DSP_HPI_HOST_BASE + (0x0F00u - DSP_HPI_DATA_BASE) * 2u;
 
-    dsp54_test_use_local_snapshot_stage();
     for (size_t i = 0; i < sizeof env_names / sizeof env_names[0]; ++i) {
         const char *value = getenv(env_names[i]);
         if (value)
@@ -122,10 +120,20 @@ static void test_backend_lazy_config_reinit(void)
     CHECK(g_hot_env.rx_admission_trace == 1);
     CHECK(g_hot_env.rach_tx_timing_trace == 1);
 
-    /* The ordinary MCU HPI write is the upload mirror used by loader1. */
-    { DspHostServices svc = machine_dsp_services(&mach);
-      CHECK(mad2_dsp_c54x.write(first, &svc, loader1_mcu, 2, 0xF7BBu) == 1); }
+    /* The ordinary MCU HPI bus transfers both words of a big-endian load or store. */
+    {
+        DspHostServices svc = machine_dsp_services(&mach);
+        uint32_t value = 0;
+        CHECK(mad2_dsp_c54x.write(first, &svc, loader1_mcu, 4, 0xF7BB1357u) == 1);
+        CHECK(mad2_dsp_c54x.read(first, &svc, loader1_mcu, 4, 0, &value) == 1);
+        CHECK(value == 0xF7BB1357u);
+        CHECK(mad2_dsp_c54x.read(first, &svc, loader1_mcu + 2u, 4, 0, &value) == 1);
+        CHECK(value == 0x1357F7BBu);
+        CHECK(mad2_dsp_c54x.read(first, &svc, loader1_mcu, 2, 0, &value) == 1);
+        CHECK(value == 0xF7BBu);
+    }
     CHECK(dsp54_hpi_read(first->dsp, loader1_mcu) == 0xF7BBu);
+    CHECK(dsp54_hpi_read(first->dsp, loader1_mcu + 2u) == 0x1357u);
 
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
     CHECK(m->dsp_backend == 0);
@@ -149,14 +157,8 @@ static void test_backend_lazy_config_reinit(void)
       CHECK(mad2_dsp_c54x.write(second, &svc, loader1_mcu, 2, 0xF7BBu) == 1); }
     CHECK(dsp54_hpi_read(second->dsp, loader1_mcu) == 0xF7BBu);
     CHECK(mad2_dsp_c54x.snapshot_size(second) > 0u);
-    CHECK(second->snap_cache != NULL && second->snap_len > 0u);
-    if (second->snap_cache && second->snap_len) {
-        cached_core_len = second->snap_len;
-        cached_core = (uint8_t *)malloc(cached_core_len);
-        CHECK(cached_core != NULL);
-        if (cached_core)
-            memcpy(cached_core, second->snap_cache, cached_core_len);
-    }
+    void *before_reset = malloc(state_size);
+    CHECK(before_reset && dsp54_device_save(second->dsp, before_reset, state_size) == 0);
 
     /* Seed representative asynchronous producer/transaction state so reset
      * must retire it rather than allowing a pre-lazy tick to leak old output. */
@@ -173,10 +175,10 @@ static void test_backend_lazy_config_reinit(void)
 
     /* Reset keeps the bridge context (and its startup cache) but gives the
      * next lazy edge a clean C54x core, including an empty upload window.
-     * The retired core's cached snapshot must be discarded as well. */
+     * A later save must encode only the newly initialized core. */
     machine_dsp_backend_reset(&mach, mad2_active_dsp(m));
     CHECK(second->state == 0 && second->dsp == 0);
-    CHECK(second->snap_cache == NULL && second->snap_len == 0u);
+    CHECK(mad2_dsp_c54x.snapshot_size(second) == 0u);
     CHECK(second->rf_block_next == 0u &&
           second->rf_block_generation == 0u &&
           !second->rf_block_retained_valid);
@@ -197,13 +199,15 @@ static void test_backend_lazy_config_reinit(void)
      * uploaded loader signature F7BB must be absent before the MCU write. */
     CHECK(dsp54_hpi_read(second->dsp, loader1_mcu) != 0xF7BBu);
     CHECK(mad2_dsp_c54x.snapshot_size(second) > 0u);
-    CHECK(second->snap_cache != NULL && second->snap_len > 0u);
-    if (cached_core && cached_core_len == second->snap_len)
-        CHECK(memcmp(cached_core, second->snap_cache, cached_core_len) != 0);
+    void *after_reset = malloc(state_size);
+    CHECK(after_reset && dsp54_device_save(second->dsp, after_reset, state_size) == 0);
+    if (before_reset && after_reset)
+        CHECK(memcmp(before_reset, after_reset, state_size) != 0);
+    free(before_reset);
+    free(after_reset);
     { DspHostServices svc = machine_dsp_services(&mach);
       CHECK(mad2_dsp_c54x.write(second, &svc, loader1_mcu, 2, 0xF7BBu) == 1); }
     CHECK(dsp54_hpi_read(second->dsp, loader1_mcu) == 0xF7BBu);
-    free(cached_core);
 
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
     CHECK(m->dsp_backend == 0);
@@ -486,7 +490,7 @@ int cobba_meas_join_contract_test(void)
      * transitions (only the pa4 engine drain publishes done bits), while
      * the result-available status holds at 0x40. A newer valid tune
      * overwrites the hold with its own conversion. */
-    dsp54_data_poke(c->dsp, 0x195Du, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x195Du, 0x0000u));
     join_tune(c, 0x2728u); /* ARFCN 2 overwrites the hold with 0x0250 */
     CHECK(c54x_port_read(c, 0x3A) == 0x0250);
     CHECK(join_serial_reg(c, 5) == 0x0250);
@@ -600,12 +604,12 @@ int cobba_meas_engine_contract_test(void)
     join_attach_serving_rf(c, "1:-60,2:-80");
     join_tune(c, 0x2727u); /* ARFCN 1 at -60 dBm, unlocked */
     CHECK(join_rf.handset.synth_arfcn == 1);
-    dsp54_data_poke(c->dsp, 0x195Du, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x195Du, 0x0000u));
     CHECK(engine_195d(c) == 0x0000u);
     dsp54_status(c->dsp, &ar_before);
 
     /* Production strobe: pa49, pa50, pa4 as consecutive port writes. */
-    t = dsp54_insn_count(c->dsp);
+    t = (uint32_t)dsp54_elapsed_cycles(c->dsp);
     c54x_port_write(c, 0x31, 0x2727);
     c54x_port_write(c, 0x32, 0x0030);
     /* The serial engine keys the PA31 -> PA32 -> PA04 sequence; PA04's
@@ -615,8 +619,10 @@ int cobba_meas_engine_contract_test(void)
     /* Dwell not elapsed: a drain at strobe time changes nothing. */
     cobba_meas_engine_drain(c, t);
     CHECK(engine_195d(c) == 0x0000u);
-    /* ROM dwell elapsed (repeat #4 = 5 insns): both done bits set. */
-    cobba_meas_engine_drain(c, t + COBBA_MEAS_ENGINE_DWELL_INSN);
+    cobba_meas_engine_drain(c, t + COBBA_MEAS_ENGINE_DWELL_CLOCKS - 1u);
+    CHECK(engine_195d(c) == 0x0000u);
+    /* Five clocks elapsed with an unchanged retirement count. */
+    cobba_meas_engine_drain(c, t + COBBA_MEAS_ENGINE_DWELL_CLOCKS);
     CHECK(engine_195d(c) == COBBA_MEAS_ENGINE_DONE_BITS);
     /* The bridge never advances the result pointer: live AR3 untouched. */
     dsp54_status(c->dsp, &ar_after);
@@ -632,8 +638,8 @@ int cobba_meas_engine_contract_test(void)
     CHECK(c != NULL);
     join_attach_serving_rf(c, "1:-60,2:-80");
     join_tune(c, 0x2727u);
-    dsp54_data_poke(c->dsp, 0x195Du, 0x0000u);
-    t = dsp54_insn_count(c->dsp);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x195Du, 0x0000u));
+    t = (uint32_t)dsp54_elapsed_cycles(c->dsp);
     cobba_meas_engine_drain(c, t + 1000000u);
     CHECK(engine_195d(c) == 0x0000u);
     /* A pa4 long after any pa49/50 prefix is recurrent churn, not a
@@ -643,7 +649,7 @@ int cobba_meas_engine_contract_test(void)
      * the strobe signature — the stale gap is the point under test. */
     cobba_meas_engine_on_write(c, 0x04, t + 1000000u);
     cobba_meas_engine_drain(c,
-                            t + 1000000u + COBBA_MEAS_ENGINE_DWELL_INSN);
+                            t + 1000000u + COBBA_MEAS_ENGINE_DWELL_CLOCKS);
     CHECK(engine_195d(c) == 0x0000u);
     c->tick_svc.radio.rf = NULL;
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
@@ -661,13 +667,13 @@ int cobba_meas_engine_contract_test(void)
     CHECK(c54x_port_read(c, 0x3A) == 0x02F0);
     join_tune(c, 0x2729u); /* LEGACY N = 5030 + 3: unknown channel */
     CHECK(join_rf.handset.synth_arfcn == 3);
-    dsp54_data_poke(c->dsp, 0x195Du, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x195Du, 0x0000u));
     dsp54_status(c->dsp, &ar_before);
-    t = dsp54_insn_count(c->dsp);
+    t = (uint32_t)dsp54_elapsed_cycles(c->dsp);
     c54x_port_write(c, 0x31, 0x2729);
     c54x_port_write(c, 0x32, 0x0030);
     c54x_port_write(c, 0x04, 0x0000);
-    cobba_meas_engine_drain(c, t + COBBA_MEAS_ENGINE_DWELL_INSN);
+    cobba_meas_engine_drain(c, t + COBBA_MEAS_ENGINE_DWELL_CLOCKS);
     CHECK(engine_195d(c) == COBBA_MEAS_ENGINE_DONE_BITS);
     CHECK(c54x_port_read(c, 0x3A) == 0x0000);
     CHECK(c54x_port_read(c, 0x3B) == 0x0000);
@@ -697,13 +703,13 @@ int cobba_meas_engine_contract_test(void)
     c54x_port_write(c, 0x31, 0x4F84u);
     c54x_port_write(c, 0x32, 0x0030u);
     CHECK(join_rf.handset.synth_arfcn == 731);
-    dsp54_data_poke(c->dsp, 0x195Du, 0x0000u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x195Du, 0x0000u));
     dsp54_status(c->dsp, &ar_before);
-    t = dsp54_insn_count(c->dsp);
+    t = (uint32_t)dsp54_elapsed_cycles(c->dsp);
     c54x_port_write(c, 0x31, 0x0000u);
     c54x_port_write(c, 0x32, 0x0000u);
     c54x_port_write(c, 0x04, 0x0000u);
-    cobba_meas_engine_drain(c, t + COBBA_MEAS_ENGINE_DWELL_INSN);
+    cobba_meas_engine_drain(c, t + COBBA_MEAS_ENGINE_DWELL_CLOCKS);
     CHECK(engine_195d(c) == COBBA_MEAS_ENGINE_DONE_BITS);
     CHECK(c54x_port_read(c, 0x3A) == 0x0000);
     CHECK(c54x_port_read(c, 0x3B) == 0x0000);

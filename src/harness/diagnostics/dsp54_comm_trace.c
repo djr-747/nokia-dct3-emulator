@@ -132,3 +132,38 @@ void dsp54_comm_trace_emit(const Dsp54CommTraceEvent *event)
             break;
     }
 }
+
+static int mdi_injection_requested(void)
+{
+#if C54X_DIAGNOSTIC_BUILD
+    return getenv("DSP54_MDISND_INJECT") != NULL;
+#else
+    return 0;
+#endif
+}
+
+int dsp54_cold_upload_trial_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *setting = getenv("DSP54_BATCH_COLD_UPLOAD");
+        enabled = setting && setting[0] == '1' && !setting[1] &&
+                  !dsp54_comm_trace_level() && !getenv("DSP54_CELLWATCH") &&
+                  !getenv("DSP54_UPLOADLOG") && !mdi_injection_requested() &&
+                  !getenv("DSP54_PORT1ADDR");
+    }
+    return enabled;
+}
+
+int dsp54_resident_hpi_trial_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *setting = getenv("DSP54_BATCH_RESIDENT_HPI");
+        enabled = setting && setting[0] >= '1' && setting[0] <= '3' && !setting[1] &&
+                  !dsp54_comm_trace_level() && !getenv("DSP54_CELLWATCH") &&
+                  !getenv("DSP54_UPLOADLOG") && !getenv("DSP54_CMDLOG") &&
+                  !mdi_injection_requested() && !getenv("DSP54_PORT1ADDR") ? setting[0] - '0' : 0;
+    }
+    return enabled;
+}

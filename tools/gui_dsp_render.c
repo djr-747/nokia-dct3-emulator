@@ -1,6 +1,7 @@
 /* Read-only native host audio, transport and DSP presentation. */
 #ifdef DCT3_SDL
 #include "gui_rf_monitor.h"
+#include <inttypes.h>
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
@@ -21,10 +22,10 @@ static void draw_level(GuiRfMonitor *rf, int x, int y, int width,
     if (!enabled) snprintf(line, sizeof line, "OFF");
     else if (!peak) snprintf(line, sizeof line, "SILENT");
     else snprintf(line, sizeof line, "%+.0f dBFS%s", db, peak >= 32700u ? " CLIP" : "");
-    rf->draw_text(rf->renderer, x + width - 110, y, line, 1);
+    rf->draw_text(rf->renderer, x + width - 9 * (int)strlen(line), y, line, 1);
     for (unsigned segment = 0u; segment < 24u; ++segment) {
-        SDL_Rect bar = { x + (int)(segment * (unsigned)width / 24u), y + 14,
-                         width / 24 - 2, 10 };
+        SDL_Rect bar = { x + (int)(segment * (unsigned)width / 24u), y + 12,
+                         width / 24 - 2, 8 };
         int lit = enabled && (double)segment / 24.0 < fraction;
         SDL_SetRenderDrawColor(rf->renderer,
             lit ? (segment >= 21u ? 245 : segment >= 17u ? 225 : 70) : 42,
@@ -54,13 +55,29 @@ void gui_host_render_status(GuiRfMonitor *rf, int x, int y)
         snprintf(line, sizeof line, "EXT %s", rf->host.internet_extension);
         rf->draw_text(rf->renderer, x + 362, y + 7, line, 1);
     }
-    draw_level(rf, x + 18, y + 27, 318,
-               rf->host.mic_routed ? "MIC  TO PHONE" : "MIC  CAPTURE",
-               rf->host.mic_peak, rf->host.mic_enabled);
-    draw_level(rf, x + 362, y + 27, 318, "SPEAKER",
-               rf->host.speaker_peak, rf->host.speaker_enabled);
-    SDL_SetRenderDrawColor(rf->renderer, 130, 150, 165, 255);
-    rf->draw_text(rf->renderer, x + 18, y + 59, "HOST AUDIO / PEAK LEVELS", 1);
+    const GuiHostStatus *host = &rf->host;
+    const int left = x + 18, right = x + 362;
+    const int top = y + 23, bottom = y + 50;
+    if (host->mic_routed) {
+        draw_level(rf, left, top, 318, "MIC  TO PHONE", host->mic_peak, 1);
+    } else {
+        SDL_SetRenderDrawColor(rf->renderer, 110, 125, 225, 255);
+        rf->draw_text(rf->renderer, left, top, host->mic_enabled ? "MIC  CLOSED" : "MIC  OFF", 1);
+    }
+    draw_level(rf, left, bottom, 318, "BUZZER", host->buzzer_peak, host->speaker_enabled);
+    if (host->audio_output == GUI_AUDIO_STEREO) {
+        draw_level(rf, right, top, 318, "HEADSET L", host->headphone_peak[0], host->speaker_enabled);
+        draw_level(rf, right, bottom, 318, "HEADSET R", host->headphone_peak[1], host->speaker_enabled);
+    } else {
+        draw_level(rf, right, top, 318, "SPEAKER", host->speaker_peak, host->speaker_enabled);
+        if (host->audio_output == GUI_AUDIO_HANDSET) {
+            SDL_SetRenderDrawColor(rf->renderer, 130, 150, 165, 255);
+            rf->draw_text(rf->renderer, right, bottom + 6, "HOST AUDIO / PEAK LEVELS", 1);
+        } else {
+            const char *label = host->audio_output == GUI_AUDIO_HEADSET ? "HEADSET" : "HANDS FREE";
+            draw_level(rf, right, bottom, 318, label, host->external_peak, host->speaker_enabled);
+        }
+    }
 }
 
 void gui_link_status_update(const struct GsmLinkWorker *worker, const char *requested)
@@ -101,6 +118,33 @@ void gui_dsp_render_status(GuiRfMonitor *rf, int x, int y)
         snprintf(line, sizeof line,
                  "IRQ pending %04X known %04X mask %04X ST0 %04X ST1 %04X PMST %04X",
                  dsp->ifr, dsp->ifr_known, dsp->imr, dsp->st0, dsp->st1, dsp->pmst);
+        rf->draw_text(rf->renderer, x, y + 14, line, 1);
+    } else if (rf->snapshot_valid && rf->snapshot.event_dsp.rom_version) {
+        const GuiCosimEventDspStatus *event = &rf->snapshot.event_dsp;
+        const char *audio = event->rom4_traffic_audio_enabled ? "  TCH AUDIO GATE ON" : "";
+        if (event->rom4_traffic_tx_power_staged) {
+            snprintf(line, sizeof line, "HLE V2 ROM%u  %s  TCH TX POWER %u%s",
+                     event->rom_version, event->phase, event->rom4_traffic_tx_power, audio);
+        } else {
+            snprintf(line, sizeof line, "HLE V2 ROM%u  %s%s", event->rom_version, event->phase, audio);
+        }
+        rf->draw_text(rf->renderer, x, y, line, 1);
+        if (event->halt_short_word) {
+            snprintf(line, sizeof line, "SHORT %04X  RTC %" PRIu64 "  MDI RD %02X WR %02X",
+                     event->halt_short_word, event->halt_rtc,
+                     event->mdi_consumer, event->mdi_producer);
+        } else if (event->halted) {
+            snprintf(line, sizeof line, "OP %02X LEN %u  RTC %" PRIu64 "  MDI RD %02X WR %02X",
+                     event->halt_opcode, event->halt_length, event->halt_rtc,
+                     event->mdi_consumer, event->mdi_producer);
+        } else {
+            char wake[32] = "NONE";
+            if (event->next_wake != UINT64_MAX)
+                snprintf(wake, sizeof wake, "%" PRIu64, event->next_wake);
+            snprintf(line, sizeof line, "NEXT RTC %s  MDI RD %02X WR %02X %s  EVENT %04X",
+                     wake, event->mdi_consumer, event->mdi_producer,
+                     event->mdi_posted ? "POSTED" : "", event->short_event);
+        }
         rf->draw_text(rf->renderer, x, y + 14, line, 1);
     } else if (rf->snapshot_valid) {
         rf->draw_text(rf->renderer, x, y, "DSP STATE UNAVAILABLE", 1);

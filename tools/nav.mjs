@@ -1,23 +1,20 @@
-// DCT3 navigation / repro harness — drive the phone through menus headlessly,
-// render the screen at each step, and detect spins.
-//
-// Boots the web build (cycle-paced, like the browser), plays a key script over
-// EMULATED time (dct3_web_key enqueues taps; the run loop plays each atomically),
-// renders the framebuffer to a PNG before the first key and after every key, and
-// tracks the PC during each step so a spin (the firmware stuck looping on one PC,
-// e.g. the 0x2eebee stack-guard reboot) is flagged with where it landed.
-//
-// --watch prints per-PC hit COUNTS per frame, and at end-of-run a `WATCH-SEQ` block listing every
-// hit in order with its step. Use the sequence whenever several watched PCs fire inside one frame
-// — counts cannot order them, and a long frame (a key held with @500, say) can easily contain a
-// whole protocol exchange. Up to 6 PCs; the event ring keeps the last 1024 hits and says so when
-// it overflows.
+// Cycle-paced web handset navigation and replay. Save a PNG before input
+// and after each key. The PC history flags tight loops during each step.
+// --watch tracks up to six PCs. WATCH-SEQ orders hits by emulated step,
+// keeping the last 1024 hits and reporting overflow. One held key can
+// span an entire protocol exchange, so per-frame counts alone lose order.
 //
 // Usage:
 //   node tools/nav.mjs <fw.fls> [--eeprom <file>] [--out <dir>] [--watch 0xPC[,0xPC]]
 //                       [--settle <frames>] [--per <frames>] -- <key> <key> ...
 // Keys: 0-9  *  #  menu  up  down  c(=Names/Clear)  pwr(=power tap)  off(=power hold)
 //       wait (just run+render, no key)
+//       sim:remove sim:insert sim:new=optus sim:load=PATH sim:save=PATH
+//       Each supports @frames. Save the dirty card before replacing it.
+// --sim-profile default|telstra|optus or --simload FILE. --simsave NEWFILE.
+// --mu4 DIR loads the 5510 ResidentBoot.bin and FactoryNAND.pages.bin for this session.
+// --web-build DIR selects a compiled module. Use --radio with web/hle
+// to log live radio transitions between key presses.
 //       sms / call — NOT keys: queue an MT SMS / MT call on the ROM-6 network engine
 //                    (--from <digits>, --text <body>), then run the frames as usual.
 // --env K=V (repeatable, before boot): SIMLOG=1 for every SIM APDU + T=0 framing,
@@ -32,8 +29,10 @@
 // let you verify the screen instead of pressing blind. PNGs need ImageMagick
 // `convert`; without it the raw .pgm is written.
 
+import '../web/sim-cards.js';
+import '../web/mu4.js';
 import { createRequire } from 'module';
-import { readFileSync, writeFileSync, mkdirSync } from 'fs';
+import { readFileSync, writeFileSync, mkdirSync, statSync, linkSync, unlinkSync } from 'fs';
 import { resolve } from 'path';
 import { fileURLToPath } from 'node:url';
 import { execSync, execFileSync } from 'child_process';
@@ -45,6 +44,8 @@ const webDir = fileURLToPath(new URL('../web/', import.meta.url));
 
 // ---- args (resolve paths before chdir) ----
 const argv = process.argv.slice(2);
+let webBuild = webDir, radioTrace = false;
+let mu4Dir = null;
 let fw = null, eeprom = null, outDir = '/tmp/nav', watch = [], settle = 240, per = 45, replay = null, idle = 0, macroName = null;
 let ramout = null, ramoutStep = 0, ramoutDone = false;   // --ramout <file>[@step]: dump full 16MB RAM (disfw --ram compatible)
 function doRamDump(tag) {
@@ -73,9 +74,9 @@ let envSets = [];
 // Originator/body for the `call` / `sms` pseudo-keys (see the key loop).
 let mtFrom = '447700900123', mtText = 'Test message from nav';
 // --simload/--simsave: the headless equivalent of the browser's IndexedDB card slot.
-// Round-trips the swSIM filesystem (contacts, messages, LOCI/Kc/FPLMN) through a file,
+// Round-trips the SIM filesystem (contacts, messages, LOCI/Kc/FPLMN) through a file,
 // so "does the SIM survive a reload" is testable without a browser.
-let simLoad = null, simSave = null;
+let simLoad = null, simSave = null, simProfile = null;
 let stubPcs = [];   // --stub: handler entry PCs to force-return (task isolation)
 let wrwatchAddr = 0;   // --wrwatch: RAM addr to aggregate writer PCs for
 let ramwatch = [], ramPrev = [], ramChanges = [];   // --ramwatch: sample RAM cells each frame, log changes
@@ -168,6 +169,9 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--cap') capPc = parseInt(argv[++i], 16) >>> 0;   // histogram r0 at a PC (frame-sampled, aliases fast repeats)
   else if (a === '--batt') battAdc = parseInt(argv[++i], 16) >>> 0;         // override vbatt adc[2]
   else if (a === '--charger') chargerAdc = parseInt(argv[++i], 16) >>> 0;   // override charger adc[5]
+  else if (a === '--web-build') webBuild = resolve(argv[++i]);
+  else if (a === '--mu4') mu4Dir = resolve(argv[++i]);
+  else if (a === '--radio') radioTrace = true;
   else if (a === '--settle') settle = +argv[++i];
   else if (a === '--per') per = +argv[++i];
   else if (a === '--sim') cfgSim = +argv[++i];        // 1=SIM inserted, 0=absent
@@ -186,7 +190,8 @@ for (let i = 0; i < argv.length; i++) {
   }
   else if (a === '--sendlog') sendlogMon = true;   // arm the MMI-poster (fw.mmi_send) monitor + dump the ring
   else if (a === '--env') envSets.push(String(argv[++i]));       // K=V, repeatable — set BEFORE boot (SIMLOG=1, ROM6_LOG=1, ...)
-  else if (a === '--simload') simLoad = resolve(process.cwd(), argv[++i]);   // mount a saved swSIM card before the run
+  else if (a === '--sim-profile') simProfile = String(argv[++i]);
+  else if (a === '--simload') simLoad = resolve(process.cwd(), argv[++i]);   // mount a saved SIM card before the run
   else if (a === '--simsave') simSave = resolve(process.cwd(), argv[++i]);   // write the card out at end-of-run
   else if (a === '--from') mtFrom = String(argv[++i]);           // originator for the `call` / `sms` pseudo-keys
   else if (a === '--text') mtText = String(argv[++i]);           // body for the `sms` pseudo-key
@@ -247,6 +252,7 @@ if (arm !== null) {
   }
 }
 mkdirSync(outDir, { recursive: true });
+const launchDirectory = process.cwd();
 process.chdir(webDir);
 
 // Normalize --replay into { events, context, bundle }. Structured bundle shape lets
@@ -278,9 +284,25 @@ const KEYS = {
 // old 3310-only probe path.
 const KK = Macro.KEY_IDS;
 
-const M = await (require(webDir + '/dct3.js'))();
+const M = await (require(webBuild + '/dct3.js'))();
+if (radioTrace && !M._dct3_web_radio_status) throw Error('--radio requires a web-hle module');
+const radioStatus = radioTrace && M.cwrap('dct3_web_radio_status', 'string', []);
+let previousRadio;
+function showRadio(force = false) {
+  const s = JSON.parse(radioStatus());
+  const key = [s.registered, s.state, s.progress, s.connected, s.queued, s.reason].join('/');
+  if (force || previousRadio !== key) console.log('RADIO ' + JSON.stringify(s));
+  previousRadio = key;
+}
+// A saved partition replaces the embedded EEPROM. Match the page's cold
+// boot ordering so provisioning sees the actual save before step one.
+const identitySetting = envSets.filter(kv => kv.startsWith('ROM6_IDENTITY=')).at(-1);
+const identityOff = /^ROM6_IDENTITY=(0|off)$/.test(identitySetting);
+const prepareAfterOverlay = (eeprom || identityOff) && M._dct3_web_boot_for_overlay &&
+  M._dct3_web_prepare_rom6_identity;
 const C = {
-  boot:   M.cwrap('dct3_web_boot', 'number', []),
+  boot:   M.cwrap(prepareAfterOverlay ? 'dct3_web_boot_for_overlay' : 'dct3_web_boot', 'number', []),
+  prepareIdentity: prepareAfterOverlay && M.cwrap('dct3_web_prepare_rom6_identity', 'number', ['number']),
   runCyc: M.cwrap('dct3_web_run_cycles', null, ['number']),
   key:    M.cwrap('dct3_web_key', null, ['number','number','number']),
   keyLogical: M.cwrap('dct3_web_key_logical', 'number', ['number','number']),  // KeyId -> active model's (row,col)
@@ -342,28 +364,6 @@ const C = {
   heapcurveCount:M.cwrap('dct3_web_heapcurve_count', 'number', []),
   heapcurveStep: M.cwrap('dct3_web_heapcurve_step', 'number', ['number']),
   heapcurveUsed: M.cwrap('dct3_web_heapcurve_used', 'number', ['number']),
-  // Instrument 2: typed branch-trace ring (Phase 6). branchOn arms it (resets the
-  // ring); branchArm sets the heavy-decode arm-step; per-field accessors mirror the
-  // trace accessors. irq/fiq mask+pending feed the freeze-trigger wedge snapshot.
-  branchOn:      M.cwrap('dct3_web_branch_on', null, ['number']),
-  branchArm:     M.cwrap('dct3_web_branch_arm', null, ['number']),
-  branchCount:   M.cwrap('dct3_web_branch_count', 'number', []),
-  branchPc:      M.cwrap('dct3_web_branch_pc', 'number', ['number']),
-  branchTarget:  M.cwrap('dct3_web_branch_target', 'number', ['number']),
-  branchLr:      M.cwrap('dct3_web_branch_lr', 'number', ['number']),
-  branchSp:      M.cwrap('dct3_web_branch_sp', 'number', ['number']),
-  branchStep:    M.cwrap('dct3_web_branch_step', 'number', ['number']),
-  branchType:    M.cwrap('dct3_web_branch_type', 'number', ['number']),
-  branchDepth:   M.cwrap('dct3_web_branch_depth', 'number', ['number']),
-  branchCpsrMode:M.cwrap('dct3_web_branch_cpsr_mode', 'number', ['number']),
-  branchR0:      M.cwrap('dct3_web_branch_r0', 'number', ['number']),
-  branchR1:      M.cwrap('dct3_web_branch_r1', 'number', ['number']),
-  branchR4:      M.cwrap('dct3_web_branch_r4', 'number', ['number']),
-  branchR9:      M.cwrap('dct3_web_branch_r9', 'number', ['number']),
-  irqMask:       M.cwrap('dct3_web_irq_mask', 'number', []),
-  fiqMask:       M.cwrap('dct3_web_fiq_mask', 'number', []),
-  irqPending:    M.cwrap('dct3_web_irq_pending', 'number', []),
-  fiqPending:    M.cwrap('dct3_web_fiq_pending', 'number', []),
   // send/enqueue logger ring (reused for the wedge snapshot's last-N task_send/recv).
   msglogPc:      M.cwrap('dct3_web_msglog_pc', null, ['number']),
   msglogFilter:  M.cwrap('dct3_web_msglog_filter', null, ['number']),
@@ -413,11 +413,6 @@ const C = {
   incomingCall: M.cwrap('dct3_web_incoming_call', 'number', ['string']),
   incomingSms:  M.cwrap('dct3_web_incoming_sms', 'number', ['string','string']),
   incomingSmsBin: M.cwrap('dct3_web_incoming_sms_bin', 'number', ['string','number','number','number','number']),
-  // swSIM card persistence (--simsave / --simload): the same three calls the page uses.
-  simWrites:      M.cwrap('dct3_web_sim_writes', 'number', []),
-  simSnapshot:    M.cwrap('dct3_web_sim_snapshot', 'number', []),
-  simSnapshotLen: M.cwrap('dct3_web_sim_snapshot_len', 'number', []),
-  simRestore:     M.cwrap('dct3_web_sim_restore', 'number', ['number','number']),
   setBattery: M.cwrap('dct3_web_set_battery', null, ['number']),   // --batt: vbatt adc[2]
   setCharger: M.cwrap('dct3_web_set_charger', null, ['number']),   // --charger: adc[5]
   // frozen-on-crash PC trail.
@@ -679,35 +674,53 @@ let watchPrev = watch.map(() => 0);
 
 // Load fw (and optional EEPROM overlay) like the browser.
 { const b = new Uint8Array(readFileSync(fw)); try { M.FS.unlink('/fw.fls'); } catch (e) {} M.FS.writeFile('/fw.fls', b); }
-// --env: set BEFORE boot — machine initialization reads settings such as SWSIM and GSMBRIDGE.
+if (mu4Dir) {
+  const revision = await globalThis.DCT3Mu4.install(M,
+    readFileSync(resolve(mu4Dir, 'ResidentBoot.bin')), readFileSync(resolve(mu4Dir, 'FactoryNAND.pages.bin')));
+  console.log('5510 verified ' + revision);
+}
+// --env: set BEFORE boot — machine initialization reads SIMLOG and GSMBRIDGE.
 for (const kv of envSets) {
   const eq = kv.indexOf('=');
   const k = eq < 0 ? kv : kv.slice(0, eq), v = eq < 0 ? '1' : kv.slice(eq + 1);
   if (C.setEnv) { C.setEnv(k, v); console.log(`env ${k}=${v}`); }
 }
 C.boot();
+if (mu4Dir && !M._dct3_web_mu4_attached()) throw Error('The 5510 music board did not attach');
 FLASH_HI = (C.flashHi && C.flashHi() >>> 0) || 0x400000;   // model-aware code ceiling
-// --simload: mount the saved card BEFORE the firmware issues its first APDU. boot()
-// itself never touches the card (swSIM is built lazily, on the first APDU), so right
-// here is the window — the same ordering the page uses.
-if (simLoad && C.simRestore) {
-  const blob = new Uint8Array(readFileSync(simLoad));
-  const p = M._malloc(blob.length);
-  M.HEAPU8.set(blob, p);
-  const ok = C.simRestore(p, blob.length);
-  M._free(p);
-  console.log(`simload: ${simLoad} (${blob.length} B) -> ${ok ? 'card mounted' : 'REJECTED (factory card instead)'}`);
+// Cold mount before the first APDU, then use the same API for hot swaps.
+const tray = globalThis.DCT3SimCards.engine(M);
+let savedWrites = 0;
+function mountSim(file) {
+  const info = statSync(file);
+  if (!info.isFile() || info.size > 65536) throw Error('SIM file missing or too large');
+  tray.load(readFileSync(file));
+  console.log('simload: ' + file + ' (' + info.size + ' B)');
 }
-// --simsave: snapshot at end-of-run, however the run ends.
-function saveSimCard(tag) {
-  if (!simSave || !C.simSnapshot) return;
-  const ptr = C.simSnapshot() >>> 0, len = C.simSnapshotLen() | 0;
-  if (!ptr || len <= 0) { console.log(`simsave: nothing to save (card never came up) [${tag}]`); return; }
-  writeFileSync(simSave, Buffer.from(M.HEAPU8.subarray(ptr, ptr + len)));
-  console.log(`simsave: ${simSave} (${len} B, ${C.simWrites ? C.simWrites() : '?'} card writes this run) [${tag}]`);
-  simSave = null;                       // one save per run, even if exit fires twice
+function saveSimCard(file) {
+  const bytes = tray.save();
+  // Only create a new destination. Never replace a migration source.
+  const tmp = file + '.tmp.' + process.pid;
+  writeFileSync(tmp, bytes, {flag: 'wx', mode: 0o600});
+  try { linkSync(tmp, file); } finally { unlinkSync(tmp); }
+  savedWrites = tray.writes();
+  console.log('simsave: ' + file + ' (' + bytes.length + ' B, ' + savedWrites + ' writes)');
 }
-process.on('exit', () => saveSimCard('end-of-run'));
+if (simLoad && simProfile) throw Error('Choose --simload or --sim-profile');
+if (simProfile) tray.create(simProfile);
+if (simLoad) mountSim(simLoad);
+if (simSave) process.on('exit', code => { if (!code) saveSimCard(simSave); });
+function simAction(action, value) {
+  if (action === 'remove' || action === 'insert') tray.insert(action === 'insert');
+  else if (action === 'save') saveSimCard(resolve(launchDirectory, value));
+  else {
+    if (tray.writes() !== savedWrites) throw Error('Save the modified SIM before replacement');
+    if (action === 'new') tray.create(value);
+    else if (action === 'load') mountSim(resolve(launchDirectory, value));
+    else throw Error('Invalid SIM action');
+    savedWrites = tray.writes();
+  }
+}
 // Apply boot-config toggles (after boot, before the settle run — they're re-applied
 // each frame by the run loop, except set_sim which sets the model flag directly).
 if (cfgSim    !== null) C.setSim(cfgSim);
@@ -752,7 +765,12 @@ function overlayEeprom(path){
   M.HEAPU8.set(buf, C.ramPtr() + dst);
   console.log(`eeprom overlay: ${buf.length}B @0x${dst.toString(16)} (base 0x${base.toString(16)}, win 0x${size.toString(16)})`);
 }
-if (eeprom) { overlayEeprom(eeprom); }
+
+function loadBootPartition() {
+  if (eeprom) overlayEeprom(eeprom);
+  if (C.prepareIdentity) C.prepareIdentity(identityOff ? 1 : 0);
+}
+loadBootPartition();
 
 const W = C.lcdW() || 84, H = C.lcdH() || 48;
 function render(name) {
@@ -866,6 +884,7 @@ function runWatched(frames) {
   const hist = {};
   for (let i = 0; i < frames; i++) {
     C.runCyc(216667);
+    if (radioTrace) showRadio();
     if (wapGw) pumpWapGw();
     const p = (C.pc() >>> 0).toString(16); hist[p] = (hist[p] || 0) + 1;
     if (lcdlog) {                                        // --lcdlog: step marks at frame boundaries
@@ -1019,9 +1038,7 @@ if (checkWave0) {
 //     single `menu` end-probe → expected UNRESPONSIVE (end screen = home).
 //   Arm B (press `--press-key` every --press-every steps): keep-awake presses
 //     throughout, then a `menu` end-probe → does it respond (end screen = menu)?
-//   Both arms keep-alive ON (no DSPNOKEEPALIVE — that's Phase 6). --arm both runs
-//     A then B as two SEQUENTIAL boots in one process (shared config verbatim;
-//     A and B cannot share one idle descent — Open Question 2).
+//   --arm both runs A then B as separate boots with the same configuration.
 //   Cadence keys on C.step() (Wave-0 decision). Each press tagged with step+cyc.
 // ─────────────────────────────────────────────────────────────────────────────
 if (arm !== null) {
@@ -1040,7 +1057,7 @@ if (arm !== null) {
     resetTotalSeen     = C.resetTotal();      // = 0 after C.boot()
     resetRecoveredSeen = C.resetRecovered();  // = 0
     if (cfgSim    !== null) C.setSim(cfgSim);
-    if (eeprom) { overlayEeprom(eeprom); }
+    loadBootPartition();
     C.dbgWatch(0, 0x2D84F4);   // slot 0 = KEY_DOWN dispatch (raw watch this phase)
     C.dbgWatch(1, 0x2997B0);   // slot 1 = TASK_SEND_IRQ (cascade)
     armInstruments();          // Phase 6: re-arm leak-tracker/curve after the re-boot
@@ -1347,6 +1364,7 @@ if (replay) {
   if (clockEvery) console.log(`clock-watch: a snapshot every ${clockEvery} frames (${(clockEvery/3600).toFixed(2)} emulated min); mad2 RTC counters, raw writes, and RTC-MIN edges shown.`);
   for (let c = 0; c < idleMax && !hit; c++) {
     C.runCyc(216667);
+    if (radioTrace) showRadio();
     if (ramout && !ramoutDone && ramoutStep && C.step() >= ramoutStep) doRamDump(`step>=${ramoutStep}`);
     const pc = C.pc() >>> 0;
     idleHist[pc] = (idleHist[pc] || 0) + 1;
@@ -1434,7 +1452,16 @@ for (const tok of keys) {
   const f = parsed.frames;
   const label = String(n).padStart(2, '0') + '_' + k.replace('*','star').replace('#','hash') +
     (tok.indexOf('@') >= 0 ? `@${f}` : '');
-  if (k === 'wait') step(label, null, f);
+  if (k.startsWith('sim:')) {
+    const action = /^sim:(remove|insert|load|new|save)(?:=(.+))?$/.exec(k);
+    if (!action || Boolean(action[2]) !== ['load','new','save'].includes(action[1]))
+      throw Error('Invalid SIM action: ' + k);
+    step(String(n).padStart(2, '0') + '_sim_' + action[1], () => simAction(action[1], action[2]), f);
+    console.log('[tray] ' + action[1] + ' step=' + C.step() + ' profile=' + tray.profile() +
+      ' present=' + Number(tray.present()) + ' pending=' + Number(tray.pending()) +
+      ' apdus=' + M._dct3_web_sim_apdus() + ' writes=' + tray.writes());
+  }
+  else if (k === 'wait') step(label, null, f);
   else if (k === 'reboot') { C.warmReset(); step(label, null, f); }   // force a warm reboot (keep flash+EEPROM)
   else if (k === 'pwr') { step(label, () => { C.power(1); }, f); C.power(0); }
   // Network-side pseudo-keys: no keypress — queue an MT call / MT SMS on the ROM-6
@@ -1454,10 +1481,10 @@ for (const tok of keys) {
     step(label, null, f);
   }
   else if (k === 'sms')  { const ok = C.incomingSms  ? C.incomingSms(mtFrom, mtText) : 0;
-                           console.log(`  ↳ queue MT SMS from ${mtFrom} "${mtText}" → ${ok ? 'accepted' : 'REJECTED (not the ROM-6 engine, or queue full)'}`);
+                           console.log(`  ↳ queue MT SMS from ${mtFrom} "${mtText}" → ${ok ? 'accepted' : 'REJECTED (check radio backend and queue)'}`);
                            step(label, null, f); }
   else if (k === 'call') { const ok = C.incomingCall ? C.incomingCall(mtFrom) : 0;
-                           console.log(`  ↳ queue MT CALL from ${mtFrom} → ${ok ? 'accepted' : 'REJECTED (not the ROM-6 engine, or queue full)'}`);
+                           console.log(`  ↳ queue MT CALL from ${mtFrom} → ${ok ? 'accepted' : 'REJECTED (check radio backend and queue)'}`);
                            step(label, null, f); }
   else if (k === 'rollup')   { step(label, () => C.roll(1), f); }   // 7110 roller/slide test: bit7=1
   else if (k === 'rolldn')   { step(label, () => C.roll(0), f); }   // bit7=0
@@ -1468,6 +1495,7 @@ for (const tok of keys) {
   n++;
 }
 console.log(`done — ${n} screens in ${outDir} (NN_<key>.png)`);
+if (radioTrace) showRadio(true);
 doRamDump('end-of-run');
 writeWatchSequence(C, watch);
 // --msglog: every capture at the chosen PC, in order, with step + r0/r1 + caller LR. Aimed at

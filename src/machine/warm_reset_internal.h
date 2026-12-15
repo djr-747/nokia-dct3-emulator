@@ -4,11 +4,7 @@
 #include "machine/machine.h"
 
 typedef struct MachineWarmResetCapsule {
-    uint8_t i2c_eeprom[sizeof(((Dct3Machine *)0)->mad2.i2c_eeprom)];
-    uint8_t i2c_loaded;
-    uint8_t i2c_src_file;
-    uint8_t i2c_family_pending;
-    uint32_t i2c_eeprom_writes;
+    MachineExternalEepromState eeprom;
     SimState sim;
     FlashState flash;
     MachineDiag diag;

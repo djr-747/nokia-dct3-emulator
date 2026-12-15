@@ -6,7 +6,7 @@
 #include "hw/mad2/mad2.h"
 
 typedef int (*GsmLivePeerPcmInitFn)(void);
-typedef int (*GsmLivePeerPcmSourceFn)(Mad2 *, int, int16_t *);
+typedef Dct3AudioInput GsmLivePeerPcmSourceFn;
 
 int gsm_live_peer_pcm_bts_tch_ready(Mad2 *machine);
 void gsm_live_peer_pcm_sync_named_at(Mad2 *machine, int enabled, int *bound,

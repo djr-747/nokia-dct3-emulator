@@ -32,9 +32,7 @@
 #include "web/identity.h"
 #include "mgba/internal/arm/isa-inlines.h"   // _ARMSetMode / ThumbWritePC for the CALL primitive
 #include "web/diagnostics.h"
-#ifdef SWSIM_BUILD
-#include "sim_swsim.h"
-#endif
+#include "lib/gsm_sim/gsm_sim.h"
 
 #define DCT3_VERSION "0.17.0-fiq4-timer0-tick"
 
@@ -111,6 +109,8 @@ static int       g_gs_len = 0;
 static uint32_t  g_gs_ret = 0, g_gs_lr = 0, g_gs_in = 0; static int g_gs_wide = 0;
 static uint32_t  g_gs_stk[8];        // real BL-return-addrs from the stack (call chain)
 static uint32_t  g_gs_last = 0;      // dedup: last (id<<8 ^ caller)
+static int g_nhm5_variants;
+static int g_nhm5_use_3315;
 static const ModelProfile* g_model = NULL;   // selected phone profile (autodetected at boot)
 static int       g_pwr_released = 0;  // one-shot auto-release guard
 static int       g_release_on_input;  // mirror native GUI boot hold through network bring-up
@@ -397,11 +397,14 @@ static int web_boot(int defer_identity) {
     // Select the phone profile from the loaded image (autodetect by product code),
     // falling back to the 3310. Determines the memory map + per-model behaviour.
     g_model = model_detect(b, (uint32_t)n);
+    g_nhm5_variants = g_model && g_model == model_by_name("3310") && model_by_name("3315");
+    if (!g_nhm5_variants) g_nhm5_use_3315 = 0;
+    if (g_nhm5_use_3315) g_model = model_by_name("3315");
     if (!g_model) g_model = model_default();
 #ifdef DCT3_WEB_COSIM
     g_release_on_input = 1;
 #else
-    g_release_on_input = g_model == model_by_name("3310");
+    g_release_on_input = g_model == model_by_name("3310") || g_model == model_by_name("3315");
 #endif
 
     // Model-aware key-hold floor (keypad.hold_insns; 0 -> the default). The serial keypad
@@ -410,7 +413,7 @@ static int web_boot(int defer_identity) {
     // store [0x10B6C8] until 3-4 RTOS scheduler ticks (~70k insns each) after the down-edge
     // — measured 197k-293k. The default 200k sits *under* that floor so taps are released
     // before decode and dropped; the profile holds them 400k. Snappy 200k elsewhere.
-    // See docs/archive/5110-.
+    // See docs/archive/5110-keypad-irq-HANDOFF.md.
     g_key_hold_insns = (g_model && g_model->keypad.hold_insns) ? g_model->keypad.hold_insns
                                                                : KEY_HOLD_INSNS;
 
@@ -419,39 +422,40 @@ static int web_boot(int defer_identity) {
     // (dsp_rom_tag) — never the MCU flash header: retired 2026-10-13.
     free(b);
 
+#ifndef DCT3_WEB_HLE
     // Repair the MCU flash-region checksum so a file-patched image (e.g. NokiX
     // kill_faid_check) passes the boot integrity check instead of warm-rebooting
     // (reset reason 4). No-op on an unpatched image (byte-identical).
     dct3_fix_mcu_checksum(g_core);
+#endif
 
-#ifdef DCT3_WEB_COSIM
-    web_cosim_configure();
-#else
+#ifndef DCT3_WEB_COSIM
     setenv("GSMBRIDGE", "1", 0);
 #endif
 
     dsp_domain_detach(&g_mach);
     mad2_dsp_backend_destroy(&g_mach.mad2, machine_active_dsp(&g_mach));
+    // A new firmware or power cycle keeps the physical tray in this tab.
+    // Carry unsaved media across the rebuild with a fresh protocol session.
+    SimState retained;
+    machine_save_sim_tray(&g_mach, &retained);
     memset(&g_mach.mad2, 0, sizeof g_mach.mad2);
+#ifdef DCT3_WEB_COSIM
+    Dsp54ImageResolveError image_error = web_radio_machine_init(&g_mach, g_model);
+#else
     Dsp54ImageResolveError image_error = dsp54_machine_init_from_env(&g_mach, g_model);
+#endif
     if (image_error != DSP54_IMAGE_RESOLVE_OK) {
+        g_mach.mad2.sim = retained;
         fprintf(stderr, "[web] DSP image initialization failed (%s)\n", dsp54_image_resolve_error_name(image_error));
         return -5;
     }
+    if (sim_image_size(&retained.card))
+        machine_restore_sim_tray(&g_mach, &retained);
     if (!defer_identity) web_prepare_rom6_identity(g_web_rom6_identity_opt_out);
 #ifdef DCT3_WEB_COSIM
     if (!web_peer_init(&g_mach)) return -6;
 #endif
-#ifdef SWSIM_BUILD
-    // The software SIM is the one piece of device state that is NOT inside g_mach.mad2, so the
-    // memset above does not reach it: swSIM builds the card once per process and keeps it
-    // across reboots — faithfully, since a reboot does not eject the card. Give it a
-    // per-boot hook anyway, because our ROM-4 engine cannot yet register a card that
-    // already holds valid location info. INTERIM; see swsim_clear_loci().
-    swsim_backend_new_boot();
-#endif
-    // The page overlays its saved SIM settings before advancing the firmware.
-    g_mach.mad2.sim.present = 1;
     g_mach.mad2.verbose = 0;
     g_mach.mad2.mem = g_core->ram;
     g_mach.mad2.mem_mask = DCT3_RAM_MASK;
@@ -521,15 +525,6 @@ static int web_parked(void) { return g_mach.mad2.power_off && g_step > PWR_RELEA
  * request is consumed after the instruction which latched MAD2 reset_request;
  * machine_warm_reset() resets the CPU/device envelope without manufacturing a
  * PC/SP/CPSR continuation. */
-static void web_warm_reset_new_boot(void *opaque)
-{
-    (void)opaque;
-#ifdef SWSIM_BUILD
-    /* This callback runs only after machine_warm_reset() has committed. */
-    swsim_backend_new_boot();
-#endif
-}
-
 static void web_warm_reset_rebind(void *opaque, DCT3Core *core,
                                   Dct3Machine *machine)
 {
@@ -568,7 +563,7 @@ static void web_warm_reset_rebind(void *opaque, DCT3Core *core,
 static int web_consume_warm_reset(void)
 {
     MachineWarmResetHooks hooks = {
-        web_warm_reset_new_boot,
+        NULL,
         web_warm_reset_rebind,
         NULL
     };
@@ -893,7 +888,7 @@ static void web_step_once(struct ARMCore* cpu) {
                 // PWR line (0,1) has no rawkey and stays on the matrix below.
                 { int raw = (g_model && g_model->bus == &extui_bus_ops)
                       ? extui_5510_rawkey_by_line(g_key_row & 7, g_key_col & 7) : -1;
-                  if (raw >= 0) extui_key_event(&g_mach.mad2, (uint8_t)raw, 1);
+                  if (raw >= 0) machine_extui_key_event(&g_mach, (uint8_t)raw, true);
                   else {
                 g_mach.mad2.keypad.norm_cols[g_key_row & 7] |= (uint8_t)(1u << (g_key_col & 7));
                 mad2_keypad_irq(&g_mach.mad2.keypad, g_mach.mad2.mem, g_mach.mad2.mem_mask, g_mach.mad2.model ? g_mach.mad2.model->mem.mmio_base : 0, &g_mach.mad2.irq_pending);   // matrix edge (8850-class source bit too)
@@ -906,7 +901,7 @@ static void web_step_once(struct ARMCore* cpu) {
             if (g_step >= g_key_seq_at) {
                 { int raw = (g_model && g_model->bus == &extui_bus_ops)
                       ? extui_5510_rawkey_by_line(g_key_row & 7, g_key_col & 7) : -1;
-                  if (raw >= 0) extui_key_event(&g_mach.mad2, (uint8_t)raw, 0);
+                  if (raw >= 0) machine_extui_key_event(&g_mach, (uint8_t)raw, false);
                   else {
                 g_mach.mad2.keypad.norm_cols[g_key_row & 7] &= (uint8_t)~(1u << (g_key_col & 7));
                 mad2_keypad_irq(&g_mach.mad2.keypad, g_mach.mad2.mem, g_mach.mad2.mem_mask, g_mach.mad2.model ? g_mach.mad2.model->mem.mmio_base : 0, &g_mach.mad2.irq_pending);
@@ -948,6 +943,9 @@ static void web_step_once(struct ARMCore* cpu) {
         if (cyc_delta < 0) cyc_delta += DCT3_CYCLE_REBASE;   // undo the periodic rebase
         g_cycles64 += (uint32_t)cyc_delta;
         machine_tick(&g_mach, (uint32_t)cpu->cycles);
+#ifdef DCT3_WEB_COSIM
+        web_peer_step_event(&g_mach);
+#endif
         /* Consume the firmware-latched reset at the instruction boundary.  Do
          * this before harness post-step/IRQ delivery: the old CPU is retired,
          * and the new boot must start from the machine lifecycle's reset vector. */
@@ -964,7 +962,8 @@ static void web_step_once(struct ARMCore* cpu) {
         harness_post_step(&g_hc, &g_mach, g_core);
         int raised = 0;
         int step_fiq = -1, step_irq = -1;
-        mad2_preempt_poll(&g_mach.mad2, &step_fiq, &step_irq);   // one scan, both fabrics
+        dsp_domain_preempt_poll(&g_mach, !cpu->cpsr.f, !cpu->cpsr.i,
+                                &step_fiq, &step_irq);
         if (!cpu->cpsr.f && step_fiq >= 0) {
             ARMRaiseFIQ(cpu); g_mach.mad2.fiqs_raised++; raised = 1;
             telemetry_event_irq(&g_mach.mad2, step_fiq, 1, g_step);   // shared IRQ/CCONT log (D-06.5)
@@ -1046,6 +1045,12 @@ uint8_t* dct3_web_fb(void) { return g_mach.mad2.display.fb; }
 // Detected model name + active LCD geometry (so the page can label the device and
 // size the canvas for non-3310 profiles). Valid after dct3_web_boot().
 EMSCRIPTEN_KEEPALIVE
+int dct3_web_nhm5_variant_available(void) { return g_nhm5_variants; }
+EMSCRIPTEN_KEEPALIVE
+void dct3_web_select_nhm5_variant(int use_3315) {
+    g_nhm5_use_3315 = g_nhm5_variants && use_3315;
+}
+EMSCRIPTEN_KEEPALIVE
 const char* dct3_web_model(void) { return g_model ? g_model->name : ""; }
 // Top of the mapped flash code window (flash_base + flash_size). The JS-side wild-PC /
 // backtrace logic must use THIS, not a hardcoded 0x400000 — 4 MB models (5210/7110/6210)
@@ -1055,6 +1060,12 @@ EMSCRIPTEN_KEEPALIVE
 uint32_t dct3_web_flash_hi(void) { return g_model ? g_model->mem.flash_base + g_model->mem.flash_size : 0x00400000u; }
 EMSCRIPTEN_KEEPALIVE int dct3_web_prepare_rom6_identity(int opt_out) { g_web_rom6_identity_opt_out = opt_out != 0; return web_prepare_rom6_identity(g_web_rom6_identity_opt_out); }
 EMSCRIPTEN_KEEPALIVE
+void dct3_web_slide_set(int open) {
+    if (g_core && g_model)
+        machine_slide_set(&g_mach, open);
+}
+EMSCRIPTEN_KEEPALIVE
+double dct3_web_lcd_pixel_aspect(void) { return g_model ? g_model->lcd.pixel_aspect : 0; }
 int dct3_web_lcd_w(void) { return g_model ? g_model->lcd.width : 84; }
 EMSCRIPTEN_KEEPALIVE
 int dct3_web_lcd_h(void) { return g_model ? g_model->lcd.height : 48; }
@@ -1152,7 +1163,7 @@ int dct3_web_extui_traf_at(double i) { return extui_traf_at((uint32_t)i); }
 // Backlight LED state: bit0 = LCD LEDs (McuGenIO 0x20 bit3), bit1 = keypad LEDs
 // (CTRL-I/O-3 0x33 bit1). The page renders the LCD glow + keypad button backlight.
 EMSCRIPTEN_KEEPALIVE
-int dct3_web_leds(void) { return emu_led_bits(&g_mach.mad2); }
+int dct3_web_leds(void) { return emu_led_bits(&g_mach); }
 
 // Backlight LED colour, 0xRRGGBB from the model profile (period-correct: 5210
 // orange, 8250 blue, ...). which: 0 = LCD glow, 1 = keypad buttons (falls back
@@ -1249,7 +1260,7 @@ void dct3_web_set_battery(int adc) { mad2_set_battery_adc(&g_mach.mad2, (uint16_
 EMSCRIPTEN_KEEPALIVE
 int  dct3_web_get_battery(void)    { return g_mach.mad2.ccont.adc[2]; }
 EMSCRIPTEN_KEEPALIVE
-void dct3_web_set_charger(int adc) { mad2_set_charger_adc(&g_mach.mad2, (uint16_t)adc); }
+void dct3_web_set_charger(int adc) { machine_set_charger_adc(&g_mach, (uint16_t)adc); }
 EMSCRIPTEN_KEEPALIVE
 int  dct3_web_get_charger(void)    { return g_mach.mad2.ccont.adc[5]; }
 
@@ -1257,7 +1268,11 @@ int  dct3_web_get_charger(void)    { return g_mach.mad2.ccont.adc[5]; }
 // hardware input rather than a UI/profile shortcut: the Nokia firmware samples
 // the divider and decides whether and how to announce the accessory.
 EMSCRIPTEN_KEEPALIVE
-void dct3_web_set_headset(int connected) { mad2_set_headset(&g_mach.mad2, connected); }
+void dct3_web_set_headset(int connected)
+{
+    if (!machine_attach_audio_accessory(&g_mach, connected ? DCT3_ACCESSORY_HEADSET : DCT3_ACCESSORY_NONE))
+        mad2_set_headset(&g_mach.mad2, connected);
+}
 EMSCRIPTEN_KEEPALIVE
 int  dct3_web_get_headset(void)           { return g_mach.mad2.ccont.adc[0] < 0x0200u; }
 
@@ -1288,7 +1303,11 @@ int dct3_web_incoming_call(const char* calling_number) {
 }
 EMSCRIPTEN_KEEPALIVE
 int dct3_web_incoming_sms(const char* originator, const char* text) {
+#ifdef DCT3_WEB_COSIM
+    return web_peer_incoming_text(&g_mach, originator, text);
+#else
     return rom6_queue_incoming_sms(&g_mach.mad2, machine_active_dsp(&g_mach), originator, text);
+#endif
 }
 
 // Binary SMS to an application port — how operator settings, ringtones and
@@ -1297,37 +1316,45 @@ int dct3_web_incoming_sms(const char* originator, const char* text) {
 EMSCRIPTEN_KEEPALIVE
 int dct3_web_incoming_sms_bin(const char* originator, const uint8_t* data, int len,
                               int destPort, int srcPort) {
+#ifdef DCT3_WEB_COSIM
+    return web_peer_incoming_binary(&g_mach, originator, data, len > 0 ? (size_t)len : 0,
+                                    (uint16_t)destPort, (uint16_t)srcPort);
+#else
     return rom6_queue_incoming_sms_bin(&g_mach.mad2, machine_active_dsp(&g_mach), originator, data,
                                        len > 0 ? (unsigned)len : 0u,
                                        (uint16_t)destPort, (uint16_t)srcPort);
+#endif
 }
 
-// SIM CHV1 (PIN) configuration + state, mirroring set_sim. The PIN/PUK are passed as
-// integers (e.g. 1234) and stored ASCII, 0xFF-padded to 8 (GSM 11.11). With the PIN
-// enabled and unverified the SIM advertises CHV1-required (FCP) and refuses protected
-// EF reads, so the firmware shows "Enter PIN"; the firmware's VERIFY CHV against the
-// stored PIN clears the gate. dct3_web_sim_pin_state() packs the runtime state for the
-// page: bit0 enabled, bit1 verified, bits8-11 PIN tries left, bits12-15 PUK tries.
+// Explicit test-card provisioning only. Boot must never reset retry counts.
 EMSCRIPTEN_KEEPALIVE
-void dct3_web_set_sim_pin_enabled(int en) { g_mach.mad2.sim.pin_enabled = en ? 1 : 0; }
-EMSCRIPTEN_KEEPALIVE
-void dct3_web_set_sim_pin(int pin) {        // set the stored CHV1 from an integer
-    char b[16]; int n = snprintf(b, sizeof b, "%d", pin < 0 ? 0 : pin);
-    for (int i = 0; i < 8; ++i) g_mach.mad2.sim.pin[i] = (i < n) ? (uint8_t)b[i] : 0xFF;
-    g_mach.mad2.sim.pin_verified = 0; g_mach.mad2.sim.pin_tries = 3;
+void dct3_web_set_sim_pin_enabled(int en) {
+    sim_set_code(&g_mach.mad2.sim.card, 0, NULL, NULL, en);
 }
 EMSCRIPTEN_KEEPALIVE
-void dct3_web_set_sim_puk(int puk) {        // set the stored unblock code
-    char b[16]; int n = snprintf(b, sizeof b, "%d", puk < 0 ? 0 : puk);
-    for (int i = 0; i < 8; ++i) g_mach.mad2.sim.puk[i] = (i < n) ? (uint8_t)b[i] : 0xFF;
-    g_mach.mad2.sim.puk_tries = 10;
+int dct3_web_sim_set_digits(const char *pin) {
+    SimCard *c = &g_mach.mad2.sim.card;
+    return sim_set_code(c, 0, pin, NULL, c->media.codes[0].enabled);
+}
+EMSCRIPTEN_KEEPALIVE
+void dct3_web_set_sim_pin(int pin) {
+    char digits[16];
+    snprintf(digits, sizeof digits, "%04d", pin);
+    dct3_web_sim_set_digits(digits);
+}
+EMSCRIPTEN_KEEPALIVE
+void dct3_web_set_sim_puk(int puk) {
+    char digits[16];
+    snprintf(digits, sizeof digits, "%08d", puk);
+    SimCard *c = &g_mach.mad2.sim.card;
+    sim_set_code(c, 0, NULL, digits, c->media.codes[0].enabled);
 }
 EMSCRIPTEN_KEEPALIVE
 int dct3_web_sim_pin_state(void) {
-    return (g_mach.mad2.sim.pin_enabled ? 1 : 0)
-         | (g_mach.mad2.sim.pin_verified ? 2 : 0)
-         | ((g_mach.mad2.sim.pin_tries & 0xF) << 8)
-         | ((g_mach.mad2.sim.puk_tries & 0xF) << 12);
+    const SimCard *c = &g_mach.mad2.sim.card;
+    const SimCode *code = &c->media.codes[0];
+    return code->enabled | ((c->session.verified & 1) << 1)
+         | (code->tries << 8) | (code->puk_tries << 12);
 }
 
 // CCONT interrupt cascade registers (reg 0x0F mask / reg 0x0E pending lines), for
@@ -1477,7 +1504,7 @@ int dct3_web_key_logical_raw(int key_id, int down) {
     if (g_model->bus == &extui_bus_ops) {
         int raw = extui_5510_rawkey(key_id);
         if (raw >= 0) {
-            extui_key_event(&g_mach.mad2, (uint8_t)raw, down);
+            machine_extui_key_event(&g_mach, (uint8_t)raw, down);
             g_key_armed = 0;
             g_keyq_head = g_keyq_tail = 0; g_key_seq_state = 0; g_key_seq_at = -1;
             return 1;
@@ -1613,7 +1640,7 @@ void dct3_web_roll(int up) {
     if (d > 0 ? g_roll_queue < 8 : g_roll_queue > -8) g_roll_queue += d;  // clamp backlog
 }
 
-// Release / press the power key (special-scan col1). Held by default so the
+// Release / press the current handset’s power key. Held by default so the
 // power-on-reason gate sees it; release to model a momentary press.
 EMSCRIPTEN_KEEPALIVE
 void dct3_web_power(int held) {
@@ -1634,7 +1661,7 @@ void dct3_web_power(int held) {
         }
         return;
     }
-    g_mach.mad2.keypad.special_cols = held ? 0x02 : 0x00;
+    emu_key_special(&g_mach.mad2, g_mach.mad2.keypad.power_mask, held);
     g_mach.mad2.irq_pending |= 0x01;
     // 8850-class (uif_irq) models route IRQ0 by interrupt-SOURCE bit: the dispatcher
     // (0x301714) only reaches the keypad handler/special-scan when the matrix source bit
@@ -1902,63 +1929,36 @@ uint32_t dct3_web_i2c_eeprom_size(void)  { return (g_model && g_model->i2c_eepro
 EMSCRIPTEN_KEEPALIVE
 uint32_t dct3_web_i2c_eeprom_writes(void){ return g_mach.mad2.i2c_eeprom_writes; }
 
-// swSIM card persistence — the THIRD persisted region, alongside the two EEPROMs above,
-// and the only one that is not a window into emulator memory: the software SIM's whole
-// filesystem lives inside swICC, so it is serialised on demand into swICC's own FS format
-// rather than snapshotted from a pointer. Same auto-save contract as the EEPROMs
-// (dct3_web_sim_writes() only moves when the card was really written), but ONE key for
-// the whole site rather than one per firmware: a SIM is a card you carry between
-// handsets, so the contacts and messages saved on it follow the visitor across models.
-//
-// Ordering: restore must land after dct3_web_boot() (which does not touch the card) and
-// before the run loop hands the firmware its first APDU.
+// The caller owns the byte buffer. Portable images exclude the UART and
+// session. A running handset sees a timed tray transition on replacement.
 EMSCRIPTEN_KEEPALIVE
-uint32_t dct3_web_sim_writes(void) {
-#ifdef SWSIM_BUILD
-    extern unsigned swsim_backend_writes(void);
-    return swsim_backend_writes();
-#else
-    return 0;
-#endif
+uint32_t dct3_web_sim_writes(void) { return g_mach.mad2.sim.card.writes; }
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_sim_pending(void) { return g_mach.mad2.sim.insert_cyc != 0; }
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_sim_profile(void) { return g_mach.mad2.sim.card.media.application; }
+EMSCRIPTEN_KEEPALIVE
+size_t dct3_web_sim_save(uint8_t *out, size_t capacity) {
+    const SimCard *c = &g_mach.mad2.sim.card;
+    return out ? sim_save(c, out, capacity) : sim_image_size(c);
 }
-// Serialise the live card; returns the blob pointer (0 if there is nothing to save).
-// The length comes back via dct3_web_sim_snapshot_len(), filled by the same call.
-static int g_sim_snap_len = 0;
-EMSCRIPTEN_KEEPALIVE
-uint8_t* dct3_web_sim_snapshot(void) {
-    g_sim_snap_len = 0;
-#ifdef SWSIM_BUILD
-    extern int swsim_backend_snapshot(uint8_t**, int*);
-    uint8_t* buf = 0; int len = 0;
-    if (swsim_backend_snapshot(&buf, &len) > 0) { g_sim_snap_len = len; return buf; }
-#endif
-    return 0;
+static int web_mount_card(const SimCard *card) {
+    return g_core && g_model && machine_mount_sim(&g_mach, card,
+        g_step != 0 || g_mach.mad2.sim.apdus || g_mach.mad2.sim.present_seen);
 }
 EMSCRIPTEN_KEEPALIVE
-int dct3_web_sim_snapshot_len(void) { return g_sim_snap_len; }
-// Mount a saved card. Returns 1 on success; 0 leaves the card to be built fresh from
-// gsm.json, so a corrupt/stale blob costs the saved data but never the boot.
-EMSCRIPTEN_KEEPALIVE
-int dct3_web_sim_restore(const uint8_t* buf, int len) {
-#ifdef SWSIM_BUILD
-    extern int swsim_backend_restore(const uint8_t*, int);
-    return swsim_backend_restore(buf, len);
-#else
-    (void)buf; (void)len; return 0;
-#endif
+int dct3_web_sim_new(int profile) {
+    SimCard card;
+    return sim_init(&card, (SimProfile)profile) && web_mount_card(&card);
 }
-// Write a transparent EF (from offset 0) on the live card. The page uses this to re-apply
-// EF_SPN (7F20/6F46) after a restore: the operator name is a page SETTING patched into
-// gsm.json before boot, so it must override the name carried by the restored snapshot —
-// otherwise dct3SetOperatorName() would silently do nothing for a returning visitor.
 EMSCRIPTEN_KEEPALIVE
-int dct3_web_sim_write_ef(int df, int fid, const uint8_t* data, int len) {
-#ifdef SWSIM_BUILD
-    extern int swsim_backend_write_ef(uint16_t, uint16_t, const uint8_t*, int);
-    return swsim_backend_write_ef((uint16_t)df, (uint16_t)fid, data, len);
-#else
-    (void)df; (void)fid; (void)data; (void)len; return 0;
-#endif
+int dct3_web_sim_load(const uint8_t *data, size_t length) {
+    SimCard card;
+    return sim_load(&card, data, length) && web_mount_card(&card);
+}
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_sim_set_spn(const uint8_t *data, size_t length) {
+    return sim_set_binary(&g_mach.mad2.sim.card, 0x7F20, 0x6F46, data, length);
 }
 
 // ---- EEPROM re-provisioning ("reset the phone's identity") ------------------------------

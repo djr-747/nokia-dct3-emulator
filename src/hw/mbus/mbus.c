@@ -15,6 +15,254 @@
 #include "hw/mbus/mbus.h"
 #include "hw/mad2/irq.h"
 
+#include <stddef.h>
+#include <string.h>
+
+// Nokia 6210 with CARK-91, https://docs.gammu.org/protocol/carkit.html.
+// The HFU-2 is a peer on the one-wire UART. Its state shares the snapshot
+// storage with other model-specific peers, selected by the handset wiring.
+enum {
+    HFU2_WAKE = 1, HFU2_WAIT_WAKE, HFU2_ENABLE, HFU2_WAIT_ENABLE,
+    HFU2_VERSION, HFU2_WAIT_VERSION, HFU2_REPEAT_ENABLE, HFU2_ACTIVE,
+    HFU2_CHAR_RTC = 14896,  // 9600 8-O-1 at 13 MHz
+    HFU2_TURN_RTC = 39000,
+    HFU2_SETTLE_RTC = 650000,
+    HFU2_WAKE_RETRY_RTC = 3250000,
+    HFU2_ACK_RTC = 2600000,
+    HFU2_STATUS_RETRIES = 3,
+};
+
+typedef struct {
+    uint64_t due;
+    uint8_t outgoing[26], incoming[16];
+    uint8_t out_len, out_pos, in_len;
+    uint8_t phase, wake_attempts;
+    uint8_t ack_seq, pending_ack;
+    uint8_t pending_confirm, confirmed, speaker_on;
+    uint8_t inputs, sent_inputs, status_seq, status_attempts;
+} Hfu2State;
+
+_Static_assert(sizeof(Hfu2State) <= sizeof(((MbusState *)0)->peer_priv), "HFU-2 state overflow");
+
+static uint8_t mbus_xor(const uint8_t *bytes, unsigned count)
+{
+    uint8_t sum = 0;
+    for (unsigned i = 0; i < count; ++i)
+        sum ^= bytes[i];
+    return sum;
+}
+
+static void hfu2_reply(Hfu2State *kit, uint8_t byte)
+{
+    if (!kit->in_len && byte != 0x1Fu)
+        return;
+    uint8_t *packet = kit->incoming;
+    packet[kit->in_len++] = byte;
+    if (kit->in_len < 6)
+        return;
+    const unsigned size = packet[3] == 0x7Fu ? 6u : 8u + packet[4] * 256u + packet[5];
+    if (size <= sizeof kit->incoming && kit->in_len < size)
+        return;
+    kit->in_len = 0;
+    if (size > sizeof kit->incoming || packet[1] != 4u || packet[2] || mbus_xor(packet, size))
+        return;
+
+    const uint8_t seq = packet[size - 2u];
+    switch (packet[3]) {
+    case 0xd0:
+        if (kit->phase == HFU2_WAIT_WAKE && size == 9u && packet[6] == 5u)
+            kit->phase = HFU2_ENABLE;
+        break;
+    case 0x7f:
+        if (kit->phase == HFU2_WAIT_ENABLE && seq == 1u)
+            kit->phase = HFU2_VERSION;
+        else if (kit->phase == HFU2_WAIT_VERSION && seq == 2u)
+            kit->phase = HFU2_REPEAT_ENABLE;
+        else if (kit->status_attempts && seq == kit->status_seq)
+            kit->status_attempts = 0;
+        break;
+    case 0x78:
+        if (size == 12u && packet[6] == 1u && packet[7] == 2u) {
+            if (packet[8] == 0x0eu)
+                kit->speaker_on = packet[9] != 0;
+            if (packet[8] == 8u && packet[9] == 1u && !kit->confirmed) {
+                kit->pending_confirm = true;
+                kit->confirmed = true;
+            }
+        }
+        // Fall through to the regular accessory-message acknowledgement.
+    case 0xda:
+        kit->ack_seq = seq;
+        kit->pending_ack = true;
+        break;
+    default:
+        break;
+    }
+}
+
+static void hfu2_packet(Hfu2State *kit, uint8_t type, const uint8_t *payload,
+                        uint8_t length, uint8_t seq)
+{
+    uint8_t *packet = kit->outgoing;
+    const uint8_t header[] = {0x1fu, 0u, 4u, type, 0u, length};
+    memcpy(packet, header, sizeof header);
+    unsigned size = 4;
+    if (type != 0x7fu) {
+        memcpy(packet + sizeof header, payload, length);
+        size = sizeof header + length;
+    }
+    packet[size++] = seq;
+    packet[size] = mbus_xor(packet, size);
+    kit->out_len = (uint8_t)(size + 1u);
+    kit->out_pos = 0;
+}
+
+static bool hfu2_can_send(const Hfu2State *kit)
+{
+    return kit->pending_ack || kit->phase == HFU2_ENABLE || kit->phase == HFU2_VERSION ||
+           kit->phase == HFU2_REPEAT_ENABLE || (kit->phase == HFU2_ACTIVE &&
+           (kit->pending_confirm || (!kit->status_attempts && kit->inputs != kit->sent_inputs)));
+}
+
+static void hfu2_send_status(Hfu2State *kit)
+{
+    // 0x79 running state carries ignition and the inverted HSU-1 hook.
+    const uint8_t payload[] = {2, 1, 1, 0x21u | (kit->sent_inputs ^ MBUS_HFU2_HANDSET_LIFTED), 0};
+    hfu2_packet(kit, 0x79, payload, sizeof payload, kit->status_seq);
+    ++kit->status_attempts;
+}
+
+static void hfu2_enable(Hfu2State *kit, uint8_t seq)
+{
+    // Advertise the current levels at startup. Reporting retained ignition
+    // as a new running edge would ask a charging handset to reboot again.
+    kit->sent_inputs = kit->inputs;
+    const uint8_t payload[] = {2, 1, 1, 0x24u | (kit->inputs ^ MBUS_HFU2_HANDSET_LIFTED), 0};
+    hfu2_packet(kit, 0x79, payload, sizeof payload, seq);
+}
+
+static void hfu2_next_packet(Hfu2State *kit)
+{
+    static const uint8_t wake[] = {4};
+    static const uint8_t version[] = {2, 1, 2, 6, 0, 'V', ' ', '0', '7', '.', '0', '0',
+                                      '\n', 'H', 'F', 'U', '2', 0};
+    static const uint8_t confirm[] = {2, 1, 3};
+
+    if (kit->pending_ack) {
+        hfu2_packet(kit, 0x7f, NULL, 0, kit->ack_seq);
+        kit->pending_ack = false;
+    } else if (kit->phase == HFU2_WAKE || (kit->phase == HFU2_WAIT_WAKE && kit->wake_attempts < 4u)) {
+        hfu2_packet(kit, 0xd0, wake, sizeof wake, 0);
+        kit->phase = HFU2_WAIT_WAKE;
+        ++kit->wake_attempts;
+    } else if (kit->phase == HFU2_ENABLE) {
+        hfu2_enable(kit, 1);
+        kit->phase = HFU2_WAIT_ENABLE;
+    } else if (kit->phase == HFU2_VERSION) {
+        hfu2_packet(kit, 0x79, version, sizeof version, 2);
+        kit->phase = HFU2_WAIT_VERSION;
+    } else if (kit->phase == HFU2_REPEAT_ENABLE) {
+        hfu2_enable(kit, 3);
+        kit->phase = HFU2_ACTIVE;
+    } else if (kit->phase == HFU2_ACTIVE && kit->pending_confirm) {
+        hfu2_packet(kit, 0x78, confirm, sizeof confirm, 4);
+        kit->pending_confirm = false;
+    } else if (kit->phase == HFU2_ACTIVE) {
+        if (kit->status_attempts >= 1u + HFU2_STATUS_RETRIES)
+            kit->status_attempts = 0;
+        if (kit->status_attempts) {
+            hfu2_send_status(kit);
+        } else if (kit->inputs != kit->sent_inputs) {
+            if (++kit->status_seq < 5u)
+                kit->status_seq = 5u;
+            kit->sent_inputs = kit->inputs;
+            hfu2_send_status(kit);
+        }
+    }
+}
+
+static bool mbus_hfu2_tick(MbusState *st, uint8_t *fiq_pending, uint64_t now, bool shifted)
+{
+    Hfu2State kit;
+    memcpy(&kit, st->peer_priv, sizeof kit);
+    if (!kit.phase)
+        return false;
+    const uint8_t rx_tail = st->rx_tail;
+    if (shifted) {
+        const bool waiting = kit.status_attempts != 0;
+        hfu2_reply(&kit, st->tx_byte);
+        if (kit.out_len || hfu2_can_send(&kit))
+            kit.due = now + HFU2_TURN_RTC;
+        else if (waiting && !kit.status_attempts)
+            kit.due = 0;
+    }
+    if (kit.due && now >= kit.due) {
+        kit.due = 0;
+        if (!kit.out_len)
+            hfu2_next_packet(&kit);
+        if (kit.out_len) {
+            kit.due = now + HFU2_CHAR_RTC;
+            if (mbus_rx_enabled(st) && !mbus_rx_count(st) &&
+                mbus_rx_push(st, fiq_pending, kit.outgoing[kit.out_pos]) &&
+                ++kit.out_pos == kit.out_len) {
+                kit.out_len = 0;
+                if (kit.phase == HFU2_WAIT_WAKE)
+                    kit.due = now + HFU2_WAKE_RETRY_RTC;
+                else if (hfu2_can_send(&kit))
+                    kit.due = now + HFU2_TURN_RTC;
+                else
+                    kit.due = kit.status_attempts ? now + HFU2_ACK_RTC : 0;
+            }
+        }
+    }
+    st->deadline_cyc = kit.due;
+    memcpy(st->peer_priv, &kit, sizeof kit);
+    return rx_tail != st->rx_tail;
+}
+
+void mbus_hfu2_connect(MbusState *st, bool connected, uint64_t now)
+{
+    Hfu2State kit = {0};
+    if (connected) {
+        kit.phase = HFU2_WAKE;
+        kit.due = now + HFU2_SETTLE_RTC;
+    }
+    if (!st->tx_pending)
+        st->deadline_cyc = kit.due;
+    memcpy(st->peer_priv, &kit, sizeof kit);
+}
+
+uint8_t mbus_hfu2_inputs(const MbusState *st)
+{
+    return st->peer_priv[offsetof(Hfu2State, inputs)];
+}
+
+void mbus_hfu2_set_inputs(MbusState *st, uint8_t inputs, uint64_t now)
+{
+    Hfu2State kit;
+    memcpy(&kit, st->peer_priv, sizeof kit);
+    if (!kit.phase)
+        return;
+    kit.inputs = inputs & (MBUS_HFU2_IGNITION | MBUS_HFU2_HANDSET_LIFTED);
+    if (!kit.due && hfu2_can_send(&kit)) {
+        kit.due = now + HFU2_TURN_RTC;
+        if (!st->tx_pending)
+            st->deadline_cyc = kit.due;
+    }
+    memcpy(st->peer_priv, &kit, sizeof kit);
+}
+
+bool mbus_hfu2_speaker_on(const MbusState *st)
+{
+    return st->peer_priv[offsetof(Hfu2State, speaker_on)] != 0;
+}
+
+bool mbus_hfu2_receiving(const MbusState *st)
+{
+    return st->peer_priv[offsetof(Hfu2State, out_len)] != 0 &&
+           st->peer_priv[offsetof(Hfu2State, out_pos)] != 0;
+}
+
 int mbus_rx_count(const MbusState *st) {
     return (int)((uint8_t)(st->rx_tail - st->rx_head));
 }
@@ -81,7 +329,7 @@ void mbus_tx_latch(MbusState *st, uint8_t value, uint64_t rtc_mono, uint8_t *fiq
     hw_ack_irq(fiq_pending, 2);    // loading TX consumes TX-empty level
     st->tx_byte = (uint8_t)value;   // latch for the host bridge (emit on shift-out)
     st->tx_pending = 1;
-    st->tx_deadline_cyc = rtc_mono + 64u;
+    st->deadline_cyc = rtc_mono + 64u;
 }
 
 // Shift-completion: when the deadline expires the byte has "shifted out" —
@@ -90,23 +338,25 @@ void mbus_tx_latch(MbusState *st, uint8_t value, uint64_t rtc_mono, uint8_t *fiq
 // loads the next byte. FIQ2 de-asserts when the firmware writes the next
 // byte (clears txe) or disables TX (clears control bit5), so it fires
 // exactly once per byte and not after the final byte (no storm).
-void mbus_tx_tick(MbusState *st, uint64_t rtc_mono, uint8_t *fiq_pending) {
-    if (st->tx_deadline_cyc && rtc_mono >= st->tx_deadline_cyc) {
-        st->tx_deadline_cyc = 0;
+bool mbus_tick(MbusState *st, uint64_t rtc_mono, uint8_t *fiq_pending, bool hfu2_connector) {
+    if (!st->deadline_cyc || rtc_mono < st->deadline_cyc)
+        return false;
+    st->deadline_cyc = 0;
+    const bool shifted = st->tx_pending != 0;
+    if (shifted) {
         st->txe = 1;
-        if (st->tx_pending) {       // the loaded byte finished shifting -> emit to the host ring
-            st->tx_pending = 0;
-            if ((uint8_t)(st->tx_out_tail - st->tx_out_head) < sizeof(st->tx_out)) {
-                st->tx_out[st->tx_out_tail++ % sizeof(st->tx_out)] = st->tx_byte;
-                st->tx_bytes++;
-            }
+        st->tx_pending = 0;
+        if ((uint8_t)(st->tx_out_tail - st->tx_out_head) < sizeof(st->tx_out)) {
+            st->tx_out[st->tx_out_tail++ % sizeof(st->tx_out)] = st->tx_byte;
+            st->tx_bytes++;
         }
         if (st->ctrl & 0x20) hw_raise_irq(fiq_pending, 2);
     }
+    return hfu2_connector && mbus_hfu2_tick(st, fiq_pending, rtc_mono, shifted);
 }
 
-uint64_t mbus_tx_deadline(const MbusState *st) {
-    return st->tx_deadline_cyc;
+uint64_t mbus_next_wake(const MbusState *st) {
+    return st->deadline_cyc;
 }
 
 int mbus_rx_enabled(const MbusState *st) {

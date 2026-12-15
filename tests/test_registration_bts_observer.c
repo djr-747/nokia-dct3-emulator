@@ -416,7 +416,7 @@ static void test_cell_and_tuple_ranges(void)
                &observer, &ledger, GSM_BTS_REGISTRATION_NO_BARRIER) ==
            GSM_BTS_REGISTRATION_UNKNOWN);
 
-    /* Native op02 epochs are legitimately zero; the model-neutral BTS
+    /* Receiver epochs are legitimately zero; the model-neutral BTS
      * observer must not reject a valid lifecycle for that reason. */
     ledger = base_ledger();
     gsm_bts_registration_observer_init(&observer);
@@ -478,6 +478,37 @@ static void test_repeated_lu_and_reassignment(void)
     assert(gsm_bts_registration_observer_step(
                &observer, &ledger, GSM_BTS_REGISTRATION_NO_BARRIER) ==
            GSM_BTS_REGISTRATION_ASSIGNMENT_CURRENT);
+    assert(gsm_bts_registration_observer_step(
+               &observer, &ledger, GSM_BTS_REGISTRATION_NO_BARRIER) ==
+           GSM_BTS_REGISTRATION_LU_DELIVERED);
+}
+
+static void test_reused_lu_sequences_after_cell_change(void)
+{
+    GsmBtsRegistrationObserver observer;
+    GsmBtsRegistrationLedger ledger = base_ledger();
+
+    gsm_bts_registration_observer_init(&observer);
+    advance_to_lu(&observer, &ledger);
+
+    /* The old LU receipt remains visible while the new cell is acquiring. */
+    ledger.config_epoch++;
+    ledger.cell.arfcn = 28u;
+    ledger.cell.bsic = 13u;
+    ledger.assignment.valid = 0u;
+    assert(gsm_bts_registration_observer_step(
+               &observer, &ledger, GSM_BTS_REGISTRATION_NO_BARRIER) ==
+           GSM_BTS_REGISTRATION_UNKNOWN);
+    assert(gsm_bts_registration_observer_step(
+               &observer, &ledger, GSM_BTS_REGISTRATION_NO_BARRIER) ==
+           GSM_BTS_REGISTRATION_CELL_CURRENT);
+    install_assignment(&ledger, 11u);
+    assert(gsm_bts_registration_observer_step(
+               &observer, &ledger, GSM_BTS_REGISTRATION_NO_BARRIER) ==
+           GSM_BTS_REGISTRATION_ASSIGNMENT_CURRENT);
+
+    /* Both counters can restart at the same values under the new epoch. */
+    install_lu(&ledger, 20u, 30u);
     assert(gsm_bts_registration_observer_step(
                &observer, &ledger, GSM_BTS_REGISTRATION_NO_BARRIER) ==
            GSM_BTS_REGISTRATION_LU_DELIVERED);
@@ -650,6 +681,7 @@ static void test_tch_assignment_same_cell_stable(void)
 
 int main(void)
 {
+    test_reused_lu_sequences_after_cell_change();
     test_lu_current_predicate();
     test_served_cell_evident_key_fields();
     test_tch_assignment_same_cell_stable();

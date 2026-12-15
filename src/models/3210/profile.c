@@ -77,6 +77,7 @@ const ModelProfile model_3210 = {
         // 0x6E/0x2E the driver disasm showed may still need a swap — verify rendering post-standby.)
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = 0.814f, // Estimated from two aperture-registered NSE-8 displays.
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
     .keypad = {
@@ -98,34 +99,16 @@ const ModelProfile model_3210 = {
         .imei14 = "49015420321001",
     },
     .led = {
-        // Green EL backlight = PUP_GENIO (I/O 0x20) bit6 (0x40), like the 5110. Vibrates via
-        // an accessory vibra battery pack on the 3310's channel (I/O 0x15 bit4), no internal motor.
-        .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
+        // COBBA PData1 drives LCD_light, PData3 drives Key_light (NSE-8/9 system manual).
+        .lcd_rgb = 0x55C955, .cobba_lcd_mask = 0x02, .cobba_kbd_mask = 0x08,
+        .no_vibra = 1,  // Stock NSE-8 has no motor fitted.
     },
     .battery = {
-        // CCONT A/D readings (live: fed to the fw via mad2_ccont + .adc_route below). The 3210 uses a
-        // ~2.6V NiMH pack (BMC-3 class), unlike the ~3.6V Nokias the 5110 placeholders assumed.
-        //   .vbatt  0x2C0 — in the VBATT accept window [0x2BE..0x314] (gate 0x2708A6). The window is a
-        //                   FIXED fw constant; the board divider lands a healthy 2.6V pack there, so do
-        //                   NOT rescale by 2.6/3.6 (that drops below 0x2BE and fails the window).
-        //   .bsi    0x150 — battery-type/size indicator. The fw RECOGNISES a pack by interpolating
-        //                   BSI(+BTEMP) (reader 0x2A68C6 -> table chain 0x2B64FC/0x2B59E0/0x2B5446/
-        //                   0x2B63CC); only a RECOGNISED pack lets the analog subsystem complete and
-        //                   report ready. 0x150 is a placeholder, NOT yet a verified recognised pack.
-        //   .temp   0x140 — BTEMP placeholder, PENDING pack-recognition RE. Two facts pin the target:
-        //                   (1) CONTACT SERVICE gate (charge fn 0x2A90AC: read ch4; `cmp #26; blt`)
-        //                       wants ch4 < 26 to PROCEED ([0x112448]=0) — so the real value is <26.
-        //                   (2) readiness completion needs a RECOGNISED (bsi,temp) PAIR — value-specific
-        //                       & non-monotonic (only isolated temps completed it under a given bsi) =
-        //                       pack recognition, NOT a threshold. No single temp tried satisfies BOTH.
-        //                   Left at the 5110 placeholder 0x140 (boot stays at CONTACT SERVICE = the
-        //                   faithful "uncharacterised battery" state) until the pack-recognition table
-        //                   yields the (vbatt,bsi,temp) for a real 2.6V pack with temp<26. (temp=0x14
-        //                   cleared CONTACT SERVICE but fed an UNRECOGNISED pack -> readiness stalled
-        //                   blank; reverted 2026-06-20.) 3310's BTEMP gate is INVERTED (cmp#50 bge=
-        //                   normal) — do not port its 0x200.
-        //   .charger 0    — VCHAR; present-test 0x2B0866 `cmp #100; bgt` → 0 = no charger connected.
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        // Two-cell BML-3, around 2.70 V at 4.7 mV per code. BTEMP is
+        // near the NSE-8 room-temperature reference (system module table 27).
+        .vbatt = 0x23F, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_PSCC_NSE8,
+        .pack = DCT3_BATTERY_PACK_BML3,
     },
     // CCONT on the MAD2 memory-mapped GENSIO (NOT the 5110's bit-banged serial CCONT). The 3210
     // is a hybrid: its CCONT driver (0x2AFB94 reg-select->I/O 0x2C, poll status 0x6D bit2, read
@@ -136,6 +119,7 @@ const ModelProfile model_3210 = {
     // owns I/O 0x20/0x24); CCONT/LCD fall through it to the shared MMIO GENSIO path.
     .gensio = { .ccont_w = 0x2C, .ccont_r = 0x6C, .start = 0x2D },
     .bus = &mad2_bus_serial,
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NSE8_JANETTE,
     .asic = {
         .irq_sources = 8,
         // DSP_TABLE_SELECTOR selects the ROM4 block table for ASIC family 0x6.
@@ -267,25 +251,9 @@ const ModelProfile model_3210 = {
     // the boot lands on CONTACT SERVICE even with a fully provisioned EEPROM. A healthy
     // CCONT exposes ready+PWRONX = 0x03 at cold start.
     .ccont_poweron_int = 0x03,
-    // 3210 oddball #4: its CCONT A/D MUX wires VBATT to channel 0, not the MAD2-standard
-    // channel 2. RE'd: the boot battery reader 0x2A84B0 reads CCONT A/D channel 0 (5-sample
-    // average) and the task-18 analog handler 0x270848 gates it to the VBATT window
-    // [0x2BE..0x314] (=702..788) that brackets the modelled VBATT 0x2C0; the firmware's
-    // per-quantity channel-map table (flash 0x2E2D74 = {00 04 05 06 07 03 02 01}, vs the
-    // 3310's {00 04 05 06 07 03 01 02}) and the literal channel selects (ch0/1/3/4/5/6 read,
-    // ch2 NEVER read) confirm VBATT lives on ch0 here. Route ch0 -> adc[2] so the modelled
-    // battery voltage is returned on the channel the 3210 actually reads. (ch3/4/5 keep the
-    // standard BSI/BTEMP/VCHAR identity mapping — those the 3210 reads on their usual lines.)
-    // ch0 -> vbatt (above). ch1 -> vbatt TOO (corrected 2026-07-14; was [1]=3=bsi, WRONG): CCONT ch1
-    // on the 3210 is a SECOND battery-VOLTAGE input, not BSI. Proof: (a) the per-quantity channel-map
-    // (flash 0x2E2D74) puts measurement QUANTITY 7 on ch1 where the 3310's table (0x32E73C) puts the
-    // same quantity on ch2 = its VBATT channel; (b) the quantity-7 classifier input (0x27CC74) and the
-    // direct ch1 reader (0x2A68C6, previously mis-labelled BSI_READER) both apply the SAME
-    // BATT_CHAR_STRUCT [0x11FDE0]+52/+56 voltage calibration, and the classifier scales it *1500/313
-    // to MILLIVOLTS for the source-7 undervoltage guard (0x27D5FC: <2100 mV → power_off 0x2B4E16) —
-    // a 2.1V floor is exactly a 2.6V-NiMH-pack cutoff; (c) BSI is genuinely on ch3 (reader 0x2A90B4),
-    // which mad2 already identity-maps to adc[3]=.bsi. The old [1]=3 fed the voltage guard the BSI
-    // code 0x150 → ~1560 mV → deterministic clean power-off @~948K steps. With [1]=2 the guard reads
-    // .vbatt=0x2C0 → ~3280 mV → passes. (ch3/4/5 keep identity BSI/BTEMP/VCHAR mapping.)
-    .adc_route = { [0] = 2, [1] = 2 },
+    // NSE-8/9 system module, table 23. Channel 0 is EAD, RSSI (channel 1)
+    // senses the pack, and BSI (channel 3) senses the PSCC side of R137.
+    // The machine stores the battery reading in adc[2] and updates adc[3]
+    // with the difference due to charge current.
+    .adc_route = { [1] = 2 },
 };

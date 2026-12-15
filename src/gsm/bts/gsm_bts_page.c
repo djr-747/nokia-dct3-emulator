@@ -51,46 +51,34 @@ static int rf_bts_page_assignment_matches(
     return supported_channel;
 }
 
-void rf_bts_ccch_init(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs)
+void rf_bts_ccch_wave(CobbaRadio *radio, CobbaHandset *handset,
+                      uint8_t bsic, uint8_t fill, int16_t wave[4][336][2])
 {
-    if (radio->ccch_ready)
-        return;
-    /* Valid no-identity Paging Fill used by the ROM-4 HLE oracle.  Keep this
-     * as one complete CCCH block and transmit its four encoded bursts at the
-     * absolute block frames above; repeating a single encoded burst produces
-     * invalid L2 after deinterleaving. */
+    /* A complete idle Paging Request Type 1 spans four physical bursts. */
     uint8_t l2[23] = {
-        0x15, 0x06, 0x21, 0x00, 0x01, 0xF0,
+        0x15, 0x06, 0x21, 0x00, 0x01, fill,
         0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B,
         0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B,
         0x2B
     };
-    if (obs->ccch_fillbyte != 0xF0u)
-        l2[5] = (uint8_t)obs->ccch_fillbyte;
     uint8_t coded[4][114];
     gsm_bcch_encode(l2, coded);
-    for (unsigned b = 0; b < 4u; b++) {
+    for (unsigned burst = 0; burst < 4u; ++burst) {
         uint8_t bits[148];
-        gsm_normal_burst(coded[b], bts->cfg.bsic, bits);
-        rf_gmsk_laurent_2sps(radio, handset, bits, radio->ccch_wave[b]);
+        gsm_normal_burst(coded[burst], bsic, bits);
+        rf_gmsk_laurent_2sps(radio, handset, bits, wave[burst]);
     }
-    if (obs->ccch_fillfsbyte != obs->ccch_fillbyte) {
-        uint8_t l2f[23] = {
-            0x15, 0x06, 0x21, 0x00, 0x01, 0xF0,
-            0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B,
-            0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B, 0x2B,
-            0x2B
-        };
-        if (obs->ccch_fillfsbyte != 0xF0u)
-            l2f[5] = (uint8_t)obs->ccch_fillfsbyte;
-        uint8_t codedf[4][114];
-        gsm_bcch_encode(l2f, codedf);
-        for (unsigned b = 0; b < 4u; b++) {
-            uint8_t bits[148];
-            gsm_normal_burst(codedf[b], bts->cfg.bsic, bits);
-            rf_gmsk_laurent_2sps(radio, handset, bits, radio->ccch_fs_wave[b]);
-        }
-    }
+}
+
+void rf_bts_ccch_init(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs)
+{
+    if (radio->ccch_ready)
+        return;
+    rf_bts_ccch_wave(radio, handset, bts->cfg.bsic, (uint8_t)obs->ccch_fillbyte,
+                     radio->ccch_wave);
+    if (obs->ccch_fillfsbyte != obs->ccch_fillbyte)
+        rf_bts_ccch_wave(radio, handset, bts->cfg.bsic, (uint8_t)obs->ccch_fillfsbyte,
+                         radio->ccch_fs_wave);
     radio->ccch_ready = 1;
 }
 
@@ -877,9 +865,13 @@ int rf_bts_disc_sample(GsmBtsState *bts, CobbaRadio *radio,
     return 1;
 }
 
-int rf_bts_sacch_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, int bts_locked, uint32_t fn, uint32_t pos, uint16_t arfcn,
-                               int16_t *direct_sample)
+int rf_bts_sacch_sample(CobbaRfOwner *o, uint64_t air_qs,
+                         uint32_t fn, uint32_t pos, uint16_t arfcn,
+                         int16_t *direct_sample)
 {
+    GsmBtsState *bts = o->bts;
+    CobbaRadio *radio = o->radio;
+    CobbaObserverState *obs = o->observer;
     const GsmBtsRxAssignment *assignment = &radio->rx_assignment;
     unsigned phase = fn % 102u;
     unsigned kind;
@@ -887,7 +879,9 @@ int rf_bts_sacch_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *hands
     unsigned slot_pos;
     unsigned burst;
 
-    if (!*bts_on || !bts_locked || !direct_sample ||
+    /* A dedicated assignment owns SACCH transmission even when the
+     * handset's serving-carrier measurement lock is clear. */
+    if (!*o->bts_on || !direct_sample ||
         !rf_bts_page_assignment_matches(
             bts, assignment, bts->epoch, bts->assignment_generation,
             8u, bts->cfg.arfcn, bts->cfg.bsic, assignment->tn, 0u,
@@ -904,80 +898,30 @@ int rf_bts_sacch_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *hands
         return 0;
     }
 
-    rf_bts_sacch_prepare(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg, block_fn, kind);
     if (pos < (unsigned)assignment->tn * RF_SLOT_QS)
         return 0;
     slot_pos = pos - (unsigned)assignment->tn * RF_SLOT_QS;
-    if (slot_pos >= RF_NORMAL_BURST_END_QS)
+    if (slot_pos >= RF_NORMAL_BURST_END_QS ||
+        !rf_bts_sacch_prepare(o, assignment, block_fn, kind))
         return 0;
     burst = (fn + GSM_UA_FN_MODULUS - block_fn) % GSM_UA_FN_MODULUS;
     if (burst >= COBBA_RF_TX_LANES)
         return 0;
-    /* UNFAITHFULL legacy 56-QS waveform lead: this provider still shifts
-     * generated origin-zero normal bursts to slot+56. Pending coherent
-     * physical-origin/extent normalization; receiver margins are separate. */
-    if (slot_pos < 56u)
+    unsigned origin = rf_ua_capture_origin_qs(radio);
+    if (slot_pos < origin)
         *direct_sample = 0;
-    else {
-        unsigned wave_pos = slot_pos - 56u;
+    else if (origin) {
+        unsigned wave_pos = slot_pos - origin;
         *direct_sample = radio->sacch_wave[burst][wave_pos >> 1][wave_pos & 1u];
+    } else if (gsm_gmsk_serial_sample_at_qs(radio->sacch_wave[burst],
+                   RF_GMSK_WAVE_QS / 2u, air_qs - slot_pos, air_qs,
+                   direct_sample) != 1) {
+        return 0;
     }
-    if (obs->ua_trace_on && slot_pos == 56u && burst == 0u &&
+    if (obs->ua_trace_on && slot_pos == origin && burst == 0u &&
         rf_ua_trace_take(obs))
         rf_trace_sacch_trace(block_fn, kind, assignment->tn);
     return 1;
-}
-
-/* Phase 9.8y: prepare (BTS-owned since 9.11k). */
-
-void rf_bts_sacch_prepare(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, uint32_t block_fn, unsigned kind)
-{
-    const GsmBtsRxAssignment *assignment = &radio->rx_assignment;
-    uint8_t l2[GSM_UA_L2_BYTES];
-    uint8_t coded[COBBA_RF_TX_LANES][114];
-    uint8_t bits[148];
-
-    if (radio->sacch_wave_valid && radio->sacch_wave_fn == block_fn &&
-        radio->sacch_wave_epoch == bts->epoch &&
-        radio->sacch_wave_kind == kind &&
-        radio->sacch_wave_generation == assignment->generation)
-        return;
-
-    CobbaRfOwner cobba_owner = { 0 };
-    cobba_owner.bts = bts;
-    cobba_owner.radio = radio;
-    cobba_owner.handset = handset;
-    cobba_owner.observer = obs;
-    cobba_owner.bts_on = bts_on;
-    cobba_owner.bts_phase_qs = bts_phase_qs;
-    cobba_owner.ctsi_oracle = ctsi_oracle;
-    cobba_owner.ctsi_bcch_sch = ctsi_bcch_sch;
-    cobba_owner.log_on = log_on;
-    cobba_owner.lcg = lcg;
-    if (!cobba_rf_bts_build_sacch_si(&cobba_owner,kind ? 6u : 5u, l2))
-        return;
-
-    unsigned stride = assignment->channel_type == 1u ? 26u : 1u;
-    const uint8_t *kc = gsm_bts_cipher_key(bts, assignment->generation,
-                                           block_fn, 0);
-    /* Keep the mode selected at the first burst for the whole SACCH
-     * block, including the four separate multiframes on TCH/F. */
-    gsm_bcch_encode(l2, coded);
-    for (unsigned burst = 0; burst < COBBA_RF_TX_LANES; ++burst) {
-        gsm_normal_burst(coded[burst], assignment->tsc, bits);
-        if (kc) {
-            uint64_t frame = (uint64_t)block_fn + burst * stride;
-            gsm_a5_1_normal_burst(bits, kc,
-                                  (uint32_t)(frame % GSM_FN_MODULUS),
-                                  GSM_A5_DOWNLINK);
-        }
-        rf_gmsk_laurent_2sps(radio, handset, bits, radio->sacch_wave[burst]);
-    }
-    radio->sacch_wave_fn = block_fn;
-    radio->sacch_wave_epoch = bts->epoch;
-    radio->sacch_wave_kind = kind;
-    radio->sacch_wave_generation = assignment->generation;
-    radio->sacch_wave_valid = 1;
 }
 
 /* TCH SACCH (dedicated mode): SI5/SI6 neighbour-cell info on
@@ -987,34 +931,48 @@ void rf_bts_sacch_prepare(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *han
  * the SACCH block spans the fn-12 bursts of four consecutive
  * 26-multiframes (one 104-frame block), so the SI kind is held constant
  * per block and fn 25 stays silent (idle frame). */
-int rf_bts_tch_sacch_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, int bts_locked, uint32_t fn, uint32_t pos, uint16_t arfcn,
-                            int16_t *direct_sample)
+int rf_bts_tch_sacch_sample(CobbaRfOwner *o, uint32_t fn, uint32_t pos,
+                             uint16_t arfcn, int16_t *direct_sample)
 {
+    GsmBtsState *bts = o->bts;
+    CobbaRadio *radio = o->radio;
+    CobbaObserverState *obs = o->observer;
     const GsmBtsRxAssignment *assignment = &radio->rx_assignment;
     uint32_t rel, burst, block_fn;
     unsigned kind;
     unsigned slot_pos, origin;
 
-    if (!*bts_on || !bts_locked || !direct_sample ||
-        !rf_bts_page_assignment_matches(
+    if (!*o->bts_on || !*o->bts_locked || !direct_sample || fn % 26u != 12u)
+        return 0;
+    GsmBtsRxAssignment reserved;
+    if (assignment->channel_type != 1u) {
+        const GsmBtsRxAssignment *target = gsm_bts_reserved_traffic(
+            &bts->traffic_assignment, assignment, bts->epoch, bts->assignment_generation);
+        if (!target)
+            return 0;
+        /* Ciphering stays on the serving link until the handset moves.
+         * Do not publish a target generation or overwrite that link. */
+        reserved = *target;
+        reserved.generation = assignment->generation;
+        assignment = &reserved;
+    }
+    if (!rf_bts_page_assignment_matches(
             bts, assignment, bts->epoch, bts->assignment_generation,
             1u, bts->cfg.arfcn, bts->cfg.bsic, assignment->tn, 0u,
             assignment->tsc, arfcn))
         return 0;
 
-    if (fn % 26u != 12u)
-        return 0;
     rel = (fn - 12u) % 104u;
     burst = rel / 26u;
     block_fn = fn - rel;
     /* SI5/SI6 alternate per 104-frame block, constant within it. */
     kind = (unsigned)((block_fn / 104u) & 1u);
 
-    rf_bts_sacch_prepare(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg, block_fn, kind);
     if (pos < (unsigned)assignment->tn * RF_SLOT_QS)
         return 0;
     slot_pos = pos - (unsigned)assignment->tn * RF_SLOT_QS;
-    if (slot_pos >= RF_NORMAL_BURST_END_QS)
+    if (slot_pos >= RF_NORMAL_BURST_END_QS ||
+        !rf_bts_sacch_prepare(o, assignment, block_fn, kind))
         return 0;
     if (burst >= COBBA_RF_TX_LANES)
         return 0;

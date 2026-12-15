@@ -11,10 +11,11 @@ from threaded_call import (CLEAN_ENV, FW, ROM4, ROOT, Path, call,
 
 
 # The public exporter substitutes a redistributable local-peer recording.
-# Independent normal and PGO controls pin each fixture's file-fed speech.
-FILE_CODEC_HASHES = {
-    "217952529201d7f7955cdedf83a56d5c18f141011bb990c5bfcdadef01a05ad4": "731BFB43",
-    "7bbb7ff5081baf1baa324940af969cf48019580cc791b5de127b04381fd8a62a": "03729785",
+# Pin the decoded count and codec hash for each fixture. The stock NHM-5
+# microphone starts when COBBA biases MIC2.
+FILE_SPEECH = {
+    "217952529201d7f7955cdedf83a56d5c18f141011bb990c5bfcdadef01a05ad4": ("1191", "8C06F8C4"),
+    "7bbb7ff5081baf1baa324940af969cf48019580cc791b5de127b04381fd8a62a": ("1010", "159FBCBD"),
 }
 
 
@@ -27,22 +28,18 @@ def check_boot(work, binary):
     logged(rom4, [binary, ROM4, "50000000"], env=env)
     logged(work / "rom4-check.log", ["python3", ROOT / "tools/guards/check_registration_setup.py",
                                     rom4, "--lcd", lcd, "--steps", "50000000"])
-    # Reviewed 10M reference after guest-time flash completion and CTSI latch
-    # repair. Inline/exact and C16 on/off match; startup/LCD match the earlier
-    # reference. Only the checkout prefix and separate C16 report are removed.
-    # Evidence: (boot-reference2).
-    reference = "53556b2f16a8c7881419f7bc04fc0a634203d4c423f9a469fc61deabec944405"
+    # Stock NHM-5 v5.79 reads the calibrated BMC-3 (BSI 0x044, 904 mAh)
+    # without the service-battery EEPROM writes. At 10M instructions
+    # inline and exact threaded execution agree. Keep the ADC reads and
+    # timing in the hash. The portable core emits no startup vector dump.
+    reference = "4f664537da3248db11c951252922b05973bf1718ccd5bcf0eb5802c77a3b383a"
     for mode in ("inline", "threaded"):
-        for enabled in ("0", "1"):
-            log = work / f"rom6-{mode}-{enabled}.log"
-            env = dict(CLEAN_ENV, GUI="0", DSP54_COSIM="1", DSP54_EXEC=mode, DSP54_JIT="0",
-                       DSP54_THREAD_SCHED="exact", DSP54_C16_INTRINSIC=enabled)
-            logged(log, [binary, FW, "10000000"], env=env)
-            raw = log.read_bytes()
-            report = f"[dual] chunks=0 experiment={enabled}\n".encode()
-            require(raw.count(report) == 1, f"Unexpected fallback/intrinsic state in {log}")
-            transcript = raw.replace(report, b"").replace(str(FW).encode(), str(FW.relative_to(ROOT)).encode())
-            require(hashlib.sha256(transcript).hexdigest() == reference, f"ROM6 boot drift in {log}")
+        log = work / f"rom6-{mode}.log"
+        env = dict(CLEAN_ENV, GUI="0", DSP54_COSIM="1", DSP54_EXEC=mode,
+                   DSP54_THREAD_SCHED="exact")
+        logged(log, [binary, FW, "10000000"], env=env)
+        transcript = log.read_bytes().replace(str(FW).encode(), str(FW.relative_to(ROOT)).encode())
+        require(hashlib.sha256(transcript).hexdigest() == reference, f"ROM6 boot drift in {log}")
 
 
 def steady_rows(directory, mode):
@@ -111,7 +108,7 @@ def check_networked(work, candidate, pcm, *, accept_current_speed=False):
 
     The candidate runs its production network worker against the
     production relay and the scripted peer, in the same
-    threaded/parallel/W64 configuration as the other workloads.  Both
+    inline GUI configuration as the other 3310 workloads. Both
     directions must connect through genuine handset key input, and
     the default active-span target is realtime. The explicit current-build
     acceptance preserves all functional checks and records any shortfall. Credentials are
@@ -133,10 +130,10 @@ def check_networked(work, candidate, pcm, *, accept_current_speed=False):
 def qualify(work, normal, candidate, input_so, pcm, *, accept_current_speed=False):
     from pgo_qualification import current_speed_acceptance
     fixture_digest = digest(ROOT / CALL_SPEECH_FIXTURE)
-    require(fixture_digest in FILE_CODEC_HASHES,
+    require(fixture_digest in FILE_SPEECH,
             f"Unqualified local-peer speech fixture: {fixture_digest}")
-    expected_speech = {"file": ("2663", FILE_CODEC_HASHES[fixture_digest]),
-                       "ordinary": ("327", "962C19F8")}
+    expected_speech = {"file": FILE_SPEECH[fixture_digest],
+                       "ordinary": ("165", "D181A3B6")}
     binary_sha256=digest(candidate)
     acceptance=current_speed_acceptance(binary_sha256) if accept_current_speed else None
     check_boot(work, candidate)
@@ -160,7 +157,7 @@ def qualify(work, normal, candidate, input_so, pcm, *, accept_current_speed=Fals
                         f"Speech transcript drift in {directory}")
                 if mode == "file":
                     audio = media["pcm"]
-                    require((audio["output"], audio["hash"]) == ("544127", "D236611B"),
+                    require((audio["output"], audio["hash"]) == ("419165", "C92099E3"),
                             f"PCM transcript drift in {directory}")
             rows = steady_rows(directory, "idle" if mode == "idle" else "active")
             measured.append((label, media, rows))
@@ -187,11 +184,16 @@ def qualify(work, normal, candidate, input_so, pcm, *, accept_current_speed=Fals
     for mode, result in pacing.items():
         require(0 < result["rate"] <= 1.01 and (acceptance is not None or result["rate"]>=0.99),
                 f"Paced {mode} outside accepted clock limits: {result}")
-    network = check_networked(work, candidate, pcm, accept_current_speed=acceptance is not None)
-    from networked_gui import check_early_answer
-    early_work = work / "early-answer"
-    early_work.mkdir(mode=0o700)
-    early = check_early_answer(early_work, candidate, pcm, steady_rows, rate, root=ROOT)
+    import networked_gui
+    previous_observer = networked_gui.OBSERVER
+    try:
+        networked_gui.OBSERVER = Path(__file__).with_name("network_call.gdb")
+        network = check_networked(work, candidate, pcm, accept_current_speed=acceptance is not None)
+        early_work = work / "early-answer"
+        early_work.mkdir(mode=0o700)
+        early = networked_gui.check_early_answer(early_work, candidate, pcm, steady_rows, rate, root=ROOT)
+    finally:
+        networked_gui.OBSERVER = previous_observer
     realtime=all(min(results[m]['rates'][k] for k in ('pgo','repeat'))>=1 for m in ('ordinary','file'))
     realtime &= all(0.99<=r['rate']<=1.01 for r in pacing.values())
     realtime &= all(r['rate']>=1 for r in network.values())

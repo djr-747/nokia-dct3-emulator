@@ -56,10 +56,14 @@ int web_identity_prepare(Dct3Machine *machine, DCT3Core *core,
             if (rom6_audio_provision(core->ram + model->mem.flash_base, image_size,
                 off, len, model->flash_audio_defaults, identity_log, NULL) < 0)
                 identity_log(NULL, "[audio-provision] unknown or unsafe audio store; unchanged\n");
+            if (rom6_ringing_provision(core->ram + model->mem.flash_base, image_size,
+                off, len, model->ringing_profiles_fnv1a, identity_log, NULL) < 0)
+                identity_log(NULL, "[audio-provision] unverified ringing profiles; unchanged\n");
         }
     }
     return rom6_identity_prepare_partition(core->ram + model->mem.flash_base, image_size,
         model->mem.flash_base, model->mem.eeprom_base, model->mem.eeprom_size,
-        model->identity.msid, model->identity.imei14, opt_out, hint < 0 ? NULL : bytes,
+        model->identity.msid, model->identity.imei14, model->fw.origimei_slot,
+        model->origimei_journal, opt_out, hint < 0 ? NULL : bytes,
         identity_log, NULL, publish_identity, machine);
 }

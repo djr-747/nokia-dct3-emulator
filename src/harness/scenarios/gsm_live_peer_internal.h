@@ -16,7 +16,7 @@ int gsm_live_peer_i_loopback_safe_idle(const GsmLivePeer *);
 int gsm_live_peer_i_live_air_fn(GsmLivePeer *, uint32_t *);
 int gsm_live_peer_i_sms_mo_begin(GsmLivePeer *);
 void gsm_live_peer_i_sms_poll(GsmLivePeer *);
-int gsm_live_peer_i_sms_mo_finish(GsmLivePeer *);
+int gsm_live_peer_i_sms_mo_service(GsmLivePeer *);
 void gsm_live_peer_i_sms_flush(GsmLivePeer *);
 int gsm_live_peer_i_sms_terminal(GsmLivePeer *, const GsmLinkSmsRecord *);
 int gsm_live_peer_i_sms_mt_incoming(GsmLivePeer *, const GsmLinkSmsRecord *);

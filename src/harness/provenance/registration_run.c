@@ -200,41 +200,78 @@ void registration_run_note_gui_observed(RegistrationRun *run)
     run->gui_observed = 1u;
 }
 
-static int registration_run_cell_matches(const RegistrationRun *run,
-                                         const GsmBtsRegistrationLedger *ledger)
+static int completion_cell_matches(const RegistrationCompletion *completion,
+                                   const GsmBtsRegistrationLedger *ledger)
 {
-    if (!run->have_completion || !ledger)
-        return 0;
-    return ledger->config_epoch == run->completion_config_epoch &&
-           ledger->cell.lac == run->completion_lac &&
-           ledger->cell.cid == run->completion_cid &&
-           ledger->cell.arfcn == run->completion_arfcn &&
-           ledger->cell.bsic == run->completion_bsic &&
-           memcmp(ledger->cell.plmn, run->completion_plmn,
-                  sizeof run->completion_plmn) == 0;
+    return ledger && ledger->config_epoch == completion->config_epoch &&
+           ledger->cell.lac == completion->lac &&
+           ledger->cell.cid == completion->cid &&
+           ledger->cell.arfcn == completion->arfcn &&
+           ledger->cell.bsic == completion->bsic &&
+           memcmp(ledger->cell.plmn, completion->plmn, sizeof completion->plmn) == 0;
+}
+
+int registration_run_cell_matches(const RegistrationRun *run,
+                                  const GsmBtsRegistrationLedger *ledger)
+{
+    return run && run->have_completion && completion_cell_matches(&run->completion, ledger);
 }
 
 static void registration_run_latch_completion(
     RegistrationRun *run, const GsmBtsRegistrationLedger *ledger,
-    uint64_t step)
+    uint64_t step, const char *stage)
 {
     char line[192];
 
     run->have_completion = 1u;
-    memcpy(run->completion_plmn, ledger->cell.plmn,
-           sizeof run->completion_plmn);
-    run->completion_lac = ledger->cell.lac;
-    run->completion_cid = ledger->cell.cid;
-    run->completion_arfcn = ledger->cell.arfcn;
-    run->completion_bsic = ledger->cell.bsic;
-    run->completion_config_epoch = ledger->config_epoch;
-    run->completion_step = step;
+    run->completion = (RegistrationCompletion){
+        .step = step,
+        .lu_seq = ledger->lu_accept.seq,
+        .lu_source_seq = ledger->lu_accept.source_seq,
+        .config_epoch = ledger->config_epoch,
+        .lac = ledger->cell.lac, .cid = ledger->cell.cid,
+        .arfcn = ledger->cell.arfcn, .bsic = ledger->cell.bsic,
+    };
+    memcpy(run->completion.plmn, ledger->cell.plmn, sizeof run->completion.plmn);
     snprintf(line, sizeof line,
-             "REG-BTS stage=COMPLETE epoch=%u lac=%u cid=%u arfcn=%u step=%llu",
-             (unsigned)ledger->config_epoch, (unsigned)ledger->cell.lac,
+             "REG-BTS stage=%s epoch=%u lac=%u cid=%u arfcn=%u step=%llu",
+             stage, (unsigned)ledger->config_epoch, (unsigned)ledger->cell.lac,
              (unsigned)ledger->cell.cid, (unsigned)ledger->cell.arfcn,
              (unsigned long long)step);
     registration_run_emit(run, line);
+}
+
+void registration_run_restore_idle(RegistrationRun *run,
+                                    const GsmBtsRegistrationLedger *ledger,
+                                    uint64_t step)
+{
+    if (!run || !registration_bts_trace_restore_idle(&run->bts, ledger))
+        return;
+    run->last_bts_stage = GSM_BTS_REGISTRATION_COMPLETE;
+    /* A snapshot can begin in serving state. Validated BTS history arms
+     * stability without inventing a handset transition at the load. */
+    run->handset.armed = 1u;
+    registration_run_latch_completion(run, ledger, step, "RESTORED-COMPLETE");
+}
+
+void registration_run_restore_completion(RegistrationRun *run,
+                                          const RegistrationCompletion *saved,
+                                          const GsmBtsRegistrationLedger *ledger,
+                                          uint64_t step)
+{
+    if (!run || !saved || !saved->step || saved->step > step ||
+        run->have_completion || run->bts.observer.stage != GSM_BTS_REGISTRATION_BARRIER ||
+        !gsm_bts_registration_lu_current(ledger) ||
+        saved->lu_seq != ledger->lu_accept.seq ||
+        saved->lu_source_seq != ledger->lu_accept.source_seq ||
+        !completion_cell_matches(saved, ledger))
+        return;
+
+    /* Loading and rebinding discarded the old handset samples. Arm a fresh
+     * stability interval from the persisted, independently validated LU. */
+    run->handset.armed = 1u;
+    registration_run_latch_completion(run, ledger, step, "RESTORED-COMPLETE");
+    run->completion.step = saved->step;
 }
 
 void registration_run_step(RegistrationRun *run,
@@ -271,7 +308,7 @@ void registration_run_step(RegistrationRun *run,
                      (int)stage, (unsigned long long)step);
             registration_run_emit(run, line);
             if (stage == GSM_BTS_REGISTRATION_COMPLETE)
-                registration_run_latch_completion(run, ledger, step);
+                registration_run_latch_completion(run, ledger, step, "COMPLETE");
         }
     }
 

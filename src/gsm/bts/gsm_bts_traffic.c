@@ -120,7 +120,7 @@ int rf_traffic_assignment_target_generation(
     return 1;
 }
 
-void rf_traffic_assignment_queue(GsmBtsTrafficAssignmentState *s,
+int rf_traffic_assignment_queue(GsmBtsTrafficAssignmentState *s,
     const GsmBtsRxAssignment *serving,
     const CobbaRfSdcchDlRequest *request, uint64_t start_qs,
     uint64_t end_qs)
@@ -133,10 +133,10 @@ void rf_traffic_assignment_queue(GsmBtsTrafficAssignmentState *s,
     parsed = request ? rf_parse_traffic_assignment_command(
                            request->l2, request->meta.bsic, &target) : -1;
     if (parsed == 0)
-        return;
+        return 0;
     if (parsed < 0) {
         ++s->pub.rejected;
-        return;
+        return 0;
     }
 
     /* Admission has already validated this request against the active SDCCH
@@ -151,7 +151,7 @@ void rf_traffic_assignment_queue(GsmBtsTrafficAssignmentState *s,
         target.arfcn != request->meta.arfcn ||
         target.bsic != request->meta.bsic) {
         ++s->pub.rejected;
-        return;
+        return 0;
     }
 
     counters = s->pub;
@@ -191,6 +191,7 @@ void rf_traffic_assignment_queue(GsmBtsTrafficAssignmentState *s,
     target.block_fn = request->block_fn;
     target.delivery_fn = (request->block_fn + 3u) % 2715648u;
     s->target = target;
+    return 1;
 }
 
 void rf_traffic_assignment_delivered(GsmBtsTrafficAssignmentState *s,

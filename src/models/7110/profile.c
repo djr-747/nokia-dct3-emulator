@@ -58,6 +58,8 @@ const ModelProfile model_7110 = {
     .lcd = {
         .controller = LCD_NAVI,            // SED1565 on-glass controller (NOT PCD8544)
         .width = 96, .height = 65, .banks = 9,
+        // 34.3 × 29.0 mm active area, Nokia 7110 Service Developer’s Guide, p. 17.
+        .pixel_aspect = (34.3f / 96.0f) / (29.0f / 65.0f),
         .io_data = 0x2E, .io_cmd = 0x6E,
         .x_mirror = 1,                     // panel segments wired reversed (XOR'd with the SED1565 ADC select)
         .col_offset = 18,                  // 96-col glass centered in the SED1565's 132-col DDRAM (fw writes cols 18..113)
@@ -66,6 +68,7 @@ const ModelProfile model_7110 = {
         // MAD2 PLAIN 5x5 scan (row 0x28 / dir 0xA8 / col 0x2A defaults; verified via
         // KEYPAD_RAW_SCAN 0x47397C). Matrix lines RE'd into keylines_7110 above.
         .power_special_cols = 0x02,
+        .has_slide = KP_SLIDE_IRQ7,    // Active-low GenIO input and shared roller IRQ7.
         .family  = KP_FAMILY_7110,   // dedicated: soft keys + send/end + Navi roller (no up/down or vol)
         .lines   = keylines_7110,
         .n_lines = (int)(sizeof(keylines_7110) / sizeof(keylines_7110[0])),
@@ -76,42 +79,20 @@ const ModelProfile model_7110 = {
         .msid   = { 0x82, 0x7D, 0xCF, 0x26, 0xCD, 0x8C, 0x49, 0xD4, 0x3B, 0xB1, 0x94, 0x15, 0x7E },
         .imei14 = "49015420711001",
     },
-    // Two light channels: firmware SET_LIGHTS selects DSP/COBBA commands 47/49.
-    .led = { .lcd_rgb = 0x55C955, .kbd_rgb = 0x55C955 },
+    // NSE-5 V13 A-4/A-8: PData3 and PData1 feed the common LED driver base node.
+    .led = { .lcd_rgb = 0x55C955, .kbd_rgb = 0x55C955,
+             .cobba_lcd_mask = 0x0A, .cobba_kbd_mask = 0x0A },
     .battery = {
-        // 7110 self-test ADC gate (fn 0x49F5C0, latch [0x16BC7C], firmware/My 7110 v5.00):
-        // reads CCONT A/D ch3 (BSI, = adc[3]) and ch4 (BTEMP, = adc[4]) via the bit-banged
-        // GENSIO ADC at 0x4EC1E8 (cmd [0x2002C], status [0x2006D], result [0x2006C]). The
-        // latch drives verdict [0x17FE15] bit0: the self-test builder (0x30DE18) reads
-        // [0x16BC7C] and sets bit0 *iff* it is 0 (0x30DE26). [0x16BC7C] inits to 0 and is
-        // forced to 2 (FAIL) at 0x49F61A only when the BSI read fails BOTH the battery
-        // window AND the full-scale check. The gate has two healthy outcomes:
-        //   (A) ch3 (BSI) in [318,370] (0x13E-0x172) AND ch4 (BTEMP) < 50  -> [0x16BC7C]=0,
-        //       posts the normal battery-OK event (0x49D478 -> 0x7B06); OR
-        //   (B) ch3 (BSI) >= 0x3FA (full-scale)                           -> the FAIL latch
-        //       at 0x49F61A is never written, so [0x16BC7C] stays 0 (path 0x49F620/0x4E8E8A).
-        // The 3310 NiMH defaults (bsi 0x026, temp 0x200) hit NEITHER -> ch3=38 fails both
-        // checks -> [0x16BC7C]=2 -> bit0 never set -> CONTACT SERVICE.
-        // Path (B) is NOT a usable continuation: ch3>=0x3FA routes to 0x4E8E8A, a
-        // charger/power-management bit-bang that busy-waits on an unmodelled hardware line
-        // (0x4E8ED4 `cmp r5,#1; bne .`) and never reaches the display. So the faithful
-        // working-hardware reading is path (A): a real BLB-2 pack presents BSI in the
-        // detection window (bsi=0x150, the same in-window value the 5110/6110/8850 family
-        // profiles use) AND the 7110 reads its BTEMP line low here (ch4 < 50), which posts
-        // the battery-OK event (0x49D478 -> 0x7B06) with [0x16BC7C]=0 -> verdict bit0 set.
-        // ADC AUDIT REVISED temp 0x028 -> 0x0140; REVERTED 2026-07-13. The audit's
-        // "bit0 is not the standby gate" is REFUTED: the self-test subop DISPATCHER 0x3106E4
-        // gates EVERY subop except the 0x64 begin-handshake on verdict bit0 (0x31070E reads
-        // [0x17FDAC+0x69] bit0; bit0-clear fallback 0x310B88 accepts only 0x72/0x7C/0xC8) — so
-        // with bit0 clear the step engine (subop-0x80) and completion (subop-0xA4) can never
-        // run and verdict bit3 never clears = CONTACT SERVICE. The bit0 gate (0x49F5C0) needs
-        // raw ch4 < 50 at self-test time; the charge classifier 0x4C83F6 wants ch4 in [307,347]
-        // only when charging (no charger modeled -> moot). Boot-time BTEMP reading low is the
-        // plausible real behavior (NTC bias off until the charger path enables it); if a charger
-        // model lands, ch4 needs to become time/state-dependent rather than a constant.
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x0160, .charger = 0x000,
+        // NSE-5 CHARLIM is MCUGenIO2. The charging path has no CCUT line.
+        .vbatt = 0x260, .bsi = 0x208, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENIO2,
+        .pack = DCT3_BATTERY_PACK_BLS2N_900,
     },
+    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NSE5_SYSTEM,
     .asic = {
+        .hookdet_mask = 0x02,
+        .headdet_mask = 0x04,   // NSE-5 System Module table 9, sampled by stock at CTSI 0x0E.
         .irq_sources = 8,   // TODO: verify (88xx are 16; 7110 unconfirmed)
     },
     .fw = {

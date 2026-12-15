@@ -20,7 +20,8 @@ const char *dsp_sync_reason_name(DspSyncReason reason)
         "unclassified", "bus-read", "bus-write", "window-limit", "exact-mode",
         "observer-exact", "unsafe-memory", "pcm-input", "legacy-service",
         "gui-presentation", "monitor-attach", "snapshot", "warm-reset",
-        "shutdown", "execution-transfer", "backend-rebind", "service-configuration"
+        "shutdown", "execution-transfer", "backend-rebind", "service-configuration",
+        "interrupt-poll"
     };
     return reason >= 0 && reason < DSP_SYNC_REASON_COUNT
         ? names[reason] : names[DSP_SYNC_UNCLASSIFIED];

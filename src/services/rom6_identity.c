@@ -4,6 +4,7 @@
 // to the caller sink — no policy calls of its own.
 
 #include "services/rom6_identity.h"
+#include "services/rom6_store_a.h"
 #include "services/cobba_serial.h"
 #include "services/dct3_calcul.h"
 
@@ -332,13 +333,7 @@ int rom6_identity_mint_msid(uint8_t algo, const uint8_t faid_plain[12],
 }
 
 void rom6_cobba_regs(const uint8_t cobba[4], uint16_t* reg5, uint16_t* reg6) {
-    uint16_t w0 = (uint16_t)(((uint16_t)cobba[0] << 8) | cobba[1]);
-    uint16_t w1 = (uint16_t)(((uint16_t)cobba[2] << 8) | cobba[3]);
-    // w0 = reg5>>4, w1 = ((reg5&0xF)<<12)|(reg6&0xFFF) — invert both.
-    uint16_t r5 = (uint16_t)(((w0 << 4) | (w1 >> 12)) & 0x0FFFu);
-    uint16_t r6 = (uint16_t)(w1 & 0x0FFFu);
-    if (reg5) *reg5 = r5;
-    if (reg6) *reg6 = r6;
+    cobba_serial_regs(cobba, reg5, reg6);
 }
 
 // A usable BCD slot: 7 digit nibbles + the 0xFF terminator, and not an erased state.
@@ -619,17 +614,19 @@ static int rom6_identity_origimei_complete(const Rom6IdentityConfig* cfg,
                                            uint32_t slot,
                                            uint32_t block_off,
                                            const char* digits14);
-// OrigIMEI fill for verified-consistent images: same virgin-only rule,
-// keyed on the VERIFIED block BCD (the provisioned identity) so the record
-// matches what boots. Runs on every CONSISTENT exit (modeled-key, manifest,
-// decoded) — the bake path never runs for these images.
+// The primary identity is already coherent. Complete its optional mirror
+// from the verified BCD without rebaking the primary records.
 static void rom6_identity_origimei_consistent(const Rom6IdentityConfig* cfg,
                                               uint8_t* image, size_t image_len,
                                               uint32_t block_off,
                                               const uint8_t bcd[7]) {
     char digits[15];
     int i;
-    if (!cfg || !cfg->origimei_slot) return;
+    if (!cfg) return;
+    if (!cfg->origimei_slot) {
+        say(cfg, "[identity] flash untouched (pure as provided)\n");
+        return;
+    }
     for (i = 0; i < 7; ++i) {
         digits[2 * i] = (char)('0' + (bcd[i] >> 4));
         digits[2 * i + 1] = (char)('0' + (bcd[i] & 0x0F));
@@ -690,7 +687,6 @@ static int rom6_identity_preboot_seeded(uint8_t* image, size_t image_len,
         if (!v.lock_ok)
             say(cfg, "[identity] note: SIMlock pair is non-default "
                     "(handset may be SIM-locked)\n");
-        say(cfg, "[identity] flash untouched (pure as provided)\n");
         rom6_identity_origimei_consistent(cfg, image, image_len,
                                           block_off, blk.bcd);
         provision_regs(cfg, dsp_key, &r);
@@ -726,7 +722,6 @@ static int rom6_identity_preboot_seeded(uint8_t* image, size_t image_len,
                     if (!v.lock_ok)
                         say(cfg, "[identity] note: SIMlock pair is non-default "
                                 "(handset may be SIM-locked)\n");
-                    say(cfg, "[identity] flash untouched (pure as provided)\n");
                     rom6_identity_origimei_consistent(cfg, image, image_len,
                                                       block_off, blk.bcd);
                     provision_regs(cfg, cfg->cached_cobba, &r);
@@ -760,7 +755,6 @@ static int rom6_identity_preboot_seeded(uint8_t* image, size_t image_len,
                 if (!v.lock_ok)
                     say(cfg, "[identity] note: SIMlock pair is non-default "
                             "(handset may be SIM-locked)\n");
-                say(cfg, "[identity] flash untouched (pure as provided)\n");
                 rom6_identity_origimei_consistent(cfg, image, image_len,
                                                   block_off, blk.bcd);
                 provision_regs(cfg, key, &r);
@@ -1010,114 +1004,73 @@ static int rom6_identity_2100_complete_seccksum(uint8_t* image, size_t image_len
 #define ROM6_ID_CSUM_END 0x254u
 #define ROM6_ID_CSUM_EXP 0x154u
 #define ROM6_ID_CSUM_FIELD 0x254u
-static size_t origimei_csum_winbase(size_t frame_off, size_t image_len) {
-    size_t w = frame_off + ROM6_ID_FRAME_LEN + ROM6_ID_CSUM_BASE;
-    if (w + (ROM6_ID_CSUM_FIELD + 2u - ROM6_ID_CSUM_BASE) < w ||
-        w + (ROM6_ID_CSUM_FIELD + 2u - ROM6_ID_CSUM_BASE) > image_len)
-        return 0;
-    return w;
-}
-static int origimei_csum_D(const uint8_t* image, size_t frame_off,
-                           size_t image_len, uint16_t* out) {
-    size_t w = origimei_csum_winbase(frame_off, image_len);
-    size_t i;
+static uint16_t origimei_checksum(const uint8_t *window) {
     uint32_t sum = 0;
-    uint16_t hi, lo;
-    if (!w) return 0;
-    for (i = 0; i < ROM6_ID_CSUM_END - ROM6_ID_CSUM_BASE; ++i)
-        sum += image[w + i];
-    hi = image[w + (ROM6_ID_CSUM_EXP - ROM6_ID_CSUM_BASE)];
-    lo = image[w + (ROM6_ID_CSUM_EXP + 1u - ROM6_ID_CSUM_BASE)];
-    if (out) *out = (uint16_t)((sum - hi - lo) & 0xFFFFu);
-    return 1;
+    for (size_t i = 0; i < ROM6_ID_CSUM_END - ROM6_ID_CSUM_BASE; ++i)
+        sum += window[i];
+    const size_t skip = ROM6_ID_CSUM_EXP - ROM6_ID_CSUM_BASE;
+    return (uint16_t)(sum - window[skip] - window[skip+1]);
 }
-static uint16_t origimei_csum_field(const uint8_t* image, size_t frame_off,
-                                    size_t image_len) {
-    size_t w = origimei_csum_winbase(frame_off, image_len);
-    if (!w) return 0;
-    return (uint16_t)(((uint16_t)image[w + (ROM6_ID_CSUM_FIELD -
-                                            ROM6_ID_CSUM_BASE)] << 8) |
-                      image[w + (ROM6_ID_CSUM_FIELD + 1u -
-                                 ROM6_ID_CSUM_BASE)]);
-}
-// 1 when the pre-write window verifies (subsystem present, factory
-// coherent): the caller must maintain the field after any in-window write.
-// 0 otherwise: leave the field alone (no check on this image).
-static int origimei_csum_verify(const uint8_t* image, size_t image_len,
-                                size_t frame_off) {
-    uint16_t d = 0;
-    if (!origimei_csum_D(image, frame_off, image_len, &d)) return 0;
-    return d != 0 && d == origimei_csum_field(image, frame_off, image_len);
-}
-// Recompute D over the current (post-write) window bytes and store it
-// big-endian at the field. Returns nonzero on success (D' != 0); a zero D'
-// cannot satisfy the gate and is left unwritten (caller logs).
-static int origimei_csum_maintain(uint8_t* image, size_t image_len,
-                                  size_t frame_off) {
-    size_t w = origimei_csum_winbase(frame_off, image_len);
-    uint16_t d = 0;
-    if (!w || !origimei_csum_D(image, frame_off, image_len, &d) || d == 0)
-        return 0;
-    image[w + (ROM6_ID_CSUM_FIELD - ROM6_ID_CSUM_BASE)] =
-        (uint8_t)(d >> 8);
-    image[w + (ROM6_ID_CSUM_FIELD + 1u - ROM6_ID_CSUM_BASE)] =
-        (uint8_t)(d & 0xFFu);
-    return 1;
-}
+
 static int rom6_identity_origimei_complete(const Rom6IdentityConfig* cfg,
                                            uint8_t* image, size_t image_len,
                                            uint32_t slot,
                                            uint32_t block_off,
                                            const char* digits14) {
-    size_t frame_off, flat_off, rec_off;
-    uint8_t* rec;
-    char digits[15];
-    int d15, i, csum;
-    if (!cfg || !image || !slot || !digits14 ||
-        block_off < ROM6_ID_FRAME_LEN || block_off > image_len)
+    enum { FIELD = ROM6_ID_CSUM_FIELD - ROM6_ID_CSUM_BASE, WINDOW = FIELD + 2 };
+    if (!cfg || !image || !digits14 || block_off < ROM6_ID_FRAME_LEN ||
+        block_off > image_len || slot < ROM6_ID_CSUM_BASE ||
+        slot > ROM6_ID_CSUM_END - ROM6_ID_ORIGIMEI_REC_LEN) return 0;
+    const size_t frame = block_off - ROM6_ID_FRAME_LEN;
+    const size_t logical = slot + ROM6_ID_ORIGIMEI_STORED_OFF;
+    const size_t pos = logical - ROM6_ID_CSUM_BASE;
+    Rom6StoreA store;
+    uint8_t window[WINDOW], shadow[WINDOW];
+    if (!store_a_window(&store, image+frame, image_len-frame, ROM6_ID_CSUM_BASE,
+                        WINDOW, window, shadow, cfg->origimei_journal)) {
+        say(cfg, "[identity] invalid original identity store, leaving slot unchanged\n");
         return 0;
-    frame_off = (size_t)block_off - ROM6_ID_FRAME_LEN;
-    if (memcmp(image + frame_off, rom6_frame_prefix, sizeof rom6_frame_prefix) ||
-        memcmp(image + frame_off + 6, rom6_frame_magic, sizeof rom6_frame_magic) ||
-        identity_rd_be16(image + frame_off + 4) != 1)
-        return 0;
-    flat_off = frame_off + ROM6_ID_FRAME_LEN;
-    if (flat_off + slot + ROM6_ID_ORIGIMEI_REC_LEN < flat_off ||
-        flat_off + slot + ROM6_ID_ORIGIMEI_REC_LEN > image_len)
-        return 0;
-    rec_off = flat_off + slot;
-    rec = image + rec_off;
-    // Fill whenever the slot does not already hold the provisioned identity.
-    // Virgin FF, donor bunk (zeros, partial writes), even a valid-but-foreign
-    // IMEI are all repaired to the provisioned identity (the bake's own
-    // digits: block BCD when valid, profile fallback otherwise), so that
-    // OrigIMEI, BCD, FAID and the DSP bind share one source. Post-write
-    // bytes are identical regardless of prior state. A separate firmware
-    // checksum covers the record window (see CSUM_* above): snapshot its
-    // factory verdict BEFORE the write and reseal the field after, or the
-    // repaired record trips verification (CONTACT SERVICE, observed on 8250
-    // 2026-10-30). A record that already matches is byte-identical after
-    // the write (no-op, field rewrite is identical too).
-    csum = origimei_csum_verify(image, image_len, frame_off);
-    memcpy(digits, digits14, 15);
-    d15 = calcul_luhn(digits);
-    if (d15 < 0 || d15 > 9) return 0;
-    for (i = 0; i < 7; ++i)
-        rec[ROM6_ID_ORIGIMEI_STORED_OFF + i] =
-            (uint8_t)((uint8_t)((digits[2 * i] - '0') << 4 |
-                                (digits[2 * i + 1] - '0')) ^
-                      ROM6_ID_ORIGIMEI_XOR);
-    rec[ROM6_ID_ORIGIMEI_STORED_OFF + 7] =
-        (uint8_t)((uint8_t)(((uint8_t)d15 << 4) | 0x0Fu) ^
-                  ROM6_ID_ORIGIMEI_XOR);
-    say(cfg, "[identity] OrigIMEI record provisioned from baked identity (slot 0x%x)\n",
-        slot);
-    if (csum) {
-        if (origimei_csum_maintain(image, image_len, frame_off))
-            say(cfg, "[identity] OrigIMEI window checksum resealed (field follows A8)\n");
-        else
-            say(cfg, "[identity] ERROR OrigIMEI checksum maintains to zero — record will not verify\n");
     }
+
+    // The same BCD source supplies both this mirror and the identity bake.
+    uint8_t encoded[ROM6_ID_ORIGIMEI_STORED_LEN];
+    int d15 = calcul_luhn(digits14);
+    if (d15 < 0 || d15 > 9) return 0;
+    for (size_t i = 0; i < 7; ++i)
+        encoded[i] = (uint8_t)(((digits14[2*i] - '0') << 4 |
+                                (digits14[2*i+1] - '0')) ^ ROM6_ID_ORIGIMEI_XOR);
+    encoded[7] = (uint8_t)(((d15 << 4) | 0x0f) ^ ROM6_ID_ORIGIMEI_XOR);
+    if (!memcmp(window+pos, encoded, sizeof encoded)) return 1;
+
+    uint16_t prior = identity_rd_be16(window+FIELD);
+    int checked = prior && prior == origimei_checksum(window);
+    int journaled = memchr(shadow, 1, sizeof shadow) != NULL;
+    // Older browser saves can hold the handset's own later record checksum.
+    // Updating only the flat bytes then breaks verification on the next boot.
+    // Preserve a damaged or incomplete journal and any unverifiable window.
+    if (store.bad_checksum || (journaled && !checked)) {
+        say(cfg, "[identity] unverified original identity journal, leaving slot unchanged\n");
+        return 0;
+    }
+    memcpy(window+pos, encoded, sizeof encoded);
+    if (checked) {
+        uint16_t sum = origimei_checksum(window);
+        if (!sum) return 0;
+        identity_wr_be16(window+FIELD, sum);
+    }
+    if (journaled) {
+        if (!store_a_has_space(&store, store_a_span(sizeof encoded) + store_a_span(2))) {
+            say(cfg, "[identity] no space for original identity and checksum\n");
+            return 0;
+        }
+        store_a_append(&store, logical, encoded, sizeof encoded);
+        store_a_append(&store, ROM6_ID_CSUM_FIELD, window+FIELD, 2);
+    } else {
+        memcpy(store.flat+logical, encoded, sizeof encoded);
+        if (checked) memcpy(store.flat+ROM6_ID_CSUM_FIELD, window+FIELD, 2);
+    }
+    say(cfg, "[identity] OrigIMEI record provisioned from baked identity (slot 0x%x)\n", slot);
+    if (checked) say(cfg, "[identity] OrigIMEI window checksum resealed (field follows A8)\n");
     return 1;
 }
 
@@ -1199,13 +1152,16 @@ int rom6_identity_prepare(uint8_t* image, size_t image_len,
 int rom6_identity_prepare_partition(uint8_t* image, size_t image_len,
                                     uint32_t flash_base, uint32_t eeprom_base,
                                     size_t eeprom_size, const uint8_t msid13[13],
-                                    const char* fb_imei14, int opt_out,
+                                    const char* fb_imei14, uint32_t origimei_slot,
+                                    int origimei_journal, int opt_out,
                                     const uint8_t cached_serial[4],
                                     Rom6IdentityEmit emit, void* emit_ctx,
                                     Rom6IdentityPublish publish, void* publish_ctx) {
     Rom6IdentityConfig cfg = {0};
     Rom6IdentityReport rep = {0};
     cfg.opt_out = opt_out != 0;
+    cfg.origimei_slot = origimei_slot;
+    cfg.origimei_journal = origimei_journal;
     cfg.opt_out_value = opt_out ? "0" : NULL;
     cfg.key_lo = ROM6_ID_KEY_LO_DEFAULT;
     cfg.key_hi = ROM6_ID_KEY_HI_DEFAULT;

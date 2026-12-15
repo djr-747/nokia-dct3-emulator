@@ -24,19 +24,19 @@
 #define SIMB_DIR_OUT  2   /* case-2: P3 = Le, data flows card -> host   */
 
 /* Open the serial link to the ESP32 (e.g. "/dev/ttyUSB0") at 115200 8N1.
- * Returns 0 on success, <0 on error. */
+ * Returns the owned file descriptor on success, <0 on error. */
 int sim_bridge_open(const char* dev);
-void sim_bridge_close(void);
+void sim_bridge_close(int fd);
 
 /* PING the reader; copies its id string into `id` (NUL-terminated). 0 / <0. */
-int sim_bridge_ping(char* id, int cap);
+int sim_bridge_ping(int fd, char* id, int cap);
 
 /* Cold-reset the card and return the ATR. atr_len in/out (capacity -> length).
  * Returns 0 on OK, -2 no card, -3 mute, <0 other. */
-int sim_bridge_activate(uint8_t* atr, int* atr_len);
+int sim_bridge_activate(int fd, uint8_t* atr, int* atr_len);
 
 /* Power the card down. */
-int sim_bridge_deactivate(void);
+int sim_bridge_deactivate(int fd);
 
 /* Run one T=0 APDU.
  *   hdr[5]      = CLA INS P1 P2 P3
@@ -45,12 +45,10 @@ int sim_bridge_deactivate(void);
  *   data_out    = buffer for incoming data (DIR_OUT); *out_len in=cap, out=count
  *   sw1,sw2     = status word (always set on success)
  * Returns 0 on a complete exchange (any SW), <0 on transport/protocol error. */
-int sim_bridge_apdu(const uint8_t hdr[5], int dir,
+int sim_bridge_apdu(int fd, const uint8_t hdr[5], int dir,
                     const uint8_t* data_in, int data_in_len,
                     uint8_t* data_out, int* out_len,
                     uint8_t* sw1, uint8_t* sw2);
 
-/* Set 1 to trace bridge frames + T=0 steps to stderr (or env SIMBRIDGE_LOG). */
-void sim_bridge_set_log(int on);
 
 #endif /* SIM_BRIDGE_H */

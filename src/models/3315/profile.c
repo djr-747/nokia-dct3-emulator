@@ -24,6 +24,7 @@ static const KeyLine keylines_3315[] = {
 
 const ModelProfile model_3315 = {
     .name = "3315",
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NHM5_JANETTE, // Nokia UB4v12, A5-3/A5-4
     .description = "Nokia 3315 (NHM-5, MAD2, PCD8544 84x48) — 3310 variant, programmed EEPROM",
     .mem = {
         .flash_base  = 0x00200000u,
@@ -39,6 +40,7 @@ const ModelProfile model_3315 = {
     .lcd = {
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = 13.0f / 16.0f,  // NHM-5 display estimate from the shared 84 x 48 3310 panel.
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
     .keypad = {
@@ -55,13 +57,10 @@ const ModelProfile model_3315 = {
     },
     .rom6_identity = 1,
     .battery = {
-        // Same wedge-clean window as the 3310 (see its profile for the full
-        // analysis): <=0x210 wedges the soft-timer queue, >=0x228 trips the
-        // charge/broker-fault assert chain. 0x220 runs clean.
-        .vbatt = 0x220,
-        .bsi   = 0x100,   // recognised pack (<=284 passes the battery-type check)
-        .temp  = 0x200,   // room temp (in the charge window)
-        .charger = 0x000, // no charger connected
+        // BMC-3 NiMH. The calibrated BSI selects approximately 900 mAh.
+        .vbatt = 0x244, .bsi = 0x045, .temp = 0x200, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_NHM5,
+        .pack = DCT3_BATTERY_PACK_BMC3,
     },
     .asic = {
         .irq_sources = 8,

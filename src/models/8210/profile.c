@@ -13,10 +13,12 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared MAD2 RTOS firmware-address signatures
+#define NSM_A_POWER_MASK 0x10  // The fifth special-table entry decodes POWER in this build.
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (shared with the 8850)
 
 const ModelProfile model_8210 = {
     .name = "8210",
+    .audio_connector = DCT3_AUDIO_CONNECTOR_RM7L_JANETTE, // RM7L sheets A-6/A-28.
     .description = "Nokia 8210 (NSM-3, MAD2, PCD8544 84x48) — boots to standby",
     .mem = {
         .flash_base  = 0x00200000u,
@@ -34,11 +36,12 @@ const ModelProfile model_8210 = {
         // panel has reversed segment order among this family.)
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = 0.773f, // Shared 9490366 LCD module, Nokia NSM-2/3 & NSB-6 repair guide.
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
     .keypad = {
         // NSM Family-A keypad, shared with the 8850. 8210 is a candybar (no slide).
-        .power_special_cols = 0x02,
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
@@ -53,10 +56,12 @@ const ModelProfile model_8210 = {
     },
     .rom6_identity = 1,
     .battery = {
-        // Shared NSM Li-ion (BLB-2) battery-type window (== 8850/5210): BSI in
-        // [0x13E,0x172] AND temp in [0x133,0x158). 3310 NiMH defaults fall outside.
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        // BLB-2, nominal 68 kΩ BSI. ADC codes include the board calibration.
+        .vbatt = 0x244, .bsi = 0x2F9, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
+        .pack = DCT3_BATTERY_PACK_BLB2_650,
     },
+    .ccont_poweron_int = 0x02, // The RM7L physical power key drives CCONT PWRONX.
     .asic = {
         .irq_sources = 16,   // NSM Family-A 16-source IRQ model (like the 8850)
         .asic_version = 0xA2,    // MAD2 rev 2 (DSP PROM + blocksets CMPM *(0x8F1),#0xA2)

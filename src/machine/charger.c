@@ -1,0 +1,310 @@
+// The board wiring converts CCONT PWM and MAD2 GPIO into battery current.
+// Only changes to the inputs and the next voltage step need service.
+#include "machine/machine.h"
+#include "hw/mad2/mmio.h"
+
+#define VBATT_FULL 0x02C0u
+
+static bool charger_is_chaps(Dct3ChargerCircuit circuit)
+{
+    return circuit == DCT3_CHARGER_CHAPS_NHM5 ||
+           circuit == DCT3_CHARGER_CHAPS_GENIO ||
+           circuit == DCT3_CHARGER_CHAPS_GENOUT ||
+           circuit == DCT3_CHARGER_CHAPS_GENIO2 ||
+           circuit == DCT3_CHARGER_CHAPS_PCMIO;
+}
+
+static uint64_t battery_rise_period(Dct3ChargerCircuit circuit, unsigned current,
+                                    const Dct3BatteryPack *pack)
+{
+    // Approximate a 1 V rise across the pack's nominal capacity.
+    // CHAPS uses 1.893 mA per ICHAR code and 6.25 mV per VBATT code.
+    if (charger_is_chaps(circuit)) {
+        const unsigned capacity = pack ? pack->capacity_mah : 900u;
+        return DCT3_ARM_HZ * 10697ull * capacity / (900u * current);
+    }
+    // PSCC uses 4.7 mV per VBATT code and 21.4 mA per sense-drop code.
+    const unsigned capacity = pack ? pack->capacity_mah : 1250u;
+    return DCT3_ARM_HZ * 991ull * capacity / (1250u * current);
+}
+
+static unsigned battery_sense(const CcontState *cc, bool pscc)
+{
+    if (!pscc) return cc->adc[7];
+    return cc->adc[3] > cc->adc[2] ? (unsigned)cc->adc[3] - cc->adc[2] : 0u;
+}
+
+// Store the remaining charge in units of eight cycles per PSCC sense code
+// or 64 per CHAPS ICHAR code. A step on a 1250 mAh pack fits in 32 bits.
+static unsigned charge_quantum(bool pscc) { return pscc ? 8u : 64u; }
+
+static uint32_t charge_left(bool pscc, unsigned current, uint64_t deadline,
+                            uint64_t now, uint32_t paused)
+{
+    if (!current || deadline <= now) return paused;
+    const uint64_t cycles = deadline - now;
+    const unsigned quantum = charge_quantum(pscc);
+    return (uint32_t)((cycles * current + quantum - 1u) / quantum);
+}
+
+void mad2_service_charger(Mad2 *m)
+{
+    CcontState *cc = &m->ccont;
+    const ModelProfile *model = m->model;
+    const Dct3ChargerCircuit circuit = model ? model->battery.charger_circuit : DCT3_CHARGER_NONE;
+    const Dct3BatteryPack *pack = model ? model_battery_pack(model->battery.pack) : NULL;
+    const bool pscc = circuit == DCT3_CHARGER_PSCC_NSE8;
+    const uint64_t now = m->rtc_mono;
+    const unsigned previous = battery_sense(cc, pscc);
+    const unsigned full = pscc ? PSCC_VBATT_CUTOFF : VBATT_FULL;
+    uint64_t *rise = &m->battery_deadline;
+
+    // Close the previous interval before applying a change to the current.
+    if (!cc->battery_removed && *rise && previous && now >= *rise &&
+        cc->adc[2] < full && circuit != DCT3_CHARGER_NONE) {
+        const uint64_t period = battery_rise_period(circuit, previous, pack);
+        const uint64_t due = 1u + (now - *rise) / period;
+        const unsigned room = full - cc->adc[2];
+        cc->adc[2] += (uint16_t)(due < room ? due : room);
+        *rise = now + period - (now - *rise) % period;
+    }
+
+    const bool present = cc->adc[5] >= CCONT_CHARGER_PRESENT_ADC;
+    if (present != cc->charger_present) {
+        cc->charger_present = present;
+        cc->int_lines |= 0x08u;
+        cc_int_update(cc, &m->irq_pending);
+        if (model && model->audio_connector == DCT3_AUDIO_CONNECTOR_RM7L_JANETTE &&
+            mad2_accessory_is_handsfree(m->audio_accessory))
+            mad2_raise_irq(m, 5);
+    }
+
+    if (charger_is_chaps(circuit)) {
+        // These outputs use the MAD2's RAM-backed GPIO latches, which also
+        // retain their levels in machine snapshots.
+        const uint8_t *mem = m->mem;
+        const unsigned mask = m->mem_mask;
+        const bool genout = circuit == DCT3_CHARGER_CHAPS_GENOUT;
+        const bool pcmio = circuit == DCT3_CHARGER_CHAPS_PCMIO;
+        const bool genio2 = circuit == DCT3_CHARGER_CHAPS_GENIO2;
+        const unsigned port = genout ? IO_PUP_GENOUT : 0x20u;
+        unsigned genio = mem ? mem[(MMIO_BASE + port) & mask] : 0;
+        if ((circuit == DCT3_CHARGER_CHAPS_GENIO || genio2) && mem)
+            genio &= mem[(MMIO_BASE + 0x24u) & mask];
+        const bool cut = (circuit == DCT3_CHARGER_CHAPS_NHM5 ||
+                          circuit == DCT3_CHARGER_CHAPS_GENIO) && (genio & 0x01u);
+        const bool high_limit = pcmio
+            ? mem && (mem[(MMIO_BASE + IO_PUP_PCMIO) & mask] & PUP_PCMIO_MASK)
+            : (genio & (genio2 ? 0x04u : 0x10u)) != 0;
+        const bool sense_divider = circuit == DCT3_CHARGER_CHAPS_NHM5 &&
+                                   mem && (mem[(MMIO_BASE + 0x33u) & mask] & 0x40u);
+        cc->adc[7] = ccont_chaps_current(cc, cut, high_limit, sense_divider, genout, pcmio || genio2);
+    } else if (!pscc) {
+        cc->adc[7] = 0;
+    }
+
+    const unsigned current = pscc ? ccont_pscc_sense_drop(cc) : cc->adc[7];
+    if (pscc)
+        cc->adc[3] = (uint16_t)(cc->adc[2] + current);
+
+    if (cc->battery_removed) {
+        if (*rise && now >= *rise) {
+            *rise = 0;
+            cc->adc[2] = 0;
+            if (pscc)
+                cc->adc[3] = 0;
+            m->power_off = 1;
+        }
+        return;
+    }
+
+    // The handset opens CCUT or stops PWM to sample the battery. Keep
+    // the remaining current integral across these pauses.
+    if (cc->adc[2] >= full) {
+        m->battery_rise_remaining = 0;
+        *rise = 0;
+    } else if (!current) {
+        m->battery_rise_remaining = charge_left(pscc, previous, *rise, now, m->battery_rise_remaining);
+        *rise = 0;
+    } else if (m->battery_rise_remaining) {
+        const uint64_t left = (uint64_t)charge_quantum(pscc) * m->battery_rise_remaining;
+        *rise = now + (left + current - 1u) / current;
+        m->battery_rise_remaining = 0;
+    } else if (!*rise || !previous) {
+        *rise = now + battery_rise_period(circuit, current, pack);
+    } else if (previous != current) {
+        *rise = now + ((*rise - now) * previous + current - 1u) / current;
+    }
+}
+
+void mad2_set_battery_adc(Mad2 *m, uint16_t adc)
+{
+    if (!m || m->ccont.battery_removed) return;
+    m->ccont.adc[2] = adc & 0x03FFu;
+    m->battery_deadline = 0;
+    m->battery_rise_remaining = 0;
+    mad2_service_charger(m);
+}
+
+void machine_set_charger_adc(Dct3Machine *mach, uint16_t adc)
+{
+    if (!mach) return;
+    mach->mad2.ccont.adc[5] = adc & 0x03FFu;
+    mad2_service_charger(&mach->mad2);
+}
+
+void machine_set_charger_connected(Dct3Machine *mach, bool connected)
+{
+    // Early GenOut boards use a two-wire ACP-7 with 7.6 V nominal unloaded. The other
+    // modelled circuits use an ACP-8, at 5.95 V for the NSE-8 fixture.
+    const ModelProfile *model = mach->mad2.model;
+    const Dct3ChargerCircuit circuit = model ? model->battery.charger_circuit : DCT3_CHARGER_NONE;
+    uint16_t voltage = 0;
+    if (circuit == DCT3_CHARGER_CHAPS_GENOUT || circuit == DCT3_CHARGER_PSCC_NSE8)
+        ccont_charger_select_acp9(&mach->mad2.ccont, false);
+    if (circuit == DCT3_CHARGER_CHAPS_GENOUT)
+        voltage = 0x1D7u;
+    else if (charger_is_chaps(circuit))
+        voltage = 0x174u;
+    else if (circuit == DCT3_CHARGER_PSCC_NSE8)
+        voltage = 0x171u;
+    machine_set_charger_adc(mach, connected ? voltage : 0);
+}
+
+void machine_start_on_charger(Dct3Machine *mach)
+{
+    // CCONT records why it released PURX separately from the INT3
+    // insertion edge. The stock power-up code samples bit 2 while the
+    // interrupt cascade is still masked. Keep the RTC and ready bits.
+    CcontState *cc = &mach->mad2.ccont;
+    mach->mad2.keypad.boot_power_hold = 0;
+    cc->int_lines &= (uint8_t)~0x02u;
+    if (!cc->charger_present)
+        machine_set_charger_connected(mach, true);
+    if (cc->charger_present)
+        cc->int_lines |= 0x04u;
+}
+
+void machine_remove_battery(Dct3Machine *mach)
+{
+    CcontState *cc = &mach->mad2.ccont;
+    if (cc->battery_removed)
+        return;
+
+    mad2_service_charger(&mach->mad2);
+    cc->battery_removed = 1;
+    // The short BSI contact opens first. On NSE-8/9 V109a drives
+    // SIMCardDetX instead and the ADC still monitors VCHOUT.
+    if (!mach->mad2.model || mach->mad2.model->battery.charger_circuit != DCT3_CHARGER_PSCC_NSE8)
+        cc->adc[3] = 0x03ffu;
+    mad2_raise_fiq(&mach->mad2, 7);
+    // NSE-8/9 specifies about 4 ms of Vbb hold-up. Use that interval
+    // as an estimate on boards where it depends on extraction speed.
+    mach->mad2.battery_rise_remaining = 0;
+    mach->mad2.battery_deadline = mach->mad2.rtc_mono + DCT3_ARM_HZ / 250u;
+    mad2_service_charger(&mach->mad2);
+}
+
+bool machine_connect_acp9(Dct3Machine *mach)
+{
+    const ModelProfile *model = mach->mad2.model;
+    CcontState *cc = &mach->mad2.ccont;
+    if (!model || cc->charger_present ||
+        dct3_audio_accessory_is_handsfree(machine_audio_accessory(mach)))
+        return false;
+    const Dct3ChargerCircuit circuit = model->battery.charger_circuit;
+    if (circuit != DCT3_CHARGER_PSCC_NSE8 && circuit != DCT3_CHARGER_CHAPS_GENOUT)
+        return false;
+
+    ccont_charger_select_acp9(cc, true);
+    machine_set_charger_adc(mach, 0x209u); // 8.4 V open, before CHARG_CTRL
+    return true;
+}
+
+MachinePowerInputs machine_save_power_inputs(const Dct3Machine *mach)
+{
+    const CcontState *cc = &mach->mad2.ccont;
+    const ModelProfile *model = mach->mad2.model;
+    const bool pscc = model && model->battery.charger_circuit == DCT3_CHARGER_PSCC_NSE8;
+    const bool hfu2 = machine_audio_connector(mach) == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM &&
+                      machine_audio_accessory(mach) == DCT3_ACCESSORY_HANDSFREE;
+    return (MachinePowerInputs){
+        .vbatt = cc->adc[2], .bsi = cc->adc[3], .btemp = cc->adc[4],
+        .charger_adc = cc->adc[5], .acp9 = ccont_charger_acp9_selected(cc),
+        .accessory_adc = cc->adc[0], .audio_accessory = mach->mad2.audio_accessory,
+        .battery_rise_remaining = cc->battery_removed ? 0 :
+            charge_left(pscc, battery_sense(cc, pscc), mach->mad2.battery_deadline,
+                        mach->mad2.rtc_mono, mach->mad2.battery_rise_remaining),
+        .battery_removed = cc->battery_removed,
+        .supply_hold = cc->battery_removed && mach->mad2.battery_deadline > mach->mad2.rtc_mono
+            ? mach->mad2.battery_deadline - mach->mad2.rtc_mono : 0,
+        .hfu2 = hfu2, .hfu2_inputs = hfu2 ? mbus_hfu2_inputs(&mach->mad2.mbus) : 0,
+    };
+}
+
+void machine_restore_power_inputs(Dct3Machine *mach, MachinePowerInputs inputs)
+{
+    CcontState *cc = &mach->mad2.ccont;
+    mach->mad2.audio_accessory = inputs.audio_accessory;
+    mach->mad2.battery_rise_remaining = inputs.battery_rise_remaining;
+    cc->adc[0] = inputs.accessory_adc;
+    cc->adc[2] = inputs.vbatt;
+    cc->adc[3] = inputs.bsi;
+    cc->adc[4] = inputs.btemp;
+    if (inputs.hfu2) {
+        mbus_hfu2_connect(&mach->mad2.mbus, true, mach->mad2.rtc_mono);
+        mbus_hfu2_set_inputs(&mach->mad2.mbus, inputs.hfu2_inputs, mach->mad2.rtc_mono);
+    }
+    if (inputs.battery_removed) {
+        cc->battery_removed = 1;
+        if (inputs.supply_hold)
+            mach->mad2.battery_deadline = mach->mad2.rtc_mono + inputs.supply_hold;
+        else
+            mach->mad2.power_off = 1;
+    }
+    ccont_charger_select_acp9(cc, inputs.acp9);
+    machine_set_charger_adc(mach, inputs.charger_adc);
+}
+
+void machine_charger_control_changed(Dct3Machine *mach)
+{
+    if (mach->mad2.ccont.adc[5] >= CCONT_CHARGER_PRESENT_ADC &&
+        mach->mad2.model && (charger_is_chaps(mach->mad2.model->battery.charger_circuit) ||
+                             ccont_charger_acp9_selected(&mach->mad2.ccont)))
+        mad2_service_charger(&mach->mad2);
+}
+
+void machine_pscc_control_changed(Dct3Machine *mach, bool cut_pin, bool high)
+{
+    if (ccont_pscc_control(&mach->mad2.ccont, cut_pin, high) && mach->mad2.ccont.adc[5])
+        mad2_service_charger(&mach->mad2);
+}
+
+void machine_write_ccont_serial(Dct3Machine *mach, uint8_t value)
+{
+    CcontState *cc = &mach->mad2.ccont;
+    const bool sample_ead = cc->have_addr && cc->addr == 0 && (value & 0x78u) == 0x08u;
+    const bool pwm_change = cc->have_addr &&
+        ((cc->addr == 0 && ((cc->regs[0] ^ value) & 0x80u)) ||
+         (cc->addr == 1 && cc->regs[1] != value));
+    CcontPorts ports = { &mach->mad2.irq_pending, &mach->mad2.power_off, &mach->mad2.clk_gates,
+                         &mach->mad2.verbose, mach->mad2.cur_io_pc, mach->mad2.dsp_steps };
+    ccont_byte(cc, &mach->mad2.rtc, &mach->mad2.wdt, mach->mad2.rtc_mono, &ports, value);
+    if (pwm_change)
+        machine_charger_control_changed(mach);
+    if (sample_ead)
+        machine_sample_accessory_adc(mach);
+}
+
+void machine_write_charger_control(Dct3Machine *mach, unsigned port, uint32_t value)
+{
+    const Dct3ChargerCircuit circuit = mach->mad2.model->battery.charger_circuit;
+    if (circuit == DCT3_CHARGER_PSCC_NSE8) {
+        const bool cut_pin = port == 0x32u; // NSE-8 SynthPwr / CHARG_OFF
+        const unsigned mask = cut_pin ? 0x80u : PUP_PCMIO_MASK;
+        machine_pscc_control_changed(mach, cut_pin, (value & mask) != 0);
+    } else if (port == IO_PUP_PCMIO && circuit == DCT3_CHARGER_CHAPS_PCMIO &&
+               mach->mad2.ccont.charger_present) {
+        machine_charger_control_changed(mach);
+    }
+}

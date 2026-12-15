@@ -9,9 +9,11 @@
 #include "gsm/l1/gsm_dl.h"
 #include "gsm/l1/gsm_ul.h"
 #include "gsm/l2/gsm_ua.h"
+#include "gsm/radio/clocks.h"
 #include "gsm/radio/radio.h"
 #include "gsm/radio/radio_api.h"
 #include "gsm/radio/radio_ports.h"
+#include "gsm/radio/gsm_radio_tx.h"
 #include "gsm/radio/gsm_radio_tx_wave.h"
 #include "harness/p1_stream.h"
 #include "harness/rf_trace.h"
@@ -93,137 +95,6 @@ static void rf_tx_sacch_lapdm_copy(
     memcpy(lapdm, raw + 2u, GSM_UL_L2_BYTES - 2u);
     lapdm[GSM_UL_L2_BYTES - 2u] = 0x2Bu;
     lapdm[GSM_UL_L2_BYTES - 1u] = 0x2Bu;
-}
-
-enum { COBBA_RF_TCH_FS_SUBMIT_COMPLETE = 4 };
-
-static int rf_tch_fs_group_identity_equal(const CobbaRfTchFsRxGroup *a,
-                                          const CobbaRfTchFsRxGroup *b)
-{
-    return a && b && a->valid && b->valid &&
-           a->config_epoch == b->config_epoch &&
-           a->assignment_generation == b->assignment_generation &&
-           a->arfcn == b->arfcn && a->bsic == b->bsic &&
-           a->tn == b->tn && a->subslot == b->subslot && a->tsc == b->tsc;
-}
-
-static int rf_tx_receive_traffic_speech(GsmBtsState *bts, CobbaRadio *radio,
-    CobbaObserverState *obs,
-    const CobbaRfTxAirEvent *event,
-    const CobbaRfTxReceiverState *receiver, uint32_t burst_fn,
-    const uint8_t data_bits[GSM_TCH_FS_BURST_BITS])
-{
-    const CobbaRfTxLaneRecord *record = &event->record;
-    CobbaRfTchFsRxGroup *group = &radio->tch_fs_rx_current;
-    unsigned lane = record->lane;
-
-    if (record->steal_mask != 0u || lane >= COBBA_RF_TX_LANES)
-        return -105;
-    if (lane == 0u) {
-        memset(group, 0, sizeof *group);
-        group->valid = 1u;
-        group->generation = record->generation;
-        group->config_epoch = record->config_epoch;
-        group->assignment_generation = receiver->assignment_generation;
-        group->native_config_epoch = 0u;
-        group->arfcn = receiver->arfcn;
-        group->bsic = receiver->bsic;
-        group->tn = receiver->tn;
-        group->subslot = receiver->subslot;
-        group->tsc = receiver->tsc;
-    } else if (!group->valid ||
-               group->generation != record->generation ||
-               group->config_epoch != record->config_epoch ||
-               group->assignment_generation !=
-                   receiver->assignment_generation ||
-               group->arfcn != receiver->arfcn ||
-               group->bsic != receiver->bsic || group->tn != receiver->tn ||
-               group->subslot != receiver->subslot ||
-               group->tsc != receiver->tsc ||
-               group->burst_mask != (uint8_t)((1u << lane) - 1u)) {
-        memset(group, 0, sizeof *group);
-        return -104;
-    }
-    group->burst_fn[lane] = burst_fn;
-    memcpy(group->bits[lane], data_bits, GSM_TCH_FS_BURST_BITS);
-    group->burst_mask |= (uint8_t)(1u << lane);
-    if (lane + 1u < COBBA_RF_TX_LANES)
-        return GSM_UL_SUBMIT_ACCEPTED;
-
-    if (rf_tch_fs_group_identity_equal(&radio->tch_fs_rx_previous, group)) {
-        uint8_t diagonal[GSM_TCH_FS_BURSTS][GSM_TCH_FS_BURST_BITS];
-        GsmBtsTchFsUlFrame frame;
-        unsigned slot;
-        int result;
-
-        memset(diagonal, 0, sizeof diagonal);
-        for (unsigned phase = 0; phase < COBBA_RF_TX_LANES; ++phase) {
-            memcpy(diagonal[phase],
-                   radio->tch_fs_rx_previous.bits[phase],
-                   GSM_TCH_FS_BURST_BITS);
-            memcpy(diagonal[phase + COBBA_RF_TX_LANES],
-                   group->bits[phase], GSM_TCH_FS_BURST_BITS);
-        }
-        memset(&frame, 0, sizeof frame);
-        result = gsm_tch_fs_decode(diagonal, frame.codec, &frame.decode);
-        if (result != GSM_TCH_FS_DECODE_OK) {
-            rf_tx_trace_tch_fs_reject(radio, obs,
-                                      &radio->tch_fs_rx_previous, group,
-                                      result, &frame.decode,
-                                      event->end_cycle);
-            radio->tch_fs_rx_previous = *group;
-            memset(group, 0, sizeof *group);
-            return GSM_UL_SUBMIT_DECODE_REJECT;
-        }
-        frame.seq = ++bts->tch_fs_ul.next_seq;
-        if (frame.seq == 0u)
-            frame.seq = ++bts->tch_fs_ul.next_seq;
-        frame.source_generation = radio->tch_fs_rx_previous.generation;
-        /* The decoded-frame identity belongs to the frozen BTS receiver.
-         * group->config_epoch is a source-lane stamp (the target path uses
-         * its serving generation there), not the BTS configuration epoch. */
-        frame.config_epoch = receiver->assignment_config_epoch;
-        frame.assignment_generation = group->assignment_generation;
-        frame.native_config_epoch = group->native_config_epoch;
-        frame.arfcn = group->arfcn;
-        frame.bsic = group->bsic;
-        frame.tn = group->tn;
-        frame.subslot = group->subslot;
-        frame.tsc = group->tsc;
-        memcpy(frame.burst_fn, radio->tch_fs_rx_previous.burst_fn,
-               sizeof radio->tch_fs_rx_previous.burst_fn);
-        memcpy(frame.burst_fn + COBBA_RF_TX_LANES, group->burst_fn,
-               sizeof group->burst_fn);
-        if (bts->tch_fs_ul.count >= GSM_BTS_TCH_FS_UL_QUEUE) {
-            /* This is an observer ring, not part of the BTS decoder.  A slow
-             * observer may lose its oldest frame, but it must never turn a
-             * physically valid continuing bearer into an RF rejection. */
-            bts->tch_fs_ul.overflow = 1u;
-            bts->tch_fs_ul.head =
-                (bts->tch_fs_ul.head + 1u) % GSM_BTS_TCH_FS_UL_QUEUE;
-            --bts->tch_fs_ul.count;
-        }
-        slot = (bts->tch_fs_ul.head + bts->tch_fs_ul.count) %
-               GSM_BTS_TCH_FS_UL_QUEUE;
-        bts->tch_fs_ul.frames[slot] = frame;
-        ++bts->tch_fs_ul.count;
-        /* Production publication port: one push per decoded frame at this
-         * decoder boundary.  Never a second drain: the observer ring above
-         * is untouched.  The port is an explicit composition-owner binding
-         * (NULL when unbound); one predictable branch per speech frame,
-         * and nothing runs per MCU instruction or DSP tick. */
-        if (bts->link_port)
-            gsm_link_ul_publish(bts->link_port, &frame);
-        rf_tx_trace_tch_fs_frame(radio, obs,
-                                 &frame, event->end_cycle);
-        radio->tch_fs_rx_previous = *group;
-        memset(group, 0, sizeof *group);
-        return COBBA_RF_TCH_FS_SUBMIT_COMPLETE;
-    }
-
-    radio->tch_fs_rx_previous = *group;
-    memset(group, 0, sizeof *group);
-    return GSM_UL_SUBMIT_ACCEPTED;
 }
 
 static int rf_tx_receive_traffic_control_one(
@@ -469,20 +340,18 @@ static int rf_tx_receive_air_event(GsmBtsState *bts, CobbaRadio *radio, CobbaHan
         return -104;
     record = &event->record;
     if (record->air_origin_valid) {
-        if (record->air_origin_qs >= 5000u ||
+        /* The producer owns subframe phase. Whole frames must agree with the receiver clock. */
+        if (record->air_origin_qs / GSM_QS_PER_FRAME != receiver->bts_phase_qs / GSM_QS_PER_FRAME ||
             record->source_channel_type != assignment->channel_type)
             return -101;
         air_origin_qs = record->air_origin_qs;
-    } else if (record->reserved == COBBA_RF_TX_SOURCE_CODED_XCCH) {
-        /* Coded records are always typed; a missing origin is not eligible
-         * for the legacy live-phase fallback. */
+    } else if (cobba_rf_tx_source_is_coded(record->reserved)) {
         return -101;
     } else {
         air_origin_qs = receiver->bts_phase_qs;
     }
     if (event->start_cycle % event->cycles_per_qs != 0u ||
         event->end_cycle <= event->start_cycle ||
-        record->lane >= burst_count || air_origin_qs >= 5000u ||
         receiver->tn >= 8u)
         return -101;
 
@@ -492,6 +361,9 @@ static int rf_tx_receive_air_event(GsmBtsState *bts, CobbaRadio *radio, CobbaHan
     air_qs += air_origin_qs;
     csd = traffic && !target_stream && gsm_bts_traffic_is_csd(
         &bts->traffic_assignment.pub, receiver->assignment_generation);
+    if (record->reserved == COBBA_RF_TX_SOURCE_CODED_F96 &&
+        (!rf_tx_record_is_coded_traffic(record, csd) || !record->native_config_epoch))
+        return -101;
     burst_qs = air_qs;
     if (csd) {
         if (!record->air_origin_valid || air_qs < GSM_UL_OFFSET_QS)
@@ -558,10 +430,14 @@ static int rf_tx_receive_air_event(GsmBtsState *bts, CobbaRadio *radio, CobbaHan
         if (record->steal_mask == 0u || record->reserved == COBBA_RF_TX_SOURCE_CSD_PHYSICAL)
             return GSM_UL_SUBMIT_ACCEPTED;
     }
-    if (traffic && record->steal_mask == 0u)
-        return rf_tx_receive_traffic_speech(bts, radio,
-                                            obs, event, receiver,
-                                            burst_fn, data_bits);
+    if (traffic && !csd && record->steal_mask != 3u) {
+        const int speech = rf_tx_receive_traffic_speech(bts, radio, obs, event,
+                                                       receiver, burst_fn, data_bits);
+        if (!record->steal_mask)
+            return speech;
+        if (speech == COBBA_RF_TCH_FS_SUBMIT_COMPLETE)
+            ++radio->scheduler.stats.bts_decoded;
+    }
     if (target_stream)
         return rf_tx_receive_traffic_control_one(
             event, receiver, burst_fn, data_bits, &radio->target_facch_rx);
@@ -583,7 +459,8 @@ static int rf_tx_receive_air_event(GsmBtsState *bts, CobbaRadio *radio, CobbaHan
     /* Each producer numbers its own physical blocks. All four lanes use
      * the same source and generation. */
     meta.block.source_seq = record->generation;
-    meta.block.source = record->reserved == COBBA_RF_TX_SOURCE_CODED_XCCH
+    meta.block.source = (record->reserved == COBBA_RF_TX_SOURCE_CODED_XCCH ||
+                         record->reserved == COBBA_RF_TX_SOURCE_CODED_TCH)
                       ? GSM_UL_SOURCE_CODED_XCCH : GSM_UL_SOURCE_NATIVE;
     meta.block.arfcn = receiver->arfcn;
     meta.block.bsic = receiver->bsic;
@@ -655,7 +532,7 @@ static void rf_tx_bts_receive_service(GsmBtsState *bts, CobbaRadio *radio, Cobba
         return;
     /* There is no receiver work to do when no physical event is queued.  In
      * particular, do not ask for a receiver snapshot merely because the
-     * scheduler is still waiting for a native IA/op02 bind; that would create
+     * scheduler is still waiting for an active SDCCH; that would create
      * a diagnostic storm before the first actual air event exists. */
     if (!radio->air_count) {
         rf_tx_receive_idle_cursor(bts, radio,
@@ -678,6 +555,8 @@ static void rf_tx_bts_receive_service(GsmBtsState *bts, CobbaRadio *radio, Cobba
     previous = radio->scheduler.have_receive_cycle
              ? radio->scheduler.last_receive_cycle : now;
     while (radio->air_count) {
+        int retune = 0;
+        int published = 0;
         CobbaRfTxAirEvent event = radio->air[0];
         GsmUlBlock decoded;
         CobbaRfTxScheduler *event_scheduler = event.record.stream
@@ -810,9 +689,14 @@ static void rf_tx_bts_receive_service(GsmBtsState *bts, CobbaRadio *radio, Cobba
                 if (have_decoded) {
                     uint8_t sacch_lapdm[GSM_UL_L2_BYTES];
                     const uint8_t *protocol_l2 = decoded.l2;
+                    const int sdcch8 = receiver->channel_type >= 8u &&
+                                       receiver->channel_type <= 15u;
+                    const int dedicated_sacch = sdcch8 &&
+                        decoded.meta.block_fn % GSM_SDCCH8_SACCH_PERIOD ==
+                            gsm_sdcch8_sacch_ul_phase(receiver->subslot);
 
-                    if (receiver->channel_type == 1u &&
-                        event.record.steal_mask == 3u) {
+                    if (dedicated_sacch || (receiver->channel_type == 1u &&
+                                            event.record.steal_mask == 3u)) {
                         rf_tx_sacch_lapdm_copy(decoded.l2, sacch_lapdm);
                         protocol_l2 = sacch_lapdm;
                     }
@@ -821,8 +705,7 @@ static void rf_tx_bts_receive_service(GsmBtsState *bts, CobbaRadio *radio, Cobba
                     rf_tx_trace_decoded_block(radio, obs,
                                               &decoded, event.record.lane,
                                               event.end_cycle);
-                    if (receiver->channel_type >= 8u &&
-                        receiver->channel_type <= 15u)
+                    if (sdcch8 && !dedicated_sacch)
                         rf_service_cipher_uplink(bts, receiver->assignment_generation,
                                                   &decoded, receive_wave.start_absolute_qs,
                                                   *bts_phase_qs);
@@ -830,7 +713,11 @@ static void rf_tx_bts_receive_service(GsmBtsState *bts, CobbaRadio *radio, Cobba
                      * the consumer-only P1 stream.  Admission snapshots the
                      * receiver assignment so later rephase/reassignment
                      * cannot relabel an old block. */
-                    (void)rf_p1_ul_enqueue(radio, &decoded, &radio->rx_assignment);
+                    if (!dedicated_sacch) {
+                        if (sdcch8)
+                            retune = rf_sdcch_uplink_received(bts, radio, &decoded);
+                        published = rf_p1_ul_enqueue(radio, &decoded, &radio->rx_assignment);
+                    }
                     if (gsm_ul_lapdm_measurement_report(protocol_l2)) {
                         GsmUlMeasurementReport measurement;
                         ++radio->scheduler.stats.measurement_reports;
@@ -854,6 +741,10 @@ static void rf_tx_bts_receive_service(GsmBtsState *bts, CobbaRadio *radio, Cobba
                             --obs->tx_trace_left;
                             ++radio->scheduler.stats.trace_events;
                         }
+                    }
+                    if (dedicated_sacch) {
+                        rf_tx_air_remove(radio->air, &radio->air_count, 0);
+                        continue;
                     }
                     /* This is the BTS protocol boundary: only the completed
                      * decoded LAPDm block may create a response transaction.
@@ -945,6 +836,20 @@ static void rf_tx_bts_receive_service(GsmBtsState *bts, CobbaRadio *radio, Cobba
             }
         }
         rf_tx_air_remove(radio->air, &radio->air_count, 0);
+        if (retune) {
+            const GsmBtsTrafficAssignment *p = &bts->traffic_assignment.pub;
+            CobbaRfNativeChannelConfig traffic = {
+                .channel_type = p->channel_type, .tn = p->tn, .arfcn = p->arfcn,
+                .logical_channel = p->logical_channel,
+            };
+            /* Retuning clears the receive queue. Preserve the information
+             * carried by the last SDCCH acknowledgement on its own link. */
+            const GsmBtsRxAssignment prior = radio->rx_assignment;
+            if (cobba_rf_native_channel_configure(owner, &traffic) &&
+                published && decoded.lapdm.kind == GSM_UL_LAPDM_I)
+                rf_p1_ul_handoff(bts, radio, &decoded, &prior);
+            break;
+        }
     }
     radio->scheduler.last_receive_cycle = now;
     radio->scheduler.have_receive_cycle = 1;
@@ -1002,35 +907,15 @@ int cobba_rf_tx_ul_take_tch_fs(GsmBtsState *bts, GsmBtsTchFsUlFrame *out)
     return 1;
 }
 
-void cobba_rf_tx_bts_receive_service_after_master(CobbaRfOwner *o, const CobbaRfTxTiming *timing, const CobbaRfTxReceiverState *receiver_arg)
+void cobba_rf_tx_bts_receive_service_after_master(
+    CobbaRfOwner *o, const CobbaRfTxTiming *timing,
+    const CobbaRfTxReceiverState *receiver_arg)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    int bts_locked = *o->bts_locked;
-    int *master_dirty = o->rf_master_service_dirty;
-    CobbaRfOwner cobba_owner = *o;
-    cobba_owner.bts = bts;
-    cobba_owner.radio = radio;
-    cobba_owner.handset = handset;
-    cobba_owner.observer = obs;
-    cobba_owner.bts_on = bts_on;
-    cobba_owner.bts_phase_qs = bts_phase_qs;
-    cobba_owner.ctsi_oracle = ctsi_oracle;
-    cobba_owner.ctsi_bcch_sch = ctsi_bcch_sch;
-    cobba_owner.log_on = log_on;
-    cobba_owner.lcg = lcg;
-    cobba_owner.bts_locked = &(bts_locked);
-    cobba_owner.rf_master_service_dirty = master_dirty;
-    cobba_rf_tx_bts_receive_service_after_master_with_iq_observer(&cobba_owner, timing,
-        receiver_arg, NULL);
+    int locked = *o->bts_locked;
+    CobbaRfOwner receiver = *o;
+    receiver.bts_locked = &locked;
+    cobba_rf_tx_bts_receive_service_after_master_with_iq_observer(
+        &receiver, timing, receiver_arg, NULL);
 }
 
 int cobba_rf_tx_receive_idle_after_master(CobbaRfOwner *o, const CobbaRfTxTiming *timing)
@@ -1093,35 +978,15 @@ void cobba_rf_tx_bts_receive_service_after_master_with_iq_observer(CobbaRfOwner 
         receiver_arg, tx_iq_observer, o);
 }
 
-void cobba_rf_tx_bts_receive_service(CobbaRfOwner *o, const CobbaRfTxTiming *timing, const CobbaRfTxReceiverState *receiver_arg)
+void cobba_rf_tx_bts_receive_service(
+    CobbaRfOwner *o, const CobbaRfTxTiming *timing,
+    const CobbaRfTxReceiverState *receiver_arg)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    int bts_locked = *o->bts_locked;
-    int *master_dirty = o->rf_master_service_dirty;
-    CobbaRfOwner cobba_owner = *o;
-    cobba_owner.bts = bts;
-    cobba_owner.radio = radio;
-    cobba_owner.handset = handset;
-    cobba_owner.observer = obs;
-    cobba_owner.bts_on = bts_on;
-    cobba_owner.bts_phase_qs = bts_phase_qs;
-    cobba_owner.ctsi_oracle = ctsi_oracle;
-    cobba_owner.ctsi_bcch_sch = ctsi_bcch_sch;
-    cobba_owner.log_on = log_on;
-    cobba_owner.lcg = lcg;
-    cobba_owner.bts_locked = &(bts_locked);
-    cobba_owner.rf_master_service_dirty = master_dirty;
-    cobba_rf_tx_bts_receive_service_with_iq_observer(&cobba_owner, timing,
-        receiver_arg, NULL);
+    int locked = *o->bts_locked;
+    CobbaRfOwner receiver = *o;
+    receiver.bts_locked = &locked;
+    cobba_rf_tx_bts_receive_service_with_iq_observer(
+        &receiver, timing, receiver_arg, NULL);
 }
 
 void cobba_rf_tx_bts_receive_service_with_iq_observer(CobbaRfOwner *o, const CobbaRfTxTiming *timing, const CobbaRfTxReceiverState *receiver_arg, const GsmRadioTxIqObserver *tx_iq_observer)

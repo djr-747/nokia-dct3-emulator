@@ -185,9 +185,6 @@ static int link_intake_record(GsmLivePeer *peer,
             /* A relay echo proves the MO leg is internet-routed (a
              * radio MO leg carries no relay progress). */
             peer->link_mo_link_owned = 1u;
-            /* Internet-owned handsets leave on Channel Release
-             * without a DISC; let the adapter close that wait. */
-            peer->mo_call.proactive_dup_close = 1u;
         } else if (rec->payload_len >= 2u && rec->payload[1] == 1u)
             peer->link_mt_echo_bits |= rec->payload[0];
         return 1;
@@ -284,11 +281,12 @@ unsigned gsm_live_peer_link_drain(GsmLivePeer *peer)
 
     if (!peer)
         return 0u;
-    for (n = 0u; n < PEER_LINK_DRAIN_MAX; n++) {
+    for (n = 0u; n < PEER_LINK_DRAIN_MAX;) {
         GsmLinkCtrlRecord rec;
 
         if (!gsm_link_ctrl_recv(&peer->link_endpoint, &rec))
             break;
+        ++n;
         if (!link_intake_record(peer, &rec))
             break;
     }

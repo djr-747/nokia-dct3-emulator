@@ -29,20 +29,75 @@ void cobba_p39_reset_state(CobbaP39State *state)
  * verified bit-exact against the former 40-byte shift-register form. */
 #define FIRE_POLY40 ((1ull << 26) | (1ull << 23) | (1ull << 17) | \
                      (1ull << 3) | 1ull)
+#define FIRE_MASK40 ((1ull << 40) - 1ull)
+#define FIRE_CODE_BITS 224u
+#define FIRE_BURST_MASK 0x7ffu
+
+static uint64_t fire_shift(uint64_t state, unsigned bit)
+{
+    unsigned feedback = (unsigned)(state >> 39) ^ bit;
+    state = (state << 1) & FIRE_MASK40;
+    return state ^ (feedback ? FIRE_POLY40 : 0u);
+}
+
 void cobba_p39_fire_core(const uint8_t l2[23], uint8_t parity[5])
 {
     uint64_t r = 0;
-    for (unsigned k = 0; k < 184u; k++) {
-        uint64_t fb = ((r >> 39) & 1u) ^
-                      (uint64_t)((l2[k >> 3] >> (k & 7u)) & 1u);
-        r = (r << 1) & 0xFFFFFFFFFFull;
-        if (fb) r ^= FIRE_POLY40;
-    }
+    for (unsigned k = 0; k < 184u; k++)
+        r = fire_shift(r, (l2[k >> 3] >> (k & 7u)) & 1u);
     for (unsigned byte = 0; byte < 5u; byte++) {
         uint8_t out = 0;
         for (unsigned bit = 0; bit < 8u; bit++)
             out |= (uint8_t)((((r >> (39u - byte * 8u - bit)) & 1u) ^ 1u) << bit);
         parity[byte] = out;
+    }
+}
+
+static uint64_t fire_unshift(uint64_t state)
+{
+    /* The constant term is one, so the low bit recovers the feedback. */
+    uint64_t feedback = state & 1u;
+    return ((state ^ (feedback ? FIRE_POLY40 : 0u)) >> 1) |
+           (feedback << 39);
+}
+
+static void cobba_p39_fire_check(CobbaP39State *state)
+{
+    uint64_t syndrome = 0;
+    /* The DSP sends data and the 40 already de-inverted parity bits in
+     * ascending bit order, in 14 low-byte-first words. */
+    for (unsigned bit = 0; bit < FIRE_CODE_BITS; bit++)
+        syndrome = fire_shift(syndrome,
+            (state->words[bit / 16u] >> (bit % 16u)) & 1u);
+    if (syndrome == 0) {
+        state->fire_result = COBBA_P39_FIRE_CLEAN;
+        return;
+    }
+
+    state->fire_result = COBBA_P39_FIRE_BAD;
+    /* Undo the 40-bit input alignment. Removing one trailing zero per
+     * iteration exposes a single correctable burst of up to 11 bits. */
+    for (unsigned i = 0; i < 40u; i++)
+        syndrome = fire_unshift(syndrome);
+    for (unsigned trailing = 0; trailing < FIRE_CODE_BITS; trailing++) {
+        if ((syndrome & 1u) && syndrome <= FIRE_BURST_MASK) {
+            unsigned span = 0;
+            uint16_t mask = 0;
+            for (uint64_t bits = syndrome; bits; bits >>= 1) {
+                mask = (uint16_t)((mask << 1) | (bits & 1u));
+                span++;
+            }
+            if (trailing + span <= FIRE_CODE_BITS) {
+                unsigned start = FIRE_CODE_BITS - trailing - span;
+                /* The DSP subtracts PA3A from 212 modulo 256 and XORs
+                 * the PA3B mask starting at the resulting bit index. */
+                state->fire_error_position = (uint8_t)(212u - start);
+                state->fire_error_mask = mask;
+                state->fire_result = COBBA_P39_FIRE_CORRECTABLE;
+                return;
+            }
+        }
+        syndrome = fire_unshift(syndrome);
     }
 }
 
@@ -122,6 +177,9 @@ void cobba_p39_control_core(CobbaP39State *state, uint16_t val,
         state->phase = 3u;
         state->write_count = 0;
         state->read_index = 0;
+        state->fire_result = COBBA_P39_FIRE_NONE;
+        state->fire_error_position = 0;
+        state->fire_error_mask = 0;
         break;
     case 0x0005u:
         if (state->phase == 3u) {
@@ -137,6 +195,8 @@ void cobba_p39_control_core(CobbaP39State *state, uint16_t val,
         if (state->phase == 5u) {
             if (state->write_count == 12u)
                 cobba_p39_commit_core(state, log_result);
+            else if (state->write_count == 14u)
+                cobba_p39_fire_check(state);
             else if (state->write_count == 6u)
                 cobba_p39_cipher_commit(state);
             state->phase = 0xFCu;

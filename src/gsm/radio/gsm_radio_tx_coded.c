@@ -1,4 +1,4 @@
-/* Typed coded-xCCH publication and immutable stamp validation. */
+/* Typed coded-burst publication and immutable stamp validation. */
 
 #include <stdint.h>
 #include <string.h>
@@ -52,6 +52,7 @@ static unsigned rf_tx_coded_assignment_reason(const GsmBtsState *bts,
                                               uint32_t requested_generation,
                                               uint32_t requested_config_epoch,
                                               uint32_t requested_native_epoch,
+                                              int traffic,
                                               unsigned queue_full)
 {
     if (!bts || !bts->frozen) return COBBA_RF_TX_CODED_DROP_BTS_UNFROZEN;
@@ -70,7 +71,7 @@ static unsigned rf_tx_coded_assignment_reason(const GsmBtsState *bts,
         a->config_epoch != requested_config_epoch ||
         a->native_config_epoch != requested_native_epoch)
         return COBBA_RF_TX_CODED_DROP_ASSIGNMENT_EPOCH;
-    if (a->channel_type == 1u)
+    if ((a->channel_type == 1u) != traffic)
         return COBBA_RF_TX_CODED_DROP_ASSIGNMENT_TYPE;
     if (queue_full) return COBBA_RF_TX_CODED_DROP_QUEUE_FULL;
     return COBBA_RF_TX_CODED_DROP_ASSIGNMENT_INVALID;
@@ -88,17 +89,17 @@ int rf_tx_candidate_stamp_origin(
         return 0;
     cursor_qs = (uint64_t)stamp->local_frame * GSM_QS_PER_FRAME +
                 stamp->local_pos;
-    if (stamp->air_origin_qs >= GSM_QS_PER_FRAME ||
-        stamp->local_qs > UINT64_MAX - stamp->air_origin_qs ||
+    if (stamp->local_qs > UINT64_MAX - stamp->air_origin_qs ||
         cursor_qs != stamp->local_qs + (uint64_t)stamp->air_origin_qs)
         return 0;
     *origin = stamp->air_origin_qs;
     return 1;
 }
 
-int cobba_rf_tx_lanes_publish_coded_xcch_stamped(
+static int rf_tx_publish_coded_lanes(
     CobbaRfOwner *owner,
-    const uint8_t lanes[COBBA_RF_TX_LANES][114], uint64_t generation,
+    const uint8_t (*lanes)[114], unsigned first_lane, unsigned lane_count,
+    int traffic, uint8_t source, uint8_t steal_mask, uint64_t generation,
     uint32_t assignment_generation, uint32_t assignment_config_epoch,
     uint32_t native_config_epoch, const CobbaRfTxCandidateStamp *stamp)
 {
@@ -109,6 +110,8 @@ int cobba_rf_tx_lanes_publish_coded_xcch_stamped(
     uint32_t air_origin_qs;
     unsigned base;
     CobbaRfTxCodedDrop drop;
+    const unsigned limit = (steal_mask == 3u || !steal_mask) ? COBBA_RF_TX_LANES :
+                                               COBBA_RF_TX_FACCH_BURSTS;
 
     if (!owner) {
         rf_tx_coded_drop_base(owner, &drop, COBBA_RF_TX_CODED_DROP_PUBLISH,
@@ -118,11 +121,11 @@ int cobba_rf_tx_lanes_publish_coded_xcch_stamped(
         rf_tx_trace_coded_drop(NULL, NULL, &drop);
         return 0;
     }
-    if (!lanes || !generation || !assignment_generation ||
+    if (!lanes || first_lane >= limit || !generation || !assignment_generation ||
         !assignment_config_epoch || !stamp || !stamp->valid ||
         !stamp->air_origin_valid ||
         !rf_tx_candidate_stamp_origin(stamp, &air_origin_qs)) {
-        unsigned reason = !lanes ? COBBA_RF_TX_CODED_DROP_LANES :
+        unsigned reason = !lanes || first_lane >= limit ? COBBA_RF_TX_CODED_DROP_LANES :
                          !generation ? COBBA_RF_TX_CODED_DROP_GENERATION :
                          !assignment_generation
                              ? COBBA_RF_TX_CODED_DROP_ASSIGNMENT_GENERATION :
@@ -150,16 +153,16 @@ int cobba_rf_tx_lanes_publish_coded_xcch_stamped(
         return 0;
     }
     assignment = rf_tx_active_assignment(bts, radio);
-    if (!assignment || assignment->channel_type == 1u ||
+    if (!assignment || ((assignment->channel_type == 1u) != traffic) ||
         assignment->generation != assignment_generation ||
         assignment->config_epoch != assignment_config_epoch ||
         assignment->native_config_epoch != native_config_epoch ||
-        radio->lanes.published_count > COBBA_RF_TX_RECORDS - COBBA_RF_TX_LANES) {
+        radio->lanes.published_count > COBBA_RF_TX_RECORDS - lane_count) {
         unsigned reason = rf_tx_coded_assignment_reason(
             bts, &radio->rx_assignment, assignment_generation,
-            assignment_config_epoch, native_config_epoch,
+            assignment_config_epoch, native_config_epoch, traffic,
             radio->lanes.published_count >
-                COBBA_RF_TX_RECORDS - COBBA_RF_TX_LANES);
+                COBBA_RF_TX_RECORDS - lane_count);
         rf_tx_coded_drop_base(owner, &drop, COBBA_RF_TX_CODED_DROP_PUBLISH,
                               reason, generation, assignment_generation,
                               assignment_config_epoch, native_config_epoch,
@@ -172,11 +175,12 @@ int cobba_rf_tx_lanes_publish_coded_xcch_stamped(
         unsigned index = (radio->lanes.published_head + queued) %
                          COBBA_RF_TX_RECORDS;
         const CobbaRfTxLaneRecord *existing = &radio->lanes.published[index];
-        if (existing->reserved == COBBA_RF_TX_SOURCE_CODED_XCCH &&
+        if (existing->reserved == source &&
             existing->generation == generation &&
             existing->assignment_generation == assignment_generation &&
             existing->assignment_config_epoch == assignment_config_epoch &&
-            existing->native_config_epoch == native_config_epoch) {
+            existing->native_config_epoch == native_config_epoch &&
+            existing->lane >= first_lane && existing->lane < first_lane + lane_count) {
             rf_tx_coded_drop_base(owner, &drop, COBBA_RF_TX_CODED_DROP_PUBLISH,
                                   COBBA_RF_TX_CODED_DROP_DUPLICATE, generation,
                                   assignment_generation, assignment_config_epoch,
@@ -185,7 +189,7 @@ int cobba_rf_tx_lanes_publish_coded_xcch_stamped(
             return 0;
         }
     }
-    for (unsigned lane = 0u; lane < COBBA_RF_TX_LANES; ++lane)
+    for (unsigned lane = 0u; lane < lane_count; ++lane)
         for (unsigned bit = 0u; bit < 114u; ++bit)
             if (lanes[lane][bit] > 1u) {
                 rf_tx_coded_drop_base(owner, &drop, COBBA_RF_TX_CODED_DROP_PUBLISH,
@@ -197,10 +201,10 @@ int cobba_rf_tx_lanes_publish_coded_xcch_stamped(
                 return 0;
             }
 
-    /* Commit all four records only after every validation above succeeds. */
+    /* Commit this publication only after every validation above succeeds. */
     base = (radio->lanes.published_head + radio->lanes.published_count) %
            COBBA_RF_TX_RECORDS;
-    for (unsigned lane = 0u; lane < COBBA_RF_TX_LANES; ++lane) {
+    for (unsigned lane = 0u; lane < lane_count; ++lane) {
         CobbaRfTxLaneRecord *record =
             &radio->lanes.published[(base + lane) % COBBA_RF_TX_RECORDS];
         memset(record, 0, sizeof *record);
@@ -216,22 +220,77 @@ int cobba_rf_tx_lanes_publish_coded_xcch_stamped(
         record->air_origin_qs = air_origin_qs;
         record->air_origin_valid = 1u;
         record->source_channel_type = assignment->channel_type;
-        record->lane = (uint8_t)lane;
-        record->phase = (uint8_t)lane;
+        record->lane = (uint8_t)(first_lane + lane);
+        record->phase = record->lane;
         record->p39_words = 0u;
-        record->steal_mask = 3u;
+        record->steal_mask = steal_mask;
         record->stream = 0u;
-        record->reserved = COBBA_RF_TX_SOURCE_CODED_XCCH;
+        record->reserved = source;
         for (unsigned bit = 0u; bit < 114u; ++bit)
             record->words[bit / 16u] |=
                 (uint16_t)((lanes[lane][bit] & 1u) << (bit % 16u));
     }
-    radio->lanes.published_count += COBBA_RF_TX_LANES;
+    radio->lanes.published_count += lane_count;
     ++radio->scheduler.stats.lane_published;
     rf_tx_trace_event(radio, obs, COBBA_RF_TX_EVENT_LANE_PUBLISH,
-                      generation, 0u, COBBA_RF_TX_REASON_NONE,
+                      generation, first_lane, COBBA_RF_TX_REASON_NONE,
                       stamp->host_cycle, radio->lanes.published_count);
     return 1;
+}
+
+int cobba_rf_tx_lanes_publish_coded_xcch_stamped(
+    CobbaRfOwner *owner,
+    const uint8_t lanes[COBBA_RF_TX_LANES][114], uint64_t generation,
+    uint32_t assignment_generation, uint32_t assignment_config_epoch,
+    uint32_t native_config_epoch, const CobbaRfTxCandidateStamp *stamp)
+{
+    return rf_tx_publish_coded_lanes(owner, lanes, 0u, COBBA_RF_TX_LANES, 0,
+        COBBA_RF_TX_SOURCE_CODED_XCCH, 3u, generation,
+        assignment_generation, assignment_config_epoch, native_config_epoch, stamp);
+}
+
+int cobba_rf_tx_publish_traffic_control_lane(
+    CobbaRfOwner *owner, unsigned lane, uint8_t steal_mask, const uint8_t (*bits)[114],
+    uint64_t generation,
+    uint32_t assignment_generation, uint32_t assignment_config_epoch,
+    uint32_t native_config_epoch, const CobbaRfTxCandidateStamp *stamp)
+{
+    const uint8_t facch_steal = lane < COBBA_RF_TX_LANES ? 2u : 1u;
+    if (!native_config_epoch || (steal_mask != 3u && steal_mask != facch_steal))
+        return 0;
+    return rf_tx_publish_coded_lanes(owner, bits, lane, 1u, 1,
+        COBBA_RF_TX_SOURCE_CODED_XCCH, steal_mask,
+        generation, assignment_generation, assignment_config_epoch,
+        native_config_epoch, stamp);
+}
+
+int cobba_rf_tx_publish_traffic_speech_lane(
+    CobbaRfOwner *owner, unsigned lane, uint8_t steal_mask, const uint8_t (*bits)[114],
+    uint64_t generation,
+    uint32_t assignment_generation, uint32_t assignment_config_epoch,
+    uint32_t native_config_epoch, const CobbaRfTxCandidateStamp *stamp)
+{
+    const uint8_t facch_steal = lane < COBBA_RF_TX_LANES ? 2u : 1u;
+    if (!native_config_epoch || (steal_mask && steal_mask != facch_steal))
+        return 0;
+    return rf_tx_publish_coded_lanes(owner, bits, lane, 1u, 1,
+        COBBA_RF_TX_SOURCE_CODED_TCH, steal_mask,
+        generation, assignment_generation, assignment_config_epoch,
+        native_config_epoch, stamp);
+}
+
+int cobba_rf_tx_publish_traffic_f96_lane(
+    CobbaRfOwner *owner, const uint8_t (*bits)[114], uint64_t generation,
+    uint32_t assignment_generation, uint32_t assignment_config_epoch,
+    uint32_t native_config_epoch, const CobbaRfTxCandidateStamp *stamp)
+{
+    if (!owner || !owner->bts || !native_config_epoch ||
+        !gsm_bts_traffic_is_csd(&owner->bts->traffic_assignment.pub,
+                                assignment_generation))
+        return 0;
+    return rf_tx_publish_coded_lanes(owner, bits, 0u, 1u, 1,
+        COBBA_RF_TX_SOURCE_CODED_F96, 0u, generation,
+        assignment_generation, assignment_config_epoch, native_config_epoch, stamp);
 }
 
 int cobba_rf_tx_lanes_publish_coded_xcch(
@@ -271,7 +330,7 @@ int cobba_rf_tx_lanes_publish_coded_xcch(
     cursor_qs = (uint64_t)stamp.local_frame * GSM_QS_PER_FRAME +
                 stamp.local_pos;
     if (cursor_qs < stamp.local_qs ||
-        cursor_qs - stamp.local_qs >= GSM_QS_PER_FRAME) {
+        cursor_qs - stamp.local_qs > UINT32_MAX) {
         CobbaRfTxCodedDrop drop;
         rf_tx_coded_drop_base(owner, &drop, COBBA_RF_TX_CODED_DROP_PUBLISH,
                               COBBA_RF_TX_CODED_DROP_AIR_ORIGIN, generation,

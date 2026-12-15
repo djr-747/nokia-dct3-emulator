@@ -455,6 +455,12 @@ static void test_p27_unpack_captured_7110_normal_burst(void)
     assert(bits[0] == 1u && bits[1] == 1u);
     for (unsigned bit = 0; bit < GSM_GMSK_NORMAL_BURST_BITS; ++bit)
         assert(bits[bit + 2u] == ((expected[bit >> 3] >> (bit & 7u)) & 1u));
+
+    uint16_t packed[GSM_RADIO_TX_P27_WORDS];
+    uint8_t roundtrip[GSM_RADIO_TX_P27_STREAM_BITS];
+    gsm_radio_tx_p27_pack(bits, packed);
+    gsm_radio_tx_p27_unpack(packed, roundtrip);
+    assert(memcmp(bits, roundtrip, sizeof bits) == 0);
 }
 
 int main(void)

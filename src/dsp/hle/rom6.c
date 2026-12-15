@@ -343,7 +343,7 @@ static uint8_t rom6_b_paging_fill(uint8_t* L2) {
 // (dsp/dsp_rom4.c, bitplane's census "d2m 0x84 RA_INFO").
 //
 // This is the message that makes the firmware record its own outstanding request reference — it
-// is what retired the old MCU-RAM poke (docs/archive/CAMPAIGN-). Verified on
+// is what retired the old MCU-RAM poke (docs/archive/CAMPAIGN-retire-rach-ram-poke.md). Verified on
 // 3310 v5.79, statically end to end:
 //
 //   TASK_4_MDI_RECEIVER 0x2EDB04 -> d2m jump table 0x2EDB48 idx (op-0x83)
@@ -1024,7 +1024,7 @@ static int rom6_get_rpdu(const uint8_t* info, uint16_t len,
 //   bit 5   coding standard
 //   bit 4   transfer mode      0 = circuit, 1 = packet
 //   bits3-1 information transfer capability  000 speech / 001 UDI (CSD) / 010 3.1k / 011 fax
-// Verified live on the 3410 v5.46 WAP dial (tools/macros/3410-): the
+// Verified live on the 3410 v5.46 WAP dial (tools/macros/3410-wap-csd-connect.md): the
 // browser's SETUP carries 04 07 A1 … -> octet 3 = 0xA1 = circuit mode + UDI, i.e. CSD.
 // A voice dial from the same firmware carries speech (000) in the same position, so this
 // IE — not the CM service type, which is 1 for both — is what tells the two apart.

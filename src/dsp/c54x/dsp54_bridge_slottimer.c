@@ -10,8 +10,6 @@
 #include "dsp/host/dsp54_rf_edge_trace.h"
 #include "gsm/l1/gsm_dl.h"
 #include "dct3_dsp54.h"
-#include "calypso_c54x.h"
-#include "hw/arm/calypso/calypso_debug.h"
 #include "dsp54_bridge_hpi.h"
 #include "dsp54_bridge_diag.h"
 #include "harness/diagnostics/dsp54_sync_probe.h"
@@ -62,11 +60,6 @@ static int c54x_slottimer_assert_bit3(Dsp54MachineStamp now, int suppress)
     return line_was_high;
 }
 
-/* Service the physical CTSI/P0F one-shot at the host-tick boundary.  This
- * helper is called once before DSP instruction stepping and once after the
- * slice; the deadline is cleared on entry, so the latter only handles a
- * compare that became due during the slice and cannot double-service an
- * already handled event. */
 static Dsp54BridgeRfCounterStamp ctsi_rf_counter_stamp(
     const Dsp54BridgeCtx *bridge, Dsp54MachineStamp now)
 {
@@ -157,6 +150,8 @@ static void c54x_complete_rach_tx(Dsp54BridgeCtx *bridge,
         origin.air_start_cycle, report_cycle);
 }
 
+/* The scheduler services due compares at a host-clock boundary. A ROM6
+ * counter write can also service a pending match before reprogramming. */
 void dsp54_bridge_slottimer_service(Dsp54BridgeCtx *bridge,
                                     Dsp54MachineStamp now,
                                     const DspTickServices *services)
@@ -173,6 +168,7 @@ void dsp54_bridge_slottimer_service(Dsp54BridgeCtx *bridge,
                 uint64_t next_deadline = 0u;
                 uint64_t consumed_deadline = bridge->slottimer_deadline;
                 uint16_t active_compare = bridge->rf_frame_counter.compare;
+                if (bridge->sem.rf_runtime) bridge->sem.rf_runtime->tail_until = 0;
 
                 dsp54_bridge_rf_counter_trace(
                     &bridge->rf_frame_counter,
@@ -223,6 +219,7 @@ void dsp54_bridge_slottimer_service(Dsp54BridgeCtx *bridge,
                     g_hot_env.ctsi_port0f_trace,
                     bridge->rf_frame_counter.compare, status);
                 bridge->slottimer_p0e_armed = 0;
+                bridge->slottimer_last_match_plus_one = consumed_deadline + 1u;
                 ++bridge->slottimer_fires;
                 (void)c54x_slottimer_assert_bit3(now, 0);
             }
@@ -480,6 +477,7 @@ void dsp54_bridge_slottimer_service(Dsp54BridgeCtx *bridge,
                   /* Keep the request latch low in the aggregate-line model;
                    * the release hook will explicitly synthesize one edge
                    * after 0x9D37 restores the event limit. */
+                  g_bc->cmdlevel_sample_current = false;
                   g_cmdlevel_state = 0;
                   fprintf(stderr,
                           "[dsp54] CTSI-HOLD-SERVING3800 match host=%llu "
@@ -508,6 +506,7 @@ void dsp54_bridge_slottimer_service(Dsp54BridgeCtx *bridge,
                   /* Keep the request latch low in the aggregate-line model;
                    * the release hook will synthesize one edge after 0x9D37
                    * restores the event limit. */
+                  g_bc->cmdlevel_sample_current = false;
                   g_cmdlevel_state = 0;
                   fprintf(stderr,
                           "[dsp54] CTSI-HOLD-TERMINAL-SERVICE match host=%llu "
@@ -759,3 +758,18 @@ void dsp54_ctsi_test_service_slottimer(Dsp54MachineStamp now, void *rf)
                                    &services);
 }
 #endif
+
+Dsp54RfCounterEqualityPolicy dsp54_bridge_counter_write_policy(
+    Dsp54BridgeCtx *bridge, Dsp54MachineStamp now)
+{
+    /* A compare write can replace a match before post-slice service. */
+    if (bridge->rf_frame_counter.compare_armed &&
+        now.mono_cycles >= bridge->slottimer_deadline)
+        dsp54_bridge_slottimer_service(bridge, now, &bridge->tick_svc);
+
+    /* Once the match has been delivered, schedule only a future match. */
+    uint64_t last = bridge->slottimer_last_match_plus_one;
+    return last && now.mono_cycles - (last - 1u) < GSM_QS_PER_MCU_CYCLE
+        ? DSP54_RF_COUNTER_STRICTLY_FUTURE
+        : DSP54_RF_COUNTER_INCLUDE_CURRENT;
+}

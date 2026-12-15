@@ -17,14 +17,26 @@
 extern "C" {
 #endif
 
+enum {
+    COBBA_P39_FIRE_NONE = 0,
+    COBBA_P39_FIRE_BAD = 1, /* Internal tag. PA38 reports zero. */
+    COBBA_P39_FIRE_CLEAN = 0x20,
+    COBBA_P39_FIRE_CORRECTABLE = 0x40,
+    COBBA_P39_FIRE_STATUS_MASK = 0x60,
+};
+
 typedef struct {
     uint16_t words[14];
     uint16_t readback[15];
+    /* The FIRE fields occupy previously zeroed bridge snapshot padding. */
+    uint16_t fire_error_mask;
     uint64_t cipher_read_cycle;
     unsigned write_count;
     unsigned read_index;
     uint8_t phase;
     uint8_t result_words;
+    uint8_t fire_error_position;
+    uint8_t fire_result;
     void (*block_commit_cb)(void *opaque);
     void *block_commit_opaque;
 } CobbaP39State;

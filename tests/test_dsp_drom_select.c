@@ -1,10 +1,5 @@
-// Selected-image DROM paths come from the immutable catalog.  The profile
-// supplies only a verified image ID; every ROM4/ROM6 backend profile
-// therefore resolves its shared co-sim program and DROM from the catalog.
-//
-// DSP54_DROM/DSP54_NODROM are cleared first (cdbg_env memoizes per process,
-// so the clear must precede every dsp54 call) and restored on exit. Run from
-// the repo root (dump paths are cwd-relative, as in cosim runs).
+/* Exercise model selection and transactional loading through the same
+ * immutable image request used at handset startup. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,7 +9,8 @@
 #include "models/model.h"
 #include "models/dsp_image_catalog.h"
 #include "dsp/c54x/dct3_dsp54.h"
-#include "calypso_c54x_inspect.h"
+#include "dsp/c54x/dsp54_image_loader.h"
+#include "harness/dsp_image_request.h"
 
 static int g_pass, g_fail;
 #define CHECK(desc, cond) do { if (cond) { g_pass++; } \
@@ -38,18 +34,6 @@ static int dump_word(const char* path, unsigned want, unsigned* out) {
     return hit;
 }
 
-// Read one BE word out of a dsp54_dump_full .data image.
-static int data_word(const char* path, unsigned want, unsigned* out) {
-    FILE* f = fopen(path, "rb");
-    if (!f) return 0;
-    if (fseek(f, (long)want * 2L, SEEK_SET) != 0) { fclose(f); return 0; }
-    int hi = fgetc(f), lo = fgetc(f);
-    fclose(f);
-    if (hi == EOF || lo == EOF) return 0;
-    *out = ((unsigned)hi << 8) | (unsigned)lo;
-    return 1;
-}
-
 static int write_fixture(const char *path, const char *text)
 {
     FILE *f = fopen(path, "w");
@@ -60,10 +44,19 @@ static int write_fixture(const char *path, const char *text)
     return fclose(f) == 0;
 }
 
+static Dsp54ImageSelection selection_for(const char *name)
+{
+    const ModelProfile *profile = model_by_name(name);
+    Dsp54ImageRequest request;
+    dsp54_image_request_from_env(profile, &request);
+    return machine_select_dsp_image(profile, &request);
+}
+
 int main(void) {
-    const char* save_drom = getenv("DSP54_DROM") ? strdup(getenv("DSP54_DROM")) : NULL;
-    const char* save_nodrom = getenv("DSP54_NODROM") ? strdup(getenv("DSP54_NODROM")) : NULL;
+    unsetenv("DSP54_IMAGE");
+    unsetenv("DSP54_PROTOCOL_OVERRIDE");
     unsetenv("DSP54_DROM");
+    unsetenv("DSP54_DROM_GEOMETRY");
     unsetenv("DSP54_NODROM");
 
     // 1. Verified native-image bindings resolve both paths from the catalog.
@@ -212,112 +205,28 @@ int main(void) {
         remove(short_file);
     }
 
-    // 2c. PMST.DROM is a read overlay; same-address writes reach backing RAM.
+    /* Data stores under an active read overlay are exercised with real
+     * instructions in tests/c54/chips/test_mad2.c. Here the important
+     * contract is that a failed image change leaves the live chip intact. */
     {
-        C54xState *s = c54x_init();
-        const uint16_t table[] = { 0x2EC6u, 0x33D8u };
-
-        CHECK("DROM overlay fixture core created", s != NULL);
-        if (s) {
-            s->data[0xB041u] = 0x1111u;
-            s->data[0xB042u] = 0x2222u;
-            CHECK("DROM overlay installs independently of data backing",
-                  c54x_install_drom(s, 0xB041u, 2u, table) == 0);
-            s->pmst |= PMST_DROM;
-            CHECK("DROM-on read selects immutable table",
-                  c54x_test_data_load(s, 0xB042u) == 0x33D8u);
-            c54x_test_data_store(s, 0xB042u, 0x0004u);
-            CHECK("DROM-on store updates underlying data backing",
-                  s->data[0xB042u] == 0x0004u);
-            CHECK("DROM-on store does not corrupt visible table",
-                  c54x_test_data_load(s, 0xB042u) == 0x33D8u);
-            s->pmst &= (uint16_t)~PMST_DROM;
-            CHECK("DROM-off read reveals updated data backing",
-                  c54x_test_data_load(s, 0xB042u) == 0x0004u);
-            free(s);
-        }
+        Dsp54ImageSelection rom4 = selection_for("5110");
+        Dsp54ImageSelection rom6 = selection_for("8210");
+        Dsp54ImageSelection bad = rom6;
+        Dsp54BridgeImageLoadResult loaded;
+        Dsp54 *dsp = NULL;
+        CHECK("5110 loads the ROM4 table",
+              !dsp54_bridge_load_selected_image(&rom4, 0, &dsp, &loaded) &&
+              dsp && dsp54_data_peek(dsp, 0xB041) == 0x3986);
+        Dsp54 *live = dsp;
+        bad.drom_sha1[0] = bad.drom_sha1[0] == '0' ? '1' : '0';
+        CHECK("failed ROM6 DROM verification preserves the ROM4 device",
+              dsp54_bridge_load_selected_image(&bad, 0, &dsp, &loaded) != 0 &&
+              dsp && dsp == live && dsp54_data_peek(dsp, 0xB041) == 0x3986);
+        CHECK("8210 installs the ROM6 table after the failed attempt",
+              !dsp54_bridge_load_selected_image(&rom6, 0, &dsp, &loaded) &&
+              dsp && dsp54_data_peek(dsp, 0xB041) == 0x2EC6);
+        dsp54_destroy(dsp);
     }
-
-    // 3. Loader: default create -> 5110 word; model select -> per-model word.
-    {
-        // Scratch-dump dir: never hardcode /tmp — the surrounding tmpfs is
-        // quota-capped and flakes data writes with EIO (clean HEAD fails this
-        // section 35/4 with the identical signature). Makefile exports
-        // TMPDIR=repo tmp/ (roomy, gitignored); fall back to "." like
-        // test_mad2.c. Assertions below are unchanged — only the scratch dir.
-        const char* tmpdir = getenv("TMPDIR");
-        if (!tmpdir || !*tmpdir) tmpdir = ".";
-        char dump_prefix[512], dump_data[528];
-        char short_path[528];
-        snprintf(dump_prefix, sizeof dump_prefix, "%s/rom6_dromfix_t", tmpdir);
-        snprintf(dump_data, sizeof dump_data, "%s.data", dump_prefix);
-        snprintf(short_path, sizeof short_path, "%s/rom6_drom_short_%ld",
-                 tmpdir, (long)getpid());
-        remove(short_path);
-        CHECK("short checked-load fixture created",
-              write_fixture(short_path, "b000: 0001\n"));
-        Dsp54* d = dsp54_create(NULL, 0);
-        CHECK("dsp54_create succeeds", d != NULL);
-        if (d) {
-            unsigned w = 0;
-            int ok = dsp54_dump_full(d, dump_prefix) == 0 &&
-                     data_word(dump_data, 0xB041u, &w);
-            CHECK("default create lands 5110 word 0x3986 (negative control)",
-                  ok && w == 0x3986u);
-            {
-                const Dsp54ImageSpec *rom4 =
-                    dsp54_image_spec(DSP54_IMAGE_ROM4_PROGRAM);
-                const Dsp54ImageSpec *rom6 =
-                    dsp54_image_spec(DSP54_IMAGE_ROM6_PROGRAM);
-                Dsp54DromGeometry g4 = {
-                    (uint16_t)rom4->drom_geometry.address_base,
-                    rom4->drom_geometry.address_words,
-                };
-                Dsp54DromGeometry g6 = {
-                    (uint16_t)rom6->drom_geometry.address_base,
-                    rom6->drom_geometry.address_words,
-                };
-                Dsp54DromLoadResult result =
-                    dsp54_load_drom_checked(d, short_path, g6);
-                ok = dsp54_dump_full(d, dump_prefix) == 0 &&
-                     data_word(dump_data, 0xB041u, &w);
-                CHECK("checked short ROM6 load fails without partial mutation",
-                      result.error == DSP54_DROM_LOAD_INCOMPLETE && ok &&
-                      w == 0x3986u);
-                result = dsp54_load_drom_checked(d, rom4->drom_path, g4);
-                ok = dsp54_dump_full(d, dump_prefix) == 0 &&
-                     data_word(dump_data, 0xB041u, &w);
-                CHECK("checked ROM4 load succeeds", result.error ==
-                      DSP54_DROM_LOAD_OK && ok && w == 0x3986u);
-                result = dsp54_load_drom_checked(d, rom6->drom_path, g6);
-                ok = dsp54_dump_full(d, dump_prefix) == 0 &&
-                     data_word(dump_data, 0xB041u, &w);
-                CHECK("checked ROM6 load replaces ROM4 table",
-                      result.error == DSP54_DROM_LOAD_OK && ok &&
-                      w == 0x2EC6u);
-            }
-            dsp54_destroy(d);
-        }
-        remove(short_path);
-        {
-            static const char* const suffixes[] = {
-                ".prog", ".api", ".data", ".regs", ".pcring", ".spring",
-            };
-            size_t si;
-            char path[528];
-            for (si = 0; si < sizeof suffixes / sizeof suffixes[0]; si++) {
-                snprintf(path, sizeof path, "%s%s", dump_prefix, suffixes[si]);
-                remove(path);
-            }
-        }
-    }
-
-    if (save_drom) setenv("DSP54_DROM", save_drom, 1);
-    else unsetenv("DSP54_DROM");
-    if (save_nodrom) setenv("DSP54_NODROM", save_nodrom, 1);
-    else unsetenv("DSP54_NODROM");
-    free((void*)save_drom);
-    free((void*)save_nodrom);
 
     printf("dsp drom selection: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

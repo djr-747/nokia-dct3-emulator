@@ -33,6 +33,17 @@ typedef struct RegistrationResetLedger {
  * REG-BARRIER / REG-RESULT marker lines; observers stay structured. */
 typedef void (*RegistrationRunSink)(const char *line, void *ctx);
 
+/* Completion history tied to the delivered LU and the serving cell. */
+typedef struct RegistrationCompletion {
+    uint64_t step;
+    uint64_t lu_seq;
+    uint64_t lu_source_seq;
+    uint32_t config_epoch;
+    uint16_t lac, cid, arfcn;
+    uint8_t bsic;
+    uint8_t plmn[3];
+} RegistrationCompletion;
+
 typedef struct RegistrationRun {
     RegistrationSourceConfig source;
     uint8_t have_source;
@@ -52,13 +63,7 @@ typedef struct RegistrationRun {
      * observer first reaches COMPLETE. REGISTERED requires the live ledger
      * to still match this tuple. */
     uint8_t have_completion;
-    uint8_t completion_plmn[3];
-    uint16_t completion_lac;
-    uint16_t completion_cid;
-    uint16_t completion_arfcn;
-    uint8_t completion_bsic;
-    uint32_t completion_config_epoch;
-    uint64_t completion_step;
+    RegistrationCompletion completion;
     uint64_t registered_step;
     uint8_t last_handset_known;
     uint8_t last_handset_registered;
@@ -75,6 +80,19 @@ void registration_run_set_sink(RegistrationRun *run, RegistrationRunSink sink,
  * the new source must re-prove stability. */
 void registration_run_bind_source(RegistrationRun *run,
                                   const RegistrationSourceConfig *config);
+
+/* Seed the BTS completion latch from a loaded idle snapshot. The rebound
+ * handset source still has to prove that the current cell is serving. */
+void registration_run_restore_idle(RegistrationRun *run,
+                                    const GsmBtsRegistrationLedger *ledger,
+                                    uint64_t step);
+
+/* Restore a previously observed completion when a later service owns the
+ * dedicated channel. Require the saved cell and LU to match the BTS ledger. */
+void registration_run_restore_completion(RegistrationRun *run,
+                                          const RegistrationCompletion *saved,
+                                          const GsmBtsRegistrationLedger *ledger,
+                                          uint64_t step);
 
 /* Lifecycle boundary. RESET_BARRIER records the ledger entry (via
  * registration_run_note_reset_request, called with the latched reason at
@@ -105,6 +123,8 @@ void registration_run_step(RegistrationRun *run,
 void registration_run_finish(RegistrationRun *run, int halted,
                              int postmortem, uint64_t step);
 
+int registration_run_cell_matches(const RegistrationRun *run,
+                                  const GsmBtsRegistrationLedger *ledger);
 RegistrationVerdict registration_run_verdict(const RegistrationRun *run);
 const char *registration_run_verdict_name(RegistrationVerdict verdict);
 

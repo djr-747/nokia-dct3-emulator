@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Compare GUI-off/on 5110 snapshots after removing host-only serialization.
+"""Compare 5110 GUI-off/on runs under the same snapshot contract.
 
-The machine snapshot format currently carries a few process-local pointers and
-one duplicated pod region.  This test normalizes only those documented seams:
-MCORE's duplicated RF pod/cache/audio host state, the TCH audio source pointer,
-and C54x bridge/core callback wiring.  Functional ARM/RAM/MAD2 components,
-COBBA RF state, and DSP architectural state remain in the comparison.
+Host-only MCORE and RF fields are normalised. The DSP writer must zero
+its own borrowed pointers and reserved slots. Compare all DSP bytes and
+the complete architectural ARM, RAM, MAD2, RF and SIM components.
 """
 
 from __future__ import annotations
@@ -107,10 +105,30 @@ PROFILE_DEFAULTS = {
         # The native receive-window changes advance the same ACK and both
         # consume rows. The matched monitor-off/on runs preserve frames,
         # payload and canonical state.
-        "lu_step": 51201670,
+        # Preserving P10 at SCH handoff moves the first consume to
+        # 51201570 and the ACK to 51385078. The common FCCH origin moves
+        # those events to 51201658 and 51385178. Both monitor settings
+        # agree on the physical LU frames, cursors, ACK and snapshot state.
+        # With the NSM-1 HookDet pull-up the two monitor modes still
+        # deliver the same physical frames and ACK payload. Consumption
+        # now starts at 51181140 and the ACK is published at 51364782.
+        # Elapsed DSP grants and guest CLKMD shift the MCU steps and
+        # ring cursors. Monitor-off/on still agree on frames 2346/2349,
+        # the ACK payload and all canonical snapshot sections.
+        # Assigned SACCH sampling and the clean FIRE result advance the
+        # consume pair to 51160293/51160590 and the ACK to 51343539.
+        # Restoring the previous SACCH sampler and PA38 status reproduces
+        # the prior exact pins with the same air frames and ACK payload.
+        # NSM-1 v5.23 with the BLS-2 reads both records 10,136 steps
+        # later. On the same executable VBATT=0x2C0 and BSI=0x150 restore
+        # the previous pair and ACK. Air frames and payload stay identical.
+        # Native C54x and SIM, NSM-1 v5.23. Both monitor settings retain
+        # frames 2346/2349, the 297-step cursor interval and the full ACK.
+        # The reads shift by 247 MCU instructions and the ACK by 266.
+        "lu_consumes": [(201, 202, 51170676), (202, 219, 51170973)],
         "lu_block_fn": 2346,
         "lu_delivery_fn": 2349,
-        "ack_step": 51384841,
+        "ack_step": 51353922,
         "ack_data": "00800321012B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B",
     },
 }
@@ -197,8 +215,14 @@ LIVE_PEER_SCRIPT = OUTDIR / "live-peer-status.script"
 # CSD transmit and receive state add 6168 bytes to the COBBA region.
 # Cipher and receive-window state add 1496 more bytes. The authoritative
 # COBBA comparison still includes all of the new state.
-MCORE_LEN = 514744
-MCORE_COBBA_RF = (254264, 505768)       # duplicated; authoritative COBBA follows
+# Receive dwell, retune anchor and burst gain add 72 bytes to the radio.
+# The serialized alternate-cell state adds 40 bytes inside the BTS region.
+# Schema 13 skips the card and host reader. The remaining UART
+# moves the later MCORE fields by 424 bytes on this ABI.
+# The pre-mix codec callback follows the buzzer callback. The snapshot
+# writer leaves both host bindings zero in the machine pod.
+MCORE_LEN = 515288
+MCORE_COBBA_RF = (254688, 506304)       # reserved; authoritative COBBA follows
 # Exact host-only Mad2 audio fields that differ when the SDL sink is attached.
 # Keep the surrounding mixer/RF/audio state in the comparison.
 MCORE_AUDIO_HOST_FIELDS = [
@@ -208,27 +232,33 @@ MCORE_AUDIO_HOST_FIELDS = [
     (248704, 248712),                    # audio_rf_last_cyc
     (248748, 248749),                    # pcm_codec_seen
 ]
-MCORE_PCM_SOURCE = (250216, 250232)    # Mad2 host input callback/latch
-MCORE_DSP_SELECT = (250232, 250240)    # DspOps host function-table pointer
-MCORE_DSP_CACHE = (512256, 514736)      # derived DspHostServices cache/pointers
-MCORE_BUZZER_SINK = (514736, 514744)
-COBBA_FISH_FRAMES_PTR = (112568, 112576)  # tch_audio.fish_frames host pointer
+MCORE_PCM_SOURCE = (250640, 250656)    # Mad2 host input callback/latch
+MCORE_DSP_SELECT = (250656, 250664)    # DspOps host function-table pointer
+MCORE_DSP_CACHE = (512792, 515272)      # derived DspHostServices cache/pointers
+MCORE_BUZZER_SINK = (515272, 515280)
+MCORE_CODEC_SINK = (515280, 515288)
+COBBA_FISH_FRAMES_PTR = (112608, 112616)  # tch_audio.fish_frames host pointer
 
 DSP_HEADER = 16
 # v41 removes the bridge's RACH retry-backoff state; v42 persists the ROM6
 # fine-counter rollover count; v43 appends the P0C readback latch; v44
 # appends the P13 readback latch; v45 persists the mailbox post baseline;
 # v46 gives ROM4 independent PA1/PA2 state without changing the layout;
-# v48 persists the ROM4 receive IRQ owner and pending TS0 capture.
-# Context size and host pointer offsets
-# remain compiler-derived; all remaining DSP bytes are compared.
-DSP_VERSION = 48
-DSP_CORE_HEADER = 16
-C54X_CORE_VERSION = 3
-C54X_API_WORDS = 8192
-MCORE_RUNTIME_IDENTITY = (250244, 250263)  # current typed 19-byte member
+# v48 persists the ROM4 receive IRQ owner and pending TS0 capture;
+# v49 records a pending PA04 measurement in DSP clocks;
+# v50 stores the native coded xCCH TX collector before the core blob;
+# v51 persists the last ROM6 counter match.
+# v52 stores P0F assignment history. v53 through v59 add AccIF serial
+# state and the MU4 link, keys and controller. Compare all of that state
+# and require the live-board pointer to be null in a saved context.
+# v60 appends the borrowed service cable. Reject a live UART binding
+# before comparing architectural state, just as for the MU4 board.
+# v61 replaces the old nested interpreter dump with a pointer-free
+# device image. v62 includes ROM4 PRAM. v63 removes retired host slots.
+DSP_VERSION = 63
+MCORE_RUNTIME_IDENTITY = (250668, 250687)  # current typed 19-byte member
 
-# Only these reviewed host wiring fields are normalized. Their offsets and
+# These host wiring fields must be zero in the image. Their offsets and
 # widths are compiler-derived from production structures, not snapshots.
 DSP_CTX_HOST_FIELDS = (
     'owner',
@@ -257,28 +287,12 @@ DSP_CTX_HOST_FIELDS = (
     'rach_service.bts_lock_fn',
     'rach_service.bts_lock_read',
     'rach_service.tx_iq_observer',
-    'snap_cache',
 )
-C54X_HOST_FIELDS = (
-    'api_ram',
-    'api_write_cb',
-    'api_write_cb_opaque',
-    'data_write_cb',
-    'data_write_cb_opaque',
-    'data_write_interest',
-    'edge_hook',
-    'edge_opaque',
-    'core_int_hook',
-    'core_int_opaque',
-    'irq_contract_fault_hook',
-    'irq_contract_fault_opaque',
-    'port_read_hook',
-    'port_write_hook',
-    'port_hook_opaque',
-)
+DSP_CTX_ZERO_FIELDS = ('sem.rf_runtime', 'accessory.controller.board',
+                       'accessory.external')
 DSP_LAYOUT: Dict[str, int] = {}
 
-# The MCORE payload is a raw Dct3Machine pod; the COBBA payload starts with
+# The MCORE pod omits the card and reader. The COBBA payload starts with
 # CobbaRfState. Compile against current headers/serializer so layout drift
 # cannot cause unrelated bytes to be normalized accidentally.
 LAYOUT_HELPER_SOURCE = r'''
@@ -289,89 +303,119 @@ LAYOUT_HELPER_SOURCE = r'''
 #include "machine/machine.h"
 #include "machine/cobba_snapshot.c"
 #include "dsp/c54x/dsp54_bridge_internal.h"
-
-static size_t snapshot_fish_offset(void)
-{
-    CobbaRfState probe;
-    CobbaRfState *st = &probe;
-    size_t off = 0u;
-    size_t found = (size_t)-1;
-
-#define COBBA_LAYOUT_FIELD(f) do { \
-    uintptr_t start = (uintptr_t)(void *)&(f); \
-    uintptr_t target = (uintptr_t)(void *)&probe.radio.tch_audio.fish_frames; \
-    if (target >= start && target < start + sizeof(f)) \
-        found = off + (size_t)(target - start); \
-    off += sizeof(f); \
-} while (0);
-    COBBA_RF_SNAPSHOT_FIELDS(COBBA_LAYOUT_FIELD)
-#undef COBBA_LAYOUT_FIELD
-    return found;
-}
+#include "dsp/c54x/dsp54_device.h"
 
 int main(void)
 {
-    printf("mcore_len=%zu\n", sizeof(Dct3Machine));
+    /* Schema 13 packs MCORE around the separately serialized card and the
+       host-only reader. Project offsets into that payload before comparing
+       them to the reviewed host masks. Never skip any UART bytes. */
+    const size_t sim_end = offsetof(Dct3Machine, mad2.sim) + sizeof(SimState);
+    const size_t hole = sim_end - offsetof(Dct3Machine, mad2.sim.card);
+#define CORE_AT(member) (offsetof(Dct3Machine, member) - \
+        (offsetof(Dct3Machine, member) >= sim_end ? hole : 0))
+    printf("mcore_len=%zu\n", sizeof(Dct3Machine) - hole);
     printf("cobba_start=%zu cobba_end=%zu\n",
-           offsetof(Dct3Machine, cobba_rf),
-           offsetof(Dct3Machine, cobba_rf) +
+           CORE_AT(cobba_rf),
+           CORE_AT(cobba_rf) +
                sizeof(((Dct3Machine *)0)->cobba_rf));
     printf("pcm_rate=%zu pcm_rate_end=%zu audio_last=%zu audio_last_end=%zu "
            "audio_last_codec=%zu audio_last_codec_end=%zu "
            "audio_rf_last=%zu audio_rf_last_end=%zu codec=%zu codec_end=%zu\n",
-           offsetof(Dct3Machine, mad2.pcm_rate),
-           offsetof(Dct3Machine, mad2.pcm_rate) +
+           CORE_AT(mad2.pcm_rate),
+           CORE_AT(mad2.pcm_rate) +
                sizeof(((Dct3Machine *)0)->mad2.pcm_rate),
-           offsetof(Dct3Machine, mad2.audio_last_cyc),
-           offsetof(Dct3Machine, mad2.audio_last_cyc) +
+           CORE_AT(mad2.audio_last_cyc),
+           CORE_AT(mad2.audio_last_cyc) +
                sizeof(((Dct3Machine *)0)->mad2.audio_last_cyc),
-           offsetof(Dct3Machine, mad2.audio_last_codec_cyc),
-           offsetof(Dct3Machine, mad2.audio_last_codec_cyc) +
+           CORE_AT(mad2.audio_last_codec_cyc),
+           CORE_AT(mad2.audio_last_codec_cyc) +
                sizeof(((Dct3Machine *)0)->mad2.audio_last_codec_cyc),
-           offsetof(Dct3Machine, mad2.audio_rf_last_cyc),
-           offsetof(Dct3Machine, mad2.audio_rf_last_cyc) +
+           CORE_AT(mad2.audio_rf_last_cyc),
+           CORE_AT(mad2.audio_rf_last_cyc) +
                sizeof(((Dct3Machine *)0)->mad2.audio_rf_last_cyc),
-           offsetof(Dct3Machine, mad2.pcm_codec_seen),
-           offsetof(Dct3Machine, mad2.pcm_codec_seen) +
+           CORE_AT(mad2.pcm_codec_seen),
+           CORE_AT(mad2.pcm_codec_seen) +
                sizeof(((Dct3Machine *)0)->mad2.pcm_codec_seen));
     /* The canonical mask includes tail padding before dsp_selected. */
     printf("pcm_source=%zu pcm_source_fields_end=%zu pcm_source_end=%zu\n",
-           offsetof(Dct3Machine, mad2.pcm_source),
-           offsetof(Dct3Machine, mad2.pcm_source_valid_mask) +
+           CORE_AT(mad2.pcm_source),
+           CORE_AT(mad2.pcm_source_valid_mask) +
                sizeof(((Dct3Machine *)0)->mad2.pcm_source_valid_mask),
-           offsetof(Dct3Machine, dsp_selected));
+           CORE_AT(dsp_selected));
     printf("dsp_selected=%zu dsp_selected_end=%zu\n",
-           offsetof(Dct3Machine, dsp_selected),
-           offsetof(Dct3Machine, dsp_selected) +
+           CORE_AT(dsp_selected),
+           CORE_AT(dsp_selected) +
                sizeof(((Dct3Machine *)0)->dsp_selected));
     printf("runtime_identity=%zu runtime_identity_end=%zu\n",
-           offsetof(Dct3Machine, runtime_identity),
-           offsetof(Dct3Machine, runtime_identity) +
+           CORE_AT(runtime_identity),
+           CORE_AT(runtime_identity) +
                sizeof(((Dct3Machine *)0)->runtime_identity));
-    printf("dsp_host_start=%zu\n", offsetof(Dct3Machine, dsp_svc_magic));
+    printf("dsp_host_start=%zu\n", CORE_AT(dsp_svc_magic));
     printf("buzzer_sink=%zu buzzer_sink_end=%zu\n",
-           offsetof(Dct3Machine, buzzer_control_sink),
-           offsetof(Dct3Machine, buzzer_control_sink) +
+           CORE_AT(buzzer_control_sink),
+           CORE_AT(buzzer_control_sink) +
                sizeof(((Dct3Machine *)0)->buzzer_control_sink));
+    printf("codec_sink=%zu codec_sink_end=%zu\n",
+           CORE_AT(codec_output_sink),
+           CORE_AT(codec_output_sink) +
+               sizeof(((Dct3Machine *)0)->codec_output_sink));
+#undef CORE_AT
+    /* These are comparison inputs, never host masks. The radio snapshot
+       includes both the RF structure and the field table. Derive the
+       duplicate cursor offset from the writer, in declaration order. */
+    static CobbaRfState sample;
+    CobbaRfState *st = &sample;
+    size_t pos = sizeof sample, duplicate = 0;
+    const size_t cursor = offsetof(CobbaRfState, radio.p1_stream.assignment_generation);
+    _Static_assert(sizeof sample.radio.p1_stream.assignment_generation == 4, "P1 cursor");
+    _Static_assert(sizeof sample.radio.p1_generation == 8, "P1 generation");
+    _Static_assert(sizeof sample.radio.rx_assignment.valid == 1, "RX validity");
+#define SCAN(f) do { \
+    if ((void *)&(f) == (void *)&st->radio.p1_stream) \
+        duplicate = pos + cursor - offsetof(CobbaRfState, radio.p1_stream); \
+    pos += sizeof(f); \
+} while (0);
+    COBBA_RF_SNAPSHOT_FIELDS(SCAN)
+#undef SCAN
+    if (pos != cobba_rf_snapshot_size() || !duplicate) return 2;
+    printf("p1_generation=%zu p1_assignment=%zu p1_duplicate=%zu rx_valid=%zu\n",
+           offsetof(CobbaRfState, radio.p1_generation), cursor, duplicate,
+           offsetof(CobbaRfState, radio.rx_assignment.valid));
+#define UART_FIELD(f) _Static_assert(sizeof(((SimState *)0)->f) == 2 && \
+        offsetof(SimState, f) + 2 <= offsetof(SimState, card), "UART index"); \
+    printf("uart_" #f "=%zu\n", offsetof(SimState, f))
+    UART_FIELD(rx_head);
+    UART_FIELD(rx_tail);
+    UART_FIELD(rx_stage_head);
+    UART_FIELD(rx_stage_tail);
+    UART_FIELD(tx_len);
+    UART_FIELD(apdu_len);
+#undef UART_FIELD
+    const size_t fish = offsetof(CobbaRfState, radio.tch_audio.fish_frames);
     printf("fish_start=%zu fish_end=%zu snapshot_len=%zu\n",
-           snapshot_fish_offset(),
-           snapshot_fish_offset() +
+           fish,
+           fish +
                sizeof(((CobbaRfState *)0)->radio.tch_audio.fish_frames),
            cobba_rf_snapshot_size());
-    printf("dsp_ctx_len=%zu c54x_state_len=%zu api_words=%u pointer_bytes=%zu "
-           "little_endian=%u\n", sizeof(Dsp54BridgeCtx), sizeof(C54xState),
-           (unsigned)C54X_API_SIZE, sizeof(void *),
+    printf("dsp_ctx_len=%zu dsp_tx_len=%zu device_len=%zu pointer_bytes=%zu "
+           "little_endian=%u\n", sizeof(Dsp54BridgeCtx), sizeof(Dsp54CodedXcchTxRuntime),
+           dsp54_device_state_size(), sizeof(void *),
            (unsigned)(*(const uint8_t *)&(const uint16_t){1}));
-#define HOST_FIELD(type, label, member) do { \
-    _Static_assert(__builtin_classify_type(((type *)0)->member) == 5, \
-                   "reviewed host field is no longer a pointer"); \
+#define HOST_SLOT(type, label, member) do { \
     _Static_assert(sizeof(((type *)0)->member) == sizeof(void *), \
                    "reviewed host field is no longer pointer-sized"); \
     printf(label "=%zu " label "_end=%zu\n", offsetof(type, member), \
            offsetof(type, member) + sizeof(((type *)0)->member)); \
 } while (0)
+#define HOST_FIELD(type, label, member) do { \
+    _Static_assert(__builtin_classify_type(((type *)0)->member) == 5, \
+                   "reviewed host field is no longer a pointer"); \
+    HOST_SLOT(type, label, member); \
+} while (0)
     /* DSP_HOST_FIELDS */
 #undef HOST_FIELD
+#undef HOST_SLOT
     return 0;
 }
 '''
@@ -381,8 +425,7 @@ def dsp_layout_helper_source() -> str:
     fields = []
     for prefix, type_name, members in (
             ("ctx", "Dsp54BridgeCtx", DSP_CTX_HOST_FIELDS),
-            ("core", "C54xState", C54X_HOST_FIELDS),
-            ("zero", "Dsp54BridgeCtx", ("sem.rf_runtime",))):
+            ("zero", "Dsp54BridgeCtx", DSP_CTX_ZERO_FIELDS)):
         for member in members:
             label = prefix + "_" + member.replace(".", "_")
             fields.append(f'HOST_FIELD({type_name}, "{label}", {member});')
@@ -397,18 +440,11 @@ def current_dsp_writer_guard(root: Path) -> None:
     recognize only the audited current writer envelope.
     """
     bridge = (root / "src/dsp/c54x/dsp54_bridge_snapshot.c").read_text()
-    core = (root / "third_party/c54x/calypso_c54x.c").read_text()
     checks = (
         (bridge, rf"#define\s+DSP54_SNAP_VERSION\s+{DSP_VERSION}u\b"),
         (bridge, rf"#define\s+DSP54_SNAP_HDR\s+{DSP_HEADER}u\b"),
         (bridge, r'#define\s+DSP54_SNAP_MAGIC\s+"D54SNAP\\0"'),
-        (core, r"#define\s+C54X_SNAP_MAGIC\s+0x35345053u\b"),
-        (core, rf"#define\s+C54X_SNAP_VERSION\s+{C54X_CORE_VERSION}u\b"),
-        (core, r"struct c54x_snap_hdr\s*\{\s*uint32_t "
-               r"magic, version, state_size, api_words;\s*\};"),
-        (core, rf"struct c54x_snap_hdr h = \{{ C54X_SNAP_MAGIC, "
-               r"C54X_SNAP_VERSION, \(uint32_t\)sizeof\(C54xState\),"
-               r"\s*api_ram \? \(uint32_t\)C54X_API_SIZE : 0u \};"),
+        (bridge, r"return dsp54_device_save\(c->dsp,"),
     )
     if any(re.search(pattern, source) is None for source, pattern in checks):
         fail("DSP writer envelope changed; review the current reader contract")
@@ -439,11 +475,11 @@ def layout_guard() -> None:
         source.write_text(dsp_layout_helper_source(), encoding="utf-8")
         command = [compiler, "-std=gnu11", "-O0", "-Isrc",
                    "-Ithird_party/mgba-arm/include", "-Itools",
-                   "-Ithird_party/c54x", "-Ithird_party/c54x/inc",
                    "-Isrc/dsp/c54x",
                    f"-DC54X_DIAGNOSTIC_BUILD={int(mode == 'diag')}",
                    "-ffunction-sections", "-fdata-sections",
-                   str(source), "-Wl,--gc-sections", "-o", str(binary)]
+                   str(source), "src/dsp/c54x/dsp54_device_state.c",
+                   "-Wl,--gc-sections", "-o", str(binary)]
         try:
             built = subprocess.run(command, cwd=root, text=True,
                                    stdout=subprocess.PIPE,
@@ -475,7 +511,6 @@ def layout_guard() -> None:
     expected = {
         "pointer_bytes": 8,
         "little_endian": 1,
-        "api_words": C54X_API_WORDS,
         "mcore_len": MCORE_LEN,
         "cobba_start": MCORE_COBBA_RF[0],
         "cobba_end": MCORE_COBBA_RF[1],
@@ -498,6 +533,8 @@ def layout_guard() -> None:
         "dsp_host_start": MCORE_DSP_CACHE[0],
         "buzzer_sink": MCORE_BUZZER_SINK[0],
         "buzzer_sink_end": MCORE_BUZZER_SINK[1],
+        "codec_sink": MCORE_CODEC_SINK[0],
+        "codec_sink_end": MCORE_CODEC_SINK[1],
         "fish_start": COBBA_FISH_FRAMES_PTR[0],
         "fish_end": COBBA_FISH_FRAMES_PTR[1],
     }
@@ -512,12 +549,15 @@ def layout_guard() -> None:
                           f"expected buzzer_sink={values.get('buzzer_sink')}")
     if values.get("pcm_source_fields_end", 0) > values.get("pcm_source_end", 0):
         mismatches.append("PCM source fields extend past their mask boundary")
+    for field, width in (("p1_generation", 8), ("p1_assignment", 4),
+                         ("p1_duplicate", 4), ("rx_valid", 1)):
+        if values.get(field, -1) < 0 or values[field] + width > values["snapshot_len"]:
+            mismatches.append(f"invalid RF stream layout for {field}")
     if values.get("fish_end", 0) > values.get("snapshot_len", 0):
         mismatches.append("fish pointer range exceeds RF snapshot length")
     for prefix, fields, extent in (
             ("ctx", DSP_CTX_HOST_FIELDS, values.get("dsp_ctx_len", 0)),
-            ("core", C54X_HOST_FIELDS, values.get("c54x_state_len", 0)),
-            ("zero", ("sem.rf_runtime",), values.get("dsp_ctx_len", 0))):
+            ("zero", DSP_CTX_ZERO_FIELDS, values.get("dsp_ctx_len", 0))):
         if extent <= 0:
             mismatches.append(f"layout guard omitted {prefix} extent")
         for member in fields:
@@ -587,17 +627,18 @@ def canonical_mad2(payload: bytes) -> bytes:
     if "MCORE" not in comps or len(comps["MCORE"]) != MCORE_LEN:
         fail(f"unexpected MCORE length {len(comps.get('MCORE', b''))}")
     core = bytearray(comps["MCORE"])
-    # mach_machine_pod() currently leaves these composition-owned regions out
-    # of the pod copy.  Their authoritative state is serialized in COBBA/DSP
-    # sections or reconstructed from the machine edge, so raw MCORE bytes here
-    # are host stack/cache data rather than a second emulated state source.
+    for name, (start, end) in (("buzzer", MCORE_BUZZER_SINK),
+                               ("codec", MCORE_CODEC_SINK)):
+        if any(core[start:end]):
+            fail(f"host {name} sink leaked into MCORE")
+    # Normalize host-only fields. COBBA/DSP sections own the RF and DSP
+    # image, and the machine edge reconstructs the runtime caches.
     clear_ranges(core, [
         *MCORE_AUDIO_HOST_FIELDS,
         MCORE_PCM_SOURCE,
         MCORE_DSP_SELECT,
         MCORE_COBBA_RF,
         MCORE_DSP_CACHE,
-        MCORE_BUZZER_SINK,
     ], "MCORE")
     out = bytearray()
     # Preserve component tags and payload lengths; canonicalize MCORE only.
@@ -613,7 +654,7 @@ def canonical_cobba(payload: bytes) -> bytes:
     if len(payload) < COBBA_FISH_FRAMES_PTR[1]:
         fail(f"unexpected COBBA length {len(payload)}")
     out = bytearray(payload)
-    # CobbaRfSnapshot starts with X((*st)); tch_audio is explicitly host-only
+    # The COBBA section starts with a CobbaRfState copy. tch_audio is host-only
     # live-peer policy in gsm_radio_tch_audio_state.h.  The remaining RF/BTS
     # aggregate is retained byte-for-byte as the authoritative RF state.
     clear_ranges(out, [COBBA_FISH_FRAMES_PTR], "COBBA")
@@ -624,8 +665,10 @@ def canonical_dsp(payload: bytes) -> bytes:
     if not DSP_LAYOUT:
         fail("DSP layout probe must run before reading snapshots")
     ctx_len = DSP_LAYOUT["dsp_ctx_len"]
-    state_len = DSP_LAYOUT["c54x_state_len"]
-    expected_len = DSP_HEADER + ctx_len + DSP_CORE_HEADER + state_len + 2 * C54X_API_WORDS
+    state_len = DSP_LAYOUT["device_len"]
+    if state_len <= 0:
+        fail("empty native device image")
+    expected_len = DSP_HEADER + ctx_len + DSP_LAYOUT["dsp_tx_len"] + state_len
     if len(payload) != expected_len:
         fail(f"unexpected DSP payload length {len(payload)}, expected {expected_len}")
     if payload[:8] != b"D54SNAP\0":
@@ -633,27 +676,12 @@ def canonical_dsp(payload: bytes) -> bytes:
     version, stored_ctx_len = struct.unpack_from("<II", payload, 8)
     if version != DSP_VERSION or stored_ctx_len != ctx_len:
         fail(f"unsupported D54SNAP version/context {version}/{stored_ctx_len}")
-    core_start = DSP_HEADER + ctx_len
-    core_magic, core_ver, stored_state_len, api_words = struct.unpack_from(
-        "<IIII", payload, core_start)
-    if (core_magic != 0x35345053 or core_ver != C54X_CORE_VERSION or
-            stored_state_len != state_len or api_words != C54X_API_WORDS):
-        fail("unexpected C54x core snapshot contract")
-    out = bytearray(payload)
-    ctx = bytearray(out[DSP_HEADER:core_start])
-    zero_first, zero_last = dsp_host_ranges("zero", ("sem.rf_runtime",))[0]
-    if any(ctx[zero_first:zero_last]):
-        fail("DSP writer did not scrub sem.rf_runtime")
-    clear_ranges(ctx, dsp_host_ranges("ctx", DSP_CTX_HOST_FIELDS),
-                 "DSP context")
-    out[DSP_HEADER:core_start] = ctx
-    state_start = core_start + DSP_CORE_HEADER
-    state = bytearray(out[state_start:state_start + state_len])
-    clear_ranges(state, dsp_host_ranges("core", C54X_HOST_FIELDS),
-                 "C54x state")
-    out[state_start:state_start + state_len] = state
-    # All counters, flags, registers, program/data memory and API words remain.
-    return bytes(out)
+    # Encoders must clear process-local state before handing out the image.
+    for prefix, members in (("zero", DSP_CTX_ZERO_FIELDS), ("ctx", DSP_CTX_HOST_FIELDS)):
+        for member, (first, last) in zip(members, dsp_host_ranges(prefix, members)):
+            if any(payload[DSP_HEADER + first:DSP_HEADER + last]):
+                fail(f"DSP snapshot contains live host state in {member}")
+    return payload
 
 
 def canonical_sections(blob: bytes) -> Dict[str, bytes]:
@@ -668,7 +696,7 @@ def canonical_sections(blob: bytes) -> Dict[str, bytes]:
         elif tag == "DSP":
             out[tag] = canonical_dsp(payload)
         else:
-            # ARM, RAM, SIMOVL, and SIM are architectural or machine-owned
+            # ARM, RAM, and SIM are architectural or machine-owned
             # state and must remain identical; no RAM-only shortcut is used.
             out[tag] = payload
     return out
@@ -858,14 +886,12 @@ def protocol_outcome(log: str, name: str) -> Dict[str, Sequence[str]]:
                  f"got {[(row[1], row[2]) for row in ack]}")
         between = [row for row in consumed
                    if lu[0][0] < row[0] < ack[0][0]]
-        if not between:
-            fail(f"{name}: no MCU D2M consume between physical LU and handset ACK")
-        # Keep the former LU observation step as the lower edge of this
-        # scheduler-side consume window; CONSUMED rows expose cursor movement,
-        # not the consumed record's operation or payload.
-        if any(row[1][2] <= PROFILE["lu_step"] for row in between):
-            fail(f"{name}: D2M consume was not after LU boundary step "
-                 f"{PROFILE['lu_step']}: {[row[1][2] for row in between]}")
+        # The cursor trace records which ring words the MCU consumed.
+        # Verify both movements and steps independently of the ACK payload.
+        reads = [row[1] for row in between]
+        if reads != PROFILE["lu_consumes"]:
+            fail(f"{name}: expected LU to ACK reads {PROFILE['lu_consumes']}, "
+                 f"got {reads}")
         physical = [f"LU_ACCEPT block_fn={lu[0][1][1]} "
                     f"delivery_fn={lu[0][1][2]}"]
         physical.extend(f"MCU_D2M_CONSUMED cursor={row[1][0]}->{row[1][1]} "
@@ -964,10 +990,12 @@ def main() -> int:
         f.write(f"canonicalized=MCORE audio={MCORE_AUDIO_HOST_FIELDS} "
                 f"pcm_source={MCORE_PCM_SOURCE} dsp_selected={MCORE_DSP_SELECT} "
                 f"duplicated_cobba_rf={MCORE_COBBA_RF} dsp_cache={MCORE_DSP_CACHE} "
-                f"buzzer_sink={MCORE_BUZZER_SINK}; "
+                f"assert_zero_buzzer={MCORE_BUZZER_SINK} "
+                f"assert_zero_codec={MCORE_CODEC_SINK}; "
                 f"COBBA fish_frames={COBBA_FISH_FRAMES_PTR}; "
                 f"D54SNAP context_host_fields={DSP_CTX_HOST_FIELDS} "
-                f"core_host_fields={C54X_HOST_FIELDS}; rf_runtime=assert_zero\n")
+                f"device_bytes={DSP_LAYOUT['device_len']} "
+                f"assert_zero={DSP_CTX_ZERO_FIELDS}\n")
         f.write("canonical_sha256:\n")
         for tag in sorted(off_ch):
             f.write(f"  {tag} off={off_ch[tag]} on={on_ch[tag]}\n")

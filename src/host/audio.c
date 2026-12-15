@@ -35,10 +35,25 @@
 
 #include "hw/mad2/mad2.h"
 #include "hw/mad2/mmio.h"
+#include "hw/cobba/cobba_audio.h"
 #include "host/audio.h"
 #include "machine/machine.h"  // machine_from_mad2 + flipped (ctx,svc) dispatch (10C)
 
 #include <string.h>
+
+int emu_led_bits(Dct3Machine *mach)
+{
+    Mad2 *m = &mach->mad2;
+    const LedSpec *led = m->model ? &m->model->led : NULL;
+    if (!led || !led->cobba_lcd_mask)
+        return (m->led_lcd ? 1 : 0) | (m->led_kbd ? 2 : 0);
+
+    const DspOps *dsp = machine_active_dsp(mach);
+    const void *ctx = dsp ? machine_dsp_ctx(m, dsp) : NULL;
+    const uint8_t pins = ctx && dsp->cobba_pdata ? dsp->cobba_pdata(ctx) : 0;
+    return (pins & led->cobba_lcd_mask ? 1 : 0) |
+           (pins & led->cobba_kbd_mask ? 2 : 0);
+}
 
 // Buzzer square-wave amplitude (matches the legacy frontend synth level; below full-scale
 // so the buzzer + tone sum without clipping: 8000 + 2*2600 = 13200 < 32767).
@@ -71,6 +86,147 @@
 static Dct3Machine *emu_audio_machine(Mad2 *m)
 {
     return machine_from_mad2(m);
+}
+
+bool emu_audio_cobba_mic_connected(Mad2 *m, uint16_t control, uint16_t gain, uint16_t pdata)
+{
+    Dct3Machine *mach = emu_audio_machine(m);
+    const Dct3AudioConnector connector = machine_audio_connector(mach);
+    if (connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET) {
+        // MA4 audio diagram: MBIAS supplies MIC2. XMIC feeds MIC1 and MIC3
+        // and the headset microphone draws its bias from AUXOUT.
+        const unsigned mic = (gain >> 10) & 3u;
+        if (mic == 2u)
+            return (control & COBBA_AUDIO_MBIAS) != 0;
+        return mic != 0u && machine_audio_accessory(mach) == DCT3_ACCESSORY_HEADSET &&
+               (control & (COBBA_AUDIO_AUX_1V5 | COBBA_AUDIO_AUX_2V1));
+    }
+    if (connector == DCT3_AUDIO_CONNECTOR_NSE6_HEADSET) {
+        const unsigned mic = (gain >> 10) & 3u;
+        if (mic == 2u) {
+            // US8 sheets A3-7/8: MAD2 MCUGenOut5 drives MICBIAS via
+            // R267 to V250 from the dedicated MCU output latch.
+            return m->mem &&
+                (m->mem[(MMIO_BASE + IO_PUP_GENOUT) & m->mem_mask] & 0x20u);
+        }
+        return mic == 3u && machine_audio_accessory(mach) == DCT3_ACCESSORY_HEADSET &&
+               (control & (COBBA_AUDIO_AUX_1V5 | COBBA_AUDIO_AUX_2V1));
+    }
+    if (connector == DCT3_AUDIO_CONNECTOR_NSE5_SYSTEM ||
+        connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM) {
+        const unsigned mic = (gain >> 10) & 3u;
+        if (mic == 2u)
+            return (control & COBBA_AUDIO_MBIAS) != 0;
+        if (mic == 0u)
+            return false;
+
+        // Both MIC1 and MIC3 couple to XMIC. The headset hook loads XEAR
+        // and leaves the microphone connected.
+        const Dct3AudioAccessory accessory = machine_audio_accessory(mach);
+        const bool mad2wd1 = connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM;
+        if (accessory == DCT3_ACCESSORY_HEADSET)
+            return (control & (COBBA_AUDIO_AUX_1V5 | COBBA_AUDIO_AUX_2V1)) &&
+                   (!mad2wd1 || mad2wd1_pd2_high(m->mem, m->mem_mask));
+        if (mad2wd1)
+            return accessory == DCT3_ACCESSORY_HANDSFREE &&
+                   m->ccont.charger_present && mad2wd1_pd2_high(m->mem, m->mem_mask);
+        return accessory == DCT3_ACCESSORY_HANDSFREE && (pdata & NSE5_HFU1_UNMUTE);
+    }
+    if (dct3_audio_connector_is_rm7_janette(connector)) {
+        const unsigned mic = (gain >> 10) & 3u;
+        if (mic == 2u)
+            return (pdata & GENIO_JANETTE_MIC2_BIAS) != 0;
+        if (mic == 0u)
+            return false;
+        if (m->audio_accessory == DCT3_ACCESSORY_HANDSFREE_EXTERNAL_MIC)
+            return m->ccont.charger_present;
+        // MIC1 and MIC3 reach the same XMIC pair. The closed hook shorts it.
+        return m->audio_accessory == DCT3_ACCESSORY_HEADSET &&
+            ((control & (COBBA_AUDIO_AUX_1V5 | COBBA_AUDIO_AUX_2V1)) ||
+             machine_genio_janette_button_bias(mach)) &&
+            !(pdata & GENIO_JANETTE_AUXOUT_PULLDOWN);
+    }
+    if (!dct3_audio_connector_is_janette(connector))
+        return true;
+
+    // Janette uses MIC1 for powered handsfree with HFM-8, MIC2 for internal
+    // audio, and MIC3 for HDC-5.
+    switch ((gain >> 10) & 3u) {
+    case 1:
+        return machine_audio_accessory(emu_audio_machine(m)) == DCT3_ACCESSORY_HANDSFREE_EXTERNAL_MIC &&
+               m->ccont.charger_present;
+    case 2:
+        // UB4 V09 and V12 feed V101 from PData3 via R107. The optional
+        // R113 link from the codec's MBIAS pin is not populated.
+        if (connector == DCT3_AUDIO_CONNECTOR_NHM5_JANETTE)
+            return (pdata & NHM5_MIC2_BIAS) != 0;
+        return (control & COBBA_AUDIO_MBIAS) != 0;
+    case 3:
+        // Pressing the HDC-5 hook shorts its microphone.
+        return m->audio_accessory == DCT3_ACCESSORY_HEADSET &&
+            (connector == DCT3_AUDIO_CONNECTOR_NHM5_JANETTE
+                ? machine_nhm5_headset_bias_mv(emu_audio_machine(m), control, pdata) != 0
+                : (control & COBBA_AUDIO_AUX_2V1) != 0);
+    default:
+        return false;
+    }
+}
+
+static bool external_speaker_connected(Dct3Machine *mach, Dct3AudioConnector connector, uint16_t pdata)
+{
+    Mad2 *m = &mach->mad2;
+    const Dct3AudioAccessory accessory = machine_audio_accessory(mach);
+    if (accessory == DCT3_ACCESSORY_HEADSET)
+        return true;
+    if (connector == DCT3_AUDIO_CONNECTOR_NSE6_HEADSET || connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET)
+        return false;
+    // NSE-1 System Module pp. 3-29/30. HF feeds XEAR through a
+    // coupling capacitor. The analogue kit loads the same output.
+    if (connector == DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM)
+        return accessory == DCT3_ACCESSORY_HANDSFREE;
+    if (connector == DCT3_AUDIO_CONNECTOR_NSE5_SYSTEM)
+        return accessory == DCT3_ACCESSORY_HANDSFREE && (pdata & NSE5_HFU1_UNMUTE);
+    if (connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM)
+        return accessory == DCT3_ACCESSORY_HANDSFREE &&
+               m->ccont.charger_present && mbus_hfu2_speaker_on(&m->mbus);
+
+    // A low XMIC+ control voltage unmutes the powered PPH-1.
+    const uint16_t pulldown = dct3_audio_connector_is_rm7_janette(connector)
+        ? GENIO_JANETTE_AUXOUT_PULLDOWN : connector == DCT3_AUDIO_CONNECTOR_NHM5_JANETTE
+        ? NHM5_AUXOUT_PULLDOWN : NSE8_PPH1_UNMUTE;
+    return dct3_audio_accessory_is_handsfree(accessory) && m->ccont.charger_present && (pdata & pulldown);
+}
+
+static unsigned cobba_outputs(Dct3Machine *mach, uint16_t control, uint16_t pdata)
+{
+    const Dct3AudioConnector connector = machine_audio_connector(mach);
+    if (connector == DCT3_AUDIO_CONNECTOR_UNMODELED)
+        return COBBA_AUDIO_EAR;
+
+    unsigned outputs = control & COBBA_AUDIO_EAR;
+    if ((control & COBBA_AUDIO_HF) && external_speaker_connected(mach, connector, pdata))
+        outputs |= COBBA_AUDIO_HF;
+    return outputs;
+}
+
+bool emu_audio_cobba_speaker_connected(Mad2 *m, uint16_t control, uint16_t pdata)
+{
+    return cobba_outputs(emu_audio_machine(m), control, pdata) != 0;
+}
+
+int16_t emu_audio_cobba_output(Mad2 *m, uint16_t control, uint16_t pdata, int16_t sample)
+{
+    Dct3Machine *mach = emu_audio_machine(m);
+    const unsigned outputs = cobba_outputs(mach, control, pdata);
+    if (mach->codec_output_sink)
+        mach->codec_output_sink((outputs & COBBA_AUDIO_EAR) ? sample : 0,
+                                (outputs & COBBA_AUDIO_HF) ? sample : 0);
+    return outputs ? sample : 0;
+}
+
+void emu_set_codec_output_sink(Mad2 *m, void (*sink)(int16_t, int16_t))
+{
+    emu_audio_machine(m)->codec_output_sink = sink;
 }
 
 void emu_set_buzzer_sink(Mad2 *m, void (*sink)(uint64_t, uint16_t, uint8_t))
@@ -114,6 +270,34 @@ static int emu_audio_rf_tx_active(Mad2 *m, uint64_t sample_cycle)
     return m->audio_rf_emission.sequence &&
            sample_cycle >= m->audio_rf_emission.start_cycle &&
            sample_cycle < m->audio_rf_emission.end_cycle;
+}
+
+int emu_audio_codec_sample_input(Mad2 *m, uint64_t sample_cycle,
+                                  int16_t *sample)
+{
+    if (!m)
+        return 0;
+    Dct3AudioInput source = m->pcm_source;
+    if (!source)
+        return 0;
+    int16_t input = 0;
+    const uint8_t channel = 1u << 1;
+    uint8_t *valid = &m->pcm_source_valid_mask;
+    const uint8_t previous = *valid;
+    *valid &= (uint8_t)~channel;
+    const int result = source(m, 1, sample_cycle, &input);
+    if (result == DCT3_PCM_SOURCE_ABSENT) {
+        *valid = previous;
+        return 0;
+    }
+    if (result)
+        *valid |= channel;
+    else
+        input = 0;
+    m->pcm_source_latch[1] = input;
+    if (sample)
+        *sample = input;
+    return 1;
 }
 
 void emu_audio_mix_codec_frame(Mad2 *m, uint64_t cycle, uint32_t rate, int16_t sample)
@@ -313,10 +497,13 @@ void emu_audio_render(Mad2* m, const DspOps *dsp) {
             emu_audio_pcm_emit(m, 1, 0, sample_cycle, EMU_AUDIO_HZ);
             continue;
         }
-        int32_t s = m->audio_buzz_lp2;
-        if (c_t1)   { m->audio_tone_ph1  += c_t1;   s += g_sin[(m->audio_tone_ph1 >> 8) & 0xFF]; }
-        if (c_t2)   { m->audio_tone_ph2  += c_t2;   s += g_sin[(m->audio_tone_ph2 >> 8) & 0xFF]; }
-        s = (s * (int32_t)m->audio_env) >> 8;
+        int32_t tone = 0;
+        if (c_t1)   { m->audio_tone_ph1  += c_t1;   tone += g_sin[(m->audio_tone_ph1 >> 8) & 0xFF]; }
+        if (c_t2)   { m->audio_tone_ph2  += c_t2;   tone += g_sin[(m->audio_tone_ph2 >> 8) & 0xFF]; }
+        // The legacy pre-codec HLE voice has only the earpiece output.
+        if (tone && emu_audio_machine(m)->codec_output_sink)
+            emu_audio_machine(m)->codec_output_sink((int16_t)((tone * (int32_t)m->audio_env) >> 8), 0);
+        int32_t s = ((m->audio_buzz_lp2 + tone) * (int32_t)m->audio_env) >> 8;
         if (s >  32767) s =  32767;
         if (s < -32768) s = -32768;
         emu_audio_pcm_emit(m, 1, (int16_t)s, sample_cycle,

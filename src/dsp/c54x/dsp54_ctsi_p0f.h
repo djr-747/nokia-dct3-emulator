@@ -9,6 +9,9 @@ struct Dsp54BridgeCtx;
 
 uint32_t dsp54_ctsi_p0f_phasebank_value(struct Dsp54BridgeCtx *c,
                                         Dsp54MachineStamp now);
+uint32_t dsp54_ctsi_p0f_compare_phase(struct Dsp54BridgeCtx *c,
+                                    Dsp54MachineStamp now, uint16_t target_qs,
+                                    int *retained_bank);
 uint32_t dsp54_ctsi_p0f_phase_delta(uint32_t phase_qs,
                                     uint16_t target_qs);
 uint32_t dsp54_ctsi_p0f_phasebank_delta(struct Dsp54BridgeCtx *c,

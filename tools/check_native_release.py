@@ -32,7 +32,7 @@ def main():
         check_empty_firmware_layout(ROOT)
     except ValueError as error:
         parser.error(str(error))
-    targets = ['gui', 'build/dct3_link_peer', 'build/dct3_link_sms_peer',
+    targets = ['gui', 'build/dct3_link_peer', 'build/dct3_link_sms_peer', 'build/sim_card',
                *('build/dct3_test_'+unit for unit in UNITS)]
     subprocess.run([args.make, '-j2', *targets], cwd=ROOT, check=True)
     # Runtime checks must not inherit diagnostic/mutation settings or user

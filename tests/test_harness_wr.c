@@ -163,11 +163,41 @@ static void test_wr04_guard_only_cap_reset(void) {
     heap_shadow_arm(0, 0);                           // disarm
 }
 
+static void test_bus_aliases(void) {
+    printf("[BUSC] ARM fetch aliases and fitted flash bounds\n");
+    host_reset();
+    ModelProfile model = {0};
+    model.mem.flash_base = 2u << 20;
+    model.mem.flash_size = 2u << 20;
+    g_m.model = &model;
+    HarnessConfig cfg = {.wild_pc_armed = 1, .spin_limit = 256};
+    const uint32_t last = model.mem.flash_base + model.mem.flash_size - 2;
+    telemetry_arm_invariant(1);
+    for (uint32_t tag = 0; tag < 256; ++tag) {
+        const uint32_t pc = (tag << 24) | last;
+        g_cpu.gprs[ARM_PC] = (int32_t)pc;
+        g_m.rtc_mono += TLM_INV_EVERY_CYC;
+        CHECK_EQ("flash alias accepted", harness_classify(&cfg, &g_m, NULL, pc, 20 + tag), HARNESS_CONTINUE);
+        CHECK_EQ("invariant accepts same alias", telemetry_step(&g_m, &g_cpu, pc, 20 + tag), 0);
+        CHECK_EQ("observers keep full PC", (uint32_t)g_cpu.gprs[ARM_PC], pc);
+    }
+    telemetry_arm_invariant(0);
+    CHECK_EQ("all aliases share one spin block", cfg.spin_count, 255u);
+    CHECK_EQ("two MiB flash end faults", harness_classify(&cfg, &g_m, NULL, last + 2, 300), HARNESS_FAULT_HALT);
+    const uint32_t upper_bank = (4u << 24) | (last + 2);
+    CHECK_EQ("same fault in a mirror", harness_classify(&cfg, &g_m, NULL, upper_bank, 301), HARNESS_FAULT_HALT);
+    model.mem.flash_size = 4u << 20;
+    CHECK_EQ("larger flash upper bank", harness_classify(&cfg, &g_m, NULL, upper_bank, 302), HARNESS_CONTINUE);
+    CHECK_EQ("erased pointer still faults", harness_classify(&cfg, &g_m, NULL, UINT32_MAX, 303), HARNESS_FAULT_HALT);
+    g_m.model = NULL;
+}
+
 int main(void) {
     printf("DCT3 harness — Phase 9 Wave-0 instrument-regression checks\n\n");
     test_wr01_heapsample_past_2g();
     test_wr02_lastwriter_prev_pc();
     test_wr04_guard_only_cap_reset();
+    test_bus_aliases();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

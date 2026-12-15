@@ -1,0 +1,95 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="246" height="669" viewBox="0 0 246 669" data-design-width="352" data-light="#b6d5ef"><defs>
+    <linearGradient id="chin-roundover" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#183a40" stop-opacity="0" />
+      <stop offset="0.91" stop-color="#183a40" stop-opacity="0" />
+      <stop offset="0.96" stop-color="#22535c" stop-opacity="0.06" />
+      <stop offset="0.979" stop-color="#1c4951" stop-opacity="0.39" />
+      <stop offset="0.993" stop-color="#142d33" stop-opacity="0.69" />
+      <stop offset="1" stop-color="#10272e" stop-opacity="0.79" />
+    </linearGradient>
+    <linearGradient id="glass-shadow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#193f33" stop-opacity="0.45" />
+      <stop offset="0.055" stop-color="#567e6a" stop-opacity="0.31" />
+      <stop offset="0.15" stop-color="#7a9a84" stop-opacity="0.06" />
+      <stop offset="0.6" stop-color="#ebf9de" stop-opacity="0.04" />
+      <stop offset="1" stop-color="#e5efdf" stop-opacity="0.15" />
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#77756d" />
+      <stop offset="0.024" stop-color="#a4a298" />
+      <stop offset="0.052" stop-color="#c5c3b8" />
+      <stop offset="0.09" stop-color="#9b9991" />
+      <stop offset="0.17" stop-color="#85837c" />
+      <stop offset="0.34" stop-color="#a6a49c" />
+      <stop offset="0.62" stop-color="#a6a59d" />
+      <stop offset="0.87" stop-color="#929188" />
+      <stop offset="0.945" stop-color="#bab8ae" />
+      <stop offset="0.975" stop-color="#98978f" />
+      <stop offset="1" stop-color="#74726a" />
+    </linearGradient>
+    <linearGradient id="black-glass" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#38383d" />
+      <stop offset="0.09" stop-color="#222228" />
+      <stop offset="0.33" stop-color="#28272c" />
+      <stop offset="0.85" stop-color="#29282d" />
+      <stop offset="1" stop-color="#1f2025" />
+    </linearGradient>
+    <linearGradient id="bright" x1="0" y1="0" x2="0.06" y2="1">
+      <stop offset="0" stop-color="#726e63" />
+      <stop offset="0.1" stop-color="#e6e2d4" />
+      <stop offset="0.21" stop-color="#faf9ed" />
+      <stop offset="0.44" stop-color="#b6b3a8" />
+      <stop offset="0.56" stop-color="#66655f" />
+      <stop offset="0.71" stop-color="#e1ded2" />
+      <stop offset="0.96" stop-color="#fcfaed" />
+      <stop offset="1" stop-color="#8e8a7f" />
+    </linearGradient>
+    <linearGradient id="cap-chrome" x1="0" y1="0" x2="0.08" y2="1">
+      <stop offset="0" stop-color="#423f39" />
+      <stop offset="0.13" stop-color="#d9d8ca" />
+      <stop offset="0.24" stop-color="#fffdf1" />
+      <stop offset="0.41" stop-color="#fcfbef" />
+      <stop offset="0.51" stop-color="#c7c3b8" />
+      <stop offset="0.61" stop-color="#65645e" />
+      <stop offset="0.76" stop-color="#4a4847" />
+      <stop offset="0.9" stop-color="#c6c4b9" />
+      <stop offset="1" stop-color="#474541" />
+    </linearGradient>
+    <linearGradient id="key-tray" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8e8a7e" />
+      <stop offset="0.09" stop-color="#b0aca1" />
+      <stop offset="0.26" stop-color="#a6a195" />
+      <stop offset="0.53" stop-color="#9f9b90" />
+      <stop offset="0.9" stop-color="#aeaa9f" />
+      <stop offset="1" stop-color="#726d62" />
+    </linearGradient>
+    <linearGradient id="cover-metal" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7b7a74" />
+      <stop offset="0.038" stop-color="#a6a69e" />
+      <stop offset="0.076" stop-color="#92928f" />
+      <stop offset="0.125" stop-color="#77777a" />
+      <stop offset="0.22" stop-color="#8c8b8b" />
+      <stop offset="0.4" stop-color="#959494" />
+      <stop offset="0.68" stop-color="#9b9999" />
+      <stop offset="0.87" stop-color="#8d8b89" />
+      <stop offset="0.955" stop-color="#9d9b97" />
+      <stop offset="1" stop-color="#777673" />
+    </linearGradient>
+    <radialGradient id="cover-bottom" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(128 520) rotate(0) scale(135 7)">
+      <stop offset="0" stop-color="#51504d" stop-opacity="0.68" />
+      <stop offset="0.58" stop-color="#73716a" stop-opacity="0.4" />
+      <stop offset="1" stop-color="#6e6d68" stop-opacity="0" />
+    </radialGradient>
+  <linearGradient id="slider-lip-metal" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="#706f6c" /><stop offset="15%" stop-color="#969491" /><stop offset="52%" stop-color="#8a8888" /><stop offset="86%" stop-color="#95938f" /><stop offset="100%" stop-color="#686866" /></linearGradient></defs>
+  <g id="slide-cover" data-slide-travel="141" data-closed-height="528">
+    <path d="M9 268 C9.53 249.31 10.69 265.42 13 265 C15.31 264.58 28.69 263.79 31 264 C33.31 264.21 34.27 264.9 35 267 C35.73 269.1 36.95 280.01 38 284 C39.05 287.99 43.01 301.32 45 305 C46.99 308.68 53.74 316.48 57 319 C60.26 321.52 70.96 327.32 76 329 C81.04 330.68 98.28 334.16 105 335 C111.72 335.84 133.59 337.21 140 337 C146.41 336.79 161.06 334.37 166 333 C170.94 331.63 183.32 326.31 187 324 C190.68 321.69 198.69 314.46 201 311 C203.31 307.54 207.95 295.51 209 291 C210.05 286.49 210.26 270.62 211 268 C211.74 265.38 214 266.21 216 266 C218 265.79 228.11 265.69 230 266 C231.89 266.31 233.47 264.06 234 269 C234.53 273.94 235 297.04 235 313 C235 328.96 234.31 401.57 234 421 C233.69 440.43 232.42 488.65 232 498 C231.58 507.35 231.89 508.21 230 510 C228.11 511.79 219.04 513.95 214 515 C208.96 516.05 189.46 519.16 182 520 C174.54 520.84 151.4 522.68 143 523 C134.6 523.32 109.67 523.21 102 523 C94.33 522.79 76.83 521.74 70 521 C63.17 520.26 43.09 517.15 37 516 C30.91 514.85 14.94 511.05 12 510 C9.06 508.95 9.42 513.03 9 506 C8.58 498.96 8 467.99 8 443 C8 418.01 8.47 286.69 9 268 Z" fill="url(#cover-metal)" id="slide-handle" stroke="#aaa79f" stroke-width="1.05" />
+    <path d="M31 266 C31.32 262.32 34.16 265.69 35 270 C35.84 274.31 38.27 297.55 39 307 C39.73 316.45 40.95 348.03 42 360 C43.05 371.97 47.01 409.56 49 421 C50.99 432.44 58.38 460.07 61 469 C63.62 477.93 73.47 503.17 74 506 C74.53 508.83 68.2 500.41 66 496 C63.8 491.59 55.41 471.98 53 464 C50.59 456.02 44.78 430.61 43 420 C41.22 409.39 37.16 375.07 36 363 C34.84 350.93 32.52 315.19 32 305 C31.48 294.81 30.68 269.68 31 266 Z" fill="#a7a5a0" />
+    <path d="M211 269 C211.84 263.44 213.1 262.96 213 270 C212.9 277.04 211.05 322.77 210 336 C208.95 349.23 204.78 385.08 203 396 C201.22 406.92 195.31 431.18 193 440 C190.69 448.82 183.73 473.18 181 480 C178.27 486.82 167.74 504.89 167 505 C166.26 505.11 172.22 486.77 174 481 C175.78 475.23 182.11 457.14 184 450 C185.89 442.86 190.43 421.61 192 413 C193.57 404.39 197.63 377.45 199 368 C200.37 358.55 203.74 333.39 205 323 C206.26 312.61 210.16 274.56 211 269 Z" fill="#b3b0ac" />
+    <path d="M9 268 C9.53 249.31 10.69 265.42 13 265 C15.31 264.58 28.69 263.79 31 264 C33.31 264.21 34.27 264.9 35 267 C35.73 269.1 36.95 280.01 38 284 C39.05 287.99 43.01 301.32 45 305 C46.99 308.68 53.74 316.48 57 319 C60.26 321.52 70.96 327.32 76 329 C81.04 330.68 98.28 334.16 105 335 C111.72 335.84 133.59 337.21 140 337 C146.41 336.79 161.06 334.37 166 333 C170.94 331.63 183.32 326.31 187 324 C190.68 321.69 198.69 314.46 201 311 C203.31 307.54 207.95 295.51 209 291 C210.05 286.49 210.26 270.62 211 268 C211.74 265.38 214 266.21 216 266 C218 265.79 228.11 265.69 230 266 C231.89 266.31 233.47 264.06 234 269 C234.53 273.94 235 297.04 235 313 C235 328.96 234.31 401.57 234 421 C233.69 440.43 232.42 488.65 232 498 C231.58 507.35 231.89 508.21 230 510 C228.11 511.79 219.04 513.95 214 515 C208.96 516.05 189.46 519.16 182 520 C174.54 520.84 151.4 522.68 143 523 C134.6 523.32 109.67 523.21 102 523 C94.33 522.79 76.83 521.74 70 521 C63.17 520.26 43.09 517.15 37 516 C30.91 514.85 14.94 511.05 12 510 C9.06 508.95 9.42 513.03 9 506 C8.58 498.96 8 467.99 8 443 C8 418.01 8.47 286.69 9 268 Z" fill="url(#cover-bottom)" />
+    <path id="slider-upper-bevel" d="M35.00 267.00 C35.73 269.10 36.95 280.01 38.00 284.00 C39.05 287.99 43.01 301.32 45.00 305.00 C46.99 308.68 53.74 316.48 57.00 319.00 C60.26 321.52 70.96 327.32 76.00 329.00 C81.04 330.68 98.28 334.16 105.00 335.00 C111.72 335.84 133.59 337.21 140.00 337.00 C146.41 336.79 161.06 334.37 166.00 333.00 C170.94 331.63 183.32 326.31 187.00 324.00 C190.68 321.69 198.69 314.46 201.00 311.00 C203.31 307.54 207.95 295.51 209.00 291.00 C210.05 286.49 210.26 270.62 211.00 268.00 C210.60 277.00 211.40 305.00 204.20 317.00 C194.00 341.00 163 347.90 124 347.00 C85 346.60 58 343.50 44.00 316.00 C37.00 305.00 34.70 275.00 35.00 267.00 Z" fill="url(#slider-lip-metal)" /><path d="M211.00 268.00 C210.60 277.00 211.40 305.00 204.20 317.00 C194.00 341.00 163 347.90 124 347.00 C85 346.60 58 343.50 44.00 316.00 C37.00 305.00 34.70 275.00 35.00 267.00" fill="none" stroke="#e2dbd2" stroke-opacity=".57" stroke-width=".85" stroke-linecap="round" /><path d="M93.5 351 Q121 356 148.5 351 Q121 359 93.5 351 Z" fill="#a9a7a4" />
+    <path d="M99.5 357.5 Q121 362.5 142.5 357.5 Q121 365.5 99.5 357.5 Z" fill="#a9a7a4" />
+    <path d="M106.5 363.5 Q121 368.5 135.5 363.5 Q121 371.5 106.5 363.5 Z" fill="#a9a7a4" />
+    <ellipse cx="119" cy="498" rx="2.15" ry="6.7" fill="#292922" />
+  </g>
+</svg>

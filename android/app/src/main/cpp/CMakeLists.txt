@@ -1,27 +1,14 @@
 # Native build for the DCT3 Android front-end (Nokia 3410 only — see
 # src/models/model.c's DCT3_MODEL_3410_ONLY registry).
 #
-# Links the repo's own C core + machine composition root + relocated hardware/
-# GSM/DSP packages + shared fault/recovery harness + mGBA ARM interpreter,
-# unmodified, against dct3_engine.c (the Android driver loop) and dct3_jni.c
-# (the thin JNI wrapper). This is the 3410-HLE composition: the shared 3410
-# profile + the MAD2_SIGS table only — not the other 25 phone profiles and not
-# the C54x DSP co-sim (src/dsp/c54x/), which only the serial-bus profiles
-# (5110/6110/3210/7110) need; the 3410 uses the HLE DSP.
-#
-# The source lists below mirror mk/components/{native,gsm}.mk (NAT_CORE,
-# NAT_MACHINE, NAT_MAD2, NAT_MAD2_DSP, NAT_HARNESS, NAT_SERVICES, GSM_L1/L2/L3/
-# BTS) with exactly three documented deltas: NAT_MODELS trimmed to the 3410
-# profile (+ model registry + sig table), the C54x backend excluded per the
-# paragraph above (dct3_c54x_stub.c covers its one link reference — see that
-# file), and src/harness/snapshot.c excluded (needs the C54x bridge + swsim —
-# see DCT3_HARNESS_SRCS). They are NOT a second hand-maintained graph:
-# android/check_android_closure.py cross-checks every entry against those
-# manifests and fails on drift (run it after touching either side).
+# The portable HLE composition follows mk/components/{web,gsm}.mk.
+# Replace browser bindings with the Android engine, JNI, the 3410 model
+# and the native SIM bridge. The software card is the shared GSM library.
+# Run android/check_android_closure.py after changing either source list.
 cmake_minimum_required(VERSION 3.22)
 project(dct3jni C)
 
-set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 # android/app/src/main/cpp -> repo root (this module lives inside the main repo,
@@ -38,25 +25,63 @@ set(DCT3_CORE_SRCS
     "${EMU_ROOT}/src/core/dct3_debug_stub.c"
 )
 
-# Composition root: Dct3Machine owns the whole handset (refactor Phase 10.5).
 set(DCT3_MACHINE_SRCS
     "${EMU_ROOT}/src/machine/machine.c"
+    "${EMU_ROOT}/src/machine/machine_extui.c"
+    "${EMU_ROOT}/src/machine/warm_reset.c"
     "${EMU_ROOT}/src/machine/dsp_image_selection.c"
+    "${EMU_ROOT}/src/machine/dsp_domain.c"
+    "${EMU_ROOT}/src/machine/dsp_domain_worker.c"
+    "${EMU_ROOT}/src/machine/dsp_event_worker.c"
+    "${EMU_ROOT}/src/machine/dsp_cold_boot.c"
+    "${EMU_ROOT}/src/machine/dsp_cold_radio_reports.c"
+    "${EMU_ROOT}/src/machine/dsp_cold_mu4.c"
+    "${EMU_ROOT}/src/machine/dsp_cold_fbus.c"
+    "${EMU_ROOT}/src/machine/dsp_cold_runtime.c"
+    "${EMU_ROOT}/src/machine/dsp_rom4_gain.c"
+    "${EMU_ROOT}/src/machine/dsp_cold_snapshot.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_aux_control.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_mdi.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_radio.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_radio_scan.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_rom6_sweep.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_rom6_sweep_pages.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_rom6_paging.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_traffic.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_csd.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_radio_hw.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_rom4_fcch.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_rom4_candidate.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_rom4_mode3.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_rom4_bcch.c"
+    "${EMU_ROOT}/src/machine/dsp_boot_rom4_sch.c"
+    "${EMU_ROOT}/src/machine/rom6_sound_meter.c"
+    "${EMU_ROOT}/src/machine/rom6_sound_meter_session.c"
+    "${EMU_ROOT}/src/machine/dsp_rom6_voice_capture.c"
+    "${EMU_ROOT}/src/machine/dsp_rom6_voice_features.c"
+    "${EMU_ROOT}/src/machine/dsp_rom6_voice_spectrum.c"
+    "${EMU_ROOT}/src/machine/dsp_rom6_voice_template.c"
+    "${EMU_ROOT}/src/machine/dsp_rom6_voice_playback.c"
+    "${EMU_ROOT}/src/machine/dsp_sync_observer.c"
+    "${EMU_ROOT}/src/machine/dsp_transport.c"
+    "${EMU_ROOT}/src/machine/charger.c"
     "${EMU_ROOT}/src/machine/scheduler.c"
 )
 
-# Hardware + radio + BTS-session + scenario packages (NAT_MAD2 in native.mk).
 set(DCT3_HW_SRCS
+    "${EMU_ROOT}/src/hw/extui/extui.c"
     "${EMU_ROOT}/src/hw/cobba/cobba.c"
+    "${EMU_ROOT}/src/hw/cobba/cobba_rf_owner.c"
     "${EMU_ROOT}/src/machine/cobba_snapshot.c"
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_ledger.c"
     "${EMU_ROOT}/src/gsm/radio/gsm_radio_tx.c"
-    "${EMU_ROOT}/src/gsm/radio/gsm_radio_tx_monitor.c"
-    "${EMU_ROOT}/src/gsm/radio/gsm_radio_tx_coded.c"
+    "${EMU_ROOT}/src/gsm/radio/gsm_radio_tx_traffic.c"
     "${EMU_ROOT}/src/harness/diagnostics/tx_trace.c"
     "${EMU_ROOT}/src/hw/cobba/cobba_synth.c"
     "${EMU_ROOT}/src/harness/p1_stream.c"
     "${EMU_ROOT}/src/gsm/radio/gsm_radio_tch_fill.c"
+    "${EMU_ROOT}/src/gsm/radio/gsm_radio_tch_audio.c"
+    "${EMU_ROOT}/src/host/tchfill_playlist.c"
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_sacch_dl.c"
     "${EMU_ROOT}/src/gsm/radio/gsm_radio_native.c"
     "${EMU_ROOT}/src/gsm/radio/gsm_radio_tx_sched.c"
@@ -65,11 +90,12 @@ set(DCT3_HW_SRCS
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_facch_dl.c"
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_rach.c"
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_page.c"
-    "${EMU_ROOT}/src/gsm/bts/gsm_bts_assigned_idle.c"
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_ua.c"
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_ded.c"
+    "${EMU_ROOT}/src/gsm/bts/gsm_bts_disc_teardown.c"
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_svc.c"
     "${EMU_ROOT}/src/hw/cobba/cobba_capture.c"
+    "${EMU_ROOT}/src/hw/cobba/cobba_capture_image.c"
     "${EMU_ROOT}/src/hw/cobba/cobba_sync.c"
     "${EMU_ROOT}/src/hw/cobba/cobba_latch.c"
     "${EMU_ROOT}/src/hw/cobba/cobba_tx_service.c"
@@ -79,15 +105,39 @@ set(DCT3_HW_SRCS
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_config.c"
     "${EMU_ROOT}/src/harness/diagnostics/contract.c"
     "${EMU_ROOT}/src/host/audio.c"
+    "${EMU_ROOT}/src/host/buzzer.c"
+    "${EMU_ROOT}/src/host/tch_audio_fixture.c"
+    "${EMU_ROOT}/src/host/rf_interference.c"
+    "${EMU_ROOT}/src/host/rf_sideband_queue.c"
     "${EMU_ROOT}/src/models/eeprom_blobs.c"
     "${EMU_ROOT}/src/hw/eeprom/ext_eeprom.c"
     "${EMU_ROOT}/src/harness/scenarios/gsm_call_adapter.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_call_lifecycle.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_call_target_adapter.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_call_p1_retry.c"
     "${EMU_ROOT}/src/harness/scenarios/gsm_call_caller_id.c"
     "${EMU_ROOT}/src/harness/mixed_chain.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_live_peer_link.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_live_peer.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_live_peer_sms_requests.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_live_peer_sms_mo.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_live_peer_sms_mt.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_live_peer_sms_tpdu.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_live_peer_machine.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_live_peer_prelude.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_live_peer_retry.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_live_peer_status.c"
     "${EMU_ROOT}/src/harness/scenarios/gsm_mo_call_adapter.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_mo_call_lifecycle.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_mo_call_target_adapter.c"
     "${EMU_ROOT}/src/harness/scenarios/gsm_mo_call_rf.c"
     "${EMU_ROOT}/src/harness/scenarios/gsm_mo_sms_adapter.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_mo_sms_native.c"
     "${EMU_ROOT}/src/harness/scenarios/gsm_mt_sms_adapter.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_mt_sms_expiry.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_mt_sms_adapter_init.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_mt_sms_link.c"
+    "${EMU_ROOT}/src/harness/scenarios/gsm_mt_sms_native.c"
     "${EMU_ROOT}/src/harness/scenarios/gsm_mt_sms_retry.c"
     "${EMU_ROOT}/src/hw/mad2/bus.c"
     "${EMU_ROOT}/src/hw/eeprom/eeprom.c"
@@ -102,16 +152,29 @@ set(DCT3_HW_SRCS
     "${EMU_ROOT}/src/harness/nse1_capture.c"
     "${EMU_ROOT}/src/host/pcm_input.c"
     "${EMU_ROOT}/src/host/pcm_loopback.c"
+    "${EMU_ROOT}/src/gsm/radio/gsm_radio_tx_wave.c"
+    "${EMU_ROOT}/src/gsm/radio/gsm_radio_fcch_detector.c"
+    "${EMU_ROOT}/src/hw/cobba/cobba_rf_fcch.c"
+    "${EMU_ROOT}/src/hw/cobba/cobba_rf_fcch_blocks.c"
+    "${EMU_ROOT}/src/hw/cobba/cobba_rf_fcch_phase.c"
+    "${EMU_ROOT}/src/hw/cobba/cobba_rf_fcch_provenance.c"
+    "${EMU_ROOT}/src/hw/cobba/cobba_rf_sch.c"
+    "${EMU_ROOT}/src/gsm/radio/gsm_radio_tx_monitor.c"
+    "${EMU_ROOT}/src/gsm/radio/gsm_radio_tx_coded.c"
+    "${EMU_ROOT}/src/gsm/radio/gsm_radio_tx_target.c"
+    "${EMU_ROOT}/src/gsm/radio/gsm_radio_assigned_idle.c"
+    "${EMU_ROOT}/src/hw/cobba/cobba_rf_phase_contract.c"
 )
 
-# DSP/HLE + MDI transport + data-call hosts (NAT_MAD2_DSP in native.mk).
 set(DCT3_DSP_SRCS
     "${EMU_ROOT}/src/dsp/mdi/mdi_transport.c"
     "${EMU_ROOT}/src/dsp/mdi/mdi_gsm.c"
     "${EMU_ROOT}/src/dsp/hle/hle_compat.c"
     "${EMU_ROOT}/src/dsp/hle/rom4.c"
     "${EMU_ROOT}/src/dsp/hle/rom6.c"
+    "${EMU_ROOT}/src/dsp/hle/rom6_csd_trace.c"
     "${EMU_ROOT}/src/dsp/hle/tone.c"
+    "${EMU_ROOT}/src/dsp/hle/upload_verify.c"
     "${EMU_ROOT}/src/dsp/mdi/mdi_queue.c"
     "${EMU_ROOT}/src/dsp/mdi/mdi_trace.c"
     "${EMU_ROOT}/src/host/ppp.c"
@@ -120,29 +183,54 @@ set(DCT3_DSP_SRCS
     "${EMU_ROOT}/src/host/wap_gateway.c"
 )
 
-# Shared harness: fault/recovery orchestration + instruments (NAT_HARNESS minus
-# src/harness/snapshot.c — the snapshot service calls into the native C54x bridge
-# (mad2_dsp_c54x_ensure_init) and the swsim backend, neither of which this HLE-only
-# composition links; the Android frontend never snapshots. Same rationale as the
-# Makefile's NATIVE_ONLY_SRCS wasm exclusion. Documented delta #3; the drift check
-# enforces it (snapshot.c must stay ABSENT here)).
 set(DCT3_HARNESS_SRCS
     "${EMU_ROOT}/src/harness/dsp_image_request.c"
     "${EMU_ROOT}/src/harness/dsp_machine_init.c"
     "${EMU_ROOT}/src/harness/diagnostics/diag.c"
+    "${EMU_ROOT}/src/harness/diagnostics/dsp_mdi_trace.c"
+    "${EMU_ROOT}/src/harness/diagnostics/dsp_rom6_csd_trace.c"
+    "${EMU_ROOT}/src/harness/diagnostics/dsp54_sync_probe.c"
     "${EMU_ROOT}/src/harness/difftrace.c"
     "${EMU_ROOT}/src/harness/fault.c"
-    "${EMU_ROOT}/src/harness/heap_shadow.c"
+    "${EMU_ROOT}/src/harness/diagnostics/heap_shadow.c"
     "${EMU_ROOT}/src/harness/runloop.c"
+    "${EMU_ROOT}/src/harness/observation.c"
     "${EMU_ROOT}/src/harness/seccode.c"
     "${EMU_ROOT}/src/harness/telemetry.c"
     "${EMU_ROOT}/src/harness/rf_trace.c"
+    "${EMU_ROOT}/src/harness/diagnostics/rf_monitor.c"
+    "${EMU_ROOT}/src/harness/diagnostics/dsp54_rf_signal_join.c"
+    "${EMU_ROOT}/src/harness/diagnostics/tx_event_monitor.c"
+    "${EMU_ROOT}/src/harness/diagnostics/dsp54_rf_counter_trace.c"
+    "${EMU_ROOT}/src/harness/provenance/registration_observer.c"
+    "${EMU_ROOT}/src/harness/provenance/registration_sources.c"
+    "${EMU_ROOT}/src/harness/provenance/registration_bts_observer.c"
+    "${EMU_ROOT}/src/harness/provenance/registration_bts_trace.c"
+    "${EMU_ROOT}/src/harness/provenance/registration_run.c"
 )
 
-# Pure GSM protocol packages (GSM_L1/L2/L3/BTS in gsm.mk).
 set(DCT3_GSM_SRCS
+    "${EMU_ROOT}/third_party/gsm610/add.c"
+    "${EMU_ROOT}/third_party/gsm610/code.c"
+    "${EMU_ROOT}/third_party/gsm610/dct3_gsm_fr.c"
+    "${EMU_ROOT}/third_party/gsm610/decode.c"
+    "${EMU_ROOT}/third_party/gsm610/gsm_decode.c"
+    "${EMU_ROOT}/third_party/gsm610/gsm_encode.c"
+    "${EMU_ROOT}/third_party/gsm610/long_term.c"
+    "${EMU_ROOT}/third_party/gsm610/lpc.c"
+    "${EMU_ROOT}/third_party/gsm610/preprocess.c"
+    "${EMU_ROOT}/third_party/gsm610/rpe.c"
+    "${EMU_ROOT}/third_party/gsm610/short_term.c"
+    "${EMU_ROOT}/third_party/gsm610/table.c"
+    "${EMU_ROOT}/src/lib/gsm_sim/auth.c"
+    "${EMU_ROOT}/src/lib/gsm_sim/card.c"
+    "${EMU_ROOT}/src/lib/gsm_sim/codec.c"
+    "${EMU_ROOT}/src/lib/gsm_sim/command.c"
+    "${EMU_ROOT}/src/lib/gsm_sim/legacy.c"
+    "${EMU_ROOT}/src/lib/gsm_sim/toolkit.c"
     "${EMU_ROOT}/src/gsm/l1/gsm_agch.c"
     "${EMU_ROOT}/src/gsm/l1/gsm_dl.c"
+    "${EMU_ROOT}/src/gsm/l1/gsm_gmsk.c"
     "${EMU_ROOT}/src/gsm/l1/gsm_pch.c"
     "${EMU_ROOT}/src/gsm/l1/gsm_rach.c"
     "${EMU_ROOT}/src/gsm/l1/gsm_ul.c"
@@ -150,41 +238,53 @@ set(DCT3_GSM_SRCS
     "${EMU_ROOT}/src/gsm/l3/gsm_call.c"
     "${EMU_ROOT}/src/gsm/l3/gsm_mm.c"
     "${EMU_ROOT}/src/gsm/l3/gsm_mo_call.c"
+    "${EMU_ROOT}/src/gsm/l3/gsm_mo_call_timeout.c"
+    "${EMU_ROOT}/src/gsm/l3/gsm_mo_call_link.c"
+    "${EMU_ROOT}/src/gsm/l3/gsm_mo_call_setup.c"
+    "${EMU_ROOT}/src/gsm/l3/gsm_mo_call_target.c"
     "${EMU_ROOT}/src/gsm/l3/gsm_mo_sms.c"
     "${EMU_ROOT}/src/gsm/l3/gsm_mt_call.c"
+    "${EMU_ROOT}/src/gsm/l3/gsm_mt_call_timeout.c"
+    "${EMU_ROOT}/src/gsm/l3/gsm_mt_call_link.c"
     "${EMU_ROOT}/src/gsm/l3/gsm_mt_sms.c"
     "${EMU_ROOT}/src/gsm/l3/gsm_sms.c"
+    "${EMU_ROOT}/src/gsm/l3/gsm_sms_rp_result.c"
+    "${EMU_ROOT}/src/gsm/l3/gsm_sms_status_report.c"
     "${EMU_ROOT}/src/gsm/l3/gsm_sms_loopback.c"
     "${EMU_ROOT}/src/gsm/bts/gsm_bts.c"
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_si.c"
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_air.c"
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_clock.c"
+    "${EMU_ROOT}/src/gsm/bts/gsm_bts_withdraw.c"
     "${EMU_ROOT}/src/gsm/bts/gsm_bts_hle.c"
+    "${EMU_ROOT}/src/gsm/bts/gsm_link_endpoint.c"
+    "${EMU_ROOT}/src/gsm/bts/gsm_link_sms_port.c"
 )
 
-# Standalone services (NAT_SERVICES in native.mk).
 set(DCT3_SERVICES_SRCS
     "${EMU_ROOT}/src/services/cobba_serial.c"
     "${EMU_ROOT}/src/services/dct3_calcul.c"
     "${EMU_ROOT}/src/services/eeprom_provision.c"
     "${EMU_ROOT}/src/services/identity_provision.c"
     "${EMU_ROOT}/src/services/rom6_identity.c"
+    "${EMU_ROOT}/src/services/rom6_audio_provision.c"
     "${EMU_ROOT}/src/services/rom6_identity_refresh.c"
+    "${EMU_ROOT}/src/services/selftest_provision.c"
 )
 
-# Models: NAT_MODELS trimmed to the 3410 (registry + profile + sig table).
-# eeprom_blobs.c lives in DCT3_HW_SRCS (same as native.mk).
 set(DCT3_MODEL_SRCS
+    "${EMU_ROOT}/src/models/battery_pack.c"
     "${EMU_ROOT}/src/models/sha1.c"
     "${EMU_ROOT}/src/models/dsp_image_catalog.c"
     "${EMU_ROOT}/src/models/model.c"
     "${EMU_ROOT}/src/models/3410/profile.c"
+    # EXT-UI links its board constants from the 5510 profile. The 3410
+    # registry still exposes a single model.
+    "${EMU_ROOT}/src/models/5510/profile.c"
+    "${EMU_ROOT}/src/models/5510/keymap.c"
     "${EMU_ROOT}/src/models/mad2_sigs.c"
 )
 
-# Host-side SIM bridge (tools/, same as the native TRACE_SRCS). tools/mbus_bridge.c
-# is deliberately excluded: it is a host-pty serial harness the Android frontend
-# never drives (same as the pre-relocation build, which never linked it).
 set(DCT3_TOOL_SRCS
     "${EMU_ROOT}/tools/sim_bridge.c"
 )
@@ -194,7 +294,6 @@ file(GLOB MGBA_SRCS "${EMU_ROOT}/third_party/mgba-arm/src/arm/*.c")
 add_library(dct3jni SHARED
     dct3_jni.c
     dct3_engine.c
-    dct3_c54x_stub.c   # Android-owned fail-closed stub, not part of mk/components
     ${DCT3_CORE_SRCS}
     ${DCT3_MACHINE_SRCS}
     ${DCT3_HW_SRCS}
@@ -214,9 +313,8 @@ target_include_directories(dct3jni PRIVATE
     "${EMU_ROOT}/tools"
 )
 
-# Selects the single-model registry in src/models/model.c (see the edit there) — the
-# ONLY nokia-dct3-emulator source change this app required.
-target_compile_definitions(dct3jni PRIVATE DCT3_MODEL_3410_ONLY)
+target_compile_definitions(dct3jni PRIVATE
+    DCT3_MODEL_3410_ONLY DCT3_HLE_ONLY C54X_DIAGNOSTIC_BUILD=0)
 
 # Perf: this interpreter is CPU-bound on a weak armeabi-v7a SoC (QCM2290) — measured
 # on-device at only ~34-36% of real-time (13 MHz) with a plain -O2 build. Empirically

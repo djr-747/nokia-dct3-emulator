@@ -249,10 +249,25 @@ int gsm_mt_sms_init_tpdu(GsmMtSms *sms, const GsmMtSmsConfig *cfg,
     return GSM_SMS_OK;
 }
 
+int gsm_mt_sms_deliver_set_originator(GsmSmsDeliver *deliver,
+                                      const GsmMtSmsAddress *originator)
+{
+    uint8_t address[GSM_SMS_MAX_RP_ADDRESS_BYTES], length, digits;
+    if (!deliver)
+        return GSM_SMS_BAD_ARGUMENT;
+    int result = pack_number(originator, address, &length, &digits);
+    if (result != GSM_SMS_OK)
+        return result;
+    deliver->oa_digits = digits;
+    deliver->oa_toa = address[0];
+    deliver->oa_len = (uint8_t)(length - 1u);
+    memcpy(deliver->oa, address + 1u, deliver->oa_len);
+    return GSM_SMS_OK;
+}
+
 int gsm_mt_sms_init(GsmMtSms *sms, const GsmMtSmsConfig *cfg)
 {
     GsmSmsDeliver deliver;
-    uint8_t oa[GSM_SMS_MAX_RP_ADDRESS_BYTES], oa_len, oa_digits;
     uint8_t tpdu[GSM_SMS_MAX_TPDU_BYTES];
     size_t tpdu_len;
     int rc;
@@ -260,15 +275,11 @@ int gsm_mt_sms_init(GsmMtSms *sms, const GsmMtSmsConfig *cfg)
         cfg->septet_count > GSM_SMS_MAX_SEPTETS || cfg->cp_ti > 6u ||
         cfg->cp_data_normative_iei > 1u)
         return GSM_SMS_BAD_ARGUMENT;
-    rc = pack_number(&cfg->originator, oa, &oa_len, &oa_digits);
-    if (rc != GSM_SMS_OK || oa_len < 2u)
-        return rc;
     memset(&deliver, 0, sizeof deliver);
+    rc = gsm_mt_sms_deliver_set_originator(&deliver, &cfg->originator);
+    if (rc != GSM_SMS_OK)
+        return rc;
     deliver.first_octet = 0x04u; /* TP-MMS=1, final queued message. */
-    deliver.oa_digits = oa_digits;
-    deliver.oa_toa = oa[0];
-    deliver.oa_len = (uint8_t)(oa_len - 1u);
-    memcpy(deliver.oa, oa + 1u, deliver.oa_len);
     memcpy(deliver.scts, cfg->scts, sizeof deliver.scts);
     deliver.ud_len = (uint8_t)cfg->septet_count;
     if (cfg->septet_count)

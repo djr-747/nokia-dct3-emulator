@@ -82,6 +82,54 @@ static const CobbaRfP1Event *mo_prelude_assignment(const GsmLivePeer *peer)
     return NULL;
 }
 
+/* The handset has not identified the service until its SAPI-0 SABM.
+ * A local, ready peer cannot claim this assignment on an empty poll.
+ * Match all three current access events and leave the first UL to P1. */
+bool gsm_live_peer_waiting_for_sabm(const GsmLivePeer *peer)
+{
+    if (!peer || !peer->initialized || peer->state != GSM_LIVE_PEER_READY ||
+        peer->mo_owner != GSM_LIVE_PEER_MO_NONE || peer->mo_prelude_count != 3u ||
+        peer->mo_prelude[0].type != COBBA_RF_P1_RACH ||
+        peer->mo_prelude[1].type != COBBA_RF_P1_AGCH ||
+        peer->mo_prelude[2].type != COBBA_RF_P1_ASSIGNMENT)
+        return false;
+    const CobbaRfP1Event *assignment = &peer->mo_prelude[2];
+    return peer->mo_prelude[0].valid && peer->mo_prelude[0].decoded &&
+           peer->mo_prelude[1].valid &&
+           peer->mo_prelude[0].sequence < peer->mo_prelude[1].sequence &&
+           peer->mo_prelude[1].sequence < assignment->sequence &&
+           peer->p1_sequence == assignment->sequence && assignment->channel_type == 8u &&
+           live_assignment_matches(peer, assignment);
+}
+
+int gsm_live_peer_mo_prelude_pending(const GsmLivePeer *peer)
+{
+    if (!peer || !peer->mo_prelude_count)
+        return 0;
+    const CobbaRfP1Event *assignment = mo_prelude_assignment(peer);
+    if (!assignment || !peer->ports.bts || !peer->ports.radio ||
+        peer->ports.radio->rx_assignment.valid)
+        return 1;
+
+    /* Registration uses the same access prelude. Once its exact assignment
+     * completes DISC and is retired, none of that prelude can claim a SABM. */
+    const GsmBtsDisc *disc = &peer->ports.bts->disc;
+    const GsmBtsRelease *release = &peer->ports.bts->release;
+    return !(disc->delivered && disc->history_valid && !disc->pending &&
+             !disc->air_pending && !disc->deferred_teardown_seq &&
+             disc->assignment_generation == assignment->assignment_generation &&
+             disc->cfg_epoch == assignment->config_epoch &&
+             disc->arfcn == assignment->arfcn && disc->bsic == assignment->bsic &&
+             disc->tn == assignment->tn && disc->subslot == assignment->subslot &&
+             disc->tsc == assignment->tsc && release->delivered && release->history_valid &&
+             !release->pending && !release->air_pending && !release->await_disc &&
+             release->disc_ack_valid &&
+             release->disc_ack_source_seq != 0u &&
+             release->disc_ack_source_seq == disc->release_ack_source_seq &&
+             release->assignment_generation == disc->assignment_generation &&
+             release->cfg_epoch == disc->cfg_epoch);
+}
+
 static int fn_strictly_after(uint32_t newer, uint32_t older)
 {
     uint32_t delta;

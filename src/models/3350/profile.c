@@ -31,6 +31,7 @@ static const KeyLine keylines_3350[] = {
 
 const ModelProfile model_3350 = {
     .name = "3350",
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NHM5_JANETTE, // Nokia UB4v12, A5-3/A5-4
     .description = "Nokia 3350 (NHM-9, MAD2, 96x65/102x72 LCD, 4 MB) — 3410 HW, bring-up scaffold",
     .mem = {
         .flash_base  = 0x00200000u,
@@ -53,6 +54,7 @@ const ModelProfile model_3350 = {
         // for the two mad2.c geometry caveats (set-Y bank mask, ctrl_width stride).
         .controller = LCD_PCD8544,
         .width = 96, .height = 65, .banks = 9,      // visible
+        .pixel_aspect = 0.967f,  // Shared assembly 4850221. The 3350 macro dot measurements are in the vector shell work log.
         .io_data = 0x2E, .io_cmd = 0x6E,
         .ctrl_width = 102, .ctrl_height = 72, .ctrl_banks = 9,  // controller RAM
     },
@@ -70,8 +72,10 @@ const ModelProfile model_3350 = {
     },
     .rom6_identity = 1,
     .battery = {
-        // 3310/3410 NiMH wedge-clean defaults; revisit once the 3350 reads its CCONT A/D.
-        .vbatt = 0x220, .bsi = 0x100, .temp = 0x200, .charger = 0x000,
+        // BMC-3 NiMH. The calibrated BSI selects approximately 900 mAh.
+        .vbatt = 0x244, .bsi = 0x043, .temp = 0x200, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_NHM5,
+        .pack = DCT3_BATTERY_PACK_BMC3,
     },
     .asic = {
         .irq_sources = 8,           // MAD2 default

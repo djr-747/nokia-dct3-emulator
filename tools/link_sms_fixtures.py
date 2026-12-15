@@ -1,5 +1,5 @@
 """Independent binary test vectors, never production SMS conversion logic."""
-import copy
+import subprocess
 from pathlib import Path
 
 
@@ -68,36 +68,16 @@ def inbox_readback_keys():
             for index, key in enumerate(keys)]
 
 
-def sms_sim_with_capacity(image, records):
-    """A real smaller, blank EF_SMS; never alter a running handset's state."""
-    if type(records) is not int or not 1 <= records <= 255:
+CARD_TOOL = Path(__file__).resolve().parents[1] / "build/sim_card"
+
+
+def sms_sim_with_capacity(path, records):
+    """Create a fresh card. Never edit an existing inbox or live handset."""
+    if type(records) is not int or not 1 <= records <= 15:
         raise ValueError("invalid SIM SMS capacity")
-    result = copy.deepcopy(image)
-    matches = []
-
-    def visit(node):
-        if isinstance(node, dict):
-            if node.get("id") == "6F3C":
-                matches.append(node)
-            for value in node.values():
-                visit(value)
-        elif isinstance(node, list):
-            for value in node:
-                visit(value)
-
-    visit(result)
-    if len(matches) != 1:
-        raise ValueError("SIM fixture needs exactly one EF_SMS")
-    sms = matches[0]
-    contents = sms.get("contents", [])
-    if (sms.get("type") != "file_ef_linear-fixed" or sms.get("rcrd_size") != 176 or
-            not isinstance(contents, list) or len(contents) < records):
-        raise ValueError("invalid SIM EF_SMS geometry")
-    for record in contents:
-        if record.get("type") != "hex" or bytes.fromhex(record["contents"]) != b"\0" + b"\xff" * 175:
-            raise ValueError("SIM fixture must contain only blank SMS records")
-    sms["contents"] = contents[:records]
-    return result
+    subprocess.run([CARD_TOOL, "new", "default", "--sms-records", str(records), path],
+                   check=True, capture_output=True, timeout=10)
+    return path
 
 
 def write_vectors(directory, values=None):

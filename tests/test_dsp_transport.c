@@ -96,6 +96,30 @@ static void test_peek_head_stamp(void)
     assert(dsp_transport_peek_head_stamp(&q, &rtc) == 0);
 }
 
+static void test_grant_boundary(void)
+{
+    DspTransport q;
+    DspTransportMsg out;
+    dsp_transport_init(&q);
+    for (unsigned i = 0; i < DSP_TRANSPORT_CAP; ++i) {
+        /* Two writes may share a grant and RTC. FIFO order still names
+         * the exact order of their original bus transactions. */
+        DspTransportMsg input = msg(1, 100, DSP_MSG_BUS_TRANSACTION, (uint8_t)i);
+        input.after_grant = 10 + i / 2;
+        assert(dsp_transport_try_push(&q, &input));
+    }
+    DspTransportMsg extra = msg(1, 100, DSP_MSG_BUS_TRANSACTION, 0xFF);
+    assert(!dsp_transport_try_push(&q, &extra));
+    assert(!dsp_transport_try_pop_through(&q, 9, &out));
+    for (unsigned i = 0; i < DSP_TRANSPORT_CAP; ++i) {
+        assert(dsp_transport_try_pop_through(&q, 10 + i / 2, &out));
+        assert(out.payload[0] == i && out.after_grant == 10 + i / 2);
+        if (i % 2)
+            assert(!dsp_transport_try_pop_through(&q, 10 + i / 2, &out));
+    }
+    assert(!dsp_transport_count(&q));
+}
+
 #ifndef __EMSCRIPTEN__
 #define STRESS_N 200000u
 static DspTransport stress_q;
@@ -140,9 +164,10 @@ int main(void)
     test_order_full_empty();
     test_wrap_and_reject();
     test_peek_head_stamp();
+    test_grant_boundary();
 #ifndef __EMSCRIPTEN__
     test_two_thread_spsc();
 #endif
-    puts("dsp_transport: order/full/empty/wrap/peek + SPSC stress PASS");
+    puts("dsp_transport: order/full/empty/wrap/grant boundaries + SPSC stress PASS");
     return 0;
 }

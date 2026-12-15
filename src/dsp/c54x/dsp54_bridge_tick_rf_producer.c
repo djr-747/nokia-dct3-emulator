@@ -15,8 +15,6 @@
 #include "dsp/host/dsp54_rf_edge_trace.h"
 #include "gsm/l1/gsm_dl.h"
 #include "dct3_dsp54.h"
-#include "calypso_c54x.h"
-#include "hw/arm/calypso/calypso_debug.h"
 #include "dsp54_bridge_hpi.h"
 #include "dsp54_bridge_diag.h"
 #include "harness/diagnostics/dsp54_sync_probe.h"
@@ -509,6 +507,10 @@ Dsp54RfProducerOwnership dsp54_bridge_rf_emit_producer(
     }
     if (request->plan.mode == DSP54_RF_PRODUCER_MODE_SCAN)
         cobba_rf_clock_scan_block(owner, request->channel, 32u);
+    else if (request->plan.trigger == DSP54_RF_PRODUCER_TRIGGER_PA09_COMPARE &&
+             request->consumed_valid)
+        cobba_rf_clock_block_at(owner, request->channel, 32u,
+            gsm_bts_clock_qs_for_cycle(request->consumed_deadline));
     else
         cobba_rf_clock_block(owner, request->channel, 32u);
 #if defined(DSP54_TEST_HOOKS)

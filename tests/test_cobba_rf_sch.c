@@ -2,6 +2,7 @@
 #include "mad2/cobba.h"
 #include "gsm/l1/gsm_dl.h"
 #include "gsm/l1/gsm_gmsk.h"
+#include "gsm/l1/gsm_ul.h"
 
 #include <assert.h>
 #include <ctype.h>
@@ -68,11 +69,16 @@ static void test_generated_sch_offsets_and_orientations(void)
     static const size_t offsets[] = { 0u, 1u, 2u, 3u, 37u, 151u, 400u };
     uint8_t bits[GSM_GMSK_NORMAL_BURST_BITS];
 
-    gsm_sch_burst(12345u, 17u, bits);
     for (unsigned orientation = 0u; orientation < 8u; ++orientation) {
         int16_t window[WINDOW_QS] = { 0 };
         CobbaRfSchMatch match;
+        uint8_t sliced[GSM_GMSK_NORMAL_BURST_BITS];
+        const uint32_t expected_fn = 12343u + 51u * orientation;
+        const uint8_t expected_bsic = (uint8_t)(17u + orientation);
+        uint32_t fn;
+        uint8_t bsic;
         size_t offset = offsets[orientation % (sizeof offsets / sizeof offsets[0])];
+        gsm_sch_burst(expected_fn, expected_bsic, bits);
         put_burst(window, WINDOW_QS, offset, bits,
                   0x12345678u + orientation * 0x1020304u, orientation);
         assert(cobba_rf_sch_classify_qs(window, WINDOW_QS, &match) ==
@@ -81,7 +87,20 @@ static void test_generated_sch_offsets_and_orientations(void)
                offset + 3u >= match.burst_offset_qs);
         assert(match.confidence_q15 >= 22000u);
         assert(match.margin_q15 >= 2048u);
+        cobba_rf_sch_slice(window + match.burst_offset_qs, &match, sliced);
+        assert(gsm_sch_decode_burst(sliced, &fn, &bsic, NULL));
+        assert(fn == expected_fn && bsic == expected_bsic);
     }
+}
+
+static void test_bad_sch_parity(void)
+{
+    uint8_t uncoded[35], bsic;
+    uint32_t fn;
+    gsm_sch_uncoded(878u, 5u, uncoded);
+    assert(gsm_sch_decode_info(uncoded, &fn, &bsic));
+    uncoded[25] ^= 1u;
+    assert(!gsm_sch_decode_info(uncoded, &fn, &bsic));
 }
 
 static void test_non_sch_and_bad_windows(void)
@@ -231,6 +250,7 @@ int main(int argc, char **argv)
         return result;
     }
     test_generated_sch_offsets_and_orientations();
+    test_bad_sch_parity();
     test_non_sch_and_bad_windows();
     test_ambiguous_equal_bursts();
     test_production_laurent_sch();

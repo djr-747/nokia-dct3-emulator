@@ -98,6 +98,13 @@ int gsm_bts_reconfigure(GsmBtsState *st, const GsmBtsConfig *cfg) {
     memcpy(&st->cfg, cfg, sizeof *cfg);
     if (st->epoch < UINT32_MAX)
         st->epoch++;
+    /* Authentication transactions belong to the old assignment. Keep the
+     * provisioned triplet so the new cell can challenge the next request. */
+    st->registration_auth.phase = GSM_BTS_AUTH_IDLE;
+    st->registration_auth.generation = 0u;
+    memset(st->registration_auth.location_request, 0,
+           sizeof st->registration_auth.location_request);
+    st->cipher = (GsmBtsCipher){0};
     st->frozen = 1;
     return 0;
 }

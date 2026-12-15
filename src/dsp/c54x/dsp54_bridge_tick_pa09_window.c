@@ -15,8 +15,6 @@
 #include "dsp/host/dsp54_rf_edge_trace.h"
 #include "gsm/l1/gsm_dl.h"
 #include "dct3_dsp54.h"
-#include "calypso_c54x.h"
-#include "hw/arm/calypso/calypso_debug.h"
 #include "dsp54_bridge_hpi.h"
 #include "dsp54_bridge_diag.h"
 #include "harness/diagnostics/dsp54_sync_probe.h"

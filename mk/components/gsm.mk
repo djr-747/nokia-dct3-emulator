@@ -16,6 +16,10 @@ GSM_L1 := \
     src/gsm/l1/gsm_rach.c \
     src/gsm/l1/gsm_ul.c
 
+GSM_FR_CODEC_SRCS := $(addprefix third_party/gsm610/, \
+    add.c code.c dct3_gsm_fr.c decode.c gsm_decode.c gsm_encode.c long_term.c \
+    lpc.c preprocess.c rpe.c short_term.c table.c)
+
 GSM_L2 := \
     src/gsm/l2/gsm_ua.c
 
@@ -46,3 +50,13 @@ GSM_BTS := \
     src/gsm/bts/gsm_bts_hle.c \
     src/gsm/bts/gsm_link_endpoint.c \
     src/gsm/bts/gsm_link_sms_port.c
+
+# Standalone, caller-owned GSM 11.11 card (also built for Android).
+GSM_SIM_SRCS := \
+    src/lib/gsm_sim/auth.c \
+    src/lib/gsm_sim/card.c \
+    src/lib/gsm_sim/codec.c \
+    src/lib/gsm_sim/command.c \
+    src/lib/gsm_sim/legacy.c \
+    src/lib/gsm_sim/toolkit.c
+GSM_SIM_HDRS := src/lib/gsm_sim/gsm_sim.h src/lib/gsm_sim/internal.h

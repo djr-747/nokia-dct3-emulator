@@ -45,6 +45,7 @@ const ModelProfile model_5110 = {
         // are LOAD-BEARING: mad2_bus routes LCD writes by these per-model ports..
         .controller = LCD_PCD8544,
         .width = 84, .height = 48, .banks = 6,
+        .pixel_aspect = LCD_GD40_PIXEL_ASPECT,
         .io_data = 0x2B, .io_cmd = 0x2C,
     },
     .keypad = {
@@ -86,10 +87,11 @@ const ModelProfile model_5110 = {
         .lcd_rgb = 0x55C955, .lcd_mask = 0x40, .single_backlight = 1,
     },
     .battery = {
-        // Placeholder — the serial-bus battery A/D is read over the serial CCONT, not the MAD2
-        // GENSIO ADC; values here are inert until the bus is modelled.
-        .vbatt = 0x2C0, .bsi = 0x150, .temp = 0x140, .charger = 0x000,
+        .vbatt = 0x260, .bsi = 0x208, .temp = 0x140, .charger = 0,
+        .charger_circuit = DCT3_CHARGER_CHAPS_GENOUT,
+        .pack = DCT3_BATTERY_PACK_BLS2_900,
     },
+    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
     // Bit-banged serial CCONT ports (vs the later memory-mapped GENSIO 0x2C/0x6C/0x2D).
     // CC_RD 0x2D is a READ; it does not collide with the later START 0x2D (a write)
     // — ccont_r matches on reads only. The serial bus self-frames via CFG 0x28 (no START).
@@ -98,7 +100,9 @@ const ModelProfile model_5110 = {
     // status (BusOps, not a flag —). The CCONT/keypad/LCD PORTS are
     // the gensio/keypad/lcd spec data above; this owns the EEPROM lines + status.
     .bus = &mad2_bus_serial,
+    .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
     .asic = {
+        .hookdet_mask = 0x02,
         .irq_sources = 8,
     },
     .fw = {
@@ -136,7 +140,7 @@ const ModelProfile model_5110 = {
         // upload the DSP code blocks (block-ack IRQ4 sets dsp_uploaded). 0x10004 is the
         // hardware-fixed HPI status slot, shared with 8210/8850.
         // VERSION = 4 is COSIM-GROUNDED: the real C54x DSP writes VERSION_A/B = 0x0004 at boot
-        // (docs/research/5110-). The old shared path faked 6 (a ROM-6
+        // (docs/research/5110-cosim-vs-hle-conversation.md). The old shared path faked 6 (a ROM-6
         // value); the loader (0x271AF4) only cross-checks [0x10004]==[0x10006], so 4 boots faithfully.
         .dsp_boot_status = 0x00010004u, .dsp_boot_ready = 4,
         // serial-bus loader (0x271AF4) cross-checks [0x10004]==[0x10006] before accepting the DSP

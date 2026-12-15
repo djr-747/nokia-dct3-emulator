@@ -1010,14 +1010,21 @@ static int rom4_read(void* ctx, const DspHostServices* svc, uint32_t addr, int s
     return 0;
 }
 
-// ===========================================================================================
-// Owned DSP-region WRITE: mailbox ack + code-block reply pump + the m2d request observer.
-// ===========================================================================================
+/* Host interrupt handling for COBBA and MDI mailbox writes. */
 static void rom4_on_host_interrupt(Rom4Dsp* r, const DspHostServices* svc) {
     if (!svc->mem.base || !r->drv.running) return;
 
     uint32_t cobba = svc->fw.cobba & svc->mem.mask;
     if (svc->mem.base[cobba] || svc->mem.base[cobba + 1]) {
+        if (svc->mem.base[cobba] == 0 && svc->mem.base[cobba + 1] == 1) {
+            uint32_t data = 0x100A8u & svc->mem.mask;
+            uint16_t command = ((uint16_t)svc->mem.base[data] << 8) |
+                               svc->mem.base[(data + 1u) & svc->mem.mask];
+            if ((command >> 12) == 7u)
+                r->cobba_pdata = (uint8_t)command;
+            else if ((command >> 12) == 8u)
+                r->cobba_audio_control = command & 0x0FFFu;
+        }
         svc->mem.base[cobba] = 0;
         svc->mem.base[cobba + 1] = 0;
     }
@@ -1340,6 +1347,16 @@ static void rom4_tick(void* ctx, const DspHostServices* svc) {
 }
 
 
+static uint8_t rom4_cobba_pdata(const void *ctx)
+{
+    return ((const Rom4Dsp *)ctx)->cobba_pdata;
+}
+
+static uint16_t rom4_cobba_audio_control(const void *ctx)
+{
+    return ((const Rom4Dsp *)ctx)->cobba_audio_control;
+}
+
 const DspOps mad2_dsp_rom4 = {
     .name     = "rom4",
     .read     = rom4_read,
@@ -1349,5 +1366,7 @@ const DspOps mad2_dsp_rom4 = {
     .next_wake = rom4_next_wake,
     .advance_to = rom4_advance_to,
     .hle_tone = dsp_hle_tone,   // shared HLE COBBA tone reader (src/dsp/hle/tone.c)
+    .cobba_pdata = rom4_cobba_pdata,
+    .cobba_audio_control = rom4_cobba_audio_control,
     .reset    = rom4_reset,
 };

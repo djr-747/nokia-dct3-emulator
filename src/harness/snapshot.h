@@ -17,19 +17,22 @@
 #include "core/dct3_core.h"
 #include "hw/mad2/mad2.h"
 #include "machine/machine.h"
+#include "harness/provenance/provenance.h"
 
 // Current image layout: {fixed header, [tag, ver, len, payload]*}:
 //
-//   header: magic[8]="DCT3MACH" version=11 nsec u32 flags u32 mcu_steps u64
+//   header: magic[8]="DCT3MACH" version=13 nsec u32 flags u32 mcu_steps u64
 //           ram_fnv u64   (36 bytes, explicit little-field order)
 //   section: tag[8] (NUL-padded, e.g. "ARM") ver u32 len u32 payload[len]
 //
-// Known sections and their single accepted versions: ARM(1), MAD2(4 =
-// component payload, see below), COBBA(18 = whole-RF-state schema), DSP(1),
-// SIMOVL(1), SIM(1), RAM(1). The reader requires every known section exactly
-// once at its exact live-contract size and rejects trailing bytes; unknown
-// tags are skipped (forward compatible). Any known-section version or size
-// mismatch fails.
+// Known sections and their single accepted versions: ARM(1), MAD2(6 =
+// component payload, see below), COBBA(whole-RF-state schema), DSP(1),
+// SIM(2), RAM(1). The reader requires every known section exactly
+// once at its exact live-contract size and rejects trailing bytes. An
+// optional REPLAY(1) section carries the native absolute-input cursor
+// and any key release in flight. Any known-section version or size
+// mismatch fails. Optional PEER(1) must be consumed by the native host
+// that owns it.
 typedef struct {
     uint32_t gprs[16];
     int32_t  cpsr, spsr;
@@ -49,12 +52,34 @@ typedef struct {
 // (schema 6 -> 7; MCORE offsets shift, no count change). The selected DSP
 // program/DROM identity extends MCORE (schema 8 -> 9); resolved runtime
 // identity extends it again (schema 9 -> 10). Pending flash WSM extends
-// MCORE/FLASH (schema 10 -> 11, MAD2 section 3 -> 4). Single current schema
-// throughout, no historical decoders.
-#define MACHSNAP_VERSION 11u
+// MCORE/FLASH (schema 10 -> 11, MAD2 section 3 -> 4). Radio continuity
+// extends MCORE and COBBA (schema 11 -> 12, MAD2 section 4 -> 5).
+// Schema 13 replaces the overlay and external-card envelope with one
+// mandatory, self-contained card section. MAD2 retains only the UART.
+#define MACHSNAP_VERSION 13u
+#define MACHSNAP_SIM_VER 2u
+
+typedef struct MachSnapPeerRead {
+    void* data;
+    uint32_t size;
+    unsigned audio_frame_count;
+    int (*validate)(const void* data, uint32_t size, void* context);
+    void* context;
+    bool restored;
+} MachSnapPeerRead;
+
+int machsnap_write_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
+                            long steps, const ProvenanceTimeline* timeline,
+                            const void* peer, uint32_t peer_size);
+long machsnap_load_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
+                             ProvenanceTimeline* timeline, MachSnapPeerRead* peer);
 
 int machsnap_write(const char* path, DCT3Core* c, Dct3Machine* mach, long steps);
 long machsnap_load(const char* path, DCT3Core* c, Dct3Machine* mach);
+int machsnap_write_replay(const char* path, DCT3Core* c, Dct3Machine* mach,
+                          long steps, const ProvenanceTimeline* timeline);
+long machsnap_load_replay(const char* path, DCT3Core* c, Dct3Machine* mach,
+                          ProvenanceTimeline* timeline);
 
 // ARM register-file section pack/unpack.
 void mach_arm_pack(MachSnapArm* a, const struct ARMCore* cpu);
@@ -74,10 +99,10 @@ void mach_machine_pod(const Dct3Machine* m, Dct3Machine* pod);
 void mach_machine_rebind(Dct3Machine* m, const Dct3Machine* pod,
                          const Dct3Machine* live);
 
-// MAD2 component sections (section ver 4): owned structs plus selected image
+// MAD2 component sections (section ver 6): owned structs plus selected image
 // travel as tagged components (tag[8] ver u32 len u32 payload, LE) plus MCORE
-// (the full pod, strict, covering the un-split remainder).
-#define MACHSNAP_MAD2_VER 4u
+// (the pod excluding the separately encoded card and host reader).
+#define MACHSNAP_MAD2_VER 6u
 #define MACHSNAP_MAD2_NCOMP 11u   // 10 owned structs + MCORE
 
 // Live-layout packed length of the payload (MCORE + components).

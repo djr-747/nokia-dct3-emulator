@@ -120,13 +120,13 @@ typedef struct Dsp54ImageRequest {
 } Dsp54ImageRequest;
 
 /* Machine composition capability, kept separate from DSP image protocol and
- * board topology.  This says which owned backend context may receive the
- * native C54x tick view; it is set at the composition edge and is never
- * inferred from an image ID or a DspOps pointer. */
+ * board topology. It selects which scheduler services the machine owns and
+ * is set at the composition edge. */
 typedef enum DspCompositionKind {
     DSP_COMPOSITION_UNKNOWN = 0,
     DSP_COMPOSITION_HLE = 1,
-    DSP_COMPOSITION_C54X = 2
+    DSP_COMPOSITION_C54X = 2,
+    DSP_COMPOSITION_EVENT = 3
 } DspCompositionKind;
 
 typedef struct MachineRuntimeIdentity {
@@ -154,6 +154,9 @@ struct Dct3Machine {
      * machine construction and before the first DSP step. Profile identity
      * remains the fallback/provisioning template. */
     MachineRuntimeIdentity runtime_identity;
+    /* Cached from the joined event backend and restored with its snapshot.
+     * Keep the persisted runtime identity at its established offset. */
+    bool dsp_event_halted;
     /* Owned MDI observation + GSM-bridge cell state (slice 3.3, by value;
      * constructed/reset by machine_init). Both are plain data and travel in
      * the snapshot image as D2MOBS/MDIGSM components. */
@@ -200,6 +203,8 @@ struct Dct3Machine {
      * Lifecycle-only, outside every snapshot component. */
     void (*buzzer_control_sink)(uint64_t cycle, uint16_t divider,
                                 uint8_t enabled);
+    /* Optional pre-mix monitor of the physical mono outputs. */
+    void (*codec_output_sink)(int16_t earpiece, int16_t external);
 };
 
 /* DSP backend selection policy (slice 3.2, remote bridge deleted in 9C):
@@ -215,12 +220,22 @@ Dsp54ImageSelection machine_select_dsp_image(
 /* Read immutable image selection from the projected machine object. */
 Dsp54ImageSelection machine_dsp_image_selection(const void *machine);
 
+/* Install a validated card. Use live=0 only before executing guest code. */
+int machine_mount_sim(Dct3Machine *m, const SimCard *card, int live);
+/* Only for a reboot that restarts the guest cycle counter at zero.
+ * A machine snapshot instead preserves the in-flight protocol and clock. */
+void machine_save_sim_tray(const Dct3Machine *m, SimState *tray);
+void machine_restore_sim_tray(Dct3Machine *m, const SimState *tray);
+
 /* machine_init() selects the DSP backend once into dsp_selected, then builds
  * the device with that selection (mirrored into mad2.dsp_override, see above).
  * A nonempty DSP54_IMAGE override that the typed catalog rejects returns its
  * exact Dsp54ImageResolveError before any MAD2/HLE/backend construction.
  * Same valid defaults, same event order as mad2_init(). */
 Dsp54ImageResolveError machine_init(Dct3Machine *m, const ModelProfile *prof);
+/* Install a second broadcast cell from the native launcher configuration. */
+int machine_install_scan_cell(Dct3Machine *m, const char *carrier,
+                              const char *plmn);
 Dsp54ImageResolveError machine_init_with_image_request(
     Dct3Machine *m, const ModelProfile *prof,
     const Dsp54ImageRequest *request);
@@ -240,10 +255,58 @@ typedef struct MachineWarmResetHooks {
 } MachineWarmResetHooks;
 /* Consume a firmware-latched MAD2 reset request and rebuild the volatile
  * machine/CPU envelope while preserving flash, EEPROM, SIM policy and diag.
- * Optional hooks advance host swSIM boot state once and rebind frontend-owned
+ * Optional hooks notify the host once and rebind frontend-owned
  * pointers after the machine and core have been reset. */
 MachineWarmResetResult machine_warm_reset(DCT3Core *core, Dct3Machine *machine,
                                           const MachineWarmResetHooks *hooks);
+typedef enum {
+    DCT3_ACCESSORY_NONE,
+    DCT3_ACCESSORY_HEADSET,
+    DCT3_ACCESSORY_HANDSFREE,
+    DCT3_ACCESSORY_HANDSFREE_EXTERNAL_MIC,
+} Dct3AudioAccessory;
+
+static inline bool dct3_audio_accessory_is_handsfree(Dct3AudioAccessory accessory)
+{
+    return accessory == DCT3_ACCESSORY_HANDSFREE ||
+           accessory == DCT3_ACCESSORY_HANDSFREE_EXTERNAL_MIC;
+}
+
+Dct3AudioConnector machine_audio_connector(const Dct3Machine *mach);
+Dct3AudioAccessory machine_audio_accessory(const Dct3Machine *mach);
+unsigned machine_nhm5_headset_bias_mv(const Dct3Machine *mach, uint16_t control, uint16_t pdata);
+bool machine_genio_janette_button_bias(const Dct3Machine *mach);
+uint32_t machine_audio_accessory_input(Dct3Machine *mach, uint32_t value);
+void machine_audio_accessory_gpio_changed(Dct3Machine *mach);
+void machine_sample_accessory_adc(Dct3Machine *mach);
+void machine_write_ccont_serial(Dct3Machine *mach, uint8_t value);
+void machine_charger_control_changed(Dct3Machine *mach);
+void machine_pscc_control_changed(Dct3Machine *mach, bool cut_pin, bool high);
+void machine_write_charger_control(Dct3Machine *mach, unsigned port, uint32_t value);
+void machine_write_fiq_mask(Dct3Machine *mach, uint8_t value);
+void machine_set_charger_adc(Dct3Machine *mach, uint16_t adc);
+void machine_set_charger_connected(Dct3Machine *mach, bool connected);
+void machine_start_on_charger(Dct3Machine *mach);
+void machine_remove_battery(Dct3Machine *mach);
+bool machine_connect_acp9(Dct3Machine *mach);
+bool machine_audio_accessory_supported(const Dct3Machine *mach, Dct3AudioAccessory accessory);
+bool machine_attach_audio_accessory(Dct3Machine *mach, Dct3AudioAccessory accessory);
+bool machine_set_headset_hook(Dct3Machine *mach, bool pressed);
+bool machine_extui_key_event(Dct3Machine *mach, uint8_t raw, bool down);
+bool machine_mu4_stereo(Dct3Machine *mach, bool *inserted);
+bool machine_set_mu4_stereo(Dct3Machine *mach, bool inserted);
+bool machine_toggle_hfu2_input(Dct3Machine *mach, MbusHfu2Input input);
+// The pack, supply and wired accessories remain attached across a reset.
+typedef struct {
+    uint64_t supply_hold;
+    uint32_t battery_rise_remaining;
+    uint16_t vbatt, bsi, btemp, charger_adc, accessory_adc;
+    uint8_t audio_accessory, hfu2_inputs;
+    bool battery_removed, acp9, hfu2;
+} MachinePowerInputs;
+MachinePowerInputs machine_save_power_inputs(const Dct3Machine *mach);
+void machine_restore_power_inputs(Dct3Machine *mach, MachinePowerInputs inputs);
+
 /* Active DSP backend for machine-scoped dispatch (10A-6): same precedence as
  * mad2_active_dsp() but rooted at the machine-owned selection, so callers
  * that already hold the machine never read the mad2.dsp_override mirror.
@@ -296,13 +359,33 @@ void machine_dsp_backend_reset(Dct3Machine *mach, const DspOps *dsp);
  * behavioural change — the bodies stay Mad2-based (hot-path LCD gates). */
 void machine_tick(Dct3Machine *m, uint32_t cycles);
 uint64_t machine_next_event_cycle(Dct3Machine *m);
+/* A nonzero deadline permits clock-only steps on a read-only MCU wait loop
+ * strictly before that RTC. Poll the DSP and interrupts at every step and
+ * close the span before any ordinary instruction or frontend callback. */
+uint64_t machine_wait_deadline(Dct3Machine *mach);
+static inline void machine_wait_advance(Dct3Machine *mach, uint32_t cycles)
+{
+    mach->mad2.rtc_mono += cycles - mach->mad2.rtc_last_cyc;
+    mach->mad2.rtc_last_cyc = cycles;
+}
+void machine_wait_close(Dct3Machine *mach);
 /* Generic core fetch-view callback; ctx is the owning Dct3Machine. */
 const uint32_t *machine_flash_fetch_words(void *ctx, uint32_t *mask,
                                          dct3_io2_fetch_read_fn *read);
 /* Restore the reset/rebased persistent chip into a newly rebuilt board.
  * Board-controlled supply outputs follow that board's reset state. */
 void machine_restore_flash_after_reset(Dct3Machine *mach, const FlashState *saved);
+
+typedef struct MachineExternalEepromState {
+    uint8_t contents[sizeof(((Dct3Machine *)0)->mad2.i2c_eeprom)];
+    uint8_t loaded, source_file, family_pending;
+    uint32_t writes;
+} MachineExternalEepromState;
+
+void machine_save_external_eeprom(const Dct3Machine *mach, MachineExternalEepromState *saved);
+void machine_restore_external_eeprom(Dct3Machine *mach, const MachineExternalEepromState *saved);
 void machine_roller_reset(Dct3Machine *mach, uint8_t *phase);
+void machine_slide_set(Dct3Machine *mach, int open);
 int machine_roller_step(Dct3Machine *mach, uint8_t *phase, int up);
 
 /* TRANSITIONAL accessor (slices 3.3/3.4/10A-1): Mad2-based entry points reach

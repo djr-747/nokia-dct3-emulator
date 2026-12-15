@@ -244,6 +244,66 @@ static void feed_full_scale_tones(Feed *feed)
     }
 }
 
+static char meter_rows[2][2][64];
+
+static void capture_meter_text(SDL_Renderer *renderer, int x, int y, const char *text, int scale)
+{
+    (void)renderer;
+    if (y < 20) return; /* Internet status above both rows. */
+    CHECK(scale == 1 && x >= 0 && x + (int)strlen(text) * 9 <= GUI_RF_PANEL_W && y + 8 <= 76);
+    char *row = meter_rows[y >= 45][x >= GUI_RF_PANEL_W / 2];
+    size_t used = strlen(row);
+    snprintf(row + used, sizeof meter_rows[0][0] - used, "%s%s", used ? " " : "", text);
+}
+
+static void test_host_audio_routing(void)
+{
+    static GuiRfMonitor monitor;
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, GUI_RF_PANEL_W, 76, 32,
+                                                          SDL_PIXELFORMAT_ARGB8888);
+    CHECK(surface != NULL);
+    if (!surface) return;
+    monitor.renderer = SDL_CreateSoftwareRenderer(surface);
+    CHECK(monitor.renderer != NULL);
+    if (monitor.renderer) {
+        monitor.draw_text = capture_meter_text;
+        monitor.host = (GuiHostStatus){
+            .speaker_enabled = 1, .speaker_peak = 0, .buzzer_peak = 16384,
+            .external_peak = 4096, .headphone_peak = {32768, 8192},
+        };
+        static const struct {
+            GuiAudioOutput output;
+            const char *upper, *lower;
+        } cases[] = {
+            {GUI_AUDIO_HANDSET, "SPEAKER SILENT", "HOST AUDIO / PEAK LEVELS"},
+            {GUI_AUDIO_HEADSET, "SPEAKER SILENT", "HEADSET -18 dBFS"},
+            {GUI_AUDIO_HANDSFREE, "SPEAKER SILENT", "HANDS FREE -18 dBFS"},
+            {GUI_AUDIO_STEREO, "HEADSET L +0 dBFS CLIP", "HEADSET R -12 dBFS"},
+            {GUI_AUDIO_HANDSET, "SPEAKER SILENT", "HOST AUDIO / PEAK LEVELS"},
+        };
+        for (unsigned pass = 0; pass < sizeof cases / sizeof cases[0]; ++pass) {
+            monitor.host.audio_output = cases[pass].output;
+            memset(meter_rows, 0, sizeof meter_rows);
+            gui_host_render_status(&monitor, 0, 0);
+            CHECK(strcmp(meter_rows[0][0], "MIC  OFF") == 0);
+            CHECK(strcmp(meter_rows[1][0], "BUZZER -6 dBFS") == 0);
+            CHECK(strcmp(meter_rows[0][1], cases[pass].upper) == 0);
+            CHECK(strcmp(meter_rows[1][1], cases[pass].lower) == 0);
+        }
+        monitor.host.audio_output = GUI_AUDIO_HEADSET;
+        monitor.host.speaker_peak = 8192;
+        monitor.host.external_peak = monitor.host.buzzer_peak = 0;
+        memset(meter_rows, 0, sizeof meter_rows);
+        gui_host_render_status(&monitor, 0, 0);
+        CHECK(strcmp(meter_rows[1][0], "BUZZER SILENT") == 0);
+        CHECK(strcmp(meter_rows[0][1], "SPEAKER -12 dBFS") == 0);
+        CHECK(strcmp(meter_rows[1][1], "HEADSET SILENT") == 0);
+        SDL_DestroyRenderer(monitor.renderer);
+        monitor.renderer = NULL;
+    }
+    SDL_FreeSurface(surface);
+}
+
 static void render_panel_once(GuiRfMonitor *monitor)
 {
     SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(
@@ -1194,7 +1254,21 @@ int main(void)
         CHECK(gui_audio_meter_take(&meter) == 0u);
         gui_audio_meter_push(&meter, quiet, 2u);
         CHECK(gui_audio_meter_take(&meter) == 9u);
+        gui_audio_meter_push(&meter, loud, 3u);
+        CHECK(gui_audio_meter_level(&meter, 100, true) == 32768u);
+        CHECK(gui_audio_meter_level(&meter, 116, true) == 32768u);
+        CHECK(gui_audio_meter_level(&meter, 195, true) == 32768u);
+        CHECK(gui_audio_meter_level(&meter, 316, true) == 16384u);
+        CHECK(gui_audio_meter_level(&meter, 436, true) == 0u);
+        gui_audio_meter_push(&meter, loud, 3u);
+        CHECK(gui_audio_meter_level(&meter, 440, false) == 0u);
+        CHECK(gui_audio_meter_level(&meter, 441, true) == 0u);
+        gui_audio_meter_publish(&meter, 301u, 0.5);
+        CHECK(gui_audio_meter_take(&meter) == 151u);
+        gui_audio_meter_publish(&meter, 20000u, 2.0);
+        CHECK(gui_audio_meter_take(&meter) == 32768u);
     }
+    test_host_audio_routing();
     test_shared_fft_short_and_full_tone();
     test_waterfall_preserves_offset_peak();
     test_explicit_monitor_gate();

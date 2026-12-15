@@ -5,6 +5,7 @@
 #ifdef DCT3_SDL
 
 #include <SDL.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "gui.h"
@@ -79,6 +80,7 @@ typedef struct GuiRfMonitor {
     int rx_window_gap_before;
     /* GUICOSIM=1 is an explicit opt-in for RF observer work and this panel. */
     uint8_t monitor_enabled;
+    bool qwerty_keys;
     int panel_visible;
     /* Local observer freeze; this must not gate the caller's emulation loop. */
     int monitor_paused;

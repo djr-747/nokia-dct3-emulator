@@ -80,10 +80,8 @@ static uint16_t rf_tx_data_repack_word(const uint16_t words[COBBA_RF_TX_LANE_WOR
  * external peripheral transfer contract is unproven; these words are not
  * evidence of a physical TX egress. */
 
-/* The completed native P3C/P39 transaction is the boundary at which a TX
- * lane block acquires its BTS assignment identity.  The assignment is only
- * usable after its IA has been activated into rx_assignment; never infer an
- * uplink channel from the MDI/native op02 mirror. */
+/* A completed P3C/P39 transaction takes its identity from the active
+ * BTS assignment. The pending grant becomes usable after IA delivery. */
 static void rf_tx_lanes_clear_active(CobbaRfTxLaneCollector *lanes,
                                        CobbaRfTxCandidateStamp *stamp)
 {
@@ -261,43 +259,6 @@ static int rf_tx_lanes_publish_at(GsmBtsState *bts, CobbaRadio *radio,
                       COBBA_RF_TX_REASON_NONE, record->host_cycle,
                       radio->lanes.published_count);
     return 1;
-}
-
-static int rf_tx_p39_stamp_lane(CobbaRfTxLaneCollector *lanes,
-                                const CobbaRfTxCandidateStamp *stamp,
-                                int legacy_aperture)
-{
-    uint32_t frame_delta;
-    if (!lanes || !stamp || !stamp->air_origin_valid ||
-        lanes->lane_count >= COBBA_RF_TX_LANES)
-        return 0;
-    if (!lanes->p39_block_start_valid) {
-        if (lanes->lane_count != 0u)
-            return 0;
-        lanes->p39_block_start_valid = 1u;
-        lanes->p39_block_start_frame = stamp->local_frame;
-        lanes->p39_block_start_pos = (uint16_t)stamp->local_pos;
-        lanes->p39_block_start_origin_qs = stamp->air_origin_qs;
-        lanes->p39_block_start_local_qs = stamp->local_qs;
-        return 1;
-    }
-    frame_delta = (stamp->local_frame + GSM_FN_MODULUS -
-                   lanes->p39_block_start_frame) % GSM_FN_MODULUS;
-    if (stamp->local_qs <= lanes->p39_block_start_local_qs)
-        return 0;
-    if (frame_delta == lanes->lane_count)
-        return 1;
-    if (legacy_aperture) {
-        /* An interleaver write can finish on either side of the frame
-         * boundary. Use its cadence for block membership in that case.
-         * The scheduler still owns the burst's air timestamp. */
-        uint64_t elapsed = stamp->local_qs - lanes->p39_block_start_local_qs;
-        uint64_t expected = lanes->lane_count * GSM_QS_PER_FRAME;
-
-        return elapsed > expected - GSM_QS_PER_SLOT &&
-               elapsed < expected + GSM_QS_PER_SLOT;
-    }
-    return 0;
 }
 
 static int rf_tx_lanes_publish(GsmBtsState *bts, CobbaRadio *radio,
@@ -525,12 +486,13 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
 
             /* The ROM6 interleaver can start before the frame boundary.
              * Its complete writeback marks the burst on the same air
-             * timeline captured when the interleaver started. */
+             * timeline captured when the interleaver started. Use
+             * burst cadence if adjacent writebacks straddle a boundary. */
             stamp->host_cycle = bts->clock.cycle;
             stamp->local_qs = bts->clock.qs;
             stamp->local_frame = (uint32_t)(writeback_qs / GSM_QS_PER_FRAME);
             stamp->local_pos = (uint32_t)(writeback_qs % GSM_QS_PER_FRAME);
-            if (!rf_tx_p39_stamp_lane(&radio->lanes, stamp, 0)) {
+            if (!rf_tx_p39_stamp_lane(&radio->lanes, stamp, 1)) {
                 rf_tx_lanes_poison(bts, radio, obs, addr,
                                    COBBA_RF_TX_REASON_BAD_TIMING);
                 return;
@@ -701,8 +663,7 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
             radio->candidate_stamp.local_frame = radio->fn;
             radio->candidate_stamp.local_pos = radio->last_sched_pos;
             if (cursor_qs >= radio->candidate_stamp.local_qs &&
-                cursor_qs - radio->candidate_stamp.local_qs <
-                    GSM_QS_PER_FRAME) {
+                cursor_qs - radio->candidate_stamp.local_qs <= UINT32_MAX) {
                 radio->candidate_stamp.air_origin_qs =
                     (uint32_t)(cursor_qs -
                                radio->candidate_stamp.local_qs);
@@ -780,17 +741,15 @@ static void cobba_rf_tx_lanes_data_write_impl(GsmBtsState *bts,
             cursor_qs = (uint64_t)radio->fn * GSM_QS_PER_FRAME +
                         radio->last_sched_pos;
             if (cursor_qs >= radio->candidate_stamp.local_qs &&
-                cursor_qs - radio->candidate_stamp.local_qs <
-                    GSM_QS_PER_FRAME) {
+                cursor_qs - radio->candidate_stamp.local_qs <= UINT32_MAX) {
                 radio->candidate_stamp.air_origin_qs =
                     (uint32_t)(cursor_qs - radio->candidate_stamp.local_qs);
                 radio->candidate_stamp.air_origin_valid = 1u;
             }
             radio->candidate_stamp.valid = 1u;
-            if (!traffic && !target && !(shared_rx_aperture && cipher_read) &&
+            if (!traffic && !target && !shared_rx_aperture &&
                 !rf_tx_p39_stamp_lane(&radio->lanes,
-                                      &radio->candidate_stamp,
-                                      !shared_rx_aperture)) {
+                                      &radio->candidate_stamp, 1)) {
                 rf_tx_lanes_poison(bts, radio, obs, addr,
                                    COBBA_RF_TX_REASON_BAD_TIMING);
                 return;
@@ -1118,6 +1077,17 @@ commit_ready:
                     radio->lanes.shadow[index] = new_val;
                     radio->lanes.stage = RF_TX_STAGE_CIPHER_WRITEBACK;
                     radio->lanes.stage_index = 0u;
+                    return;
+                }
+                /* On the ROM6 shared aperture, the complete descending
+                 * sequence and ready OR prove a clear-mode transmit lane.
+                 * Check its original first-write cadence here: a lane can
+                 * finish just before its nominal frame boundary. */
+                if (shared_rx_aperture && !target &&
+                    !rf_tx_p39_stamp_lane(&radio->lanes,
+                                          &radio->candidate_stamp, 1)) {
+                    rf_tx_lanes_poison(bts, radio, obs, addr,
+                                       COBBA_RF_TX_REASON_BAD_TIMING);
                     return;
                 }
                 if (!rf_tx_lanes_publish_at(

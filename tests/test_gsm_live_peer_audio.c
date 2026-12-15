@@ -55,8 +55,11 @@ static void test_fish_is_deterministic_and_advances(void)
     assert(!gsm_radio_tch_audio_group_ready(&radio, 0u));
     assert(gsm_radio_tch_audio_group_ready(&radio, 1u));
 
+    radio.tchfill.on = radio.tchfill.wave_ready = radio.tchfill.previous_valid = 1u;
     assert(gsm_radio_tch_audio_set(&bts, &radio,
                                    GSM_RADIO_TCH_AUDIO_FISH, 0));
+    assert(!radio.tchfill.on && !radio.tchfill.wave_ready && !radio.tchfill.previous_valid);
+    assert(!radio.tchfill.explicit_disable);
     assert(!gsm_radio_tch_audio_active(&radio));
     assert(!gsm_radio_tch_audio_group_ready(&radio, 1u));
 }
@@ -163,8 +166,11 @@ static void test_echo_accepts_only_new_matching_frames(void)
     assert(gsm_radio_tch_audio_echo_accept(&radio, &frame, codec, &group));
     assert(group == 18u); /* next group begins at FN78, skipping FN77 */
 
+    radio.tchfill.on = 1u;
+    radio.tchfill.data_idle_generation = 7u;
     assert(gsm_radio_tch_audio_set(&bts, &radio,
                                    GSM_RADIO_TCH_AUDIO_ECHO, 0));
+    assert(radio.tchfill.on && radio.tchfill.data_idle_generation == 7u);
     assert(!gsm_radio_tch_audio_active(&radio));
     assert(!gsm_radio_tch_audio_echo_accept(&radio, &frame, codec, &group));
 }

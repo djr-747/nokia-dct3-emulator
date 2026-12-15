@@ -37,22 +37,13 @@ static unsigned distance(uint16_t from, uint16_t to)
            NATIVE_D2M_SLOTS;
 }
 
-/* The MCU's MDIRCV HPI window is not necessarily backed by the ARM RAM shadow:
- * under C54x co-sim the DSP owns the single api_ram store and the MCU-visible
- * bytes arrive through the normal MAD2 bus read path.  Keep the direct shadow
- * fallback for HLE/unit-test machines that have no model/bus installed. */
-/* Per-poll read context (P69 pattern on the observer path).  The full
- * DspHostServices view is rebuilt ONCE per poll instead of once per cursor
- * word: the ring walk reads every byte through this context, and only a
- * backend that can actually own the ring pays for the dispatch.  The HLE
- * engines (rom4/rom6) never claim the D2M ring cells in their read hooks
- * (mailbox/boot-status addresses only — verified both hooks), so for them
- * the MCU RAM shadow IS the authoritative view and the per-word backend
- * dispatch would be pure overhead (a missed read + a full services copy per
- * byte).  The C54x co-sim backend and test fixtures keep the dispatch. */
+/* Co-sim and event HLE own their HPI windows. Legacy HLE leaves this
+ * ring in the MCU RAM shadow. Project bus services only for backends
+ * that need the regular HPI read path. */
 typedef struct D2mView {
     const Mad2 *m;
     const DspOps *dsp;
+    void *ctx;
     int use_backend;
     int svc_valid;
     DspHostServices svc;
@@ -66,14 +57,16 @@ static void d2m_view_init(D2mView *v, const Mad2 *m, const DspOps *dsp)
      * services view is never built at all (use_backend == 0). */
     v->m = m;
     v->dsp = dsp;
+    v->ctx = NULL;
     v->use_backend = 0;
     v->svc_valid = 0;
-    if (!m || !m->model || !dsp || !dsp->read) return;
+    if (!m || !m->model || !dsp || (!dsp->read && !dsp->observe_d2m_word)) return;
     /* machine_dsp_ctx identifies the machine-embedded HLE engines by address;
      * any other backend (C54x co-sim, unit-test fixtures) stays on the
      * backend dispatch path, exactly as before. */
     void *ctx = machine_dsp_ctx((Mad2 *)m, dsp);
     if (ctx == (void *)&m->rom6 || ctx == (void *)&m->rom4) return;
+    v->ctx = ctx;
     v->use_backend = 1;
 }
 
@@ -85,9 +78,13 @@ static uint16_t visible_word_view(D2mView *v, uint32_t addr)
     const Mad2 *m = v->m;
     uint32_t mask = m->mem_mask;
     uint32_t base = (addr & mask) & ~1u;
+    uint16_t observed;
+    const bool passive = v->use_backend && v->dsp->observe_d2m_word;
+    if (passive && v->dsp->observe_d2m_word(v->ctx, base, &observed))
+        return observed;
     uint16_t ram_word = (uint16_t)(((uint16_t)m->mem[base & mask] << 8) |
                                    m->mem[(base + 1u) & mask]);
-    if (!v->use_backend) return ram_word;
+    if (!v->use_backend || passive) return ram_word;
     if (!v->svc_valid) {
         /* Const Mad2* in, machine-rooted dispatch out: the cast recovers the
          * owning machine; the projection itself is read-only, so const-ness
@@ -98,8 +95,7 @@ static uint16_t visible_word_view(D2mView *v, uint32_t addr)
         v->svc_valid = 1;
     }
     uint32_t out;
-    if (v->dsp->read(machine_dsp_ctx((Mad2 *)m, v->dsp), &v->svc, base, 2,
-                     ram_word, &out))
+    if (v->dsp->read(v->ctx, &v->svc, base, 2, ram_word, &out))
         ram_word = (uint16_t)out;
     return ram_word;
 }

@@ -183,6 +183,22 @@ static void test_lu_request_classmark_5130(void)
            lu_accept[4] == 0x02u);
 }
 
+static void test_lu_request_classmark_6150_dcs(void)
+{
+    /* Stock NSM-1 v5.23 SABM on ARFCN 512, echoed in UA at FN 2298. */
+    static const uint8_t sabm_dcs[GSM_UA_L2_BYTES] = {
+        0x01, 0x3F, 0x49, 0x05, 0x08, 0x00, 0x05, 0xF5,
+        0x10, 0xFF, 0xFE, 0x30, 0x08, 0x59, 0x50, 0x10,
+        0x00, 0x00, 0x00, 0x00, 0x10, 0x2B, 0x2B,
+    };
+    const uint8_t plmn[3] = { 0x05, 0xF5, 0x10 };
+    uint8_t lu_accept[GSM_UA_L2_BYTES];
+
+    assert(gsm_ua_lu_request_valid(sabm_dcs) == 1);
+    assert(gsm_ua_build_lu_accept(sabm_dcs, plmn, 1u, lu_accept) == 1);
+    assert(!memcmp(lu_accept + 5, plmn, sizeof plmn));
+}
+
 static void test_rr_ack_and_release(void)
 {
     static const uint8_t expected_release[23] = {
@@ -469,6 +485,7 @@ int main(void)
     test_lu_accept();
     test_lu_request_classmark_7110();
     test_lu_request_classmark_5130();
+    test_lu_request_classmark_6150_dcs();
     test_rr_ack_and_release();
     test_tmsi_realloc_cmd();
     test_tmsi_complete();

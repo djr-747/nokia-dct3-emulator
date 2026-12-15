@@ -12,6 +12,7 @@
 #include "gsm/bts/gsm_bts_ports.h"
 #include "gsm/l1/gsm_dl.h"
 #include "gsm/l1/gsm_gmsk.h"
+#include "gsm/radio/clocks.h"
 #include "gsm/radio/radio.h"
 #include "gsm/radio/radio_api.h"
 #include "gsm/radio/radio_ports.h"
@@ -844,4 +845,46 @@ void rf_sacch_dl_consume_source(GsmBtsState *bts, CobbaObserverState *obs,
             return;
         }
     }
+}
+
+
+bool rf_facch_dl_serving_tuple(const GsmBtsState *bts,
+                                     const GsmBtsRxAssignment *a)
+{
+    const GsmBtsFacchDl *record = &bts->facch_dl.pub;
+    return record->cfg_epoch == bts->epoch && a->channel_type == 1u &&
+           a->subslot == 0u && rf_service_assignment_matches(
+               bts, a, record->cfg_epoch, record->assignment_generation,
+               record->arfcn, record->bsic, record->tn, record->subslot, record->tsc);
+}
+
+bool rf_facch_dl_quiet_through(const GsmBtsState *bts, const CobbaRadio *radio,
+                              int bts_locked, uint64_t through_qs)
+{
+    const GsmBtsFacchDlState *s = &bts->facch_dl;
+    if (!s->valid || (!s->pub.pending && !s->pub.air_pending))
+        return true;
+    /* The ordinary service revalidates before it checks time. Keep all
+     * potentially invalid, staged and target transactions on that path. */
+    return !bts->facch_dl_staged.valid && !bts->facch_dl_staged_promoted &&
+           !(s->pub.provenance & COBBA_RF_FACCH_DL_TARGET_FLAG) &&
+           (!s->pub.pending || through_qs < s->pub.block_start_qs) &&
+           (!s->pub.air_pending || through_qs < s->pub.block_active_end_qs) &&
+           cobba_rf_rach_lock_valid(bts, 1, bts_locked) &&
+           rf_facch_dl_serving_tuple(bts, &radio->rx_assignment);
+}
+
+uint64_t gsm_bts_facch_dl_next_cycle(const GsmBtsState *bts, uint32_t phase_qs)
+{
+    const GsmBtsFacchDl *block = &bts->facch_dl.pub;
+    if (!bts->facch_dl.valid || (!block->pending && !block->air_pending))
+        return UINT64_MAX;
+    uint64_t qs = block->pending ? block->block_start_qs : block->block_active_end_qs;
+    const GsmBtsFacchDl *staged = &bts->facch_dl_staged.pub;
+    if (bts->facch_dl_staged_promoted && bts->facch_dl_staged.valid && staged->pending &&
+        staged->block_start_qs < qs)
+        qs = staged->block_start_qs;
+    if (qs < phase_qs || qs - phase_qs > UINT64_MAX / GSM_QS_PER_MCU_CYCLE)
+        return UINT64_MAX;
+    return (qs - phase_qs) * GSM_QS_PER_MCU_CYCLE;
 }
