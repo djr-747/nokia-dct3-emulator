@@ -341,7 +341,7 @@ build/libgsm_sim.a: $(GSM_SIM_OBJECTS) mk/components/gsm.mk
 	@mv -f $@.tmp $@
 
 build/sim_card: tools/sim_card.c tools/sim_store.c tools/sim_store.h build/libgsm_sim.a
-	$(CC) $(GSM_SIM_CFLAGS) -Isrc -Itools tools/sim_card.c tools/sim_store.c build/libgsm_sim.a -o $@
+	$(CC) $(GSM_SIM_CFLAGS) $(NATIVE_PLATFORM_CFLAGS) -Isrc -Itools tools/sim_card.c tools/sim_store.c build/libgsm_sim.a -o $@
 
 gsm-sim-test: build/test_gsm_sim build/test_sim_migration
 	@./build/test_gsm_sim
