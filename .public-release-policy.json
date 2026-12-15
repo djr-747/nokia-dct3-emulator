@@ -768,7 +768,7 @@
     },
     "web/dct3.wasm": {
       "sha256": "0f2248684f41a8ddac8b142c29ea9d3c71b37a840d01c9aa736e0119debe86a4",
-      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:fc46a4ffb093bc12bdbb615d77feb8201823521086d5dd5bc5f1d23dac25ae5b",
+      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:6e1ecbb0c80c42dfdedcdb03d082ae81b0fb577e3c7edd5554c9c4339b889dfc",
       "compiler": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 5.0.7 (263db4cffa6f9fc2ec514a70abac81362ea41849)",
       "license": "See LICENSE and retained third_party dependency notices",
       "review": "WEB_FW= WEB_COSIM=1 WEB_HLE=1; JS/WASM byte-identical rebuild; module smoke passed; complete I2C userdata verified in initialized memory",

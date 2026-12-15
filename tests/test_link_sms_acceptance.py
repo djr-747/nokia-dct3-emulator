@@ -43,8 +43,13 @@ class CrashRecoveryOracleTest(unittest.TestCase):
 
     def test_external_relay_uses_its_own_storage_sources(self):
         with tempfile.TemporaryDirectory() as temporary:
-            relay = Path(temporary)/'relay/build/relayd'
-            worker = relay.parent.parent/'tools/gsm_link_storage_worker.py'
+            # A relay found through a symlink still owns the worker in its checkout.
+            checkout = Path(temporary)/'relay'
+            checkout.mkdir()
+            alias = Path(temporary)/'relay-link'
+            alias.symlink_to(checkout, target_is_directory=True)
+            relay = alias/'build/relayd'
+            worker = checkout.resolve()/'tools/gsm_link_storage_worker.py'
             sources = relay_worker_inputs(relay)
             self.assertEqual(sources[0], worker)
             self.assertEqual(len(sources), 4)
