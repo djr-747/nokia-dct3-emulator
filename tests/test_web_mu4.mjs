@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import '../web/mu4.js';
+import './test_web_music.mjs';
 
 const root = 'firmware/5510/NPM-5';
 const fw = root + '/v3.50/Nokia 5510 NPM-5 v3.50 A.fls';

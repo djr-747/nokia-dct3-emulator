@@ -8,9 +8,7 @@
 #include "harness/dsp_image_request.h"
 #include "machine/dsp_cold_boot.h"
 #include "machine/dsp_domain.h"
-#include "dsp/c54x/mu4/board.h"
 #include "gsm/radio/clocks.h"
-#include "models/sha1.h"
 #include "host/audio.h"
 #include <emscripten.h>
 #include <stdio.h>
@@ -67,63 +65,6 @@ Dsp54ImageResolveError web_radio_machine_init(Dct3Machine *machine,
 #endif
     return dsp54_machine_init_from_env(machine, profile);
 }
-
-/* The optional 5510 board runs the user's U101 image even with GSM in
- * HLE. Retain only the immutable seed across boots in this module. */
-typedef struct {
-    uint8_t resident[21578], factory[953344];
-} WebMu4Seed;
-static WebMu4Seed *mu4_seed;
-static Mu4Board *mu4_board;
-
-EMSCRIPTEN_KEEPALIVE
-int dct3_web_mu4_install(const uint8_t *resident, size_t n, const uint8_t *factory, size_t m)
-{
-    /* The browser verifies SHA-256 before crossing into WASM. Independently
-     * check the stock SHA-1s here, including for direct module callers. */
-    if (!resident || !factory || n != sizeof mu4_seed->resident || m != sizeof mu4_seed->factory)
-        return 0;
-    char digest[41];
-    dct3_sha1_hex(resident, n, digest);
-    if (strcmp(digest, "67be8568bcb3e46ed699eb9170607fa2032e942e"))
-        return 0;
-    dct3_sha1_hex(factory, m, digest);
-    const int revision = !strcmp(digest, "ece1cd828dddb6e8e84c4e30c077934090b27de0") ? 61 :
-                         !strcmp(digest, "117be1ebd587584ff785274069ab93ba3b711fc8") ? 60 : 0;
-    if (!revision)
-        return 0;
-    if (!mu4_seed)
-        mu4_seed = malloc(sizeof *mu4_seed);
-    if (!mu4_seed)
-        return 0;
-    memcpy(mu4_seed->resident, resident, n);
-    memcpy(mu4_seed->factory, factory, m);
-    return revision;
-}
-
-static int web_bind_mu4(Dct3Machine *machine)
-{
-    /* A cold boot has discarded the previous backend. A warm reset has
-     * joined it, so replace its binding before freeing the old board. */
-    Mu4Board *next = NULL;
-    if (mu4_seed && machine->mad2.model == model_by_name("5510")) {
-        const DspOps *ops = machine_active_dsp(machine);
-        if (!ops || !ops->mu4_attach || dsp_domain_sync(machine))
-            return 0;
-        next = mu4_board_create(mu4_seed->resident, sizeof mu4_seed->resident,
-                                mu4_seed->factory, sizeof mu4_seed->factory, GSM_MCU_HZ);
-        if (!next || !ops->mu4_attach(machine_dsp_ctx(&machine->mad2, ops), next)) {
-            mu4_board_destroy(next);
-            return 0;
-        }
-    }
-    mu4_board_destroy(mu4_board);
-    mu4_board = next;
-    return 1;
-}
-
-EMSCRIPTEN_KEEPALIVE
-int dct3_web_mu4_attached(void) { return mu4_board != NULL; }
 
 static GsmLivePeer g_web_peer;
 
@@ -365,6 +306,7 @@ int web_peer_init(Dct3Machine *machine) {
     memset(&g_web_sms, 0, sizeof g_web_sms);
 #ifdef DCT3_WEB_HLE
     memset(&air, 0, sizeof air);
+    web_rf_scope_bind(machine);
 #endif
 #ifdef __EMSCRIPTEN_PTHREADS__
     dsp_domain_set_codec_pcm_consumer(machine, web_codec_frame, NULL);

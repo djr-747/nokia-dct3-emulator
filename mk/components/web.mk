@@ -162,6 +162,8 @@ COMP_SERVICES := \
 COMP_WEB := \
     src/web/identity.c \
     src/web/cosim.c \
+    src/web/scope.c \
+    src/web/music.c \
     src/web/diagnostics.c \
     src/web/main.c
 

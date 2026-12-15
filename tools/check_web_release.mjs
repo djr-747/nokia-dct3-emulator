@@ -16,9 +16,15 @@ for (const path of ['/fw.fls', '/firmware/sim', '/firmware/dsp/rom4/program.be16
     assert.throws(() => module.FS.stat(path), undefined, `unexpected bundled image: ${path}`);
 }
 for (const key of ['radio_status', 'incoming_call', 'incoming_sms', 'call_connected',
-                   'mu4_install', 'mu4_attached'])
+                   'mu4_install', 'mu4_attached', 'mu4_begin', 'mu4_add', 'mu4_commit', 'mu4_cancel',
+                   'mu4_stereo', 'mu4_pcm_rate', 'mu4_pcm_read', 'mu4_pcm_ptr', 'rf_monitor', 'rf_window', 'eeprom_overlay'])
     assert.equal(typeof module['_dct3_web_' + key], 'function');
 assert.equal(module._dct3_web_mu4_attached(), 0);
+assert.equal(module._dct3_web_mu4_begin(1), 0);
+assert.equal(module._dct3_web_mu4_commit(), 0);
+assert.equal(module._dct3_web_mu4_pcm_read(), 0);
+assert.equal(module._dct3_web_rf_window(0), 0);
+assert.equal(module._dct3_web_rf_window(1), 0);
 assert.deepEqual(JSON.parse(module.cwrap('dct3_web_radio_status', 'string', [])()), {});
 const boot = module.cwrap('dct3_web_boot', 'number', []);
 assert.equal(boot(), -1, 'missing firmware must be reported, not replaced with a fake boot');

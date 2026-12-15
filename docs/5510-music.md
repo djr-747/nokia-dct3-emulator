@@ -64,9 +64,34 @@ restarts when the pair passes SHA-256 and SHA-1 verification. The files
 stay in the tab and are reused on reboot. Reloading the page clears them.
 R060 works with its own matching factory image.
 
-The browser runs the music DSP firmware on a private copy of the empty
-factory image. Use the native GUI for the four-track library, persistent
-music storage and stereo playback. Keep your saved music NAND separate.
+### Browser music libraries
+
+The hosted Retro Phone interface provides **Add MP3s** and **Demo mix**
+under the 5510. Music is scoped to the current tab. Adding tracks restarts
+the phone, inserts the stereo headphones and presses the Music player key
+after registration. Use **Player** or F7 and the phone's own options to
+control playback. The track count opens the library and free-space view.
+
+For a custom host, call `DCT3Mu4.readTrack(file)` on each selected MP3,
+await `DCT3Mu4.setTracks(dct3.mod, tracks)`, then call `dct3.reboot()`
+and `dct3.setStereoHeadphones(true)`. Enable Sound from a user gesture.
+An empty array restores the verified factory volume. Reading and rebuilding
+the library uses local File objects. No music is sent to a server.
+The source distribution contains no phone firmware or MU4 service files.
+
+Use MPEG-1 Layer III audio, preferably 44.1 kHz stereo at 128 kbps.
+The importer removes container tags, preserves the compressed frames and
+writes NPM-5 track metadata, both FAT12 tables and the directory on a
+copy of the verified R060 or R061 factory volume. A file named
+`Artist - Title.mp3` overrides the title and artist tags. One allocation
+unit and one directory entry are reserved for the phone's track list.
+Use the native importer for conversion from other formats or a persistent
+library. Keep saved music NANDs separate from the factory files.
+
+The emulated U101 and stereo codec drive the browser's 44.1 kHz output.
+On a slow browser, the output queue can extend matching sections of stereo
+audio to avoid gaps while retaining pitch. The emulated clocks stay fixed.
+A slow device may still struggle to play continuously.
 
 ## Existing library
 

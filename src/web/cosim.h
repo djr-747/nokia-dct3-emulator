@@ -14,5 +14,7 @@ int web_peer_incoming_binary(Dct3Machine *machine, const char *originator,
                              const uint8_t *data, size_t length,
                              uint16_t destination, uint16_t source);
 void web_cosim_set_serial(const uint8_t *serial);
+int web_bind_mu4(Dct3Machine *machine);
+void web_rf_scope_bind(Dct3Machine *machine);
 
 #endif

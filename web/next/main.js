@@ -529,13 +529,19 @@
       eeLastWrites = C.eepromWrites();
       return "saved";
     }
+    function mountEeprom(bytes) {
+      var dest = mod._dct3_web_eeprom_overlay
+        ? mod._dct3_web_eeprom_overlay(bytes.length) : C.ramPtr() + C.eepromOff();
+      if (!dest) throw new Error("Invalid EEPROM partition for the current handset.");
+      mod.HEAPU8.set(bytes, dest);
+    }
     function loadEeprom() {
       if (!nvramPersist) return false;
       if (!C.ramPtr || !C.eepromOff || !C.eepromSize) return false;
       var u8 = nvramCache[eeKey()];
       if (!u8 || u8.length !== C.eepromSize()) return false;
       if (eepromBlank(u8)) { delete nvramCache[eeKey()]; nvIdbDel(eeKey()); return false; }
-      mod.HEAPU8.set(u8, C.ramPtr() + C.eepromOff());
+      mountEeprom(u8);
       if (typeof console !== "undefined") console.log("[dct3] restored", u8.length, "B EEPROM (" + eeKey() + ")");
       return true;
     }
@@ -650,7 +656,14 @@
       }
       if (rc !== 0) throw new Error("Firmware boot failed (rc=" + rc + ")");
       curFwId = window.DCT3FirmwareId.mobile(mod, C);
-      loadEeprom();
+      // A host may supply a complete factory partition for handsets
+      // whose flash dump omits it. A saved partition always wins.
+      var initial = window.DCT3_FACTORY_EEPROM && window.DCT3_FACTORY_EEPROM[C.model()];
+      if (!loadEeprom() && initial) {
+        if (!(initial instanceof Uint8Array) || initial.length !== C.eepromSize())
+          throw new Error("Factory EEPROM size does not match the handset.");
+        mountEeprom(initial);
+      }
       loadI2cEeprom();
       if (C.prepareIdentity) {
         var identity = new URLSearchParams(location.search).get("rom6identity");
@@ -682,11 +695,20 @@
       window.dct3SetOperatorName(inOpname.value);
     });
 
+    // Let the host match optional hardware and factory data against the
+    // actual bytes. Finish this before replacing the running phone's file.
+    function installFirmware(url, ab) {
+      var bytes = new Uint8Array(ab);
+      var prepare = window.DCT3_PREPARE_BOOT;
+      return Promise.resolve(prepare && prepare(mod, url, bytes)).then(function () {
+        mod.FS.writeFile("/fw.fls", bytes);
+      });
+    }
     function loadFwToMemfs(url) {
       return fetch(url).then(function (r) {
         if (!r.ok) throw new Error("fetch " + url + " -> " + r.status);
         return r.arrayBuffer();
-      }).then(function (ab) { mod.FS.writeFile("/fw.fls", new Uint8Array(ab)); });
+      }).then(function (ab) { return installFirmware(url, ab); });
     }
 
     // Public switch API for a model menu (e.g. retro-phone): swap the .fls,
@@ -704,19 +726,17 @@
       // now if it failed. No-op when a fw was preloaded via dct3.data.
       if (!(window.DCT3_DEFAULT_FW && mod.FS && mod.FS.writeFile)) return null;
       return fwPrefetch.then(function (ab) {
-        if (ab) { mod.FS.writeFile("/fw.fls", new Uint8Array(ab)); return null; }
+        if (ab) return installFirmware(window.DCT3_DEFAULT_FW, ab);
         return loadFwToMemfs(window.DCT3_DEFAULT_FW);
       });
     }).then(function () {
-      return Promise.all([nvramReady, tray.ready]);            // saved-NVRAM cache must be loaded before boot 1
+      return Promise.all([nvramReady, tray.ready]);
     }).then(function () {
       setStatus("Booting…");
-      try { doBoot(); }                  // boot + NVRAM overlay + shell mount
-      catch (e) {
-        setStatus("Firmware boot failed.");
-        showError("boot", e);
-        return;
-      }
+      doBoot();                           // boot + NVRAM overlay + shell mount
+    }).catch(function (e) {
+      setStatus("Firmware boot failed.");
+      showError("boot", e);
     });
 
     // -------------------------------------------------------------
@@ -2287,10 +2307,56 @@
     var pcmqHead = 0, pcmqTail = 0, pcmFrac = 0, pcmPrimed = false, pcmLast = 0;
     var pcmRate = 18642;                     // producer Hz (refreshed from C.pcmRate)
 
+    // U101's stereo jack has its own 44.1 kHz crystal. Schedule complete
+    // PCM blocks in order and let Web Audio convert to the device rate. The
+    // original MP3 is never passed to the host's audio decoder.
+    var musicSources = new Set(), musicTime = 0, musicQueue;
+    function flushMusic() {
+      musicTime = 0;
+      musicQueue = null;
+      for (var source of musicSources) {
+        source.onended = null;
+        source.stop();
+        source.disconnect();
+      }
+      musicSources.clear();
+      if (mod._dct3_web_mu4_pcm_read) mod._dct3_web_mu4_pcm_read();
+    }
+    function pumpMusic() {
+      if (!mod._dct3_web_mu4_pcm_read) return;
+      var n = mod._dct3_web_mu4_pcm_read();
+      if (!n || !audioOn || !audioCtx || audioCtx.state !== "running") return;
+      var now = audioCtx.currentTime;
+      if (musicTime > now + 0.35) return;  // bound latency when fast-forwarding
+      if (!musicQueue) {
+        musicQueue = window.DCT3Mu4.stereoPlayout();
+        musicTime = now + 0.25;
+      }
+      // Use the normal sample stream while the browser keeps up. Only
+      // stretch audio as the device's queued playback falls below 180 ms.
+      var stretch = Math.min(1.65, 1 + Math.max(0, .18 - (musicTime - now)) * 6);
+      var base = mod._dct3_web_mu4_pcm_ptr() >>> 1;
+      var rate = mod._dct3_web_mu4_pcm_rate();
+      musicQueue.push(mod.HEAP16.subarray(base, base + n * 2), stretch, function (left, right) {
+        var block = audioCtx.createBuffer(2, left.length, rate);
+        block.copyToChannel(left, 0);
+        block.copyToChannel(right, 1);
+        var source = audioCtx.createBufferSource();
+        source.buffer = block;
+        source.connect(audioCtx.destination);
+        source.onended = function () { source.disconnect(); musicSources.delete(source); };
+        musicSources.add(source);
+        if (musicTime < now) musicTime = now + 0.045;
+        source.start(musicTime);
+        musicTime += block.duration;
+      });
+    }
+
     // Drain the wasm PCM ring into the JS queue — called every frame. The producer
     // streams constantly (silence included), so while audio is off we still drain and
     // discard, otherwise enabling later would replay ~1 s of stale ring.
     function pumpPCM() {
+      pumpMusic();
       if (!C.pcmRead) return;
       if (!audioOn || !audioCtx) {
         try { while (C.pcmRead(2048) === 2048) { /* discard */ } } catch (_) {}
@@ -2319,6 +2385,7 @@
     // Discard queued audio + drain the wasm ring — called after every (re)boot and
     // model swap so a beep/tone from the previous session can't bleed into the new one.
     function flushPCM() {
+      flushMusic();
       pcmqHead = pcmqTail = 0; pcmFrac = 0; pcmPrimed = false; pcmLast = 0;
       try { if (C.pcmRead) while (C.pcmRead(2048) === 2048) { /* drain */ } } catch (_) {}
     }
@@ -2367,6 +2434,7 @@
       }
     }
     function audioStop() {
+      flushMusic();
       audioOn = false;
       pcmqHead = pcmqTail = 0; pcmPrimed = false; pcmLast = 0;   // flush; re-enable starts clean
       try { if (audioCtx && audioCtx.suspend) audioCtx.suspend(); } catch (_) {}
@@ -2388,6 +2456,12 @@
     window.dct3 = window.dct3 || {};
     window.dct3.api = C;
     window.dct3.mod = mod;
+    window.dct3.reboot = () => doBoot();
+    window.dct3.setStereoHeadphones = function (inserted) {
+      if (!mod._dct3_web_mu4_stereo || !mod._dct3_web_mu4_stereo(inserted ? 1 : 0)) return false;
+      flushMusic();
+      return true;
+    };
     window.dct3.showDev = function () { setDevOpen(true); };
 
   } // start()

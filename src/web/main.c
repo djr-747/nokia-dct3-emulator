@@ -1906,6 +1906,24 @@ EMSCRIPTEN_KEEPALIVE
 uint32_t dct3_web_eeprom_off(void)   { return g_model ? g_model->mem.eeprom_base : 0x003D0000u; }
 EMSCRIPTEN_KEEPALIVE
 uint32_t dct3_web_eeprom_size(void)  { return g_model ? g_model->mem.eeprom_size : 0x00030000u; }
+/* Request the pre-boot destination for a complete external partition.
+ * Some canonical MCU+PPM dumps end at its first byte. Include only the
+ * adjoining, supplied EEPROM in the extent used by identity provisioning. */
+EMSCRIPTEN_KEEPALIVE
+uint8_t *dct3_web_eeprom_overlay(size_t length)
+{
+    if (!g_core || !g_model || g_step || !length || length != g_model->mem.eeprom_size)
+        return NULL;
+    const uint32_t base = g_model->mem.eeprom_base;
+    if (base < g_model->mem.flash_base || base >= DCT3_RAM_SIZE || length > DCT3_RAM_SIZE - base)
+        return NULL;
+    const size_t offset = base - g_model->mem.flash_base;
+    if (offset <= g_flash_image_size && offset + length > g_flash_image_size &&
+        offset + length <= g_model->mem.flash_size)
+        g_flash_image_size = offset + length;
+    return g_core->ram + base;
+}
+
 // EEPROM "writes" the persistence layer watches = programs that actually landed
 // in the NVRAM partition (>=0x3D0000). This is the faithful auto-save trigger:
 // the page snapshots the region only once the firmware has really committed a

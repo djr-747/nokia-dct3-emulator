@@ -278,6 +278,7 @@ static void test_rom6_radio_startup(void)
     test_rom6_mu4_ack_retirement();
 }
 
+extern bool dsp_boot_rom4_empty_search_contract_test(void);
 extern bool dsp_boot_rom4_gsm_selection_contract_test(void);
 extern bool dsp_boot_rom4_pcs_selection_contract_test(void);
 
@@ -313,6 +314,7 @@ static void test_rom4_dual_band_setup(void)
     CHECK(dsp_boot_mdi_serving_request(&mdi, shared, 512u, 4, false));
     CHECK(mdi.msi_carrier == 1u && shared[BOOT_MDI_SEND_HEAD] == 5u);
 
+    CHECK(dsp_boot_rom4_empty_search_contract_test());
     CHECK(dsp_boot_rom4_gsm_selection_contract_test());
     CHECK(dsp_boot_rom4_pcs_selection_contract_test());
 

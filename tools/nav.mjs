@@ -762,7 +762,10 @@ function overlayEeprom(path){
       const v = parseInt(t,16)>>>0; if (v>=base && v<base+size) { dst = v; break; }
     }
   }
-  M.HEAPU8.set(buf, C.ramPtr() + dst);
+  const dest = M._dct3_web_eeprom_overlay && buf.length === size
+    ? M._dct3_web_eeprom_overlay(size) : C.ramPtr() + dst;
+  if (!dest) throw Error("Invalid boot EEPROM partition.");
+  M.HEAPU8.set(buf, dest);
   console.log(`eeprom overlay: ${buf.length}B @0x${dst.toString(16)} (base 0x${base.toString(16)}, win 0x${size.toString(16)})`);
 }
 

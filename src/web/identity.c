@@ -10,21 +10,43 @@
 /* The shared service verifies the hint against the loaded EEPROM. A stale
  * hint, an unavailable store, or a different image still takes the normal path. */
 EM_JS(int, load_serial_hint, (const char *model), {
+    const name = UTF8ToString(model);
+    // A host can prepare factory state offline. A Web Worker and a Node
+    // packager can use this per-instance cache without browser storage.
+    const hints = Module['rom6IdentityHints'];
+    const hint = hints && hints[name];
+    if (Number.isInteger(hint) && hint >= 0 && hint <= 0xffffff) return hint;
     try {
-        const value = globalThis.localStorage.getItem("dct3_rom6_serial_" + UTF8ToString(model));
+        const value = globalThis.localStorage.getItem("dct3_rom6_serial_" + name);
         return value !== null && /^[0-9a-f]{6}$/.test(value) ? parseInt(value, 16) : -1;
     } catch (e) { return -1; }
 });
 
 EM_JS(void, save_serial_hint, (const char *model, int serial), {
+    const name = UTF8ToString(model);
+    const hints = Module['rom6IdentityHints'];
+    if (hints) hints[name] = serial;
     try {
-        globalThis.localStorage.setItem("dct3_rom6_serial_" + UTF8ToString(model),
+        globalThis.localStorage.setItem("dct3_rom6_serial_" + name,
                                         serial.toString(16).padStart(6, "0"));
     } catch (e) {}
 });
 
+// The core reports progress using carriage returns. Browser stderr can
+// buffer that whole line until the search ends. Send only the fraction
+// to a host that supplies a progress callback.
+EM_JS(int, identity_progress, (const char *line), {
+    const report = Module['rom6IdentityProgress'];
+    if (typeof report !== "function") return 0;
+    const counts = /([0-9]+)[/]([0-9]+) keys/.exec(UTF8ToString(line));
+    if (!counts || !Number(counts[2])) return 0;
+    report(Number(counts[1]) / Number(counts[2]));
+    return 1;
+});
+
 static void identity_log(void *ctx, const char *line) {
     (void)ctx;
+    if (line && line[0] == '\r' && identity_progress(line)) return;
     if (line) fputs(line, stderr);
 }
 

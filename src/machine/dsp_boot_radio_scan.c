@@ -482,6 +482,30 @@ bool dsp_boot_radio_rom4_scan_selected(const DspBootSearch *search, uint16_t cha
 }
 
 #ifdef DSP54_TEST_HOOKS
+bool dsp_boot_rom4_empty_search_contract_test(void)
+{
+    DspBootRadio radio = { .anchored = true };
+    DspBootSearch request = { .rom4 = { .control = 0x80u } };
+    dsp_boot_radio_start(&radio, 4, &request, 120u);
+    if (!radio.started || !dsp_boot_radio_rom4_dual_sweep(&radio) ||
+        dsp_boot_radio_rom4_scan_count(&radio) != ROM4_DUAL_SWEEP_CHANNELS ||
+        radio.rom4_report_flags != 0x80u)
+        return false;
+    radio = (DspBootRadio){ .anchored = true };
+    request.rom4.control = 0x40u;
+    dsp_boot_radio_start(&radio, 4, &request, 120u);
+    if (!radio.started || !dsp_boot_radio_rom4_pcs_sweep(&radio) ||
+        dsp_boot_radio_rom4_scan_count(&radio) != ROM4_PCS_SWEEP_CHANNELS)
+        return false;
+    radio = (DspBootRadio){ .anchored = true };
+    request.rom4.control = 0x80u;
+    request.rom4.channels = 1u;
+    request.rom4.bitmap[31] = 1u;
+    dsp_boot_radio_start(&radio, 4, &request, 120u);
+    return radio.started && !dsp_boot_radio_rom4_dual_sweep(&radio) &&
+           dsp_boot_radio_rom4_probe_active(&radio) && radio.rom4_fcch.channel == 1u;
+}
+
 bool dsp_boot_rom4_gsm_selection_contract_test(void)
 {
     DspBootRadio radio = {

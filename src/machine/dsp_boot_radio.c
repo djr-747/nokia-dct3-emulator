@@ -1302,12 +1302,17 @@ void dsp_boot_radio_start(DspBootRadio *radio, unsigned version,
             radio->rom4_fcch.channel = probe;
             gsm_radio_fcch_detector_init(&radio->rom4_fcch.detector, &config);
         } else {
-            const bool dual = search->rom4.control == 0x81u &&
-                              search->rom4.channels == ROM4_DUAL_SWEEP_CHANNELS;
+            /* A registered SIM can cause an empty selection instead of an
+             * explicit full scan. ROM4 sweeps that band on GSM900, PCS
+             * and dual-band requests. Keep nonempty selections distinct. */
+            const bool dual = (search->rom4.control == 0x81u &&
+                               search->rom4.channels == ROM4_DUAL_SWEEP_CHANNELS) ||
+                              (search->rom4.control == 0x80u && !search->rom4.channels);
             const bool dcs = search->rom4.control == 0x21u &&
                              search->rom4.channels == ROM4_DCS_SWEEP_CHANNELS;
-            const bool pcs = search->rom4.control == 0x41u &&
-                             search->rom4.channels == ROM4_PCS_SWEEP_CHANNELS;
+            const bool pcs = (search->rom4.control == 0x41u &&
+                              search->rom4.channels == ROM4_PCS_SWEEP_CHANNELS) ||
+                             (search->rom4.control == 0x40u && !search->rom4.channels);
             if (!dual && !dcs && !pcs &&
                 (search->rom4.control != 0x11u || search->rom4.channels != DSP_BOOT_ROM4_GSM900_CHANNELS) &&
                 (search->rom4.control != 0x10u || search->rom4.channels != 0))

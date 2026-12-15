@@ -236,6 +236,8 @@
         "src/web/identity.h",
         "src/web/cosim.c",
         "src/web/cosim.h",
+        "src/web/scope.c",
+        "src/web/music.c",
         "src/web/diagnostics.c",
         "src/web/diagnostics.h",
         "tools/boot_trace.c",
