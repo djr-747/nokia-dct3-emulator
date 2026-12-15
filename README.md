@@ -139,6 +139,14 @@ brew install make coreutils python sdl2 pkg-config openssl@3 libgsm
 gmake gui
 ```
 
+The firmware-free release check locates Homebrew's `libgsm` automatically.
+For standalone Python audio and call tools on Apple Silicon, run this in
+the same terminal first.
+
+```sh
+export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix libgsm)/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+```
+
 The build uses pkg-config to find OpenSSL. The ARM core and network libraries
 are vendored. Linux is the tested native platform. On Windows, use WSL2 with
 GUI and audio support. The Android build is untested for this release.

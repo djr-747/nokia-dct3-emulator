@@ -9,6 +9,7 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 
 from check_public_release import check_empty_firmware_layout
@@ -20,6 +21,17 @@ PYTHON_CHECKS = (
     'test_quic_address_format.py', 'test_gui_pgo_selection.py',
     'test_link_sms_acceptance.py', 'test_link_sms_voice_recovery.py',
 )
+
+
+def python_check_environment(env):
+    # ctypes on Apple Silicon does not search Homebrew's library directory.
+    # Use only the installed codec's prefix in the isolated Python processes.
+    if platform.system() == 'Darwin' and shutil.which('brew'):
+        prefix = subprocess.check_output(['brew', '--prefix', 'libgsm'], text=True).strip()
+        lib = Path(prefix) / 'lib'
+        if lib.is_absolute() and (lib / 'libgsm.dylib').is_file():
+            return {**env, 'DYLD_FALLBACK_LIBRARY_PATH': str(lib)}
+    return env
 
 
 def main():
@@ -40,6 +52,7 @@ def main():
     env = {key: os.environ[key] for key in ('HOME', 'PATH', 'LANG', 'TMPDIR') if key in os.environ}
     for unit in UNITS:
         subprocess.run([ROOT/'build'/('dct3_test_'+unit)], cwd=ROOT, env=env, check=True)
+    env = python_check_environment(env)
     for check in PYTHON_CHECKS:
         subprocess.run(['python3', ROOT/'tests'/check], cwd=ROOT, env=env, check=True)
     print('Native firmware-free release checks passed; handset boot/call/SMS qualification is separate.')
