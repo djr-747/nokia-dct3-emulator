@@ -20,6 +20,15 @@
         if (!load(p, data.length)) throw Error("SIM rejected. The previous card is still mounted.");
       });
     }
+    function providerBytes(name) {
+      const data = new Uint8Array(17).fill(255);
+      if (name) {
+        if (!/^[A-Za-z0-9 ._-]{1,16}$/.test(name)) throw Error("Use up to 16 letters, digits, spaces, dots, dashes or underscores.");
+        data[0] = 0;
+        for (let i = 0; i < name.length; i++) data[i + 1] = name.charCodeAt(i);
+      }
+      return data;
+    }
     return {
       create(name) {
         const id = profiles.findIndex(label => label.toLowerCase() === name.toLowerCase());
@@ -39,13 +48,18 @@
         });
       },
       setProvider(name) {
-        const data = new Uint8Array(17).fill(255);
-        if (name) {
-          if (!/^[A-Za-z0-9 ._-]{1,16}$/.test(name)) throw Error("Use up to 16 letters, digits, spaces, dots, dashes or underscores.");
-          data[0] = 0;
-          for (let i = 0; i < name.length; i++) data[i + 1] = name.charCodeAt(i);
-        }
-        upload(data, mod._dct3_web_sim_set_spn);
+        upload(providerBytes(name), mod._dct3_web_sim_set_spn);
+      },
+      networkCopy(network, provider) {
+        if (network !== "" && !/^\d{3}-\d{2}$/.test(network)) throw Error("Unknown test network.");
+        const spn = providerBytes(provider);
+        const copy = mod.cwrap("dct3_web_sim_network", "number", ["string", "array", "number", "number"]);
+        const size = mod._dct3_web_sim_save(0, 0);
+        return bytes(size, p => {
+          if (copy(network, spn, p, size) !== size)
+            throw Error("Cannot configure this SIM. Try a standard test profile.");
+          return mod.HEAPU8.slice(p, p + size);
+        });
       }
     };
   }
@@ -304,7 +318,34 @@
     });
     return {
       ready,
-      boot(mobile) {
+      async switchNetwork(network, provider, label, restart) {
+        if (!started || busy || !sim.present() || sim.pending())
+          throw Error("Wait for the SIM to be ready.");
+        if (!db) throw Error("Allow browser storage to save a network SIM.");
+        if (!label || label.length > 48 || /[\\/\x00-\x1f]/.test(label) || label.startsWith("."))
+          throw Error("Invalid network name.");
+        busy = true;
+        refresh();
+        try {
+          const names = await query(db, cards => cards.getAllKeys());
+          let title = label;
+          for (let i = 2; names.includes(title); ++i) title = label + " (" + i + ")";
+          const version = sim.writes();
+          const data = sim.networkCopy(network, provider);
+          await commit(db, title, data, null);
+          displayList([...names, title]);
+          if (sim.writes() !== version || !sim.present() || sim.pending())
+            throw Error("The SIM changed while saving. Apply again to include the latest changes.");
+          restart({ title, data });
+        } finally { busy = false; refresh(); }
+      },
+      boot(mobile, selection) {
+        if (selection) {
+          sim.load(selection.data);
+          bind(selection.title, selection.data);
+          list.value = name;
+          notify("Using " + name + ". The previous SIM is unchanged.");
+        }
         if (!started) {
           started = true;
           if (mobile?.length) {

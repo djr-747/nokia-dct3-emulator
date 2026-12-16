@@ -104,6 +104,11 @@ int sim_transceive(SimCard *card, const uint8_t *command, size_t length,
  * leaves the destination unchanged. Input/output must not alias the card. */
 size_t sim_image_size(const SimCard *card);
 size_t sim_save(const SimCard *card, uint8_t *out, size_t capacity);
+/* Export a test card with a two-digit-MNC home PLMN and encoded EF_SPN.
+ * Pass NULL for the PLMN to change only the provider. Leaves the running
+ * session and its original card untouched. */
+size_t sim_save_network(const SimCard *card, const uint8_t plmn[3], const uint8_t spn[17],
+                        uint8_t *out, size_t capacity);
 int sim_load(SimCard *card, const uint8_t *data, size_t length);
 size_t sim_snapshot_size(const SimCard *card);
 size_t sim_snapshot_save(const SimCard *card, uint8_t *out, size_t capacity);

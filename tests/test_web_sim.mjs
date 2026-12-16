@@ -120,7 +120,14 @@ try {
       assert.deepEqual(sim.save(), card);
       return until('registration', r => r.registered && r.state === 'ready', 30);
     }
-    const first = restore('Optus', profileImages.Default);
+    assert.throws(() => sim.networkCopy('000-XYZ', 'Test'));
+    const network = sim.networkCopy('208-01', 'Period SIM');
+    assert.deepEqual(sim.save(), edited, 'Changing network altered the original SIM');
+    const first = restore('Optus', network);
+    assert.equal(first.plmn, '208-01');
+    assert.equal(first.home, first.plmn);
+    assert.equal(first.provider, 'Period SIM');
+    assert.equal(first.cellInfo, 1);
     assert.equal(first.cipherMode, 'A5/1');
     assert.equal(first.authenticated, 1);
     assert.equal(sms('73876', 'Paging test'), 1);
@@ -129,6 +136,8 @@ try {
     assert.ok(delivered.pages > first.pages && delivered.rach > first.rach && delivered.uplink > first.uplink);
 
     const second = restore('Default', edited);
+    assert.equal(second.plmn, '505-02');
+    assert.equal(second.provider, 'Test Optus');
     assert.equal(second.authenticated, 1);
     assert.equal(call('73876'), 1);
     const ring = until('incoming call', r => r.state === 'mt-call' &&
@@ -142,8 +151,13 @@ try {
     console.log('PASS stock 3310 authenticated and received A5/1 SMS and call after different SIM restores');
     const setEnv = mod.cwrap('dct3_web_setenv', null, ['string', 'string']);
     setEnv('GSM_BTS_CIPHER', 'A5/0');
+    setEnv('GSM_BTS_CBCH', '0');
+    assert.equal(JSON.parse(status()).cellInfo, 1, 'live broadcast setting changed');
     assert.equal(JSON.parse(status()).cipherMode, 'A5/1', 'live cipher mode changed');
     const clear = restore('Optus', profileImages.Default);
+    assert.equal(clear.plmn, '505-01');
+    assert.equal(clear.provider, '');
+    assert.equal(clear.cellInfo, 0);
     assert.equal(clear.cipherMode, 'A5/0');
     assert.equal(clear.authenticated, 0);
     assert.equal(call('73876'), 1);

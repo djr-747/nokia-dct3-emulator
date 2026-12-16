@@ -335,3 +335,70 @@ int sim_init_with_sms_records(SimCard *card, SimProfile profile, unsigned record
         && POPULATE(0x7F40, extra);
 #undef POPULATE
 }
+
+/* Changing the home network invalidates the last registration and cipher
+ * context. Keep the subscriber suffix, authentication key, PINs and all
+ * TELECOM files. A carrier-specific toolkit belongs to its old operator. */
+static int change_home(SimCard *card, uint16_t df, const uint8_t plmn[3])
+{
+    size_t n;
+    const uint8_t *saved = sim_file_data(card, df, 0x6F07, &n);
+    if (n != 9 || !sim_decode_imsi(saved, n, NULL)) return 0;
+    uint8_t imsi[9];
+    memcpy(imsi, saved, n);
+    imsi[1] = (uint8_t)((plmn[0] << 4) | (imsi[1] & 15));
+    imsi[2] = (uint8_t)((plmn[1] << 4) | (plmn[0] >> 4));
+    imsi[3] = plmn[2];
+    if (!sim_set_binary(card, df, 0x6F07, imsi, sizeof imsi)) return 0;
+
+    for (unsigned i = 0; i < card->media.count; ++i) {
+        const SimFile *file = &card->media.files[i];
+        if (file->df != df || file->structure != SIM_TRANSPARENT) continue;
+        uint8_t *b = card->media.bytes + file->offset;
+        switch (file->fid) {
+        case 0x6F20: /* Kc and CKSN */
+            if (file->size != 9) return 0;
+            memset(b, 0xff, 8);
+            b[8] = 7;
+            break;
+        case 0x6F30: /* preferred PLMNs */
+            if (file->size < 3) return 0;
+            memset(b, 0xff, file->size);
+            memcpy(b, plmn, 3);
+            break;
+        case 0x6F38: if (file->size >= 8) b[7] &= 0xfc; break; /* toolkit */
+        case 0x6F7B: memset(b, 0xff, file->size); break; /* forbidden PLMNs */
+        case 0x6F7E: /* LOCI, not updated */
+            if (file->size != 11) return 0;
+            memset(b, 0xff, 8);
+            memcpy(b + 4, plmn, 3);
+            b[8] = 0xfe;
+            b[9] = 0;
+            b[10] = 1;
+            break;
+        case 0x6FAD: if (file->size >= 4) b[3] = 2; break; /* MNC length */
+        case 0x6FAE: if (file->size) b[0] = 2; break; /* phase */
+        }
+    }
+    return 1;
+}
+
+size_t sim_save_network(const SimCard *card, const uint8_t plmn[3], const uint8_t spn[17],
+                        uint8_t *out, size_t capacity)
+{
+    if (!card || !spn || !out || !sim_image_size(card)) return 0;
+    if (plmn && ((plmn[0] & 15) > 9 || (plmn[0] >> 4) > 9 ||
+                 (plmn[1] & 15) > 9 || (plmn[1] >> 4) != 15 ||
+                 (plmn[2] & 15) > 9 || (plmn[2] >> 4) > 9)) return 0;
+    SimCard copy = *card;
+    if (plmn) copy.media.application = SIM_PROFILE_DEFAULT;
+    const uint16_t dirs[] = {SIM_GSM, SIM_DCS1800, 0x7F40};
+    for (unsigned i = 0; i < sizeof dirs / sizeof *dirs; ++i) {
+        uint16_t df = dirs[i];
+        if (df != SIM_GSM && !sim_find(&copy.media, df, 0x6F07)) continue;
+        if (plmn && !change_home(&copy, df, plmn)) return 0;
+        if ((df == SIM_GSM || sim_find(&copy.media, df, 0x6F46)) &&
+            !sim_set_binary(&copy, df, 0x6F46, spn, 17)) return 0;
+    }
+    return sim_save(&copy, out, capacity);
+}

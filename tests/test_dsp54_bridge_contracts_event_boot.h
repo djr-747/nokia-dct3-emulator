@@ -199,6 +199,17 @@ static void test_rom6_noncombined_paging_and_aux_setup(void)
     CHECK(paging.words[25] == 0x9944u && dsp_boot_mdi_rom6_paging_valid(&paging));
     shared[3] = 0x0002u;
     CHECK(!dsp_boot_mdi_peek_rom6_paging(shared, &paging));
+    shared[3] = 1u;
+    shared[1] = 1024u;
+    CHECK(!dsp_boot_mdi_peek_rom6_paging(shared, &paging));
+    shared[1] = 512u;
+    CHECK(dsp_boot_mdi_peek_rom6_paging(shared, &paging) == 27u);
+    CHECK(paging.words[1] == 512u);
+    memset(shared, 0, 25u * sizeof(*shared));
+    CHECK(!dsp_boot_mdi_peek_rom6_paging(shared, &paging));
+    shared[25] = 0;
+    CHECK(dsp_boot_mdi_peek_rom6_paging(shared, &paging) == 27u);
+    CHECK(!paging.words[0] && !paging.words[1] && !paging.words[25]);
 
     DspBootRom6AuxSetup aux = {0};
     shared[head] = mdi_frame_word(0x05, 14);

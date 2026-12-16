@@ -16,6 +16,7 @@
 #include "machine/dsp_boot_rom4_sch.h"
 
 enum {
+    ROM6_CBCH_LOGICAL = 0xa0u, ROM6_CBCH_TN = 3u,
     DSP_BOOT_RX_WORDS = 32,
     DSP_BOOT_SCH_CAPTURE_WORDS = 30 * DSP_BOOT_RX_WORDS,
     DSP_BOOT_ROM6_SCH_WORDS = 31 * DSP_BOOT_RX_WORDS,
@@ -339,6 +340,7 @@ typedef struct DspBootRadio {
     DspBootRach rom6_rach;
     CobbaRfNativeChannelConfig rom6_grant;
     uint8_t rom6_timing_advance;
+    uint16_t rom6_cbch_arfcn; /* auxiliary receive channel from MDI 04, zero when disabled */
     uint64_t rom6_sdcch_request_rtc;
     DspBootSdcchTx rom6_sdcch_tx;
     uint64_t rom6_sacch_request_rtc;
@@ -500,7 +502,7 @@ bool dsp_boot_radio_rom6_traffic_start(DspBootRadio *radio,
                                       const DspBootChannelConfig *config, uint64_t rtc);
 bool dsp_boot_radio_rom6_release(DspBootRadio *radio,
                                  const DspBootChannelConfig *config, uint64_t rtc);
-bool dsp_boot_radio_rom6_paging_refresh(DspBootRadio *radio);
+bool dsp_boot_radio_rom6_paging_refresh(DspBootRadio *radio, const DspBootRom6PagingSetup *setup);
 bool dsp_boot_radio_rom6_idle_prepare(DspBootRadio *radio,
                                      const DspBootChannelConfig *config, uint64_t rtc);
 void dsp_boot_radio_rom6_xcch_posted(DspBootRadio *radio);

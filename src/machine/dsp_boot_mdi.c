@@ -7,34 +7,30 @@
 #include "services/dct3_calcul.h"
 #include <string.h>
 
-static bool rom6_paging_header(uint16_t mode, uint16_t arrangement, uint16_t cadence,
-                              uint16_t counts)
-{
-    /* The 5510 programs this non-combined CCCH paging layout. The remaining
-     * words are guest filter data, so their values do not identify the mode. */
-    return mode == 0x0282u && arrangement == 0x0001u && cadence == 0x0305u &&
-           counts == 0x0001u;
-}
-
 unsigned dsp_boot_mdi_peek_rom6_paging(const uint16_t *shared, DspBootRom6PagingSetup *setup)
 {
     const unsigned head = shared[BOOT_MDI_SEND_HEAD], tail = shared[BOOT_MDI_SEND_TAIL];
     const unsigned words = BOOT_MDI_ROM6_PAGING_WORDS + 1u;
     if (head >= BOOT_MDI_SEND_TAIL || tail >= BOOT_MDI_SEND_TAIL ||
         mdi_ring_avail(tail, head, BOOT_MDI_SEND_TAIL) < words ||
-        shared[head] != mdi_frame_word(0x04, 2u * BOOT_MDI_ROM6_PAGING_WORDS) ||
-        !rom6_paging_header(ring_word(shared, head, 1), ring_word(shared, head, 2),
-                           ring_word(shared, head, 3), ring_word(shared, head, 4)))
+        shared[head] != mdi_frame_word(0x04, 2u * BOOT_MDI_ROM6_PAGING_WORDS))
         return 0;
+    DspBootRom6PagingSetup request;
     for (unsigned i = 0; i < BOOT_MDI_ROM6_PAGING_WORDS; ++i)
-        setup->words[i] = ring_word(shared, head, i + 1u);
+        request.words[i] = ring_word(shared, head, i + 1u);
+    if (!dsp_boot_mdi_rom6_paging_valid(&request))
+        return 0;
+    *setup = request;
     return words;
 }
 
 bool dsp_boot_mdi_rom6_paging_valid(const DspBootRom6PagingSetup *setup)
 {
     const uint16_t *words = setup->words;
-    return rom6_paging_header(words[0], words[1], words[2], words[3]) ||
+    /* Cell broadcast on SDCCH/8 subchannel 2, TN3 and TSC 5. Keep the
+     * subscriber's filters intact. Switching Cell info off sends all zeros. */
+    return (words[0] == 0x0282u && words[1] && words[1] < 1024u &&
+            words[2] == 0x0305u && words[3] == 0x0001u) ||
            memcmp(setup, &(DspBootRom6PagingSetup){0}, sizeof *setup) == 0;
 }
 

@@ -108,6 +108,7 @@ typedef struct GsmBtsState {
     GsmBtsConfig cfg;
     uint32_t     epoch;
     uint8_t      frozen;
+    uint8_t      cbch_disabled; /* Suppress both the SI4 description and the broadcast. */
     GsmBtsClock  clock;
     GsmBtsPage   page;
     GsmBtsDisc   disc;
@@ -201,6 +202,11 @@ uint32_t gsm_bts_epoch(const GsmBtsState *st);
 
 /* Nonzero once any config has been installed. */
 int gsm_bts_frozen(const GsmBtsState *st);
+
+static inline int gsm_bts_cbch_enabled(const GsmBtsState *st) {
+    return st->frozen && !st->cbch_disabled && st->cfg.ccch_conf == 0u &&
+           (st->cfg.bs_ag_blks_res & 7u) != 0u;
+}
 
 /* Stale-event invalidation (refactor Phase 7.2): every network-side event
  * carries the configuration generation it was issued under. An event is

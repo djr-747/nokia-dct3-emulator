@@ -171,7 +171,8 @@ static bool cold_rom6_stop_serving(ColdBoot *boot, uint64_t now, uint64_t *retry
         *retry_rtc = radio->rom6_release_rtc + 1u;
         return true;
     }
-    if (radio->started && radio->rom6_follow.bcch.logical != 0x60u)
+    if (radio->started && radio->rom6_follow.bcch.logical != 0x60u &&
+        radio->rom6_follow.bcch.logical != ROM6_CBCH_LOGICAL)
         return false;
 
     // The resident stop returns to dispatch after retiring the command.
@@ -179,6 +180,7 @@ static bool cold_rom6_stop_serving(ColdBoot *boot, uint64_t now, uint64_t *retry
     if (radio->started) {
         boot->radio = (DspBootRadioAction){ .op = DSP_BOOT_RADIO_CLOSE, .rtc = now };
         dsp_boot_radio_rom6_stop(radio);
+        boot->rom6_paging_setup = (DspBootRom6PagingSetup){0};
         state->rom6_channel_change_due = 0;
         state->rom6_temperature_due = 0;
     }
@@ -333,7 +335,7 @@ static void cold_advance(ColdBoot *boot, uint64_t now, const uint8_t serial[4])
             const unsigned aux_setup_delay = boot->version == 6 && !paging_words &&
                 !boot->mu4_controller.board
                 ? dsp_boot_mdi_rom6_aux_setup(&boot->rom6_aux_setup, state->shared) : 0;
-            if (paging_words && dsp_boot_radio_rom6_paging_refresh(&state->receiver)) {
+            if (paging_words && dsp_boot_radio_rom6_paging_refresh(&state->receiver, &paging)) {
                 boot->rom6_paging_setup = paging;
                 state->shared[BOOT_MDI_SEND_HEAD] =
                     (uint16_t)((before + paging_words) % BOOT_MDI_SEND_TAIL);

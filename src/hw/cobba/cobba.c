@@ -1356,12 +1356,6 @@ void rf_gmsk_laurent_2sps(CobbaRadio *radio, CobbaHandset *handset,
     rf_gmsk_laurent_2sps_at_qs(radio, handset, bits, 0u, out);
 }
 
-static int rf_bts_cbch_enabled(const GsmBtsState *bts)
-{
-    return bts->frozen && bts->cfg.ccch_conf == 0u &&
-           (bts->cfg.bs_ag_blks_res & 7u) != 0u;
-}
-
 static int rf_bts_cbch_sample(const GsmBtsState *bts, CobbaRadio *radio,
                               CobbaHandset *handset, uint64_t air_qs,
                               uint32_t fn, unsigned pos, int16_t *sample)
@@ -1369,7 +1363,7 @@ static int rf_bts_cbch_sample(const GsmBtsState *bts, CobbaRadio *radio,
     const unsigned origin = GSM_BTS_CBCH_TN * RF_SLOT_QS;
     unsigned block, burst;
     if (pos < origin || pos >= origin + RF_NORMAL_BURST_QS ||
-        !rf_bts_cbch_enabled(bts) ||
+        !gsm_bts_cbch_enabled(bts) ||
         !gsm_bts_cbch_burst(fn, GSM_BTS_CBCH_TN, &block, &burst))
         return 0;
 
@@ -2362,7 +2356,7 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             static _Thread_local GsmBtsConfig ready_config;
             static _Thread_local int ready_cbch;
             static _Thread_local unsigned ready_waveform;
-            const int cbch = !on_scan_cell && rf_bts_cbch_enabled(bts);
+            const int cbch = !on_scan_cell && gsm_bts_cbch_enabled(bts);
             const unsigned legacy = !radio->acquisition.sch_capture_armed && handset->c1legacy_presync;
             const unsigned waveform = (rf_gmsk_laurent_sample_offset(radio, handset, 0u) << 1) | legacy;
             /* Cell epochs are local to each BTS. Distinct configurations

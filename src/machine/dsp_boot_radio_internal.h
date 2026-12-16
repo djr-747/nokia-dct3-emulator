@@ -485,6 +485,7 @@ void dsp_boot_rom6_traffic_sacch_capture(DspBootRadio *radio, unsigned lane, boo
 
 void dsp_boot_rom6_schedule_serving(DspBootRadio *radio);
 void dsp_boot_rom6_schedule_idle_page(DspBootRadio *radio);
+void dsp_boot_rom6_schedule_ccch(DspBootRadio *radio, uint8_t bsic, uint8_t tsc);
 
 void dsp_boot_rom4_traffic_capture(DspBootRadio *radio, DspBootRadioAction *action);
 

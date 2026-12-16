@@ -1591,7 +1591,15 @@ static bool rom6_receiving_xcch(const DspBootRom6Follow *follow)
     const char slot = block->logical == 0x60u ? 'C' : 'B';
     return block->lane < GSM_UL_LANES &&
         follow->rssi.frame_rtc == block->frame_rtc + block->lane * (uint64_t)FRAME_RTC &&
-        (follow->manual_serving || block->logical == 0x80u || gsm_ts0_sched(follow->rssi.frame) == slot);
+        (follow->manual_serving || block->logical == 0x80u || block->logical == ROM6_CBCH_LOGICAL ||
+         gsm_ts0_sched(follow->rssi.frame) == slot);
+}
+
+/* The serving clock stays on TN0. Offset only the CBCH receive window. */
+static uint64_t rom6_serving_anchor(const DspBootRom6Follow *follow)
+{
+    return follow->rssi.frame_rtc + (follow->bcch.logical == ROM6_CBCH_LOGICAL
+        ? ROM6_CBCH_TN * GSM_QS_PER_SLOT * GSM_QS_PER_MCU_CYCLE : 0u);
 }
 
 void dsp_boot_rom6_schedule_serving(DspBootRadio *radio)
@@ -1606,33 +1614,9 @@ void dsp_boot_rom6_schedule_serving(DspBootRadio *radio)
         rssi->frame_rtc += FRAME_RTC;
         rssi->frame = (rssi->frame + 1u) % GSM_FN_MODULUS;
     }
-    radio->rx_deadline = rssi->frame_rtc - ROM6_SERVING_OPEN_LEAD;
+    radio->rx_deadline = rom6_serving_anchor(follow) - ROM6_SERVING_OPEN_LEAD;
     if (rssi->report_rtc && rssi->report_rtc < radio->rx_deadline)
         radio->rx_deadline = rssi->report_rtc;
-}
-
-static void rom6_schedule_ccch(DspBootRadio *radio, uint8_t bsic, uint8_t tsc)
-{
-    DspBootRom6Follow *follow = &radio->rom6_follow;
-    DspBootRom6Serving *rssi = &follow->rssi;
-    const unsigned phase = rssi->frame % ROM6_BCCH_MULTIFRAME;
-    unsigned next = phase <= ROM6_BCCH_PHASE ? ROM6_BCCH_PHASE
-        : ROM6_BCCH_MULTIFRAME + ROM6_BCCH_PHASE;
-    for (unsigned i = 0; i < GSM_PCH_CCCH_BLOCKS; ++i) {
-        const unsigned candidate = GSM_PCH_CCCH_BLOCK_STARTS[i];
-        if (candidate >= phase && candidate < next) {
-            next = candidate;
-            break;
-        }
-    }
-    const unsigned shift = next - phase;
-    rssi->frame = (rssi->frame + shift) % GSM_FN_MODULUS;
-    rssi->frame_rtc += shift * (uint64_t)FRAME_RTC;
-    follow->bcch = (DspBootBcch){
-        .frame = rssi->frame, .frame_rtc = rssi->frame_rtc, .bsic = bsic, .tsc = tsc,
-        .logical = next % ROM6_BCCH_MULTIFRAME == ROM6_BCCH_PHASE ? 0x50 : 0x60,
-    };
-    dsp_boot_rom6_schedule_serving(radio);
 }
 
 static void rom6_finish_serving_report(DspBootRadio *radio)
@@ -1686,8 +1670,9 @@ static bool rom6_serving_xcch_complete(DspBootRadio *radio)
     DspBootRom6Follow *follow = &radio->rom6_follow;
     DspBootBcch *bcch = &follow->bcch;
     const bool dedicated = bcch->logical == 0x80u;
-    const unsigned blocks = dedicated ? ROM6_SDCCH_BLOCKS : ROM6_SERVING_BLOCKS;
-    const unsigned available = dedicated ? blocks * DSP_BOOT_RX_WORDS : DSP_BOOT_BCCH_CAPTURE_WORDS;
+    const bool short_window = dedicated || bcch->logical == ROM6_CBCH_LOGICAL;
+    const unsigned blocks = short_window ? ROM6_SDCCH_BLOCKS : ROM6_SERVING_BLOCKS;
+    const unsigned available = short_window ? blocks * DSP_BOOT_RX_WORDS : DSP_BOOT_BCCH_CAPTURE_WORDS;
     const unsigned offset = follow->manual_serving ? follow->manual_first_lane : 0;
     const unsigned lane = bcch->lane + offset;
     if (lane < GSM_UL_LANES && follow->rssi.valid == blocks && bcch->count == available &&
@@ -1717,8 +1702,8 @@ static bool rom6_serving_xcch_complete(DspBootRadio *radio)
                                &radio->rom6_timing_advance);
         memcpy(bcch->data, decoded.l2, sizeof bcch->data);
         bcch->bit_errors = (uint16_t)decoded.bit_errors;
-        bcch->pending = follow->window != ROM6_FOLLOW_IDLE || follow->manual_serving ||
-                        follow->first_idle_page || !empty_paging_request(decoded.l2);
+        bcch->pending = bcch->logical != 0x60u || follow->window != ROM6_FOLLOW_IDLE ||
+                        follow->manual_serving || follow->first_idle_page || !empty_paging_request(decoded.l2);
         return true;
     }
     return lane + 1u >= GSM_UL_LANES;
@@ -1762,18 +1747,20 @@ static DspBootRadioAction rom6_serving_advance(DspBootRadio *radio, uint64_t rtc
         }
         return action;
     }
-    const bool dedicated = traffic || follow->window == ROM6_FOLLOW_SDCCH;
+    const bool cbch = follow->bcch.logical == ROM6_CBCH_LOGICAL;
+    const bool dedicated = traffic || follow->window == ROM6_FOLLOW_SDCCH || cbch;
     const bool ccch_probe = follow->window == ROM6_FOLLOW_CCCH_PROBE;
     const unsigned blocks = dedicated ? ROM6_SDCCH_BLOCKS : ROM6_SERVING_BLOCKS;
-    const uint64_t first_block = dedicated ? rssi->frame_rtc + ROM6_SDCCH_FIRST_DELAY
-        : rssi->frame_rtc - ROM6_SERVING_FIRST_LEAD;
-    const uint64_t first_companion = dedicated ? rssi->frame_rtc - ROM6_SDCCH_GAIN_COMPANION_LEAD
+    const uint64_t anchor = rom6_serving_anchor(follow);
+    const uint64_t first_block = dedicated ? anchor + ROM6_SDCCH_FIRST_DELAY
+        : anchor - ROM6_SERVING_FIRST_LEAD;
+    const uint64_t first_companion = dedicated ? anchor - ROM6_SDCCH_GAIN_COMPANION_LEAD
         : first_block - ROM6_SERVING_INITIAL_COMPANION_LEAD;
-    const uint64_t first_ordinal = dedicated ? rssi->frame_rtc - ROM6_SDCCH_GAIN_ORDINAL_LEAD
+    const uint64_t first_ordinal = dedicated ? anchor - ROM6_SDCCH_GAIN_ORDINAL_LEAD
         : first_block - ROM6_SERVING_INITIAL_ORDINAL_LEAD;
     const uint64_t rx_path = ccch_probe
         ? rssi->frame_rtc - ROM6_SERVING_OPEN_LEAD + ROM6_CCCH_PROBE_RX_PATH_RTC
-        : rssi->frame_rtc - ROM6_SDCCH_RX_PATH_LEAD;
+        : anchor - ROM6_SDCCH_RX_PATH_LEAD;
     const uint64_t fourth_block = first_block + ROM6_PROBE_END_BLOCK * BLOCK_RTC;
     const uint64_t probe_gain = fourth_block - BLOCK_RTC + ROM6_SERVING_PROBE_DELAY;
     const uint64_t receive_gain = fourth_block + ROM6_SERVING_ORDINAL_DELAY;
@@ -1839,7 +1826,7 @@ static DspBootRadioAction rom6_serving_advance(DspBootRadio *radio, uint64_t rtc
             dsp_boot_rom6_traffic_schedule(radio);
             return action;
         }
-        if (follow->window == ROM6_FOLLOW_BCCH || follow->window == ROM6_FOLLOW_IDLE) {
+        if (!cbch && (follow->window == ROM6_FOLLOW_BCCH || follow->window == ROM6_FOLLOW_IDLE)) {
             ++rssi->windows;
             rssi->valid_blocks += rssi->valid;
             rssi->incomplete |= rssi->valid != ROM6_SERVING_BLOCKS;
@@ -1958,19 +1945,20 @@ static void rom6_resume_ccch(DspBootRadio *radio, uint8_t bsic, uint8_t tsc, uin
         .frame_rtc = origin + elapsed * FRAME_RTC,
         .frame = (sch->frame + elapsed) % GSM_FN_MODULUS,
     };
-    rom6_schedule_ccch(radio, bsic, tsc);
+    dsp_boot_rom6_schedule_ccch(radio, bsic, tsc);
 }
 
-bool dsp_boot_radio_rom6_paging_refresh(DspBootRadio *radio)
+bool dsp_boot_radio_rom6_paging_refresh(DspBootRadio *radio, const DspBootRom6PagingSetup *setup)
 {
     DspBootRom6Follow *follow = &radio->rom6_follow;
-    if (radio->rom6_idle_entry_rtc)
-        return follow->window == ROM6_FOLLOW_CCCH;
+    if (radio->rom6_idle_entry_rtc && follow->window == ROM6_FOLLOW_CCCH) {
+        radio->rom6_cbch_arfcn = setup->words[1];
+        return true;
+    }
     if (follow->window != ROM6_FOLLOW_IDLE || radio->open || follow->bcch.pending ||
         !follow->rssi.frame_rtc)
         return false;
-    /* Keep the serving clock established by the paging command. Apply the new paging
-     * layout before opening the next CCCH receive window. */
+    radio->rom6_cbch_arfcn = setup->words[1];
     dsp_boot_rom6_schedule_idle_page(radio);
     return true;
 }
@@ -2185,6 +2173,22 @@ bool dsp_boot_paging_contract_test(void)
         dsp_boot_rom6_schedule_idle_page(&radio);
         if (radio.rom6_follow.bcch.frame != target + 102)
             return false;
+        /* A full basic CBCH cycle still delivers all four paging windows. */
+        radio.rom6_cbch_arfcn = 1;
+        unsigned pages = 0, blocks = 0;
+        for (unsigned fn = 0; fn < 408 && pages + blocks < 8; ) {
+            radio.rom6_follow.rssi = (DspBootRom6Serving){ .frame_rtc = FRAME_RTC, .frame = fn };
+            dsp_boot_rom6_schedule_idle_page(&radio);
+            const DspBootBcch *b = &radio.rom6_follow.bcch;
+            const unsigned expected = b->logical == ROM6_CBCH_LOGICAL
+                ? 8 + 51 * blocks++ : target + 102 * pages++;
+            if (b->frame != expected || b->frame < fn)
+                return false;
+            fn = b->frame + GSM_UL_LANES;
+        }
+        if (pages != 4 || blocks != 4)
+            return false;
+        radio.rom6_cbch_arfcn = 0;
     }
     config.frame_delta = 2u << 24;
     if (program_paging(&radio, &config))
@@ -2308,11 +2312,11 @@ void dsp_boot_radio_rom6_xcch_posted(DspBootRadio *radio)
         return;
     }
     if (radio->rom6_follow.window == ROM6_FOLLOW_CCCH || radio->rom6_follow.window == ROM6_FOLLOW_CCCH_SCAN) {
-        rom6_schedule_ccch(radio, bcch->bsic, bcch->tsc);
+        dsp_boot_rom6_schedule_ccch(radio, bcch->bsic, bcch->tsc);
         return;
     }
     if (radio->rom6_follow.window == ROM6_FOLLOW_IDLE) {
-        if (bcch->pending)
+        if (bcch->pending && bcch->logical == 0x60u)
             radio->rom6_follow.first_idle_page = 0;
         dsp_boot_rom6_schedule_idle_page(radio);
         return;
@@ -2807,6 +2811,7 @@ bool dsp_boot_radio_valid(const DspBootRadio *radio, unsigned version)
            radio->rom6_ccch_quality <= DSP_BOOT_ROM6_CCCH_QUALITY_MAX &&
            radio->rom6_status_gain < ROM6_GAIN_COUNT &&
            radio->paging_block < GSM_PCH_CCCH_BLOCKS && radio->paging_phase < 2u &&
+           radio->rom6_cbch_arfcn < 1024u &&
            (radio->paging_block || !radio->paging_phase) &&
            radio->rom6_follow.rssi.report_pending <= 1 && radio->rom6_follow.rssi.incomplete <= 1 &&
            radio->rom6_follow.rssi.last_incomplete <= 1 &&
@@ -3282,7 +3287,8 @@ void dsp_boot_radio_rom6_serving_samples(DspBootRadio *radio,
 
     DspBootBcch *bcch = &follow->bcch;
     const bool traffic = follow->window == ROM6_FOLLOW_TCH;
-    const bool dedicated = traffic || follow->window == ROM6_FOLLOW_SDCCH;
+    const bool dedicated = traffic || follow->window == ROM6_FOLLOW_SDCCH ||
+                           bcch->logical == ROM6_CBCH_LOGICAL;
     /* Skip the history fill and retain the remaining burst for decoding. */
     if ((traffic || ((dedicated || rssi->blocks > 1) && rom6_receiving_xcch(follow))) &&
         bcch->count < DSP_BOOT_BCCH_CAPTURE_WORDS) {

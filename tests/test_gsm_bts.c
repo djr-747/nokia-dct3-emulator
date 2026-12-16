@@ -66,6 +66,7 @@ int main(void) {
     gsm_bts_init(&st);
     assert(gsm_bts_epoch(&st) == 0u);
     assert(gsm_bts_frozen(&st) == 0);
+    assert(!gsm_bts_cbch_enabled(&st));
     assert(gsm_bts_epoch(0) == 0u);
     assert(gsm_bts_frozen(0) == 0);
     assert(gsm_bts_install(0, &cfg) != 0);
@@ -86,6 +87,10 @@ int main(void) {
     assert(gsm_bts_install(&st, &cfg) == 0);
     assert(gsm_bts_epoch(&st) == 1u);
     assert(gsm_bts_frozen(&st) != 0);
+    assert(gsm_bts_cbch_enabled(&st));
+    st.cbch_disabled = 1;
+    assert(!gsm_bts_cbch_enabled(&st));
+    st.cbch_disabled = 0;
     assert(memcmp(&st.cfg, &cfg, sizeof cfg) == 0);
 
     /* Identical reinstall: accepted, no epoch bump. */

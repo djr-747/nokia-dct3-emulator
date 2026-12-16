@@ -627,7 +627,7 @@
     // the game injector uses it to patch the saved snapshot (see dct3InjectGame).
     const nhm5Booted = window.DCT3Nhm5.bind(mod, C, () => doBoot());
     var frameLoopStarted = false;
-    function doBoot(afterSave) {
+    function doBoot(afterSave, selection) {
       leaveLcdFullscreen();
       resetMacroBootState();
       saveNvram();                  // keep the outgoing session's settings
@@ -640,6 +640,7 @@
       C.setEnv("RTC_SYSTEM_TIME_SECONDS", String(
         hostNow.getHours() * 3600 + hostNow.getMinutes() * 60 + hostNow.getSeconds()));
       if (window.DCT3_BTS_CIPHER) C.setEnv("GSM_BTS_CIPHER", window.DCT3_BTS_CIPHER);
+      C.setEnv("GSM_BTS_CBCH", window.DCT3_BTS_CBCH === false ? "0" : "1");
       window.DCT3ShellInput.resetForBoot();
       keyMatrix.reset();
       cancelForceReset();
@@ -666,7 +667,7 @@
       }
       nhm5Booted(curFwId, () => nvramPersist && saveEeprom(true) === "saved");
       // Restore the selected handset's EEPROM and SIM before the first firmware APDU.
-      tray.boot(nvramCache[window.DCT3SimCards.legacyKey]);
+      tray.boot(nvramCache[window.DCT3SimCards.legacyKey], selection);
       eeLastWrites  = (C.eepromWrites    && C.eepromWrites())    || 0;
       i2cLastWrites = (C.i2cEepromWrites && C.i2cEepromWrites()) || 0;
       reapplyPostBoot();
@@ -2363,6 +2364,11 @@
     window.dct3.bindHandsetControl = bindZone;
     window.dct3.mod = mod;
     window.dct3.reboot = () => doBoot();
+    window.dct3.switchNetwork = (network, provider, label, beforeBoot) =>
+      tray.switchNetwork(network, provider, label, selection => {
+        if (beforeBoot) beforeBoot();
+        doBoot(null, selection);
+      });
     window.dct3.setStereoHeadphones = function (inserted) {
       if (!mod._dct3_web_mu4_stereo || !mod._dct3_web_mu4_stereo(inserted ? 1 : 0)) return false;
       flushMusic();

@@ -159,8 +159,30 @@ static void web_radio_event(const CobbaRfP1Event *event)
     }
 }
 
-/* Export only the cell configuration, clock, counters and enum names. Neither
- * phone numbers nor user-supplied message contents enter the status string. */
+/* Generate a portable copy for the browser's SIM library. Only the new
+ * card is mounted, after the user applies the change and reboots. */
+EMSCRIPTEN_KEEPALIVE
+size_t dct3_web_sim_network(const char *network, const uint8_t spn[17],
+                             uint8_t *out, size_t capacity)
+{
+    uint8_t plmn[3];
+    if (!web_handset || !network || (*network && !mad2_plmn_parse(network, plmn)))
+        return 0;
+    return sim_save_network(&web_handset->sim.card, *network ? plmn : NULL, spn, out, capacity);
+}
+
+static void web_network_name(const uint8_t plmn[3], char out[8])
+{
+    snprintf(out, 8, "%x%x%x-%x%x", plmn[0] & 15, plmn[0] >> 4, plmn[1] & 15,
+             plmn[2] & 15, plmn[2] >> 4);
+    if ((plmn[1] >> 4) < 10) {
+        out[6] = (char)('0' + (plmn[1] >> 4));
+        out[7] = '\0';
+    }
+}
+
+/* The panel sees network codes and the provider label. Subscriber numbers,
+ * authentication keys and message contents stay out of the status string. */
 EMSCRIPTEN_KEEPALIVE
 const char *dct3_web_radio_status(void)
 {
@@ -169,6 +191,19 @@ const char *dct3_web_radio_status(void)
     if (!g_web_peer.initialized || !port->bts || !port->bts_phase_qs)
         return "{}";
     const GsmBtsState *bts = port->bts;
+    char network[8], home[8], provider[17] = {0};
+    uint8_t plmn[3];
+    mad2_sim_current_plmn(web_handset, plmn);
+    web_network_name(bts->cfg.plmn, network);
+    web_network_name(plmn, home);
+    size_t length;
+    const uint8_t *spn = sim_file_data(&web_handset->sim.card, 0x7F20, 0x6F46, &length);
+    if (length == 17 && spn[0] != 0xff) {
+        for (unsigned i = 0; i < 16 && spn[i + 1] != 0xff; ++i) {
+            uint8_t c = spn[i + 1];
+            provider[i] = c >= ' ' && c < 127 && c != '"' && c != '\\' ? (char)c : '?';
+        }
+    }
     GsmQs now = { .qs = bts->clock.qs + *port->bts_phase_qs };
     const GsmBtsRegistrationAuth *auth = &bts->registration_auth;
     const uint32_t generation = port->radio->rx_assignment.valid
@@ -178,6 +213,8 @@ const char *dct3_web_radio_status(void)
     gsm_live_peer_status(&g_web_peer, &state);
     int n = snprintf(out, sizeof out,
         "{\"arfcn\":%u,\"bsic\":%u,\"cell\":%u,\"lac\":%u,"
+        "\"plmn\":\"%s\",\"home\":\"%s\",\"provider\":\"%s\","
+        "\"cellInfo\":%d,\"broadcast\":%d,"
         "\"fn\":%u,\"tn\":%u,\"registered\":%d,"
         "\"cipherMode\":\"A5/%u\",\"authenticated\":%d,\"authRejected\":%d,"
         "\"cipherUplink\":%d,\"cipherDownlink\":%d,"
@@ -187,6 +224,7 @@ const char *dct3_web_radio_status(void)
         "\"grants\":%u,\"assignments\":%u,\"uplink\":%u,\"ua\":%u,"
         "\"facch\":%u,\"sacch\":%u,\"traffic\":%u,\"speech\":%u}",
         bts->cfg.arfcn, bts->cfg.bsic, bts->cfg.cid, bts->cfg.lac,
+        network, home, provider, gsm_bts_cbch_enabled(bts), !bts->cbch_disabled,
         air_qs_to_fn(now).fn, air_qs_to_tn(now).tn,
         !!gsm_bts_lu_accept_current(&bts->lu_accept, bts->epoch),
         (unsigned)auth->enabled, auth->phase == GSM_BTS_AUTH_ACTIVE,
@@ -369,6 +407,8 @@ int web_peer_init(Dct3Machine *machine) {
         return 0;
     /* Pick the mode once per boot. Never downgrade a failed challenge. */
     const char *mode = getenv("GSM_BTS_CIPHER");
+    const char *cbch = getenv("GSM_BTS_CBCH");
+    machine->cobba_rf.bts.cbch_disabled = cbch && strcmp(cbch, "0") == 0;
     GsmBtsRegistrationAuth *auth = &machine->cobba_rf.bts.registration_auth;
     if (mode && strcmp(mode, "A5/0") == 0) {
         *auth = (GsmBtsRegistrationAuth){0};

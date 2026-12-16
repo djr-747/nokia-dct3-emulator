@@ -8,7 +8,7 @@ const factory = require(resolve(web, 'dct3.js'));
 const module = await factory();
 assert.equal(typeof module.cwrap, 'function');
 assert.equal(typeof module.FS.readFile, 'function');
-for (const key of ['new', 'save', 'load', 'writes', 'profile', 'pending'])
+for (const key of ['new', 'save', 'load', 'writes', 'profile', 'pending', 'network'])
     assert.equal(typeof module['_dct3_web_sim_' + key], 'function');
 for (const path of ['/fw.fls', '/firmware/sim', '/firmware/dsp/rom4/program.be16',
     '/firmware/dsp/rom6/program.be16', '/firmware/dsp/rom4/drom.txt',

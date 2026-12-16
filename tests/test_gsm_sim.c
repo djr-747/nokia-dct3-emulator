@@ -470,8 +470,55 @@ static void sms_capacity(void)
     }
 }
 
+static void network_copy(void)
+{
+    SimCard source, copy;
+    uint8_t before[SIM_IMAGE_MAX], saved[SIM_IMAGE_MAX], after[SIM_IMAGE_MAX];
+    const uint8_t plmn[] = {0x02, 0xf8, 0x10};
+    uint8_t spn[17];
+    memset(spn, 0xff, sizeof spn);
+    memcpy(spn, "\0Test", 5);
+    assert(sim_init_with_sms_records(&source, SIM_PROFILE_OPTUS, 2));
+    select_file(&source, TEL);
+    for (unsigned i = 0; i < 2; ++i) {
+        select_file(&source, i ? SMS : ADN);
+        uint8_t record[181] = {0xa0,0xdc,1,4,i ? 176 : 30,1,2,3,4};
+        assert(tx(&source, record, record[4] + 5u) == 0x9000);
+    }
+    size_t n = sim_snapshot_save(&source, before, sizeof before);
+    assert(n && !sim_save_network(&source, plmn, spn, saved, 1));
+    assert(!sim_save_network(&source, (uint8_t[]){0, 0xf0, 0xaa}, spn, saved, sizeof saved));
+    size_t size = sim_save_network(&source, plmn, spn, saved, sizeof saved);
+    assert(size && sim_load(&copy, saved, size));
+    assert(copy.media.application == SIM_PROFILE_DEFAULT);
+    assert(!memcmp(source.media.key, copy.media.key, sizeof copy.media.key));
+    assert(!memcmp(source.media.codes, copy.media.codes, sizeof copy.media.codes));
+    for (unsigned i = 0; i < source.media.count; i++) {
+        const SimFile *f = &source.media.files[i];
+        size_t len;
+        const uint8_t *b = sim_file_data(&copy, f->df, f->fid, &len);
+        assert(b && len == f->size);
+        if (f->df == TEL || f->df == MF)
+            assert(!memcmp(b, source.media.bytes + f->offset, len));
+        if (f->fid == IMSI) {
+            char digits[16];
+            assert(sim_decode_imsi(b, len, digits) && !strncmp(digits, "20801", 5));
+            assert(!memcmp(b + 4, source.media.bytes + f->offset + 4, len - 4));
+        }
+        if (f->fid == LOCI) assert(!memcmp(b + 4, plmn, 3) && b[10] == 1);
+        if (f->fid == 0x6F20) assert(b[8] == 7);
+        if (f->fid == 0x6F46) assert(!memcmp(b, spn, 17));
+    }
+    size = sim_save_network(&source, NULL, spn, saved, sizeof saved);
+    assert(size && sim_load(&copy, saved, size));
+    assert(copy.media.application == SIM_PROFILE_OPTUS);
+    assert(!memcmp(sim_file_data(&copy, GSM, IMSI, NULL), sim_file_data(&source, GSM, IMSI, NULL), 9));
+    assert(sim_snapshot_save(&source, after, sizeof after) == n && !memcmp(before, after, n));
+}
+
 int main(void)
 {
+    network_copy();
     sms_capacity();
     identity();
     profiles();
