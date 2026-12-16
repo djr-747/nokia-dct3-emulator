@@ -424,8 +424,8 @@ typedef struct {
     // (mask 0x08); set per-model to relocate the bit (5110 = 0x40, latched in ext_eeprom).
     uint8_t  lcd_mask;  // backlight bit mask within control_port (0 -> MAD2 default 0x08)
     uint8_t  kbd_mask;  // keypad-light bit mask within I/O 0x33 (0 -> MAD2 default 0x02)
-    uint8_t  control_port; // shared/LCD control I/O offset (0 -> 0x20; 6210 family = 0x33)
-    // Early phones use one physical backlight supply for both the LCD and keypad.
+    uint8_t  control_port; // shared/LCD control I/O offset (0 -> 0x20, NAM family = 0x33)
+    // Some phones use one physical control line for both the LCD and keypad.
     // When set, lcd_mask is the sole control and the renderer mirrors its state to
     // both surfaces; writes to any later keypad-only line are ignored.
     uint8_t  single_backlight;

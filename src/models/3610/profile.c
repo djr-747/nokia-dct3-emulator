@@ -4,7 +4,7 @@
 // Device flash is 4 MB (firmware's own 0x600000 end constant); the on-hand v5.11
 // image is a PARTIAL 0x350000-byte dump (header @0x1FC: "V 05.11 / 08-10-02 /
 // NAM-1"). Only the mem map + ident are
-// 3610 facts; LCD/keypad/LED/battery/ASIC/DSP are 2100-inherited and UNVERIFIED
+// 3610 facts; LCD/keypad/battery/ASIC/DSP are 2100-inherited and UNVERIFIED
 // (including the panel mirror flag, the ROM-6 engine pick and the HAGAR RF
 // topology — same-era 3410/3350 corroborate ROM-6/HAGAR, but nothing is RE'd
 // on NAM-1 yet). No per-build FwAddrs are resolved: the shared MAD2_RTOS
@@ -70,8 +70,12 @@ const ModelProfile model_3610 = {
         .scan = KP_SCAN_DIR_AWARE,
         .uif_irq = 1,                 // matrix IRQ-source decode (8850-class)
     },
-    // White illumination documented on the original handset.
-    .led = { .lcd_rgb = 0xFFFFFF, .kbd_rgb = 0xFFFFFF },
+    // NAM-1 v5.11 uses the same KBLIGHTS transitions as NAM-2 on boot,
+    // keypress and timeout. The split display output stays low.
+    .led = {
+        .lcd_rgb = 0xFFFFFF, .kbd_rgb = 0xFFFFFF,
+        .control_port = 0x33, .lcd_mask = 0x02, .single_backlight = 1,
+    },
     // Factory identity — MINTED, pinned; see tools/dct3_identity.py and
     //. COBBA s/n 00361042, IMEI 490154203610011.
     .identity = {

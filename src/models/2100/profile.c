@@ -88,8 +88,11 @@ const ModelProfile model_2100 = {
         .scan = KP_SCAN_DIR_AWARE,
         .uif_irq = 1,                 // matrix IRQ-source decode (8850-class)
     },
-    // White illumination documented on the original handset.
-    .led = { .lcd_rgb = 0xFFFFFF, .kbd_rgb = 0xFFFFFF },
+    // NAM-2 DF9 UI switch N310 takes one KBLIGHTS line for both banks.
+    .led = {
+        .lcd_rgb = 0xFFFFFF, .kbd_rgb = 0xFFFFFF,
+        .control_port = 0x33, .lcd_mask = 0x02, .single_backlight = 1,
+    },
     // Factory identity — MINTED, pinned; see tools/dct3_identity.py and
     //. COBBA s/n 00210042, IMEI 490154202100014.
     .identity = {
