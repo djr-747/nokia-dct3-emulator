@@ -4714,31 +4714,21 @@ static int boot_trace_configure_bts_cipher(const BootTraceConfig *cfg, BootTrace
         provenance_err("[gsm-cipher] A5/1 requires a cipher-capable native DSP backend\n");
         return 0;
     }
-    /* Test subscriber provisioned independently on the card and network.
-     * The BTS receives the derived authentication vector only. */
-    static const uint8_t test_ki[16] = {
-        0x71, 0x30, 0x66, 0xdf, 0x13, 0x91, 0x1b, 0x59,
-        0x39, 0x17, 0xb2, 0x4d, 0xe2, 0xa8, 0x29, 0x36,
-    };
-    GsmBtsRegistrationAuth *auth = &run->h.mach.cobba_rf.bts.registration_auth;
-    uint8_t vector[12];
+    uint8_t challenge[16];
     const char *fixture = cfg->replay_bts_rand;
     FILE *entropy = fopen(fixture ? fixture : "/dev/urandom", "rb");
     if (!entropy) {
         provenance_err("[gsm-cipher] could not open RAND input\n");
         return 0;
     }
-    const size_t got = fread(auth->rand, 1, sizeof auth->rand, entropy);
+    const size_t got = fread(challenge, 1, sizeof challenge, entropy);
     const bool exact = !fixture || (fgetc(entropy) == EOF && !ferror(entropy));
     fclose(entropy);
-    if (got != sizeof auth->rand || !exact) {
+    if (got != sizeof challenge || !exact) {
         provenance_err("[gsm-cipher] RAND input must supply exactly 16 bytes for replay\n");
         return 0;
     }
-    sim_auth_vector(test_ki, auth->rand, vector);
-    memcpy(auth->sres, vector, sizeof auth->sres);
-    memcpy(auth->kc, vector + sizeof auth->sres, sizeof auth->kc);
-    auth->enabled = 1u;
+    gsm_live_peer_test_auth(&run->h.mach.cobba_rf.bts.registration_auth, challenge);
     provenance_out("[gsm-cipher] A5/1 registration enabled\n");
     return 1;
 }

@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 void web_cosim_set_serial(const uint8_t *serial) {
     /* The ROM reads its serial from COBBA on first port access. Install the
@@ -100,9 +101,11 @@ static struct {
 } g_web_sms;
 
 #ifdef DCT3_WEB_HLE
-/* The single-threaded web peer owns one optional clip for one incoming
- * call. Restore its normal source before freeing the radio's borrowed span. */
+/* The single-threaded peer borrows one clip for one call. The browser
+ * may finish a download after a release or reboot. Use a fresh token
+ * for each outbound voice SETUP, including redials of the same number. */
 static uint8_t *call_clip;
+static unsigned next_mo_id, mo_id;
 
 static void release_call_clip(GsmLivePeer *peer)
 {
@@ -111,6 +114,24 @@ static void release_call_clip(GsmLivePeer *peer)
                                                          peer->fish_frame_count)) {
         free(call_clip);
         call_clip = NULL;
+    }
+}
+
+static void web_voice_session(GsmLivePeer *peer)
+{
+    const GsmMoCall *call = &peer->mo_call.call;
+    if (peer->state == GSM_LIVE_PEER_MO_CALL && !call->emergency &&
+        call->called_number[0] && !call->csd_bearer[0] &&
+        call->state >= GSM_MO_CALL_WAIT_PROCEEDING_ACK && call->state <= GSM_MO_CALL_ACTIVE) {
+        if (!mo_id) {
+            if (++next_mo_id == 0)
+                ++next_mo_id;
+            mo_id = next_mo_id;
+        }
+    } else {
+        mo_id = 0;
+        if (call_clip && peer->state != GSM_LIVE_PEER_MT_CALL)
+            release_call_clip(peer);
     }
 }
 
@@ -143,17 +164,24 @@ static void web_radio_event(const CobbaRfP1Event *event)
 EMSCRIPTEN_KEEPALIVE
 const char *dct3_web_radio_status(void)
 {
-    static char out[768];
+    static char out[1024];
     const GsmLivePeerRadioPort *port = &g_web_peer.ports;
     if (!g_web_peer.initialized || !port->bts || !port->bts_phase_qs)
         return "{}";
     const GsmBtsState *bts = port->bts;
     GsmQs now = { .qs = bts->clock.qs + *port->bts_phase_qs };
+    const GsmBtsRegistrationAuth *auth = &bts->registration_auth;
+    const uint32_t generation = port->radio->rx_assignment.valid
+        ? port->radio->rx_assignment.generation : 0u;
+    const uint64_t frame = now.qs / GSM_QS_PER_FRAME;
     GsmLivePeerStatus state;
     gsm_live_peer_status(&g_web_peer, &state);
     int n = snprintf(out, sizeof out,
         "{\"arfcn\":%u,\"bsic\":%u,\"cell\":%u,\"lac\":%u,"
         "\"fn\":%u,\"tn\":%u,\"registered\":%d,"
+        "\"cipherMode\":\"A5/%u\",\"authenticated\":%d,\"authRejected\":%d,"
+        "\"cipherUplink\":%d,\"cipherDownlink\":%d,"
+        "\"moCall\":%u,\"callAudio\":%d,"
         "\"state\":\"%s\",\"progress\":\"%s\",\"reason\":\"%s\","
         "\"connected\":%u,\"queued\":%u,\"pages\":%u,\"rach\":%u,"
         "\"grants\":%u,\"assignments\":%u,\"uplink\":%u,\"ua\":%u,"
@@ -161,6 +189,11 @@ const char *dct3_web_radio_status(void)
         bts->cfg.arfcn, bts->cfg.bsic, bts->cfg.cid, bts->cfg.lac,
         air_qs_to_fn(now).fn, air_qs_to_tn(now).tn,
         !!gsm_bts_lu_accept_current(&bts->lu_accept, bts->epoch),
+        (unsigned)auth->enabled, auth->phase == GSM_BTS_AUTH_ACTIVE,
+        auth->phase == GSM_BTS_AUTH_REJECTED,
+        !!gsm_bts_cipher_key(bts, generation, frame, 1),
+        !!gsm_bts_cipher_key(bts, generation, frame, 0),
+        mo_id, call_clip != NULL,
         state.state_name, state.progress_name, state.reason_name,
         (unsigned)g_web_peer.audio_connected, g_web_sms.count, air.pages, air.rach,
         air.grants, air.assignments, air.uplink, air.ua, air.facch, air.sacch,
@@ -311,8 +344,7 @@ static void web_peer_tick(void *opaque, Dct3Machine *machine, uint64_t rtc,
     }
     gsm_live_peer_poll(peer, 1u);
 #ifdef DCT3_WEB_HLE
-    if (call_clip && peer->state != GSM_LIVE_PEER_MT_CALL)
-        release_call_clip(peer);
+    web_voice_session(peer);
 #endif
     web_sms_step(rf);
     GsmBtsTchFsUlFrame frame;
@@ -335,6 +367,18 @@ static void web_codec_frame(void *ctx, Dct3Machine *machine, uint64_t cycle,
 int web_peer_init(Dct3Machine *machine) {
     if (!web_bind_mu4(machine))
         return 0;
+    /* Pick the mode once per boot. Never downgrade a failed challenge. */
+    const char *mode = getenv("GSM_BTS_CIPHER");
+    GsmBtsRegistrationAuth *auth = &machine->cobba_rf.bts.registration_auth;
+    if (mode && strcmp(mode, "A5/0") == 0) {
+        *auth = (GsmBtsRegistrationAuth){0};
+    } else {
+        uint8_t challenge[16];
+        if ((mode && strcmp(mode, "A5/1") != 0) ||
+            getentropy(challenge, sizeof challenge) != 0)
+            return 0;
+        gsm_live_peer_test_auth(auth, challenge);
+    }
     GsmLivePeerConfig config = {0};
     GsmLivePeerRadioPort ports;
     char imsi[GSM_LIVE_PEER_IMSI_MAX + 1], smsc[GSM_LIVE_PEER_NUMBER_MAX + 2];
@@ -350,6 +394,7 @@ int web_peer_init(Dct3Machine *machine) {
     /* A reboot has just rebound the radio to the configured fixture. */
     free(call_clip);
     call_clip = NULL;
+    mo_id = 0;
     memset(&air, 0, sizeof air);
     web_rf_scope_bind(machine);
 #endif
@@ -386,16 +431,11 @@ int web_peer_incoming_call(const char *number) {
 #ifdef DCT3_WEB_HLE
 /* Raw GSM 06.10 frames, 33 bytes each. The existing peer arms TCH/F only
  * after CONNECT. Neither the ringtone nor the browser mixer owns this clip. */
-EMSCRIPTEN_KEEPALIVE
-int dct3_web_incoming_call_audio(const char *number, const uint8_t *frames,
-                                 unsigned bytes)
+static int set_call_clip(GsmLivePeer *peer, const uint8_t *frames, unsigned bytes)
 {
-    GsmLivePeer *peer = &g_web_peer;
     const unsigned stride = TCH_AUDIO_FIXTURE_FRAME_BYTES;
-    if (!number || !*number || !frames || !bytes || bytes % stride ||
-        bytes / stride > TCH_AUDIO_FIXTURE_MAX_FRAMES ||
-        !peer->initialized || peer->state != GSM_LIVE_PEER_READY ||
-        peer->audio_connected || g_web_sms.count || call_clip)
+    if (!frames || !bytes || bytes % stride || bytes / stride > TCH_AUDIO_FIXTURE_MAX_FRAMES ||
+        !peer->initialized || call_clip)
         return 0;
     for (unsigned i = 0; i < bytes; i += stride)
         if ((frames[i] & 0xf0u) != 0xd0u)
@@ -409,6 +449,25 @@ int dct3_web_incoming_call_audio(const char *number, const uint8_t *frames,
         return 0;
     }
     call_clip = copy;
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_outgoing_call_audio(unsigned id, const uint8_t *frames, unsigned bytes)
+{
+    return id && id == mo_id && g_web_peer.state == GSM_LIVE_PEER_MO_CALL &&
+           set_call_clip(&g_web_peer, frames, bytes);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_incoming_call_audio(const char *number, const uint8_t *frames,
+                                 unsigned bytes)
+{
+    GsmLivePeer *peer = &g_web_peer;
+    if (!number || !*number || peer->state != GSM_LIVE_PEER_READY ||
+        peer->mo_owner != GSM_LIVE_PEER_MO_NONE || peer->audio_connected ||
+        g_web_sms.count || !set_call_clip(peer, frames, bytes))
+        return 0;
     if (web_peer_incoming_call(number))
         return 1;
     release_call_clip(peer);

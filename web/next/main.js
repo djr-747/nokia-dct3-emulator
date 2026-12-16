@@ -304,6 +304,7 @@
         // first-visit welcome SMS) via dct3.api.incomingSms(from, text).
         incomingCall: optWrap("dct3_web_incoming_call", "number", ["string"]),
         incomingCallAudio: optWrap("dct3_web_incoming_call_audio", "number", ["string", "number", "number"]),
+        outgoingCallAudio: optWrap("dct3_web_outgoing_call_audio", "number", ["number", "number", "number"]),
         incomingSms:  optWrap("dct3_web_incoming_sms", "number", ["string", "string"]),
         // Binary SMS to an application port — Nokia OTA settings provisioning
         // (WSP push to port 49999) and the rest of the smart-messaging family.
@@ -638,6 +639,7 @@
       C.setEnv("RTC_SYSTEM_TIME", "1");
       C.setEnv("RTC_SYSTEM_TIME_SECONDS", String(
         hostNow.getHours() * 3600 + hostNow.getMinutes() * 60 + hostNow.getSeconds()));
+      if (window.DCT3_BTS_CIPHER) C.setEnv("GSM_BTS_CIPHER", window.DCT3_BTS_CIPHER);
       window.DCT3ShellInput.resetForBoot();
       keyMatrix.reset();
       cancelForceReset();

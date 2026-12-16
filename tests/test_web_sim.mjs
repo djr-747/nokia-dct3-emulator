@@ -121,17 +121,36 @@ try {
       return until('registration', r => r.registered && r.state === 'ready', 30);
     }
     const first = restore('Optus', profileImages.Default);
+    assert.equal(first.cipherMode, 'A5/1');
+    assert.equal(first.authenticated, 1);
     assert.equal(sms('73876', 'Paging test'), 1);
+    until('SMS cipher', r => r.state === 'mt-sms' && r.cipherUplink && r.cipherDownlink);
     const delivered = until('incoming SMS', r => !r.queued && r.state === 'ready' && r.progress === 'complete');
     assert.ok(delivered.pages > first.pages && delivered.rach > first.rach && delivered.uplink > first.uplink);
 
     const second = restore('Default', edited);
+    assert.equal(second.authenticated, 1);
     assert.equal(call('73876'), 1);
     const ring = until('incoming call', r => r.state === 'mt-call' &&
       r.progress === 'handset-response' && r.speech > second.speech);
     assert.ok(ring.pages > second.pages && ring.rach > second.rach && ring.uplink > second.uplink);
     assert.equal(ring.connected, 0);
-    console.log('PASS stock 3310 received SMS and call after the browser restored different SIMs');
+    assert.equal(ring.cipherUplink, 1);
+    assert.equal(ring.cipherDownlink, 1);
+    assert.equal(ring.moCall, 0);
+    assert.equal(ring.callAudio, 0);
+    console.log('PASS stock 3310 authenticated and received A5/1 SMS and call after different SIM restores');
+    const setEnv = mod.cwrap('dct3_web_setenv', null, ['string', 'string']);
+    setEnv('GSM_BTS_CIPHER', 'A5/0');
+    assert.equal(JSON.parse(status()).cipherMode, 'A5/1', 'live cipher mode changed');
+    const clear = restore('Optus', profileImages.Default);
+    assert.equal(clear.cipherMode, 'A5/0');
+    assert.equal(clear.authenticated, 0);
+    assert.equal(call('73876'), 1);
+    const clearRing = until('clear call', r => r.speech > clear.speech);
+    assert.equal(clearRing.cipherUplink, 0);
+    assert.equal(clearRing.cipherDownlink, 0);
+    console.log('PASS explicit A5/0 still works on the next boot');
   }
 } finally {
   rmSync(work, {recursive: true, force: true});

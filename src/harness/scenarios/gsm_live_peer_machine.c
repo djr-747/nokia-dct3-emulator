@@ -1,6 +1,23 @@
 #include "harness/scenarios/gsm_live_peer_machine.h"
 #include "host/tch_audio_fixture.h"
 #include "hw/sim/sim.h"
+#include <string.h>
+
+void gsm_live_peer_test_auth(GsmBtsRegistrationAuth *auth, const uint8_t challenge[16])
+{
+    /* Network fixture provisioned independently of the mounted SIM. The
+     * handset must supply its own response and session key via the SIM. */
+    static const uint8_t test_ki[16] = {
+        0x71, 0x30, 0x66, 0xdf, 0x13, 0x91, 0x1b, 0x59,
+        0x39, 0x17, 0xb2, 0x4d, 0xe2, 0xa8, 0x29, 0x36,
+    };
+    uint8_t vector[12];
+    *auth = (GsmBtsRegistrationAuth){.enabled = 1u};
+    memcpy(auth->rand, challenge, sizeof auth->rand);
+    sim_auth_vector(test_ki, auth->rand, vector);
+    memcpy(auth->sres, vector, sizeof auth->sres);
+    memcpy(auth->kc, vector + sizeof auth->sres, sizeof auth->kc);
+}
 
 int gsm_live_peer_configure_machine(GsmLivePeerConfig *config,
                                     GsmLivePeerRadioPort *ports,
