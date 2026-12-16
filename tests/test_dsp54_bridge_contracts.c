@@ -2279,8 +2279,8 @@ static void test_p21_p27_tx_transaction(void)
 /* A P04/P0F programming that matches no known RX producer must be visible
  * to the unknown-profile halt instead of silently served live air. The halt
  * itself is knob-gated (never fires here); this pins the coverage boundary:
- * every settled latch is known, while a p29-pending window outside the scan
- * selection is not. */
+ * every settled latch is known. A pending P29 needs a recognised capture
+ * or acquisition sequence. */
 static void test_rx_unknown_profile_coverage(void)
 {
     Dct3Machine mach;
@@ -2322,6 +2322,45 @@ static void test_rx_unknown_profile_coverage(void)
     c->ctsi_port0f_active_value = 0u;
     c->ctsi_port0f_active_phasebank = 0u;
     CHECK(ctsi_rx_profile_known());
+
+    /* 7110 NSE-5 v5.01. The setup stays on the shared compare through
+     * both observed orders of the second P29 and the 0ED8 write. */
+    c->port4_latch = 0x0299u;
+    c->port3_latch = 0x0105u;
+    c->fcch_epoch_stage = FCCH_EPOCH_READY;
+    c->fcch_epoch_origin_qs = 9125000u;
+    c->frame_tick_next = 111627733u;
+    c->fcch_epoch_p29_stage = 1u;
+    static const uint16_t script[] = {0x03E8u, 0x0612u, 0x09C4u, 0x0BB8u, 0x0ED8u};
+    for (size_t i = 0; i < sizeof script / sizeof script[0]; ++i) {
+        c->ctsi_port0f_active_value = script[i];
+        CHECK(ctsi_rx_profile_known());
+        CHECK(!ctsi_rx_immediate_block_profile_active());
+        CHECK(!ctsi_rx_sch_terminal_profile_active());
+    }
+    c->ctsi_port0f_active_value = 0x3A98u;
+    CHECK(!ctsi_rx_profile_known());
+    c->fcch_epoch_p29_stage = 2u;
+    CHECK(ctsi_rx_profile_known());
+    c->ctsi_port0f_active_value = 0x0ED8u;
+    CHECK(ctsi_rx_profile_known());
+    c->ctsi_port0f_active_value = 0x03E8u;
+    CHECK(!ctsi_rx_profile_known());
+    c->fcch_epoch_p29_stage = 1u;
+    c->ctsi_port0f_active_value = 0x03E9u;
+    CHECK(!ctsi_rx_profile_known());
+    c->ctsi_port0f_active_value = 0x03E8u;
+    c->ctsi_port0f_active_phasebank = 1u;
+    CHECK(!ctsi_rx_profile_known());
+    c->ctsi_port0f_active_phasebank = 0u;
+    c->port3_latch = 0x0104u;
+    CHECK(!ctsi_rx_profile_known());
+    c->port3_latch = 0x0105u;
+    c->fcch_epoch_stage = FCCH_EPOCH_IDLE;
+    CHECK(!ctsi_rx_profile_known());
+    c->fcch_epoch_stage = FCCH_EPOCH_READY;
+    c->frame_tick_next = 0u;
+    CHECK(!ctsi_rx_profile_known());
 }
 
 /* Bench scalar probes prove P0C writable readback mask 0x003C (singles

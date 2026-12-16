@@ -373,6 +373,17 @@ static void cold_advance(ColdBoot *boot, uint64_t now, const uint8_t serial[4])
                 action = DSP_BOOT_MDI_IMPORTED;
                 state->phase = RUN_AUX_CONTROL;
                 state->deadline = due + (boot->version == 4 ? 7u : 5u);
+            } else if (boot->version == 4 && before < BOOT_MDI_SEND_TAIL &&
+                       state->shared[before] == mdi_frame_word(0x03, 0) &&
+                       !state->receiver.rom4_bcch.frame_rtc && !state->receiver.rom4_sch.valid) {
+                /* The MCU can cancel an in-flight acquisition or retire a
+                 * measurements-only scan. It does not expect an MDI reply. */
+                if (state->receiver.open)
+                    boot->radio = (DspBootRadioAction){ .op = DSP_BOOT_RADIO_CLOSE, .rtc = due };
+                dsp_boot_radio_rom4_end_search(&state->receiver);
+                state->mdi.search.pending = 0;
+                state->shared[BOOT_MDI_SEND_HEAD] = (uint16_t)((before + 1u) % BOOT_MDI_SEND_TAIL);
+                action = DSP_BOOT_MDI_IMPORTED;
             } else if (boot->version == 6 && before < BOOT_MDI_SEND_TAIL &&
                        state->shared[before] == mdi_frame_word(0x03, 0) &&
                        !state->mdi.search.pending &&
@@ -606,8 +617,10 @@ static void cold_advance(ColdBoot *boot, uint64_t now, const uint8_t serial[4])
                         state->mdi_response_size = BOOT_MDI_SIMLOCK_SIZE;
                         state->deadline = due + 2465u;
                     } else {
-                        state->mdi_response_size = action == DSP_BOOT_MDI_SEND_SELFTEST
-                            ? BOOT_MDI_SELFTEST_SIZE : BOOT_MDI_VERSION_SIZE;
+                        state->mdi_response_size =
+                            action == DSP_BOOT_MDI_SEND_SELFTEST ? BOOT_MDI_SELFTEST_SIZE :
+                            action == DSP_BOOT_MDI_SEND_CODE_STATUS ? BOOT_MDI_CODE_STATUS_SIZE :
+                            BOOT_MDI_VERSION_SIZE;
                         state->deadline = due + rtc_delay(16);
                     }
                 } else if (boot->version == 6 && action == DSP_BOOT_MDI_IMEI &&

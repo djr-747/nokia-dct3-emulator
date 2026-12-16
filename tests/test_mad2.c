@@ -596,7 +596,7 @@ static void test_profile_hal(void) {
 }
 
 // --- 5110 factory repair-template migration ---------------------------------
-// Record 0x0504 in the baked NSE-1 image belongs to the donor handset.  Provisioning may
+// Record 0x0504 in the previous NSE-1 image belonged to the donor handset. Provisioning may
 // erase that exact value once, but must preserve any network record subsequently written by
 // the emulated firmware and restored through native/browser NVRAM persistence.
 static void test_5110_donor_network_record(void) {
@@ -736,6 +736,8 @@ static void test_ext_eeprom_fsm(void) {
     ext_eeprom_write(&g_m, 0x20, 0x05);             // SDA rising: STOP
     CHECK("STOP ends the transaction", g_m.i2c_active == 0);
 }
+
+#include "test_mad2_factory.h"
 
 #ifndef __EMSCRIPTEN__
 extern int mad2_dsp_c54x_test_data_write_relevant(uint16_t addr);
@@ -1531,6 +1533,7 @@ int main(void) {
     test_genio_janette_accessory();
     test_rm7l_janette_accessory();
     test_ext_eeprom_fsm();
+    test_factory_chips();
 #ifndef __EMSCRIPTEN__
     test_5110_data_write_filter();
     test_first_op80_producer_observer();

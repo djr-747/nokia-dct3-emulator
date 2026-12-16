@@ -1,4 +1,4 @@
-/* External 24C16 I2C EEPROM package API (refactor Phase 10: src/hw/eeprom/).
+/* External 24Cxx I2C EEPROM package API (refactor Phase 10: src/hw/eeprom/).
  *
  * The bit-bang engine lives in eeprom.c; file/env loading, provisioning,
  * persistence, and the model bus adapter (BusOps mad2_bus_serial) stay in
@@ -20,6 +20,6 @@ void    ext_eeprom_init(Mad2* m);                     /* eager load (machine ini
 void    ext_eeprom_preload(Mad2* m);                  /* loader seam for the hw engine */
 void    ext_eeprom_write(Mad2* m, uint8_t off, uint8_t v);
 int     ext_eeprom_sda(Mad2* m);
-void    ext_eeprom_save(Mad2* m, const char* path);   /* dump the 24C16 buffer (EE5110SAVE persist) */
+void    ext_eeprom_save(Mad2* m, const char* path);   /* physical chip size for EE5110SAVE */
 
 #endif /* HW_EEPROM_EEPROM_H */

@@ -153,6 +153,7 @@ COMP_SERVICES := \
     src/services/cobba_serial.c \
     src/services/dct3_calcul.c \
     src/services/eeprom_provision.c \
+    src/services/factory_eeprom.c \
     src/services/identity_provision.c \
     src/services/rom6_identity.c \
     src/services/rom6_audio_provision.c \

@@ -1,0 +1,256 @@
+{
+  "models": {
+    "2100": {
+      "product": "NAM-2",
+      "version": "5.84",
+      "storage": "flash",
+      "bytes": 65536,
+      "sha256": "91c223e737d3ccd3b83816cdbe99dd86fd05deef79022c60b2d19acc7b6ca98c",
+      "flash_sha256": "195f0ed17d0e78fced5cec9b39fcfc4d51ef909f026aa89f2ee3c8eda6d9d8e3",
+      "previous_sha256": "8482a64d4a388022cbadfd110d58bb3576ecded6c4c0037cc5b64f326d369d1d"
+    },
+    "3210": {
+      "product": "NSE-8",
+      "version": "6.00",
+      "storage": "i2c",
+      "bytes": 16384,
+      "sha256": "be1603eba504a7fe1fc300df8e091298d2e96a2c29a4dea79b01f6e9564ada17",
+      "flash_sha256": "7bf29b96e544b682c4d6d01c7a6eaef89909c4191a52d829115d37b31c0c0d8a",
+      "previous_sha256": "e01da766e10f60ee9bc12f748215853209e147742cd566d0583fdf0982663703"
+    },
+    "3310": {
+      "product": "NHM-5",
+      "version": "5.79",
+      "storage": "flash",
+      "bytes": 196608,
+      "sha256": "9a75caada86574bce707f05318a96dbf804d45db722a1136273e700c2f6096d5",
+      "flash_sha256": "6dcb794862da4d37faad3173ee02cb277a99317b6599ee15c268edc0ad7eb71e",
+      "previous_sha256": "3abc912bb8b9264e5fcbc97862aa006e683a21a17910e74d677dc541feecdd78"
+    },
+    "3315": {
+      "product": "NHM-5",
+      "version": "5.79",
+      "storage": "flash",
+      "bytes": 196608,
+      "sha256": "03e98b384962b7b29f196a03733fec0f8e758bd5a1c4d6aa04562645546145ad",
+      "flash_sha256": "6dcb794862da4d37faad3173ee02cb277a99317b6599ee15c268edc0ad7eb71e",
+      "previous_sha256": "fe1a5ebea15928f47dded2ae82f54d0ae803089494afdafba504d0d8051ad9d8"
+    },
+    "3330": {
+      "product": "NHM-6",
+      "version": "4.50",
+      "storage": "flash",
+      "bytes": 720896,
+      "sha256": "e311c7bd2fd71263d00a7a73fb2c3403f0debf15a6acb3f5260ee91e49b58088",
+      "flash_sha256": "e8a9d7ccd6b0142e17a393f6a0796c1e4bb86e1ef61c104e8ce5fb307266eaf4",
+      "previous_sha256": "9c59fe9ffbf634de1f6799fe42d3ce99ee981bedfc5141e6ed8bb01a3eeaaf80"
+    },
+    "3350": {
+      "product": "NHM-9",
+      "version": "5.22",
+      "storage": "flash",
+      "bytes": 851968,
+      "sha256": "a238502b2cbba4f7848e889f3d5c56d8044226f6401c264862d5b3e5aeaae75c",
+      "flash_sha256": "bd7bf2572408edbd3f6c726f9223028ebf83d06f4a677c792e0e1bd5ad8b665c",
+      "previous_sha256": "14274b57e2b599cccdabc986344bb86a783126e7d9a76712c87f5a642e4201e5"
+    },
+    "3410": {
+      "product": "NHM-2",
+      "version": "5.46",
+      "storage": "flash",
+      "bytes": 589824,
+      "sha256": "d73fbf28159d241924208d563b7a0d3c2722a7bf1e8d7c133c7a8d14dbaa7595",
+      "flash_sha256": "a70792b83e1f95519a692e3f125cc28cf89482809d836775e9c63374598b3185",
+      "previous_sha256": "5c396df7424b953af1b674b0d4766e9bedd29d513ace7754a72db45384feed30"
+    },
+    "3610": {
+      "product": "NAM-1",
+      "version": "5.11",
+      "storage": "flash",
+      "bytes": 720896,
+      "sha256": "97ba5dda295d2f2bfba9022b4d0265918d891bfbee716ffe745ed805e0e51260",
+      "flash_sha256": "bcb22f093746b14cd55503abff72f7e3c043fc226e0bcc0b6972b03d9d635c89",
+      "previous_sha256": "5ceb69b8ace4100cf69fa90b85bd409de1159c099076b17ce52737ed20455fff"
+    },
+    "5110": {
+      "product": "NSE-1",
+      "version": "5.30",
+      "storage": "i2c",
+      "bytes": 2048,
+      "sha256": "06df35fa0c6f2e2bdb0f8d0d502f4169901a2b4dccdd4695e3dee57600b3bc26",
+      "flash_sha256": "92778c5f51ded38ef395cc45aa5e40abbc51340b3eec9ff30827bfc481647d0c",
+      "previous_sha256": "6d2dee09cea2e6f365e2315bc3bfb8574a770896006097f7b531417452683477"
+    },
+    "5130": {
+      "product": "NSK-1",
+      "version": "5.30",
+      "storage": "i2c",
+      "bytes": 2048,
+      "sha256": "a3a2ee111f24441832c4812eab0dc0a907db2f599698705210fdefa23ea9c40b",
+      "flash_sha256": "aed20fac6c0e8cc8596ec84021892caffc5530060c9ded2b4b8d9fcca83c85a8",
+      "previous_sha256": "8ec53cf95c1fa563372b16d5b4943dcf03a1d50dbab6d2ca02402c834ece87b5"
+    },
+    "5190": {
+      "product": "NSB-1",
+      "version": "6.71",
+      "storage": "i2c",
+      "bytes": 4096,
+      "sha256": "c2d61ef5b2488b5283c37a3a3a76acac23d0b7c20f7bfec4efaaf3fd2103f406",
+      "flash_sha256": "a7c8338ce7c4ef543a4bc4b590e2db7e788e4f66b016af61a9b803e35b506b2b",
+      "previous_sha256": "a4b07c2d04511b2ca185c8ab7a0bc570ec90bb9002c2fa5e3425405a36d5918e"
+    },
+    "5210": {
+      "product": "NSM-5",
+      "version": "5.40",
+      "storage": "flash",
+      "bytes": 524288,
+      "sha256": "dd33568271b599bc40f6653523aadd53d06165ad809d43e09e0192eb077578fc",
+      "flash_sha256": "ebfcb4c5e4b09c080a1403b6b36e779215148665ede443e83686690962ca0568",
+      "previous_sha256": "a11fab6ed01a7f175044b8b116d34353dca608a125c4ad11a3779a0b626d2fb1"
+    },
+    "5510": {
+      "product": "NPM-5",
+      "version": "3.50",
+      "storage": "flash",
+      "bytes": 720896,
+      "sha256": "aa2aecdd58eb454b3bb83ae0d833987d5d70c9a4e4d3793cadfc714714971404",
+      "flash_sha256": "573969349c5b24453f53c0e350d2872743969aef65a43c8edfa9fb195771ccbb",
+      "previous_sha256": "e45a80b0639d8b87d17fce48c14a90b6c3ec577e6c74bf943347e3c8582b8a97"
+    },
+    "6110": {
+      "product": "NSE-3",
+      "version": "5.48",
+      "storage": "i2c",
+      "bytes": 8192,
+      "sha256": "855d30e53dc1688f481957a18604399dcaedbf23e8a7894e27a1c7551e262183",
+      "flash_sha256": "668ee4207f5c1d3b8673484ce81570cecbf95eaa3ce8a5c979070f3740c53d5f",
+      "previous_sha256": "7b19dd3b71d0cd4f2128f4978249fdc7f0f2079beaf47b5bb779838fa94655f6"
+    },
+    "6130": {
+      "product": "NSK-3",
+      "version": "5.61",
+      "storage": "i2c",
+      "bytes": 8192,
+      "sha256": "30abc80c0588c4494dcaea543582c4717469b7b3ed80f42f449c9d163e252556",
+      "flash_sha256": "29b3a9eb7700a6943616f57c8322642ed423fcaa18ad7f3272ddcecc77d9ed57",
+      "previous_sha256": "35040b32169510ecffccd67c8bbe8bf1ec79b67c1290b144a2b1fe1139daf067"
+    },
+    "6150": {
+      "product": "NSM-1",
+      "version": "5.23",
+      "storage": "i2c",
+      "bytes": 16384,
+      "sha256": "64bfce306763249f40f5bb4a629fb9824ea23feef7ff886396975c5e7de5048c",
+      "flash_sha256": "ab13999726ff7556ed736464bf573ea2e2695a267286e29aad10c7d2592e16ea",
+      "previous_sha256": "868bcc5710f438e61de3f8999e84ec91f00e673ff45a319ca6d980ca1a59ba55"
+    },
+    "6190": {
+      "product": "NSB-3",
+      "version": "6.13",
+      "storage": "i2c",
+      "bytes": 8192,
+      "sha256": "4db2baaa55d55971b1892f886c5d9b9a67989871996e4394f19245b18b6a9e88",
+      "flash_sha256": "927f94aed4ece8e84ad2eda28614bcede1272e89a2d046b16192f88499da19c2",
+      "previous_sha256": "a4b07c2d04511b2ca185c8ab7a0bc570ec90bb9002c2fa5e3425405a36d5918e"
+    },
+    "6210": {
+      "product": "NPE-3",
+      "version": "5.56",
+      "storage": "flash",
+      "bytes": 393216,
+      "sha256": "041412682f135ee41e010a8299934dd15bc4c4b9cad68a8c5d22f138fdf86131",
+      "flash_sha256": "00be28c58ffdcac36312595620a0ac496dac4bb457cb42bd18d8de7e9172d4f1",
+      "previous_sha256": "35d1f03a074ab3b508d8778a2318f85684099474fda582ca8ffc70f4ea9923a6"
+    },
+    "6250": {
+      "product": "NHM-3",
+      "version": "5.00",
+      "storage": "flash",
+      "bytes": 393216,
+      "sha256": "c31a0774e76d56ff218bd7d111cbfffb349b810ab4c679cbd4371c4e46f1254e",
+      "flash_sha256": "65fe6421cea46311a7edc44f5cbbbedc90cfff2495e77921ed00f77c45939c92",
+      "previous_sha256": "c4ce189cd06695c5c2ee2d342aa584f553e0754118fbb6f21e674656e4f0bd68"
+    },
+    "7110": {
+      "product": "NSE-5",
+      "version": "5.01",
+      "storage": "flash",
+      "bytes": 458752,
+      "sha256": "28fad44492e0092e88cff01710f8042dd6bf4811dffa5a89f2057e825c6c31a6",
+      "flash_sha256": "ab8cf2cf663bb8cbecfbe2e525a0264158eb54aeaa3ab6b70648ddf175a9dec2",
+      "previous_sha256": "4a4baa23a798edd2b2a2b547cdd1dd3fcc8c6ce3290243390c8f76ac38ffdb70"
+    },
+    "8210": {
+      "product": "NSM-3",
+      "version": "5.31",
+      "storage": "flash",
+      "bytes": 196608,
+      "sha256": "7e66c83c9f6689098175c9773f98a6fa1d3eaf8eeb4c09327d5fa4deb7b08342",
+      "flash_sha256": "3e702c8d766b75f65f1ebd0e30f64a5deacd01b21e661158c0ce169889fc4df6",
+      "previous_sha256": "dd28d3718ec7af02a8e0a92c067a1e92d7b9562e650a5fb30e7de513db79ad96"
+    },
+    "8250": {
+      "product": "NSM-3D",
+      "version": "6.02",
+      "storage": "flash",
+      "bytes": 196608,
+      "sha256": "5f0e635ed06c235438ce108ed99cc9d7a8a3185661fc61900a4cc62479b484f5",
+      "flash_sha256": "acef9821928b256c48cb0daca2b15e6b464d49560104e3bc1a47378d2ead640f",
+      "previous_sha256": "fcfe1346fbca4202d6b8b2d7c543c2829a4645ba97aa72b8d3f2ca5403f1bb82"
+    },
+    "8290": {
+      "product": "NSB-7",
+      "version": "5.22",
+      "storage": "flash",
+      "bytes": 196608,
+      "sha256": "f9565e1a81e3cd0fe595c297aadee218839b7bd14141a07fcdbac7e398342074",
+      "flash_sha256": "f23574d767e0f79df26e4deab16839711a09fa5e615fea14c1d616888ae5acfb",
+      "previous_sha256": "a538a3189f67316ac40e9e1f06fcf9b23f767129283a187a3732b10c8ee60f0c"
+    },
+    "8810": {
+      "product": "NSE-6",
+      "version": "6.02",
+      "storage": "i2c",
+      "bytes": 32768,
+      "sha256": "9dc64b0f88e1435e75f393c34b62c7d375300d27e60cc2d673f0cc3b5ef1b2af",
+      "flash_sha256": "63c60e637d19c16b86bc8d16db5e3b5691126880ecc60a7447a5efbad3547beb",
+      "previous_sha256": "c0a6c79b86b06eb79ce5ee582de9433e9bd5324c11dad902cec2a682fe39c7ff"
+    },
+    "8850": {
+      "product": "NSM-2",
+      "version": "5.31",
+      "storage": "flash",
+      "bytes": 196608,
+      "sha256": "56faa4c16c0195e204b5a6d0da284a77bfbc95fed63300b2a831c63a19503c46",
+      "flash_sha256": "e262949d322ac7fac2c65acc3b341f3229701714a5f7e9f9f0bbcf2408ccb97e",
+      "previous_sha256": "d2f0138c0d5527ae25361b75cf3d07b7df7c33dc2c07940c42d1470d5eb514db"
+    },
+    "8855": {
+      "product": "NSM-4",
+      "version": "5.13",
+      "storage": "flash",
+      "bytes": 524288,
+      "sha256": "734ff1d2667a1f042b42dd084bda74cd9c93860e6c6d5ad82a656d9b7f01b2a6",
+      "flash_sha256": "5a5501dfb88629baa39c02d1ffe9e54c5d2596a7458d9f1eff4feefca33dc435",
+      "previous_sha256": "f9f3e814ea90e05c46e0f0ba3914928117a157d7443566934ed913daae6e1c23"
+    },
+    "8890": {
+      "product": "NSB-6",
+      "version": "12.16",
+      "storage": "flash",
+      "bytes": 196608,
+      "sha256": "a1d06aa2e9f86a70b5c0445dec7b9957a36a921cd5e9e69dc34e861057be9cfb",
+      "flash_sha256": "40d971775607754bb0c69ef0f2169e787ed4e4c89bf71bdaf79aee154d902f38",
+      "previous_sha256": "7755a9bc7cb5703329b15e3430c772e5bc84515e51681bdc13a569504de0cf2c"
+    },
+    "5110i": {
+      "product": "NSE-2",
+      "version": "5.53",
+      "storage": "i2c",
+      "bytes": 4096,
+      "sha256": "8fa2f1839da1971043847f398bf26c6853c96733550f96299190473f4c644020",
+      "flash_sha256": "00ab7e062de9c89718eb81031528a646a79317ba0bad5a272a6d4d3b09c77781",
+      "previous_sha256": "cc49c4a3b3499cd163b0e44ef75566be012c454646b94ea94b7eee9c9d6e8f4a"
+    }
+  }
+}

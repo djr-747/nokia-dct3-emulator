@@ -7,9 +7,8 @@
 //
 //   1. 2 MB flash (vs the 5110/6110's 1 MB). Still NO in-flash EEPROM partition — the
 //      NVRAM is the external serial chip. eeprom_base/size stay 0.
-//   2. External EEPROM = the NokiX virgin **nse-8** image — a **16 KB 24C128** (2-byte word
-//      addressing, like the 6110's 24C64), vs the 5110's 2 KB 24C16. (firmware/nse-8.bin,
-//      baked as EE_NSE8.) ext_eeprom.c is device-size-aware (two_byte path for >2 KB).
+//   2. External 24C128 EEPROM (16 KiB) with two-byte word addressing. EE_NSE8
+//      contains the prepared NSE-8 factory chip. See docs/factory-eeprom.md.
 //   3. Ident "NSE-8" — the MCU version header is NOT at the canonical flash 0x1FC (0x1FC is
 //      code: `b530 1c02…`), so model_detect falls back to a whole-image string search, like
 //      the 5110/6110. "NSE-8" is unambiguous.
@@ -27,7 +26,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // per-model factory chip images
 
 // 3210 keypad — candybar Family B (Menu / Names-C / up / down / digits): same PHYSICAL keys
 // as the 3310, but the matrix wiring is the 3210's own. RE'd 2026-07-14 from the firmware
@@ -200,11 +199,11 @@ const ModelProfile model_3210 = {
     .rf_synth_model = RF_SYNTH_DUAL_IF71_187,
     .rf_offchannel_noise = 1,      // NSE-8 scan calibration needs off-channel noise, not the
                                 // exact-zero floor (else 7 SEARCH rounds + excursion drop)
-    // External 24C128 (16 KB) I2C EEPROM — NokiX virgin nse-8, baked in (firmware/nse-8.bin).
+    // External 24C128 (16 KB) I2C EEPROM — the prepared NSE-8 chip.
     .i2c_eeprom_default = EE_NSE8,
     .i2c_eeprom_size    = EE_NSE8_LEN,
     // FAID / factory-identity provisioning (bitplane's 3210 v6.00 RE; see EepromFaid + the
-    // eeprom_provision service). The NokiX virgin blob ships an erased identity, so the firmware
+    // eeprom_provision service). The original NokiX input had an erased identity, so the firmware
     // presents "Security code" on boot and clears service-present (blocking registration). This
     // writes a coherent IMEI + security code + derived security state and finalizes both identity
     // checksums so the identity comparison passes and service-present is retained.

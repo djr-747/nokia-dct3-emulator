@@ -2,6 +2,7 @@
 #include "mad2/cobba.h"
 #include "gsm/l1/gsm_agch.h"
 #include "gsm/radio/radio_ports.h"
+#include "models/dsp54_model_contract.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -40,7 +41,8 @@ int active_phasebank, int p29_transaction_pending);
 extern int mad2_dsp_c54x_test_rx_immediate_block_profile(
     uint16_t port4_latch, int p29_transaction_pending,
     uint16_t active_port0f_value, int active_phasebank);
-extern uint64_t mad2_dsp_c54x_test_fcch_sch_target_qs(uint64_t origin_qs);
+extern uint64_t mad2_dsp_c54x_test_fcch_sch_target_qs(
+    uint64_t origin_qs, Dsp54RfProtocol protocol, uint16_t p04, Dsp54RfTopology topology);
 extern int mad2_dsp_c54x_test_fcch_sweep_origin(uint64_t close_qs,
                                                 int sweep_complete,
                                                 uint64_t *origin_qs);
@@ -1255,7 +1257,15 @@ static int physical_rx_block_clock_contract_test(void)
         fprintf(stderr, "P04 deferred block-profile classification mismatch\n");
         return 1;
     }
-    if (mad2_dsp_c54x_test_fcch_sch_target_qs(33710000u) != 33970032u) {
+    /* NSM-1 cold search closes on FCCH phase 40. The first 32 words
+     * end 32 qs before SCH 1214. The next two ten-frame retries land
+     * on FCCH, so the initial capture must include its full prefix. */
+    if (mad2_dsp_c54x_test_fcch_sch_target_qs(5810000u, DSP54_RF_PROTOCOL_ROM4,
+            0x0299u, DSP54_RF_TOPOLOGY_UNKNOWN) != 6069968u ||
+        mad2_dsp_c54x_test_fcch_sch_target_qs(33710000u, DSP54_RF_PROTOCOL_ROM4,
+            0x0834u, DSP54_RF_TOPOLOGY_PLUSSA_CRFU) != 33970024u ||
+        mad2_dsp_c54x_test_fcch_sch_target_qs(33710000u, DSP54_RF_PROTOCOL_ROM6,
+            0x0032u, DSP54_RF_TOPOLOGY_HAGAR) != 33970032u) {
         fprintf(stderr, "FCCH-relative local SCH target mismatch\n");
         return 1;
     }

@@ -317,6 +317,12 @@ sim-tools-test: build/sim_card build/simprobe
 	@python3 tests/test_sim_tools.py
 test: sim-tools-test
 
+.PHONY: factory-eeprom-test
+factory-eeprom-test:
+	@python3 -B tests/test_factory_eeprom.py
+	@node tests/test_nav_eeprom.mjs
+test: factory-eeprom-test
+
 .PHONY: web-sim-test
 web-sim-test: build/sim_card $(OUT_JS) web/sim-cards.js tests/test_web_sim.mjs
 	@node tests/test_web_sim.mjs "$(OUT_DIR)"
@@ -1549,7 +1555,7 @@ $(TEST_MDI_GSM_STATE_BIN): $(TEST_MDI_GSM_STATE_SRCS) $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_MDI_GSM_STATE_SRCS) $(NAT_MAD2_LIBS) -o $@
 
-$(TEST_MAD2_BIN): $(TEST_MAD2_SRCS) $(APP_HDRS) tests/test_mad2_accessory.h tests/test_mad2_charger.h
+$(TEST_MAD2_BIN): $(TEST_MAD2_SRCS) $(APP_HDRS) tests/test_mad2_accessory.h tests/test_mad2_charger.h tests/test_mad2_factory.h
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_MAD2_SRCS) $(NAT_MAD2_LIBS) -o $@
 

@@ -378,6 +378,7 @@ DspBootRadioAction dsp_boot_radio_rom4_manual_advance(DspBootRadio *radio, uint6
 DspBootRadioAction dsp_boot_radio_rom4_scan_advance(DspBootRadio *radio, uint64_t rtc);
 unsigned dsp_boot_radio_rom4_scan_passes(const DspBootRadio *radio);
 unsigned dsp_boot_radio_rom4_scan_count(const DspBootRadio *radio);
+bool dsp_boot_radio_rom4_begin_sweep(DspBootRadio *radio, const DspBootSearch *search);
 void dsp_boot_radio_rom4_scan_measure(DspBootRadio *radio, int32_t level);
 uint16_t dsp_boot_radio_rom4_scan_best(const DspBootRadio *radio);
 bool dsp_boot_radio_rom4_scan_selected(const DspBootSearch *search, uint16_t channel);

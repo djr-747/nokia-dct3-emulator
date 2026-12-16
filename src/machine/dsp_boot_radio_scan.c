@@ -222,6 +222,43 @@ DspBootRadioAction dsp_boot_radio_rom4_post_sweep_advance(DspBootRadio *radio, u
     return action;
 }
 
+void dsp_boot_radio_rom4_end_search(DspBootRadio *radio)
+{
+    /* Retire just the acquisition work. Keep the running frame clock,
+     * serving configuration, calibration and other mailbox traffic. */
+    radio->rom4_phase = ROM4_LONG_FRAME;
+    radio->started = radio->open = 0;
+    radio->rx_deadline = UINT64_MAX;
+    radio->frames = radio->rom4_measured_blocks = 0;
+    radio->rom4_channels = radio->rom4_passes = radio->rom4_report_flags = 0;
+    radio->window_close = 0;
+    radio->rom4_fcch = (DspBootFcch){0};
+    radio->rom4_power = (DspBootRom4Power){0};
+    memset(radio->rom4_channel_sum, 0, sizeof radio->rom4_channel_sum);
+    memset(radio->rom4_dual_level_sum, 0, sizeof radio->rom4_dual_level_sum);
+}
+
+bool dsp_boot_radio_rom4_begin_sweep(DspBootRadio *radio, const DspBootSearch *search)
+{
+    const unsigned control = search->rom4.control;
+    const unsigned count = search->rom4.channels;
+    /* The single-carrier case is a directed probe. With several stored
+     * neighbours NSE-8 instead runs five full GSM/DCS passes, just as for
+     * an empty bitmap. The report includes carriers outside the bitmap.
+     * Mode 0x83 requests the same measurements without acquisition. */
+    const bool dual = (control == 0x80u && count != 1u) ||
+                      ((control == 0x81u || control == 0x83u) && count == ROM4_DUAL_SWEEP_CHANNELS);
+    const bool dcs = control == 0x21u && count == ROM4_DCS_SWEEP_CHANNELS;
+    const bool pcs = (control == 0x41u && count == ROM4_PCS_SWEEP_CHANNELS) ||
+                     (control == 0x40u && !count);
+    const bool gsm = (control == 0x11u && count == DSP_BOOT_ROM4_GSM900_CHANNELS) ||
+                     (control == 0x10u && !count);
+    if (!dual && !gsm && !dcs && !pcs)
+        return false;
+    radio->rom4_channels = dcs || pcs ? 0 : DSP_BOOT_ROM4_GSM900_CHANNELS;
+    return true;
+}
+
 unsigned dsp_boot_radio_rom4_scan_passes(const DspBootRadio *radio)
 {
     if (dsp_boot_radio_rom4_pcs_sweep(radio))
@@ -482,6 +519,60 @@ bool dsp_boot_radio_rom4_scan_selected(const DspBootSearch *search, uint16_t cha
 }
 
 #ifdef DSP54_TEST_HOOKS
+bool dsp_boot_rom4_retry_contract_test(const DspBootSearch *search)
+{
+    DspBootRfCalibration calibration = {0};
+    DspBootRadio radio;
+    dsp_boot_radio_init(&radio);
+    dsp_boot_radio_anchor(&radio, 500);
+    uint16_t silence[DSP_BOOT_RX_WORDS] = {0};
+    uint64_t now = 1000;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        dsp_boot_radio_start(&radio, 4, search, now);
+        if (!radio.started || dsp_boot_radio_rom4_probe_active(&radio)) return false;
+        unsigned tunes = 0;
+        for (unsigned n = 0; n < 50000 && dsp_boot_radio_next(&radio) != UINT64_MAX; ++n) {
+            now = dsp_boot_radio_next(&radio);
+            DspBootRadioAction a = dsp_boot_radio_advance(&radio, 4, now, &calibration, false);
+            if (a.op == DSP_BOOT_RADIO_SYNTH) {
+                unsigned index = tunes++ % 498u;
+                if (a.effect.channel != (index < 124u ? index + 1u : index - 124u + 512u))
+                    return false;
+            }
+            if (a.op == DSP_BOOT_RADIO_BLOCK || a.op == DSP_BOOT_RADIO_POWER_BLOCK)
+                dsp_boot_radio_accept_samples(&radio, 4, silence);
+        }
+        if (tunes != 5u * 498u) return false;
+        if (!dsp_boot_radio_rom4_report_ready(&radio)) return false;
+        uint8_t report[DSP_BOOT_SWEEP_REPORT_BYTES];
+        dsp_boot_radio_rom4_report(&radio, report);
+        if (report[0] != 0 || report[1] != 0x80) return false;
+        /* Calibration is frequency dependent even with silent input.
+         * The failed lock must identify the actual winner of this sweep. */
+        uint16_t winner = ((uint16_t)report[2] << 8) | report[3];
+        if (!rom6_gsm900_channel(winner) && !rom6_dcs_channel(winner)) return false;
+        dsp_boot_radio_rom4_report_posted(&radio, now);
+        for (unsigned n = 0; n < 20000 && dsp_boot_radio_next(&radio) != UINT64_MAX; ++n) {
+            now = dsp_boot_radio_next(&radio);
+            DspBootRadioAction a = dsp_boot_radio_advance(&radio, 4, now, &calibration, false);
+            if (a.op == DSP_BOOT_RADIO_FCCH_BLOCK)
+                dsp_boot_radio_fcch_samples(&radio, now, silence, false);
+        }
+        if (dsp_boot_radio_rom4_probe_report(&radio) != winner) return false;
+        if (!dsp_boot_radio_valid(&radio, 4)) return false;
+        dsp_boot_radio_rom4_probe_posted(&radio, now);
+        now = dsp_boot_radio_next(&radio);
+        dsp_boot_radio_advance(&radio, 4, now, &calibration, false);
+        if (!dsp_boot_radio_rom4_probe_notify(&radio)) return false;
+        dsp_boot_radio_rom4_end_search(&radio);
+        if (radio.started || radio.open || !radio.anchored || radio.frame_origin != 500 ||
+            dsp_boot_radio_next(&radio) != UINT64_MAX || !dsp_boot_radio_valid(&radio, 4) ||
+            radio.rom4_measured_blocks || radio.rom4_passes || radio.rom4_dual_level_sum[0])
+            return false;
+    }
+    return true;
+}
+
 bool dsp_boot_rom4_empty_search_contract_test(void)
 {
     DspBootRadio radio = { .anchored = true };

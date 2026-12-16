@@ -9,8 +9,7 @@
 //   2. ROM-4 HLE DSP on BOTH native and web — the C54x co-sim backend loads the *5110's*
 //      recovered DSP image (re/dsp-5110), which is only canonical for the 5110 v5.30 build
 //, so the 5130 uses mad2_dsp_rom4.
-//   3. External EEPROM = the 5110's NokiX virgin nse-1 blob (EE_NSE1) — NokiX ships no
-//      nsk-1 image; the NSE-1 24C16 layout is the analogue.
+//   3. NSK-1 uses a 2 KiB factory image.
 //
 // Per-build RAM/code addresses below were gen_sig-ported from 5110 v5.30 to NSK-1 v5.30
 // (firmware/Nokia 5130 NSK-1 v5.30 A.fls) and literal-confirmed in disfw — see .fw comments.
@@ -20,7 +19,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // per-model I2C factory images
 #include "models/keylines_5110.h"  // shared 5110-family matrix (5110/5130/5190)
 
 const ModelProfile model_5130 = {
@@ -128,9 +127,8 @@ const ModelProfile model_5130 = {
     // NSK-1 is single-band (GSM1800): fast initial scan like its 5110 cousin.
     .default_arfcn = 600,           // DCS1800 lab carrier (never tunes GSM 900).
     .rf_synth_model = RF_SYNTH_NSK, // DCS leg N-6079 over [512,885] under C54x cosim.
-    // External 24C16 I2C EEPROM — the 5110's NokiX virgin nse-1 blob (no nsk-1 image exists).
-    .i2c_eeprom_default = EE_NSE1,
-    .i2c_eeprom_size    = EE_NSE1_LEN,
+    .i2c_eeprom_default = EE_NSK1,
+    .i2c_eeprom_size    = EE_NSK1_LEN,
     // Same NSE-1 EEPROM layout as the 5110: the blob ships "security code at power-up" ON
     // (0x02C7 = 0x00). NSK-1 v5.30's own record directory puts settings record 0x0702 at the
     // same 0x02A8, and the sweep confirms 0x02C7 — clearing it boots to standby.

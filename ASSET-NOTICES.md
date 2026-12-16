@@ -43,12 +43,12 @@ Public audio probes are newly generated mathematical signals under the
 project's GPLv2 terms. They contain no recordings or imported conformance
 vectors. See `tests/fixtures/gsm-fr-audio/README.md` and `provenance.json`.
 
-The I²C EEPROM userdata templates in `src/models/eeprom_blobs.c` are retained
-at the owner's direction as device defaults. Earlier public releases included
-them under `src/mad2/ext_eeprom_blobs.c`. Four payloads match that release;
-the 5110 template includes later device-state corrections. The release policy
-pins each decoded array separately. This retention does not grant new rights
-to third-party data or permit unrelated handset dumps in the repository.
+The ten I²C EEPROM templates in `src/models/eeprom_blobs.c` retain the
+device calibration and identities of the previously distributed templates.
+Each model has its own factory settings and chip size. The owner requested
+these defaults, including the removal of donor greetings and artwork.
+The release policy pins every decoded array separately. This does not grant
+new rights to third-party data or permit unrelated handset dumps.
 
 The generated `web/dct3.wasm` contains emulator code and those same compiled-in
 I²C userdata templates. Publication rebuilds JavaScript and WASM twice from

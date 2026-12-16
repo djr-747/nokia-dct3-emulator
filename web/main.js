@@ -454,7 +454,11 @@
           try { localStorage.removeItem(eeKey()); } catch (e) {}
           return false;
         }
-        mod.HEAPU8.set(u8, C.ramPtr() + C.eepromOff());
+        const dest = mod._dct3_web_eeprom_overlay
+          ? mod._dct3_web_eeprom_overlay(u8.length) : C.ramPtr() + C.eepromOff();
+        if (!dest) return false;
+        mod.HEAPU8.set(u8, dest);
+        mod._dct3_web_upgrade_saved_eeprom?.();
         console.log("[DCT3] restored", u8.length, "B EEPROM from localStorage");
         return true;
       } catch (e) { console.warn("[DCT3] EEPROM load failed:", e); return false; }
@@ -493,9 +497,12 @@
         const b64 = localStorage.getItem(i2cKey());
         if (!b64) return false;
         const u8 = b64dec(b64);
-        if (u8.length !== sz) return false;
+        // Grow old 2 KiB saves on the three corrected chips only.
+        const shortChip = u8.length === 2048 && sz > 2048 && ["5110i", "5190", "6190"].includes(C.model());
+        if (u8.length !== sz && !shortChip) return false;
         if (eepromBlank(u8)) { try { localStorage.removeItem(i2cKey()); } catch (e) {} return false; }
         mod.HEAPU8.set(u8, C.i2cEepromPtr());
+        mod._dct3_web_upgrade_saved_eeprom?.();
         console.log("[DCT3] restored", u8.length, "B external I2C EEPROM from localStorage");
         return true;
       } catch (e) { console.warn("[DCT3] I2C EEPROM load failed:", e); return false; }

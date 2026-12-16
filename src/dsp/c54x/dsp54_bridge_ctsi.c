@@ -6,6 +6,7 @@
 #include "lib/c54/c54.h"
 #include "dsp54_bridge_rf_edge.h"
 #include "dsp54_ctsi_p0f.h"
+#include "dsp54_rf_edge_contract.h"
 #include "hw/mad2/mad2.h"
 #include "dsp54_bridge_cobba.h"
 #include "dsp54_bridge_diag.h"
@@ -1537,10 +1538,33 @@ int ctsi_rx_sch_terminal_profile_active(void)
         g_bc->ctsi_port0f_active_phasebank != 0u);
 }
 
-/* Coverage over the four RX producers.  Anything this rejects is a profile
- * the bridge has no model for: the tick would silently serve live air (or a
- * stale scan) and swallow the edge.  The unknown-profile halt below fires on
- * exactly this predicate. */
+/* ROM4 can program P04=0299 and run the timer script on the shared
+ * frame compare while the P29 acquisition is still open. The second
+ * P29 write can fall on either side of 0ED8. Only the last P29 write
+ * transfers ownership to the SCH capture deadline. This describes
+ * the existing clock to the diagnostic, without arming a 32-qs clock. */
+static int ctsi_rx_shared_acquisition_active(void)
+{
+    if (g_bc->tick_svc.radio.dsp_image_protocol != DSP54_RF_PROTOCOL_ROM4 ||
+        g_bc->fcch_epoch_stage != FCCH_EPOCH_READY ||
+        !g_bc->fcch_epoch_origin_qs || !g_frame_tick_next ||
+        g_port4_latch != 0x0299u || !(g_port3_latch & 1u) ||
+        g_bc->ctsi_port0f_active_phasebank)
+        return 0;
+    const uint16_t word = g_bc->ctsi_port0f_active_value;
+    switch (g_bc->fcch_epoch_p29_stage) {
+    case 1u:
+        return word == 0x03E8u || word == 0x0612u || word == 0x09C4u ||
+               word == 0x0BB8u || word == 0x0ED8u;
+    case 2u:
+        return word == 0x0ED8u || word == 0x3A98u;
+    default:
+        return 0;
+    }
+}
+
+/* The unknown-profile halt checks both the active RX producers and
+ * the shared compare that owns a pending acquisition. */
 int ctsi_rx_profile_known(void)
 {
     if (ctsi_rx_scan_block_profile_active())
@@ -1551,9 +1575,8 @@ int ctsi_rx_profile_known(void)
         return 1;
     if (ctsi_rx_immediate_block_profile_active())
         return 1;
-    if (ctsi_rx_sch_terminal_profile_active())
-        return 1;
-    return 0;
+    return ctsi_rx_sch_terminal_profile_active() ||
+           ctsi_rx_shared_acquisition_active();
 }
 
 /* Default-off unknown-profile catcher.  When DSP54_UNKNOWN_PROFILE_HALT is
@@ -1677,18 +1700,22 @@ uint16_t ctsi_p03_compare_completion(uint16_t port3_latch,
     return port3_latch;
 }
 
-/* A complete FCCH search window closes inside the detected local GSM frame.
- * The immediate SCH is already too close for the resident control path; the
- * matching capture is one 51-frame multiframe later, at the CTSI capture edge
- * (32 qs). This is relative elapsed local time only. */
-static uint64_t ctsi_fcch_sch_target_qs(uint64_t origin_qs)
+/* The first SCH window uses the same receive lead as a latched P04
+ * image. The first FIFO edge ends a 32-word transfer. Without the
+ * lead its first word is already at the nominal frame boundary.
+ * The frame compare after acquisition stays on the original grid. */
+static uint64_t ctsi_fcch_sch_target_qs(uint64_t origin_qs, Dsp54RfProtocol protocol,
+                                        uint16_t p04, Dsp54RfTopology topology)
 {
-    return origin_qs + 52u * 5000u + 32u;
+    const Dsp54RfP04Result profile =
+        dsp54_rf_p04_result_for_topology(protocol, p04, topology);
+    return origin_qs + 52u * GSM_QS_PER_FRAME + 32u -
+           profile.capture_geometry.ordinary_lead_qs;
 }
 
 static uint64_t ctsi_sch_serving_target_qs(uint64_t origin_qs)
 {
-    return ctsi_fcch_sch_target_qs(origin_qs) + 51u * 5000u;
+    return origin_qs + 103u * GSM_QS_PER_FRAME + 32u;
 }
 
 /* The hunt-completion origin feeds a fixed +103-frame capture/serve
@@ -1950,7 +1977,10 @@ int ctsi_fcch_epoch_commit(Dsp54MachineStamp now, uint64_t origin_qs)
     if (!origin_qs || !g_frame_tick_next)
         return 0;
     scale = g_slottimer_scale > 0 ? (uint64_t)g_slottimer_scale : 12u;
-    target_qs = ctsi_fcch_sch_target_qs(origin_qs);
+    const DspRadioPort *radio = &g_bc->tick_svc.radio;
+    target_qs = ctsi_fcch_sch_target_qs(origin_qs,
+        (Dsp54RfProtocol)radio->dsp_image_protocol, g_port4_latch,
+        (Dsp54RfTopology)radio->rf_topology);
     now_qs = now.mono_cycles / scale;
     if (target_qs <= now_qs)
         return 0;
@@ -3065,9 +3095,10 @@ int mad2_dsp_c54x_test_rx_immediate_block_profile(
         active_phasebank);
 }
 
-uint64_t mad2_dsp_c54x_test_fcch_sch_target_qs(uint64_t origin_qs)
+uint64_t mad2_dsp_c54x_test_fcch_sch_target_qs(uint64_t origin_qs, Dsp54RfProtocol protocol,
+                                               uint16_t p04, Dsp54RfTopology topology)
 {
-    return ctsi_fcch_sch_target_qs(origin_qs);
+    return ctsi_fcch_sch_target_qs(origin_qs, protocol, p04, topology);
 }
 
 int mad2_dsp_c54x_test_fcch_sweep_origin(uint64_t close_qs,

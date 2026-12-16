@@ -7,8 +7,7 @@
 //      NOTE: the NSE-6 image embeds a stray "NSE-3" string, so this profile MUST be
 //      registered BEFORE the 6110 in model.c (first-match-wins).
 //   2. flash_size 2 MB.
-//   3. External EEPROM = the NokiX virgin **nse-6** blob (EE_NSE6, 32 KB 24C256) — the 8810
-//      has its OWN NokiX repair image, so no analogue blob is needed.
+//   3. The NSE-6 has its own 24C256 (32 KiB) factory EEPROM.
 //   4. The slide uses the serial UIF row input and its own IRQ0 source bit.
 //
 // Per-build RAM/code addresses below were gen_sig-ported from 6110 v5.48 / 5110 v5.30 to
@@ -19,7 +18,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // per-model factory chip images
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (== 6110/8210/8850)
 
 const ModelProfile model_8810 = {
@@ -132,11 +131,10 @@ const ModelProfile model_8810 = {
     // family. Strict serving revalidator: the COSIM-dense 5-frame serving
     // stream holds the meter; the legacy 51-frame stream drops it.
     .serve_defer = 5,
-    // External 24C256 (32 KB) I2C EEPROM — the 8810's OWN NokiX virgin nse-6 blob (fills the
-    // Mad2 i2c_eeprom buffer exactly; see mad2.h).
+    // External I2C EEPROM, prepared for NSE-6.
     .i2c_eeprom_default = EE_NSE6,
     .i2c_eeprom_size    = EE_NSE6_LEN,
-    // Security-settings provisioning. The NokiX virgin blob carries a real factory identity
+    // Security-settings provisioning. The original NokiX input carried a real factory identity
     // (EEPROM 0x000C) but a stored security-settings checksum baked for a DIFFERENT handset,
     // so the boot validator rejects it and the phone demands the security code at power-up.
     // Re-deriving that checksum from the blob's own identity — and clearing the security-level

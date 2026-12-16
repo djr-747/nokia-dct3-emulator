@@ -13,6 +13,10 @@
 //       Each supports @frames. Save the dirty card before replacing it.
 // --sim-profile default|telstra|optus or --simload FILE. --simsave NEWFILE.
 // --mu4 DIR loads the 5510 ResidentBoot.bin and FactoryNAND.pages.bin for this session.
+// --eeprom FILE mounts a chip or partition. --eeprom-initial NEW and
+// --eeprom-out NEW save that storage before the first cycle and at the end.
+// --model ID checks the detected model and selects the correct NHM-5 variant.
+// --identity-hints FILE supplies previously verified model-to-serial hints.
 // --web-build DIR selects a compiled module. Use --radio with web/hle
 // to log live radio transitions between key presses.
 //       sms / call — NOT keys: queue an MT SMS / MT call on the ROM-6 network engine
@@ -37,6 +41,7 @@ import { resolve } from 'path';
 import { fileURLToPath } from 'node:url';
 import { execSync, execFileSync } from 'child_process';
 import { servePage } from './wapfetch.mjs';
+import { overlayEeprom, saveEeprom, bootModel, readIdentityHints } from './nav_eeprom.mjs';
 import { diagnosticOptions, parseDiagnosticOption, diagnosticApi, armSnapshots, armWriteWatchRange, writeEndOfRunReports, writeWatchSequence } from './nav_diagnostics.mjs';
 
 const require = createRequire(import.meta.url);
@@ -45,6 +50,8 @@ const webDir = fileURLToPath(new URL('../web/', import.meta.url));
 // ---- args (resolve paths before chdir) ----
 const argv = process.argv.slice(2);
 let webBuild = webDir, radioTrace = false;
+let eeInitial = null, eeOut = null;
+let expectedModel = null, identityHints = null;
 let mu4Dir = null;
 let fw = null, eeprom = null, outDir = '/tmp/nav', watch = [], settle = 240, per = 45, replay = null, idle = 0, macroName = null;
 let ramout = null, ramoutStep = 0, ramoutDone = false;   // --ramout <file>[@step]: dump full 16MB RAM (disfw --ram compatible)
@@ -147,6 +154,10 @@ const keys = [];
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === '--eeprom') eeprom = resolve(process.cwd(), argv[++i]);
+  else if (a === '--eeprom-initial') eeInitial = resolve(argv[++i]);
+  else if (a === '--eeprom-out') eeOut = resolve(argv[++i]);
+  else if (a === '--model') expectedModel = argv[++i];
+  else if (a === '--identity-hints') identityHints = readIdentityHints(argv[++i]);
   else if (a === '--out') outDir = resolve(process.cwd(), argv[++i]);
   else if (a === '--watch') watch = argv[++i].split(',').map(s => parseInt(s, 16) >>> 0);
   else if (parseDiagnosticOption(a, argv, i)) i++;
@@ -284,7 +295,9 @@ const KEYS = {
 // old 3310-only probe path.
 const KK = Macro.KEY_IDS;
 
-const M = await (require(webBuild + '/dct3.js'))();
+const moduleOptions = { locateFile: name => resolve(webBuild, name) };
+if (identityHints) moduleOptions.rom6IdentityHints = identityHints;
+const M = await (require(webBuild + '/dct3.js'))(moduleOptions);
 if (radioTrace && !M._dct3_web_radio_status) throw Error('--radio requires a web-hle module');
 const radioStatus = radioTrace && M.cwrap('dct3_web_radio_status', 'string', []);
 let previousRadio;
@@ -685,7 +698,7 @@ for (const kv of envSets) {
   const k = eq < 0 ? kv : kv.slice(0, eq), v = eq < 0 ? '1' : kv.slice(eq + 1);
   if (C.setEnv) { C.setEnv(k, v); console.log(`env ${k}=${v}`); }
 }
-C.boot();
+bootModel(M, C, expectedModel);
 if (mu4Dir && !M._dct3_web_mu4_attached()) throw Error('The 5510 music board did not attach');
 FLASH_HI = (C.flashHi && C.flashHi() >>> 0) || 0x400000;   // model-aware code ceiling
 // Cold mount before the first APDU, then use the same API for hot swaps.
@@ -750,30 +763,13 @@ if (wapGw && C.wapBridge) {
     : `WAPGW armed — transcoding gateway${wapHome ? `, home -> ${wapHome}` : ''}`);
 }
 console.log(`config: sim=${cfgSim ?? 'def'}`);
-// Overlay an EEPROM file at the partition base. A full-partition raw blob lands verbatim;
-// a virgin partition image (native f0f0 framing, smaller than the window) is placed at its
-// NAMED base — the 8-hex token in the filename that falls within [eeOff, eeOff+eeSize).
-function overlayEeprom(path){
-  const buf = new Uint8Array(readFileSync(path));
-  const base = C.eeOff(), size = C.eeSize();
-  let dst = base;
-  if (buf[0] === 0xf0 && buf[1] === 0xf0 && buf.length < size) {
-    for (const t of (path.split(/[\\/]/).pop().match(/[0-9a-fA-F]{8}/g) || [])) {
-      const v = parseInt(t,16)>>>0; if (v>=base && v<base+size) { dst = v; break; }
-    }
-  }
-  const dest = M._dct3_web_eeprom_overlay && buf.length === size
-    ? M._dct3_web_eeprom_overlay(size) : C.ramPtr() + dst;
-  if (!dest) throw Error("Invalid boot EEPROM partition.");
-  M.HEAPU8.set(buf, dest);
-  console.log(`eeprom overlay: ${buf.length}B @0x${dst.toString(16)} (base 0x${base.toString(16)}, win 0x${size.toString(16)})`);
-}
 
 function loadBootPartition() {
-  if (eeprom) overlayEeprom(eeprom);
+  if (eeprom) overlayEeprom(M, C, eeprom);
   if (C.prepareIdentity) C.prepareIdentity(identityOff ? 1 : 0);
 }
 loadBootPartition();
+if (eeInitial) saveEeprom(M, C, eeInitial, 'initial');
 
 const W = C.lcdW() || 84, H = C.lcdH() || 48;
 function render(name) {
@@ -1618,6 +1614,7 @@ if (lcdlog && C.lcdlogW) {
 // Phase 6 Instrument 2: end-of-run branch ring + wedge snapshot (in case the run ended
 // without an LCD-stall trigger firing — still surfaces the last-N taken branches).
 writeEndOfRunReports({ C, ...diagnosticOptions, outDir, hx }, dumpWedge);
+if (eeOut) saveEeprom(M, C, eeOut, 'final');
 if (leakTrace && C.acallN) {
   const an = C.acallN() >>> 0, arows = [];
   for (let i = 0; i < an; i++) arows.push({ lr: C.acallLr(i) >>> 0, cnt: C.acallCnt(i) >>> 0, egsz: C.acallEgsz(i) >>> 0 });

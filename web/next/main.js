@@ -423,6 +423,7 @@
     // write-through persisted to IDB in the background.
     var NVDB = "dct3-nvram", NVSTORE = "nvram";
     var nvramCache = {};            // eeKey/i2cKey -> Uint8Array
+    var originalTemplates = new WeakSet();
     function nvdb() {
       return new Promise(function (res, rej) {
         var r = indexedDB.open(NVDB, 1);
@@ -435,7 +436,8 @@
       return nvdb().then(function (db) { return new Promise(function (res, rej) {
         var t = db.transaction(NVSTORE, "readwrite");
         t.objectStore(NVSTORE).put(u8, key);
-        t.oncomplete = res; t.onerror = function () { rej(t.error); };
+        t.oncomplete = function () { res(true); };
+        t.onabort = t.onerror = function () { rej(t.error); };
       }); }).catch(function (e) {
         if (typeof console !== "undefined") console.warn("[dct3] NVRAM persist failed:", e);
       });
@@ -472,13 +474,30 @@
           if (/^dct3_(i2c)?eeprom_.+-[0-9a-f]{8}$/.test(k)) mine.push(k);
         }
         mine.forEach(function (k) {
-          if (!nvramCache[k]) {
-            try { nvramCache[k] = b64dec(localStorage.getItem(k)); nvIdbPut(k, nvramCache[k]); }
-            catch (_) {}
-          }
-          try { localStorage.removeItem(k); } catch (_) {}
+          if (nvramCache[k]) return;
+          try {
+            const value = localStorage.getItem(k);
+            nvramCache[k] = b64dec(value);
+            nvIdbPut(k, nvramCache[k]).then(function (saved) {
+              if (saved && localStorage.getItem(k) === value) localStorage.removeItem(k);
+            }).catch(function () {});
+          } catch (_) {}
         });
       } catch (_) {}
+      // Hash only local saves with a pinned predecessor at this exact
+      // firmware key. No other handset files are requested. Cache entries
+      // are replaced, never edited in place, after a firmware write.
+      const prior = window.DCT3_FACTORY_PREVIOUS;
+      if (!prior || !globalThis.crypto?.subtle) return;
+      return Promise.all(Object.keys(prior).map(async function (key) {
+        const bytes = nvramCache[key];
+        if (!bytes) return;
+        try {
+          const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+          if (Array.from(hash, b => b.toString(16).padStart(2, "0")).join("") === prior[key])
+            originalTemplates.add(bytes);
+        } catch (_) { /* Keep the save if its provenance cannot be verified. */ }
+      }));
     });
 
     function eeKey()  { return "dct3_eeprom_" + curFwId; }
@@ -528,13 +547,17 @@
       if (!dest) throw new Error("Invalid EEPROM partition for the current handset.");
       mod.HEAPU8.set(bytes, dest);
     }
-    function loadEeprom() {
+    function loadEeprom(initial) {
       if (!nvramPersist) return false;
       if (!C.ramPtr || !C.eepromOff || !C.eepromSize) return false;
       var u8 = nvramCache[eeKey()];
+      if (initial && originalTemplates.has(u8)) return false;
       if (!u8 || u8.length !== C.eepromSize()) return false;
       if (eepromBlank(u8)) { delete nvramCache[eeKey()]; nvIdbDel(eeKey()); return false; }
       mountEeprom(u8);
+      // Upgrade the working copy only. The ordinary firmware write gate
+      // still protects the previous save if startup fails.
+      mod._dct3_web_upgrade_saved_eeprom?.();
       if (typeof console !== "undefined") console.log("[dct3] restored", u8.length, "B EEPROM (" + eeKey() + ")");
       return true;
     }
@@ -554,9 +577,14 @@
       if (!nvramPersist) return false;
       var sz = (C.i2cEepromSize && C.i2cEepromSize()) || 0; if (!sz) return false;
       var u8 = nvramCache[i2cKey()];
-      if (!u8 || u8.length !== sz) return false;
+      if (!u8 || originalTemplates.has(u8)) return false;
+      // These three models previously exposed only the low 2 KiB. Overlay
+      // that prefix and leave the new upper bank at its factory contents.
+      var shortChip = u8.length === 2048 && sz > 2048 && ["5110i", "5190", "6190"].includes(C.model());
+      if (u8.length !== sz && !shortChip) return false;
       if (eepromBlank(u8)) { delete nvramCache[i2cKey()]; nvIdbDel(i2cKey()); return false; }
       mod.HEAPU8.set(u8, C.i2cEepromPtr());
+      mod._dct3_web_upgrade_saved_eeprom?.();
       if (typeof console !== "undefined") console.log("[dct3] restored", u8.length, "B I2C EEPROM (" + i2cKey() + ")");
       return true;
     }
@@ -577,6 +605,7 @@
     window.dct3ResetEeprom = function () {
       nvramSuppress = true;         // the reload's unload-save must not re-persist the wipe
       delete nvramCache[eeKey()]; delete nvramCache[i2cKey()];
+      try { localStorage.removeItem(eeKey()); localStorage.removeItem(i2cKey()); } catch (_) {}
       var reload = function () { location.reload(); };
       Promise.all([nvIdbDel(eeKey()), nvIdbDel(i2cKey())]).then(reload, reload);
     };
@@ -655,7 +684,7 @@
       // A host may supply a complete factory partition for handsets
       // whose flash dump omits it. A saved partition always wins.
       var initial = window.DCT3_FACTORY_EEPROM && window.DCT3_FACTORY_EEPROM[C.model()];
-      if (!loadEeprom() && initial) {
+      if (!loadEeprom(initial) && initial) {
         if (!(initial instanceof Uint8Array) || initial.length !== C.eepromSize())
           throw new Error("Factory EEPROM size does not match the handset.");
         mountEeprom(initial);

@@ -6,8 +6,7 @@
 //   1. Ident "NSK-3" (header not at flash 0x1FC; whole-image string match, like the 6110).
 //      NOTE: the NSK-3 image embeds a stray "NSE-3" string, so this profile MUST be
 //      registered BEFORE the 6110 in model.c (first-match-wins).
-//   2. External EEPROM = the 6110's NokiX virgin nse-3 blob (EE_NSE3, 8 KB 24C64) — NokiX
-//      ships no nsk-3 image; the NSE-3 layout is the analogue.
+//   2. NSK-3 uses an 8 KiB factory image.
 //
 // Per-build RAM/code addresses below were gen_sig-ported from 6110 v5.48 to NSK-3 v5.61
 // (firmware/Nokia 6130 NSK-3 v5.61 A.fls) and literal-confirmed in disfw — see .fw comments.
@@ -17,7 +16,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // per-model I2C factory images
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (== 6110/8210/8850)
 
 const ModelProfile model_6130 = {
@@ -122,10 +121,9 @@ const ModelProfile model_6130 = {
     .default_arfcn = 600,           // DCS1800 lab carrier (never tunes GSM 900).
     .rf_synth_model = RF_SYNTH_NSK, // DCS leg N-6079 over [512,885] under C54x cosim.
     .serve_defer = 5,               // strict revalidator like the 8810.
-    // External 24C64 (8 KB) I2C EEPROM — the 6110's NokiX virgin nse-3 blob (no nsk-3 image).
-    .i2c_eeprom_default = EE_NSE3,
-    .i2c_eeprom_size    = EE_NSE3_LEN,
-    // Security-settings provisioning. The NokiX virgin blob carries a real factory identity
+    .i2c_eeprom_default = EE_NSK3,
+    .i2c_eeprom_size    = EE_NSK3_LEN,
+    // Security-settings provisioning. The original NokiX input carried a real factory identity
     // (EEPROM 0x000C) but a stored security-settings checksum baked for a DIFFERENT handset,
     // so the boot validator rejects it and the phone demands the security code at power-up.
     // Re-deriving that checksum from the blob's own identity — and clearing the security-level

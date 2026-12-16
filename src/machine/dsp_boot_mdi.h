@@ -15,6 +15,7 @@
 #define BOOT_MDI_SIMLOCK_SIZE 52u
 #define BOOT_MDI_SELFTEST_SIZE 2u
 #define BOOT_MDI_VERSION_SIZE 4u
+#define BOOT_MDI_CODE_STATUS_SIZE 4u
 #define BOOT_MDI_SCH_DATA_SIZE 4u
 #define BOOT_MDI_XCCH_SIZE 23u
 #define BOOT_COBBA_COMMAND 0x70u
@@ -190,6 +191,7 @@ typedef enum DspBootMdiAction {
     DSP_BOOT_MDI_SEND_SIMLOCK,
     DSP_BOOT_MDI_SEND_SELFTEST,
     DSP_BOOT_MDI_SEND_VERSION,
+    DSP_BOOT_MDI_SEND_CODE_STATUS,
 } DspBootMdiAction;
 
 DspBootMdiAction dsp_boot_mdi_dispatch(DspBootMdi *mdi, Dsp54CobbaRegs *cobba,

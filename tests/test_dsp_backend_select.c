@@ -158,14 +158,17 @@ int main(void) {
     CHECK("6190 PCS1900 carrier", model_by_name("6190")->default_arfcn == 600);
     CHECK("8290 PCS1900 carrier", model_by_name("8290")->default_arfcn == 586);
 
-    // 6. NSB external-EEPROM recipe (CONTACT SERVICE guard): the 5110's
-    // virgin 2K blob, 2-byte addressing, security + cal provisioning.
-    CHECK("5190 NSB blob", model_by_name("5190")->i2c_eeprom_default ==
-          model_by_name("5110")->i2c_eeprom_default);
-    CHECK("6190 NSB blob", model_by_name("6190")->i2c_eeprom_default ==
-          model_by_name("5110")->i2c_eeprom_default);
-    CHECK("5190 2K analogue", model_by_name("5190")->i2c_eeprom_size == 2048u);
-    CHECK("6190 2K analogue", model_by_name("6190")->i2c_eeprom_size == 2048u);
+    // 6. Both NSB record directories extend past the 5110's 2 KiB chip.
+    // An undersized chip wraps high settings writes over the identity.
+    const ModelProfile *nsb1 = model_by_name("5190");
+    const ModelProfile *nsb3 = model_by_name("6190");
+    CHECK("5190 has its own chip", nsb1->i2c_eeprom_default &&
+          nsb1->i2c_eeprom_default != p5110->i2c_eeprom_default);
+    CHECK("6190 has its own chip", nsb3->i2c_eeprom_default &&
+          nsb3->i2c_eeprom_default != p5110->i2c_eeprom_default);
+    CHECK("NSB chips are distinct", nsb1->i2c_eeprom_default != nsb3->i2c_eeprom_default);
+    CHECK("5190 4 KiB EEPROM", nsb1->i2c_eeprom_size == 4096u);
+    CHECK("6190 8 KiB EEPROM", nsb3->i2c_eeprom_size == 8192u);
 
     // 7. Serving-stream pacing: strict revalidators ride the COSIM-dense
     // 5-frame stream; everyone else keeps the legacy 51 (0 = legacy).

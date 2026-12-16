@@ -11,7 +11,8 @@ enum { STORE_A_HEADER = 0x26, STORE_A_ALIGN = 0x800, STORE_A_MAX = 0x10000 };
 typedef struct {
     uint8_t *flat, *next;
     size_t remaining;
-    int bad_checksum;
+    int bad_checksum, bad_window;
+    unsigned window_writes;
 } Rom6StoreA;
 
 static inline uint16_t store_a_u16(const uint8_t *p) {
@@ -45,6 +46,8 @@ static inline int store_a_window(Rom6StoreA *s, uint8_t *frame, size_t available
     if (size > end-STORE_A_HEADER || off > size || len > size-off) return 0;
     s->flat = frame + STORE_A_HEADER;
     s->bad_checksum = 0;
+    s->bad_window = 0;
+    s->window_writes = 0;
     memcpy(view, s->flat+off, len);
     if (shadow) memset(shadow, 0, len);
     size_t p = STORE_A_HEADER+size;
@@ -56,14 +59,18 @@ static inline int store_a_window(Rom6StoreA *s, uint8_t *frame, size_t available
         size_t start = store_a_u16(frame+p+hdr-2);
         if (!n || n > end-p-hdr || start > size || n > size-start) return 0;
         const uint8_t *data = frame+p+hdr;
+        size_t lo = start > off ? start : off;
+        size_t hi = start+n < off+len ? start+n : off+len;
         if (frame[p+1] == store_a_check(start, data, n)) {
-            size_t lo = start > off ? start : off;
-            size_t hi = start+n < off+len ? start+n : off+len;
             if (lo < hi) {
+                ++s->window_writes;
                 memcpy(view+(lo-off), data+(lo-start), hi-lo);
                 if (shadow) memset(shadow+(lo-off), 1, hi-lo);
             }
-        } else s->bad_checksum = 1;
+        } else {
+            s->bad_checksum = 1;
+            if (lo < hi) s->bad_window = 1;
+        }
         p += hdr+n;
         p += p & 1u;
     }

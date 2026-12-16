@@ -7,8 +7,7 @@
 //   2. ROM-4 HLE DSP by default on native and web. The recovered resident ROM-4 image is shared;
 //      native `DSP54_COSIM=1` selects it and the 6110 supplies its own product overlays through
 //      the ordinary demand-page upload path.
-//   3. External EEPROM = the NokiX virgin **nse-3** image — an **8 KB 24C64** (2-byte word
-//      addressing), vs the 5110's 2 KB 24C16. (firmware/nse-3.bin, baked as EE_NSE3.)
+//   3. The NSE-3 factory chip is an 8 KiB 24C64 with two-byte addressing.
 //
 // The DCT3 RTOS/MMI core is shared with the 3310/5110, so MAD2_SIGS resolves the per-build
 // firmware addresses over the 6110 flash. The build-specific .fw fallbacks below START as the
@@ -18,7 +17,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // per-model factory chip images
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (== 8210/8850)
 
 // 6110 keypad — shares the 5110's serial-bus scan HW LINES but the
@@ -133,10 +132,10 @@ const ModelProfile model_6110 = {
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM3) |
                             DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
     .rf_topology = DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
-    // External 24C64 (8 KB) I2C EEPROM — NokiX virgin nse-3, baked in (firmware/nse-3.bin).
+    // External 24C64 (8 KB) I2C EEPROM — the prepared NSE-3 chip.
     .i2c_eeprom_default = EE_NSE3,
     .i2c_eeprom_size    = EE_NSE3_LEN,
-    // Security-settings provisioning. The NokiX virgin blob carries a real factory identity
+    // Security-settings provisioning. The original NokiX input carried a real factory identity
     // (EEPROM 0x000C) but a stored security-settings checksum baked for a DIFFERENT handset,
     // so the boot validator rejects it and the phone demands the security code at power-up.
     // Re-deriving that checksum from the blob's own identity — and clearing the security-level

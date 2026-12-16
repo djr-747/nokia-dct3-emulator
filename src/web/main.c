@@ -30,6 +30,7 @@
 #include "harness/seccode.h"                   // seccode_call_sync — in-context firmware cipher call
 #include "services/identity_provision.h"        // EEPROM re-provisioning (identity reset)
 #include "web/identity.h"
+#include "services/factory_eeprom.h"
 #include "mgba/internal/arm/isa-inlines.h"   // _ARMSetMode / ThumbWritePC for the CALL primitive
 #include "web/diagnostics.h"
 #include "lib/gsm_sim/gsm_sim.h"
@@ -1922,6 +1923,20 @@ uint8_t *dct3_web_eeprom_overlay(size_t length)
         offset + length <= g_model->mem.flash_size)
         g_flash_image_size = offset + length;
     return g_core->ram + base;
+}
+
+// The browser calls this only for an existing save, before identity setup.
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_upgrade_saved_eeprom(void)
+{
+    if (!g_core || !g_model || g_step) return 0;
+    if (g_model->i2c_eeprom_default) {
+        if (g_model->i2c_eeprom_size > sizeof g_mach.mad2.i2c_eeprom) return 0;
+        return factory_eeprom_upgrade_save(g_model->name, g_mach.mad2.i2c_eeprom,
+                                         g_model->i2c_eeprom_size, 1);
+    }
+    size_t size = g_model->mem.eeprom_size;
+    return factory_eeprom_upgrade_save(g_model->name, dct3_web_eeprom_overlay(size), size, 0);
 }
 
 // EEPROM "writes" the persistence layer watches = programs that actually landed

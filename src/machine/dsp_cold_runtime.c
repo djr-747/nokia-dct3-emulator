@@ -651,11 +651,13 @@ bool dsp_cold_rom4_probe_report(ColdBoot *boot, uint64_t now)
     ColdState *state = &boot->state;
     if (dsp_boot_radio_rom4_probe_notify(&state->receiver)) {
         if (dsp_cold_post_short_event(boot, DSP_ROM4_SHORT_PROBE_COMPLETE))
-            dsp_boot_radio_rom4_probe_complete(&state->receiver);
+            dsp_boot_radio_rom4_end_search(&state->receiver);
         return true;
     }
     const uint16_t channel = dsp_boot_radio_rom4_probe_report(&state->receiver);
-    if (!channel || !state->mdi.search.pending)
+    /* A sweep has already retired its 0x8B by the time its best carrier
+     * times out. The receiver phase owns the outstanding 0x8A. */
+    if (!channel)
         return false;
     const uint8_t reply[] = {(uint8_t)(channel >> 8), (uint8_t)channel};
     if (dsp_cold_post_mdi_reply(boot, 0x8a, reply, sizeof reply)) {

@@ -289,6 +289,31 @@ static void test_rom6_radio_startup(void)
     test_rom6_mu4_ack_retirement();
 }
 
+/* NSE-8 v6.00 sends 0x1A with a nonempty neighbour list after a failed
+ * single-carrier probe. A sweep must finish even with no signal. */
+extern bool dsp_boot_rom4_retry_contract_test(const DspBootSearch *search);
+
+static void test_rom4_search_retry(void)
+{
+    DspBootMdi mdi = {0};
+    Dsp54CobbaRegs cobba = {0};
+    uint8_t reply[BOOT_MDI_SIMLOCK_SIZE], serial[4] = {0};
+    uint16_t shared[BOOT_MDI_SEND_HEAD + 1u] = {0};
+    const unsigned head = BOOT_MDI_SEND_TAIL - 3u;
+    shared[BOOT_MDI_SEND_HEAD] = head;
+    shared[head] = mdi_frame_word(0x1a, 68);
+    shared[head + 1] = 0x80;
+    shared[head + 2] = 0x9800;
+    shared[30] = 5;  /* two selected carriers, bits 0 and 2 */
+    shared[BOOT_MDI_SEND_TAIL] = 31;
+    CHECK(dsp_boot_mdi_dispatch(&mdi, &cobba, shared, 4, serial, 0, reply) == DSP_BOOT_MDI_UNHANDLED);
+    CHECK(shared[BOOT_MDI_SEND_HEAD] == head && !mdi.search.pending);
+    shared[BOOT_MDI_SEND_TAIL] = 32;
+    CHECK(dsp_boot_mdi_dispatch(&mdi, &cobba, shared, 4, serial, 0, reply) == DSP_BOOT_MDI_SEARCH_STARTED);
+    CHECK(shared[BOOT_MDI_SEND_HEAD] == 32 && mdi.search.rom4.channels == 2);
+    CHECK(dsp_boot_rom4_retry_contract_test(&mdi.search));
+}
+
 extern bool dsp_boot_rom4_empty_search_contract_test(void);
 extern bool dsp_boot_rom4_gsm_selection_contract_test(void);
 extern bool dsp_boot_rom4_pcs_selection_contract_test(void);
@@ -326,6 +351,7 @@ static void test_rom4_dual_band_setup(void)
     CHECK(mdi.msi_carrier == 1u && shared[BOOT_MDI_SEND_HEAD] == 5u);
 
     CHECK(dsp_boot_rom4_empty_search_contract_test());
+    test_rom4_search_retry();
     CHECK(dsp_boot_rom4_gsm_selection_contract_test());
     CHECK(dsp_boot_rom4_pcs_selection_contract_test());
 
@@ -1314,8 +1340,56 @@ static void test_mdi_setup_wrap(void)
     CHECK(mdi.parallel.nwr_port == 0);
 }
 
+static void test_mdi_local_code_status(void)
+{
+    /* Ring wraps after the command. The next command belongs to the
+     * next dispatch. The stock 7110 and 6210 leave different padding. */
+    static const uint16_t payloads[][3] = {
+        {0x1234, 0xd0f0, 0x1300}, {0x9876, 0xd0f0, 0x1300},
+        {0x1234, 0xd000, 0xf000}, {0x9876, 0xd000, 0xf000},
+        {0x8000, 0, 0}, {0, 0x0080, 0}, {0, 0, 0x0001},
+    };
+    const uint8_t status[] = {0x36, 2, 1, 0};
+    const uint8_t serial[4] = {0};
+    DspBootMdi mdi = {0};
+    Dsp54CobbaRegs cobba = {0};
+    uint8_t reply[BOOT_MDI_SIMLOCK_SIZE];
+    for (unsigned rom = 4; rom <= 6; rom += 2) {
+        uint16_t shared[DSP_HPI_WORD_COUNT] = {
+            [81] = 0x0870, [0] = 0x1806, [4] = 0x0270, [5] = 0x0a09,
+            [BOOT_MDI_SEND_HEAD] = 81, [BOOT_MDI_SEND_TAIL] = 3,
+        };
+        memset(reply, 0x5a, sizeof reply);
+        shared[1] = 0xffff;
+        CHECK(dsp_boot_mdi_dispatch(&mdi, &cobba, shared, rom, serial, 0, reply)
+              == DSP_BOOT_MDI_UNHANDLED);
+        shared[BOOT_MDI_SEND_TAIL] = 6;
+        shared[81] = 0x0670;
+        CHECK(dsp_boot_mdi_dispatch(&mdi, &cobba, shared, rom, serial, 0, reply)
+              == DSP_BOOT_MDI_UNHANDLED);
+        shared[81] = 0x0870;
+        shared[1] = shared[2] = 0x7777;
+        shared[3] = 0x7700;
+        CHECK(dsp_boot_mdi_dispatch(&mdi, &cobba, shared, rom, serial, 0, reply)
+              == DSP_BOOT_MDI_UNHANDLED);
+        CHECK(shared[BOOT_MDI_SEND_HEAD] == 81 && reply[0] == 0x5a);
+        for (unsigned i = 0; i < sizeof payloads / sizeof payloads[0]; ++i) {
+            shared[BOOT_MDI_SEND_HEAD] = 81;
+            memcpy(shared + 1, payloads[i], sizeof payloads[i]);
+            CHECK(dsp_boot_mdi_dispatch(&mdi, &cobba, shared, rom, serial, 0, reply)
+                  == DSP_BOOT_MDI_SEND_CODE_STATUS);
+            CHECK(!memcmp(reply, status, sizeof status) && reply[4] == 0x5a);
+            CHECK(shared[BOOT_MDI_SEND_HEAD] == 4 && shared[BOOT_MDI_SEND_TAIL] == 6);
+        }
+        CHECK(dsp_boot_mdi_dispatch(&mdi, &cobba, shared, rom, serial, 0, reply)
+              == DSP_BOOT_MDI_SEND_VERSION);
+        CHECK(shared[BOOT_MDI_SEND_HEAD] == 6 && reply[3] == rom);
+    }
+}
+
 static void test_mdi_identity_records(void)
 {
+    test_mdi_local_code_status();
     const uint8_t serial[4] = {0x01, 0x23, 0x45, 0x67};
     const uint8_t bcd[8] = {0x35, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0xff};
     for (unsigned algo = 0x82; algo <= 0x83; ++algo) {

@@ -698,6 +698,30 @@ unsigned dsp_boot_mdi_candidate_words(const uint16_t *shared,
     return words;
 }
 
+/* Local 18/06. ROM4 and ROM6 compare three request words verbatim
+ * against three masked DSP words. Bits outside those masks prove a
+ * mismatch independently of the resident identity. This covers normal
+ * handset menu entries. The MCU still checks its own EEPROM code.
+ * Leave the other comparison path to the full core. */
+static bool local_code_status(uint16_t *shared, uint8_t response[BOOT_MDI_CODE_STATUS_SIZE])
+{
+    const unsigned head = shared[BOOT_MDI_SEND_HEAD];
+    const unsigned tail = shared[BOOT_MDI_SEND_TAIL];
+    if (shared[head] != mdi_frame_word(0x70, 8) ||
+        mdi_ring_avail(tail, head, BOOT_MDI_SEND_TAIL) < 5)
+        return false;
+    const uint16_t masks[] = {0x7777u, 0x7777u, 0x7700u};
+    for (unsigned i = 0; i < 3; ++i) {
+        if (ring_word(shared, head, 2u + i) & (uint16_t)~masks[i]) {
+            const uint8_t status[] = {0x36, 2, 1, 0};
+            memcpy(response, status, sizeof status);
+            shared[BOOT_MDI_SEND_HEAD] = (uint16_t)((head + 5u) % BOOT_MDI_SEND_TAIL);
+            return true;
+        }
+    }
+    return false;
+}
+
 DspBootMdiAction dsp_boot_mdi_dispatch(DspBootMdi *mdi, Dsp54CobbaRegs *cobba,
                                       uint16_t *shared, unsigned version,
                                       const uint8_t serial[4], uint8_t codec_status,
@@ -742,6 +766,10 @@ DspBootMdiAction dsp_boot_mdi_dispatch(DspBootMdi *mdi, Dsp54CobbaRegs *cobba,
         case 0x1618:
             if (dsp_boot_mdi_simlock(mdi, shared, serial, response))
                 return DSP_BOOT_MDI_SEND_SIMLOCK;
+            break;
+        case 0x1806:
+            if ((version == 4 || version == 6) && local_code_status(shared, response))
+                return DSP_BOOT_MDI_SEND_CODE_STATUS;
             break;
         case 0x0d00:
             if (dsp_boot_mdi_selftest(shared, codec_status, response))

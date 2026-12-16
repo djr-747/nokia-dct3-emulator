@@ -125,10 +125,14 @@ PROFILE_DEFAULTS = {
         # Native C54x and SIM, NSM-1 v5.23. Both monitor settings retain
         # frames 2346/2349, the 297-step cursor interval and the full ACK.
         # The reads shift by 247 MCU instructions and the ACK by 266.
-        "lu_consumes": [(201, 202, 51170676), (202, 219, 51170973)],
+        # Factory NSM-1 has no saved-channel probe. With the P04 receive
+        # lead the first SCH decodes on frame 1214. The location update
+        # still uses 2346/2349 and the same ACK. The shorter boot changes
+        # both ring cursors and the MCU timestamps. Keep the exact reads.
+        "lu_consumes": [(169, 170, 51065923), (170, 187, 51066220)],
         "lu_block_fn": 2346,
         "lu_delivery_fn": 2349,
-        "ack_step": 51353922,
+        "ack_step": 51248936,
         "ack_data": "00800321012B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B",
     },
 }

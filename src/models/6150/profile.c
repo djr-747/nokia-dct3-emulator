@@ -6,8 +6,7 @@
 //   1. Ident "NSM-1" (header not at flash 0x1FC; whole-image string match, like the 6110).
 //      Registered with the other serial-family variants BEFORE the 6110 in model.c.
 //   2. flash_size 2 MB.
-//   3. External EEPROM = the NokiX virgin **nsm-1** blob (EE_NSM1, 16 KB 24C128) — the 6150
-//      has its OWN NokiX repair image, so no analogue blob is needed.
+//   3. The NSM-1 has its own 24C128 (16 KiB) factory EEPROM.
 //
 // Per-build RAM/code addresses below were gen_sig-ported from 6110 v5.48 / 5110 v5.30 to
 // NSM-1 v5.23 (firmware/Nokia 6150 NSM-1 v5.23 A.fls) and literal-confirmed in disfw.
@@ -17,7 +16,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // per-model factory chip images
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (== 6110/8210/8850)
 
 const ModelProfile model_6150 = {
@@ -121,10 +120,10 @@ const ModelProfile model_6150 = {
     .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
     .dual_band = 1,                 // NSM-1 dual-band 900/1800: slow initial scan holds service
     .rf_synth_model = RF_SYNTH_DUAL_IF73_193,
-    // External 24C128 (16 KB) I2C EEPROM — the 6150's OWN NokiX virgin nsm-1 blob.
+    // External I2C EEPROM, prepared for NSM-1.
     .i2c_eeprom_default = EE_NSM1,
     .i2c_eeprom_size    = EE_NSM1_LEN,
-    // Security-settings provisioning. The NokiX virgin blob carries a real factory identity
+    // Security-settings provisioning. The original NokiX input carried a real factory identity
     // (EEPROM 0x000C) but a stored security-settings checksum baked for a DIFFERENT handset,
     // so the boot validator rejects it and the phone demands the security code at power-up.
     // Re-deriving that checksum from the blob's own identity — and clearing the security-level

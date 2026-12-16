@@ -155,7 +155,10 @@ GUI and audio support. The Android build is untested for this release.
 
 Supply your own handset flash and keep it out of Git. Only co-simulation
 requires GSM DSP images. The 5510 also needs its separate MU4 files for music.
-The repo includes EEPROM defaults for the I²C device model.
+The ten phones with I²C EEPROMs have built-in factory settings. For the
+other 18, the launcher can pair a local settings partition with its
+matching flash. See [Handset factory settings](docs/factory-eeprom.md)
+for the model list, image checks and how to keep a personal save.
 
 The checkout has empty firmware folders for all 28 models and both DSP ROM
 families. Put handset images under

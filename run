@@ -259,14 +259,9 @@ scenario "$SCEN"        || { echo "run: unknown scenario '$SCEN' (have: $SCENARI
 #     every faithful sub-knob (COBBA codec model incl. BSP loopback + frame clock,
 #     CMDLEVEL, …) defaults ON under it. No other knobs. DSP54_X=0 opts a single
 #     sub-knob out for A/B.
-#   * EEPROM: prefers the baked firmware/5110/NSE-1/archive/nse-1-faid.bin (./run 5110 faid-bake) and falls
-#     back to the virgin NokiX blob. EITHER is made good at load (ext_eeprom.c finalize):
-#     tune checksum @0x11E recomputed + the DSP-fault latch rec 0x607 @0x29E provisioned
-#     (virgin 0xFF would trip the legacy reason-0x68 watchdog reset ~283M). EE5110_RAW=1
-#     opts the finalize out.
+#   * The 5110 uses its compiled factory chip unless a caller supplies EE5110.
+#     The EEPROM service finalises the tune checksum and DSP-fault record at load.
 #   * SIM-present + PIN-off are the model defaults (SIMABSENT unset; SIMPINON to enable).
-#   * Expected boot: THROUGH CONTACT SERVICE to "Security code" (oracle 4921792d @30M,
-#     tools/check_5110_boot.sh); steady state holds past the ~94M-step watchdog checks.
 # EE5110SAVE (faid-bake) must not be overridden.
 case "$MODEL" in
   5110)
@@ -275,11 +270,7 @@ case "$MODEL" in
     # it. mad2_init treats the var's PRESENCE as the opt-in and picks ROM-4 when it is unset,
     # so the run script must NOT force it on; a user-passed DSP54_COSIM=1 is forwarded by the
     # global KEY=VAL arg loop below (and DSP54_COSIM=0 is dropped there, staying on ROM-4).
-    # EEPROM: use the SAME source the 5110 guard uses — the baked virgin NokiX blob
-    # (EE_NSE1) + load-time eeprom_provision finalize, NO EE5110= override. (The old
-    # auto-pickup of firmware/5110/NSE-1/archive/nse-1-faid.bin diverged from the guard and never cleared
-    # the FAID gate anyway.) EE5110SAVE bakes still honour their own note.
-    EE_NOTE="virgin NokiX blob + load-time finalize (tune cksum + DSP-fault latch 0x607)"
+    EE_NOTE="factory NSE-1 chip + load-time provisioner"
     case " $KNOBS " in *EE5110SAVE=*)
       EE_NOTE="baking → (EE5110SAVE target)" ;;
     esac
@@ -310,6 +301,7 @@ SIMBRIDGE_EFFECTIVE="${SIMBRIDGE-}"
 HLE_EXPLICIT=0
 [ "${HLE_COLD_BOOT+x}" ] && HLE_EXPLICIT=1
 EEPROM_EXPLICIT=0
+CHIP_OVERRIDE="${EE5110:-}"
 IMAGE_EXPLICIT=0
 MU4_DIR_EFFECTIVE=${MU4_DIR-firmware/5510/NPM-5/dsp/mu4/R061}
 MU4_STATE_EXPLICIT=${MU4_STATE+x}
@@ -337,6 +329,7 @@ for a in "$@"; do
       if   [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
         ENVK+=("$a")                                      # VAR=VAL → debug knob (env)
         [[ "$a" == EEPROM=* ]] && EEPROM_EXPLICIT=1
+        [[ "$a" == EE5110=* ]] && CHIP_OVERRIDE="${a#*=}"
         [[ "$a" == DSP54_IMAGE=* ]] && IMAGE_EXPLICIT=1
       elif [[ "$a" =~ ^[0-9]+$ ]];                 then STEPS="$a"; STEPS_EXPLICIT=1 # numeric → step override
       else PASS+=("$a"); fi ;;
@@ -373,9 +366,21 @@ if [ "$COSIM_ENABLED" = 0 ] && [ "$HLE_EXPLICIT" = 0 ] &&
   fi
 fi
 
+# A complete factory partition is optional for bring-your-own firmware.
+# When installed it is paired to one verified stock flash. Never mix a
+# stock partition with an explicit image, version or EEPROM selection.
+FACTORY_EEPROM=""
+if [ "$EEPROM_EXPLICIT" = 0 ] && [ "$FW_EXPLICIT" = 0 ] &&
+   [ -z "$FW_VER" ] && [ "$MODEL" != 3310v6 ] && fw_curated "$MODEL" >/dev/null; then
+  FACTORY_EEPROM=$(python3 tools/factory_eeprom.py --select "$MODEL" "$FW")
+  if [ -n "$FACTORY_EEPROM" ]; then
+    ENVK+=("EEPROM=$FACTORY_EEPROM")
+  fi
+fi
+
 # Both native ROM4 backends use the same verified stock EEPROM pairing.
 # Preserve explicit caller choices, including an empty override.
-if [ "$MODEL" = 7110 ] &&
+if [ "$MODEL" = 7110 ] && [ -z "$FACTORY_EEPROM" ] &&
    { [ "$COSIM_ENABLED" = 1 ] || [ "$HLE_COLD_BOOT_EFFECTIVE" = 1 ]; } &&
    [ "$EEPROM_EXPLICIT" = 0 ] &&
    [ -f firmware/7110/NSE-5/nvram/nse-5-rom4-nvram.bin ]; then
@@ -409,7 +414,7 @@ fi
 if [ "$MODEL" = 3315 ]; then
   ENVK+=("MODEL=3315")
   EE_NOTE="shared 3310 v5.79 image + 3315 virgin EEPROM sidecar (MODEL=3315 explicit)"
-  if [ "$EEPROM_EXPLICIT" = 0 ] &&
+  if [ -z "$FACTORY_EEPROM" ] && [ "$EEPROM_EXPLICIT" = 0 ] &&
      [ -f "firmware/3315/NHM-5/nvram/3315 virgin eeprom 003D0000.fls" ]; then
     ENVK+=("EEPROM=firmware/3315/NHM-5/nvram/3315 virgin eeprom 003D0000.fls")
   fi
@@ -421,7 +426,7 @@ if [ "$MODEL" = 3610 ]; then
   ENVK+=("MODEL=3610")
   if [ "$EEPROM_EXPLICIT" = 1 ]; then
     EE_NOTE="caller-provided"
-  elif [ "$FW_EXPLICIT" = 0 ] && [ -z "${FW_VER:-}" ]; then
+  elif [ -z "$FACTORY_EEPROM" ] && [ "$FW_EXPLICIT" = 0 ] && [ -z "${FW_VER:-}" ]; then
     NAM1_EEPROM="firmware/3610/NAM-1/nvram/3610 NAM-1 EEPROM window (baked 00361042).bin"
     if [ ! -f "$NAM1_EEPROM" ]; then
       echo "run: 3610 EEPROM sidecar missing: $NAM1_EEPROM" >&2
@@ -430,6 +435,14 @@ if [ "$MODEL" = 3610 ]; then
     ENVK+=("EEPROM=$NAM1_EEPROM")
     EE_NOTE="registered NAM-1 window (baked 00361042)"
   fi
+fi
+
+if [ -n "$FACTORY_EEPROM" ]; then
+  EE_NOTE="verified factory settings for $MODEL"
+elif [ "$EEPROM_EXPLICIT" = 1 ]; then
+  EE_NOTE="caller-provided"
+elif [ -n "$CHIP_OVERRIDE" ]; then
+  EE_NOTE="caller-provided I2C chip"
 fi
 
 GUI_SCENARIO=0

@@ -15,7 +15,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // per-model factory chip images
 #include "models/keylines_5110.h"  // shared 5110-family matrix (5110/5130/5190)
 
 // Family B (3310-style) keypad matrix — the RE'd lines live in keylines_5110.h (shared
@@ -182,7 +182,7 @@ const ModelProfile model_5110 = {
                             DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
     .rf_topology = DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
     .dsp_c54x_capable = 1,
-    // External 24C16 I2C EEPROM — the NokiX virgin nse-1 image, baked in (auto-selected here).
+    // External 24C16 I2C EEPROM — the prepared NSE-1 chip.
     // ext_eeprom.c loads this into m->i2c_eeprom (or an EE5110= file override); the web build has
     // no MEMFS file, so the baked blob is what makes the web 5110 boot past CONTACT SERVICE.
     .i2c_eeprom_default = EE_NSE1,

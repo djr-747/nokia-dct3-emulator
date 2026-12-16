@@ -132,31 +132,31 @@
       "source": "Gradle 9.0.0 / 9.1.0 wrapper JAR; official checksum at https://gradle.org/release-checksums/ (the separately pinned distribution target is 9.5.0)"
     },
     "src/models/eeprom_blobs.c!/c-byte-array-0": {
-      "sha256": "90d6eee9de586f869676e62e1053f3a059a641b57e43dca19612be5819fd26d6",
-      "source": "src/models/eeprom_blobs.c: EE_NSE1; earlier public src/mad2/ext_eeprom_blobs.c",
-      "license": "Existing public EEPROM userdata; owner-directed retention, no new licence grant",
-      "review": "2026-11-27: owner identifies these as I2C device userdata, not executable code; retain current device defaults. Four payloads match prior public release; EE_NSE1 contains subsequent device-state corrections. Exact bytes pinned; changed payloads require review.",
+      "sha256": "06df35fa0c6f2e2bdb0f8d0d502f4169901a2b4dccdd4695e3dee57600b3bc26",
+      "source": "src/models/eeprom_blobs.c array EE_NSE1 for Nokia 5110 v5.30, generated from the verified 2048-byte factory chip.",
+      "license": "Existing device userdata retained at the owner's request. No new licence grant.",
+      "review": "2026-12-16. Per-model I2C factory state derived from the previously distributed repair templates. Preserved calibration and identity. Handset confirmed Restore factory settings. Cleared startup fields and operator artwork. Verified cold startup and registration. The pin covers only this payload.",
       "content_kind": "i2c-eeprom-userdata"
     },
     "src/models/eeprom_blobs.c!/c-byte-array-1": {
-      "sha256": "76cad19e53e1ff97acb2d0f315600363e180d6c7ab367b2847a8aa586dff5b82",
-      "source": "src/models/eeprom_blobs.c: EE_NSE3; earlier public src/mad2/ext_eeprom_blobs.c",
-      "license": "Existing public EEPROM userdata; owner-directed retention, no new licence grant",
-      "review": "2026-11-27: owner identifies these as I2C device userdata, not executable code; retain current device defaults. Four payloads match prior public release; EE_NSE1 contains subsequent device-state corrections. Exact bytes pinned; changed payloads require review.",
+      "sha256": "855d30e53dc1688f481957a18604399dcaedbf23e8a7894e27a1c7551e262183",
+      "source": "src/models/eeprom_blobs.c array EE_NSE3 for Nokia 6110 v5.48, generated from the verified 8192-byte factory chip.",
+      "license": "Existing device userdata retained at the owner's request. No new licence grant.",
+      "review": "2026-12-16. Per-model I2C factory state derived from the previously distributed repair templates. Preserved calibration and identity. Handset confirmed Restore factory settings. Cleared startup fields and operator artwork. Verified cold startup and registration. The pin covers only this payload.",
       "content_kind": "i2c-eeprom-userdata"
     },
     "src/models/eeprom_blobs.c!/c-byte-array-2": {
-      "sha256": "6dab027439d12ae188b7e9ee14c6eb44fb160f0eec731c7479d5a016cf880ee6",
-      "source": "src/models/eeprom_blobs.c: EE_NSE6; earlier public src/mad2/ext_eeprom_blobs.c",
-      "license": "Existing public EEPROM userdata; owner-directed retention, no new licence grant",
-      "review": "2026-11-27: owner identifies these as I2C device userdata, not executable code; retain current device defaults. Four payloads match prior public release; EE_NSE1 contains subsequent device-state corrections. Exact bytes pinned; changed payloads require review.",
+      "sha256": "9dc64b0f88e1435e75f393c34b62c7d375300d27e60cc2d673f0cc3b5ef1b2af",
+      "source": "src/models/eeprom_blobs.c array EE_NSE6 for Nokia 8810 v6.02, generated from the verified 32768-byte factory chip.",
+      "license": "Existing device userdata retained at the owner's request. No new licence grant.",
+      "review": "2026-12-16. Per-model I2C factory state derived from the previously distributed repair templates. Preserved calibration and identity. Handset confirmed Restore factory settings. Cleared startup fields and operator artwork. Verified cold startup and registration. The pin covers only this payload.",
       "content_kind": "i2c-eeprom-userdata"
     },
     "src/models/eeprom_blobs.c!/c-byte-array-3": {
-      "sha256": "e16598cc54ca0dc1c27216a23bc966bcb7c998225297358672eb1f1cbd87b484",
-      "source": "src/models/eeprom_blobs.c: EE_NSE8; earlier public src/mad2/ext_eeprom_blobs.c",
-      "license": "Existing public EEPROM userdata; owner-directed retention, no new licence grant",
-      "review": "2026-11-27: owner identifies these as I2C device userdata, not executable code; retain current device defaults. Four payloads match prior public release; EE_NSE1 contains subsequent device-state corrections. Exact bytes pinned; changed payloads require review.",
+      "sha256": "be1603eba504a7fe1fc300df8e091298d2e96a2c29a4dea79b01f6e9564ada17",
+      "source": "src/models/eeprom_blobs.c array EE_NSE8 for Nokia 3210 v6.00, generated from the verified 16384-byte factory chip.",
+      "license": "Existing device userdata retained at the owner's request. No new licence grant.",
+      "review": "2026-12-16. Per-model I2C factory state derived from the previously distributed repair templates. Preserved calibration and identity. Handset confirmed Restore factory settings. Cleared startup fields and operator artwork. Verified cold startup and registration. The pin covers only this payload.",
       "content_kind": "i2c-eeprom-userdata"
     },
     "docs/screenshots/nokia-3310-sdl-standby.png": {
@@ -172,10 +172,10 @@
       "sha256": "e4b36a3e73bd9c2001b1d4ab5fafa39fec4e05ee49121ddf77e5950f5b52a0d0"
     },
     "src/models/eeprom_blobs.c!/c-byte-array-4": {
-      "sha256": "95d3326ab9bbcdb31838696c552f56295aac9b234cad53813aff7af9e0a73cbd",
-      "source": "src/models/eeprom_blobs.c: EE_NSM1; earlier public src/mad2/ext_eeprom_blobs.c",
-      "license": "Existing public EEPROM userdata; owner-directed retention, no new licence grant",
-      "review": "2026-11-27: owner identifies these as I2C device userdata, not executable code; retain current device defaults. Four payloads match prior public release; EE_NSE1 contains subsequent device-state corrections. Exact bytes pinned; changed payloads require review.",
+      "sha256": "64bfce306763249f40f5bb4a629fb9824ea23feef7ff886396975c5e7de5048c",
+      "source": "src/models/eeprom_blobs.c array EE_NSM1 for Nokia 6150 v5.23, generated from the verified 16384-byte factory chip.",
+      "license": "Existing device userdata retained at the owner's request. No new licence grant.",
+      "review": "2026-12-16. Per-model I2C factory state derived from the previously distributed repair templates. Preserved calibration and identity. Handset confirmed Restore factory settings. Cleared startup fields and operator artwork. Verified cold startup and registration. The pin covers only this payload.",
       "content_kind": "i2c-eeprom-userdata"
     },
     "tests/fixtures/sim/legacy-boot.fixture": {
@@ -724,6 +724,41 @@
       "sha256": "ad383b3b5395021900ee3f392662ee6d60dd2978f5e473687c771866b72f37d4",
       "source": "https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1200079"
     },
+    "src/models/eeprom_blobs.c!/c-byte-array-5": {
+      "sha256": "8fa2f1839da1971043847f398bf26c6853c96733550f96299190473f4c644020",
+      "source": "src/models/eeprom_blobs.c array EE_NSE2 for Nokia 5110i v5.53, generated from the verified 4096-byte factory chip.",
+      "license": "Existing device userdata retained at the owner's request. No new licence grant.",
+      "review": "2026-12-16. Per-model I2C factory state derived from the previously distributed repair templates. Preserved calibration and identity. Handset confirmed Restore factory settings. Cleared startup fields and operator artwork. Verified cold startup and registration. The pin covers only this payload.",
+      "content_kind": "i2c-eeprom-userdata"
+    },
+    "src/models/eeprom_blobs.c!/c-byte-array-6": {
+      "sha256": "a3a2ee111f24441832c4812eab0dc0a907db2f599698705210fdefa23ea9c40b",
+      "source": "src/models/eeprom_blobs.c array EE_NSK1 for Nokia 5130 v5.30, generated from the verified 2048-byte factory chip.",
+      "license": "Existing device userdata retained at the owner's request. No new licence grant.",
+      "review": "2026-12-16. Per-model I2C factory state derived from the previously distributed repair templates. Preserved calibration and identity. Handset confirmed Restore factory settings. Cleared startup fields and operator artwork. Verified cold startup and registration. The pin covers only this payload.",
+      "content_kind": "i2c-eeprom-userdata"
+    },
+    "src/models/eeprom_blobs.c!/c-byte-array-7": {
+      "sha256": "c2d61ef5b2488b5283c37a3a3a76acac23d0b7c20f7bfec4efaaf3fd2103f406",
+      "source": "src/models/eeprom_blobs.c array EE_NSB1 for Nokia 5190 v6.71, generated from the verified 4096-byte factory chip.",
+      "license": "Existing device userdata retained at the owner's request. No new licence grant.",
+      "review": "2026-12-16. Per-model I2C factory state derived from the previously distributed repair templates. Preserved calibration and identity. Firmware initialised blank user settings. Cleared startup fields and operator artwork. Verified cold startup and registration. The pin covers only this payload.",
+      "content_kind": "i2c-eeprom-userdata"
+    },
+    "src/models/eeprom_blobs.c!/c-byte-array-8": {
+      "sha256": "30abc80c0588c4494dcaea543582c4717469b7b3ed80f42f449c9d163e252556",
+      "source": "src/models/eeprom_blobs.c array EE_NSK3 for Nokia 6130 v5.61, generated from the verified 8192-byte factory chip.",
+      "license": "Existing device userdata retained at the owner's request. No new licence grant.",
+      "review": "2026-12-16. Per-model I2C factory state derived from the previously distributed repair templates. Preserved calibration and identity. Handset confirmed Restore factory settings. Cleared startup fields and operator artwork. Verified cold startup and registration. The pin covers only this payload.",
+      "content_kind": "i2c-eeprom-userdata"
+    },
+    "src/models/eeprom_blobs.c!/c-byte-array-9": {
+      "sha256": "4db2baaa55d55971b1892f886c5d9b9a67989871996e4394f19245b18b6a9e88",
+      "source": "src/models/eeprom_blobs.c array EE_NSB3 for Nokia 6190 v6.13, generated from the verified 8192-byte factory chip.",
+      "license": "Existing device userdata retained at the owner's request. No new licence grant.",
+      "review": "2026-12-16. Per-model I2C factory state derived from the previously distributed repair templates. Preserved calibration and identity. Firmware initialised blank user settings. Cleared startup fields and operator artwork. Verified cold startup and registration. The pin covers only this payload.",
+      "content_kind": "i2c-eeprom-userdata"
+    },
     "tests/fixtures/gsm-fr-audio/fish.fr": {
       "sha256": "7bbb7ff5081baf1baa324940af969cf48019580cc791b5de127b04381fd8a62a",
       "source": "tools/generate_test_audio.py sha256:f0104ac64ef4b0b61e39ec4e175dd5a37074cb2b13cab56428724dce1ab422f0",
@@ -767,20 +802,13 @@
       "review": "Procedural signal only; regenerated bit-for-bit; no recording, firmware or external vector input"
     },
     "web/dct3.wasm": {
-      "sha256": "3d0a949771ce768b6100c9d2545bfc3daf35b4ef840521457a91af650c4ce65a",
-      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:b692351bffc49c5ce3c23498d176d45eb7956f94f50b71a23a3f410a088e6293",
+      "sha256": "179b80140c5428d17e8229355e570af93093f96818d7e2317c9661d0e432dffe",
+      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:3ecf3d9d0ee0698b58e9fb4624a685f9c3f7e7b4ceb9aefc31a0bc0a22c53db8",
       "compiler": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 5.0.7 (263db4cffa6f9fc2ec514a70abac81362ea41849)",
       "license": "See LICENSE and retained third_party dependency notices",
       "review": "WEB_FW= WEB_COSIM=1 WEB_HLE=1; JS/WASM byte-identical rebuild; module smoke passed; complete I2C userdata verified in initialized memory",
       "content_kind": "firmware-free-web-module",
-      "reviewed_userdata_headers": [
-        {
-          "offset": 1783533,
-          "length": 17,
-          "sha256": "deb8d06fda3c15395a83dde34be6ed5a86580534141601391f5c42350995224d",
-          "userdata_sha256": "6dab027439d12ae188b7e9ee14c6eb44fb160f0eec731c7479d5a016cf880ee6"
-        }
-      ]
+      "reviewed_userdata_headers": []
     }
   },
   "empty_firmware_layout": true

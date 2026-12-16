@@ -1,5 +1,5 @@
 // Nokia 5190 model profile — NSB-1, the US 1900 MHz sibling of the 5110 (NSE-1). Same board
-// family: 1 MB flash (MCU+PPM only, NO in-flash EEPROM), external serial 24C16 EEPROM + CCONT
+// family: 1 MB flash (MCU+PPM only, NO in-flash EEPROM), external serial 24C32 EEPROM + CCONT
 // on the bit-banged serial bus, PCD8544 84x48, 5110 keypad. Clone of src/models/5110/profile.c
 // with per-build differences:
 //
@@ -9,32 +9,17 @@
 //   2. ROM-4 HLE DSP on BOTH native and web — the C54x co-sim backend loads the *5110's*
 //      recovered DSP image, canonical only for the 5110 v5.30 build, so the 5190 uses
 //      mad2_dsp_rom4.
-//   3. External EEPROM = the 5110's NokiX virgin nse-1 blob (EE_NSE1) — NokiX ships no
-//      nsb-1 image; the NSE-1 24C16 layout is the analogue.
+//   3. NSB-1 uses a 4 KiB factory image. Records extend to 0xeb8 (exclusive).
 //
 // Per-build RAM/code addresses below were gen_sig-ported from 5110 v5.30 to NSB-1 v6.71
 // (firmware/Nokia 5190 NSB-1 v6.71 A.fls) and literal-confirmed in disfw — see .fw comments.
 //
-// STATE: the DSP SELF-TEST is now SOLVED — all 24 self-test result items pass and
-// the verdict settles at 0x40 (bit6 kept), byte-identical to the working 5130. Root cause of the
-// former CONTACT SERVICE was a two-part external-EEPROM fault:
-//   (1) ADDRESSING: NSB-1 v6.71 drives a 2-byte word address (24C32+ protocol) even though we bake
-//       the 2K 5110 analogue blob. With 1-byte (24C16) addressing every calibration read misaligned
-//       → the self-test checksums read garbage → false CS. Fixed via .i2c_two_byte_addr (ext_eeprom.c).
-//   (2) CHECKSUMS: two self-test result items read an external-EEPROM calibration checksum the
-//       analogue blob isn't self-consistent for — item 12 (gate 0x239FF4: BE u16 @0x1FE over
-//       [0x120..0x1FE) − adj@0x154) and item 18 (validator 0x26CC4C: BE u32 @0x11C = 16-bit sum
-//       over [0..0x11C)). Both finalized on load (.nsb_cksum_* / .nsb_cksum2_*, ext_eeprom.c).
-// REMAINING (OPEN): the phone STILL rests at CONTACT SERVICE from a SEPARATE cause — NOT the verdict
-// (identical to the 5130 which reaches "Insert SIM card"), NOT a reset (clean boot), NOT SIM (CS with
-// SIM present too). Most likely a deeper band-specific calibration-VALUE check that the wrong-band
-// 5110 (900 MHz) analogue data can't satisfy — a faithful fix needs a real NSB-1 (1900 MHz) EEPROM
-// dump, which NokiX doesn't ship. The sibling NSB-3 v6.13 (6190) shares the self-test fault; the
-// non-US builds (5130/6130/6150/8810) pass organically to "Security code".
+// The NSB checksums below cover calibration and factory identity. The
+// firmware uses a two-byte word address for the upper settings records.
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // per-model I2C factory images
 #include "models/keylines_5110.h"  // shared 5110-family matrix (5110/5130/5190)
 
 const ModelProfile model_5190 = {
@@ -136,13 +121,9 @@ const ModelProfile model_5190 = {
     .default_arfcn = 600,           // NSB-1 single-band PCS1900 lab carrier.
     .rf_synth_model = RF_SYNTH_NSB, // PCS leg N-6704 over [512,810] under C54x cosim.
     .serve_defer = 5,               // strict revalidator like its NSB-3 twin.
-    // External I2C EEPROM — the 5110's NokiX virgin nse-1 blob (no nsb-1 image exists). The
-    // NSB-1 v6.71 firmware drives a 2-byte word address (24C32+ protocol) even though we bake
-    // the 2K analogue, so force 2-byte addressing — without it every calibration read misaligns
-    // and the self-test checksum reads garbage → false CONTACT SERVICE. See ext_eeprom.c.
-    .i2c_eeprom_default = EE_NSE1,
-    .i2c_eeprom_size    = EE_NSE1_LEN,
-    // Security-settings provisioning. The NokiX virgin blob carries a real factory identity
+    .i2c_eeprom_default = EE_NSB1,
+    .i2c_eeprom_size    = EE_NSB1_LEN,
+    // Security-settings provisioning. The original NokiX input carried a real factory identity
     // (EEPROM 0x000C) but a stored security-settings checksum baked for a DIFFERENT handset,
     // so the boot validator rejects it and the phone demands the security code at power-up.
     // Re-deriving that checksum from the blob's own identity — and clearing the security-level

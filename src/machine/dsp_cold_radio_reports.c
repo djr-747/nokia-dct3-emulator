@@ -100,7 +100,10 @@ void dsp_cold_rom4_report(ColdBoot *boot, uint64_t now)
     dsp_boot_radio_rom4_report(&state->receiver, report);
     if (dsp_cold_post_mdi_reply(boot, 0x8b, report, sizeof report)) {
         state->mdi.search.pending = 0;
-        dsp_boot_radio_rom4_report_posted(&state->receiver, now);
+        if (state->mdi.search.rom4.control == 0x83u)
+            dsp_boot_radio_rom4_end_search(&state->receiver);
+        else
+            dsp_boot_radio_rom4_report_posted(&state->receiver, now);
     }
 }
 

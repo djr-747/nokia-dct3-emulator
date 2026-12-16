@@ -442,7 +442,7 @@ void dsp_boot_radio_start(DspBootRadio *radio, unsigned version,
 uint16_t dsp_boot_radio_rom4_probe_report(const DspBootRadio *radio);
 void dsp_boot_radio_rom4_probe_posted(DspBootRadio *radio, uint64_t rtc);
 bool dsp_boot_radio_rom4_probe_notify(const DspBootRadio *radio);
-void dsp_boot_radio_rom4_probe_complete(DspBootRadio *radio);
+void dsp_boot_radio_rom4_end_search(DspBootRadio *radio);
 bool dsp_boot_radio_rom4_probe_active(const DspBootRadio *radio);
 bool dsp_boot_radio_rom4_probe_busy(const DspBootRadio *radio);
 uint64_t dsp_boot_radio_next(const DspBootRadio *radio);

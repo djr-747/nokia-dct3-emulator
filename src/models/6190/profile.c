@@ -6,10 +6,7 @@
 //   1. Ident "NSB-3" (header not at flash 0x1FC; whole-image string match, like the 6110).
 //      NOTE: the NSB-3 image embeds a stray "NSE-3" string, so this profile MUST be
 //      registered BEFORE the 6110 in model.c (first-match-wins).
-//   2. External EEPROM = the 5110's NokiX virgin nse-1 blob (EE_NSE1, 2K analogue),
-//      like the 5190 — NokiX ships no nsb-3 image, and the NSE-3 blob fails NSB-3's
-//      boot validator with CONTACT SERVICE. NSB-3 drives a 2-byte word address,
-//      so 2-byte addressing is forced on the 2K analogue (same as NSB-1).
+//   2. NSB-3 uses an 8 KiB factory image. Records extend to 0x1950 (exclusive).
 //   3. Security + calibration provisioning ported verbatim from NSB-1 v6.71
 //      (eeprom_faid + nsb_cksum_*): both NSB builds validate the same blob layout.
 //
@@ -22,7 +19,7 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared DCT3 RTOS firmware-address signatures
-#include "models/eeprom_blobs.h" // baked NokiX virgin external-I2C-EEPROM images
+#include "models/eeprom_blobs.h" // per-model I2C factory images
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (== 6110/8210/8850)
 
 const ModelProfile model_6190 = {
@@ -128,17 +125,13 @@ const ModelProfile model_6190 = {
     .default_arfcn = 600,           // NSB-3 single-band PCS1900 lab carrier.
     .rf_synth_model = RF_SYNTH_NSB, // PCS leg N-6704 over [512,810] under C54x cosim.
     .serve_defer = 5,               // strict revalidator like the 8810.
-    // External I2C EEPROM — the 5110's NokiX virgin nse-1 blob, like the 5190
-    // (no nsb-3 image exists; the NSE-3 blob fails NSB-3's boot validator with
-    // CONTACT SERVICE). NSB-3 drives a 2-byte word address, so force 2-byte
-    // addressing on the 2K analogue, same as NSB-1.
-    .i2c_eeprom_default = EE_NSE1,
-    .i2c_eeprom_size    = EE_NSE1_LEN,
+    .i2c_eeprom_default = EE_NSB3,
+    .i2c_eeprom_size    = EE_NSB3_LEN,
     .i2c_two_byte_addr  = 1,
     // NSB-3 v6.13 ships {70 16} verbatim (measured: transmit == stored, pad nonzero).
     .eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 1 },
     // Security-settings provisioning, ported verbatim from NSB-1 v6.71: both
-    // NSB builds validate the same NSE-1-blob record layout (identity 0x000C,
+    // NSB builds validate the same low record layout (identity 0x000C,
     // secstate record 0x0701, seclevel inside 0x0702). Re-derives the checksum
     // from the blob's own identity and erases the security level to factory.
     .eeprom_faid = &(const EepromFaid){

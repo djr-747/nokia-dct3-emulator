@@ -903,6 +903,9 @@ static DspBootRadioAction rom4_advance(DspBootRadio *radio, uint64_t rtc, bool p
     case ROM4_HUNT_OPEN:
         action.op = DSP_BOOT_RADIO_OPEN;
         radio->open = 1;
+        /* NSE-8 keeps P03 open for the same interval on a failed sweep
+         * winner as on a directed probe. An acquired FCCH closes early. */
+        radio->window_close = rtc + ROM4_PROBE_TIMEOUT_RTC;
         radio->rom4_phase = ROM4_HUNT_PILOT;
         radio->rx_deadline = rtc + ROM4_HUNT_PILOT_RTC;
         break;
@@ -912,7 +915,6 @@ static DspBootRadioAction rom4_advance(DspBootRadio *radio, uint64_t rtc, bool p
         if (++radio->rom4_fcch.pilot_blocks == ROM4_HUNT_PILOT_FRAMES) {
             radio->rom4_phase = ROM4_HUNT_CAPTURE;
             radio->rx_deadline = rtc + ROM4_HUNT_CAPTURE_DELAY_RTC;
-            radio->window_close = radio->rx_deadline + ROM4_HUNT_TIMEOUT_RTC;
         }
         break;
     case ROM4_HUNT_CAPTURE:
@@ -922,8 +924,7 @@ static DspBootRadioAction rom4_advance(DspBootRadio *radio, uint64_t rtc, bool p
         radio->rx_deadline = rtc + BLOCK_RTC;
         if (radio->rx_deadline >= radio->window_close) {
             radio->rom4_phase = ROM4_HUNT_CLOSE;
-            if (dsp_boot_radio_rom4_probe_active(radio))
-                radio->rx_deadline = radio->window_close;
+            radio->rx_deadline = radio->window_close;
         }
         break;
     case ROM4_HUNT_CLOSE:
@@ -934,7 +935,7 @@ static DspBootRadioAction rom4_advance(DspBootRadio *radio, uint64_t rtc, bool p
         if (radio->rom4_fcch.confirmed) {
             radio->rom4_fcch.reference_qs = radio->rom4_fcch.observation.first_air_qs;
             rom4_refine_window(radio, ROM4_REFINE_FIRST_FRAMES);
-        } else if (dsp_boot_radio_rom4_probe_active(radio)) {
+        } else {
             radio->rom4_phase = ROM4_PROBE_REPORT;
             radio->rx_deadline = rtc + ROM4_PROBE_REPORT_RTC;
         }
@@ -1301,23 +1302,8 @@ void dsp_boot_radio_start(DspBootRadio *radio, unsigned version,
             const GsmRadioFcchDetectorConfig config = {2, 1, 1u, 64u};
             radio->rom4_fcch.channel = probe;
             gsm_radio_fcch_detector_init(&radio->rom4_fcch.detector, &config);
-        } else {
-            /* A registered SIM can cause an empty selection instead of an
-             * explicit full scan. ROM4 sweeps that band on GSM900, PCS
-             * and dual-band requests. Keep nonempty selections distinct. */
-            const bool dual = (search->rom4.control == 0x81u &&
-                               search->rom4.channels == ROM4_DUAL_SWEEP_CHANNELS) ||
-                              (search->rom4.control == 0x80u && !search->rom4.channels);
-            const bool dcs = search->rom4.control == 0x21u &&
-                             search->rom4.channels == ROM4_DCS_SWEEP_CHANNELS;
-            const bool pcs = (search->rom4.control == 0x41u &&
-                              search->rom4.channels == ROM4_PCS_SWEEP_CHANNELS) ||
-                             (search->rom4.control == 0x40u && !search->rom4.channels);
-            if (!dual && !dcs && !pcs &&
-                (search->rom4.control != 0x11u || search->rom4.channels != DSP_BOOT_ROM4_GSM900_CHANNELS) &&
-                (search->rom4.control != 0x10u || search->rom4.channels != 0))
-                return;
-            radio->rom4_channels = dcs || pcs ? 0 : DSP_BOOT_ROM4_GSM900_CHANNELS;
+        } else if (!dsp_boot_radio_rom4_begin_sweep(radio, search)) {
+            return;
         }
         radio->rom4_report_flags = search->rom4.control & 0xf0u;
         /* P03 opens in the setup slot after the next free frame edge. */
@@ -2854,8 +2840,9 @@ bool dsp_boot_radio_valid(const DspBootRadio *radio, unsigned version)
            radio->rom6_candidates.hunt.has_pending_i <= 1 &&
            radio->rom6_candidates.hunt.incomplete <= 1 &&
            radio->rom4_phase <= ROM4_SDCCH_REPORT &&
-           (radio->rom4_phase < ROM4_PROBE_OPEN || radio->rom4_phase > ROM4_PROBE_NOTIFY ||
-            dsp_boot_radio_rom4_probe_active(radio)) &&
+           (radio->rom4_phase != ROM4_PROBE_OPEN || dsp_boot_radio_rom4_probe_active(radio)) &&
+           ((radio->rom4_phase != ROM4_PROBE_REPORT && radio->rom4_phase != ROM4_PROBE_NOTIFY) ||
+            (version == 4 && !radio->open && radio->rom4_fcch.channel)) &&
            (radio->rom4_phase != ROM4_SDCCH_REPORT ||
             (version == 4 && !radio->open && radio->rom4_bcch.logical == 0x80u &&
              !radio->rom4_bcch.pending && radio->rom4_bcch.lane == GSM_UL_LANES &&
@@ -3083,15 +3070,6 @@ void dsp_boot_radio_rom4_probe_posted(DspBootRadio *radio, uint64_t rtc)
 bool dsp_boot_radio_rom4_probe_notify(const DspBootRadio *radio)
 {
     return radio->rom4_phase == ROM4_PROBE_NOTIFY && radio->rx_deadline == UINT64_MAX;
-}
-
-void dsp_boot_radio_rom4_probe_complete(DspBootRadio *radio)
-{
-    radio->rom4_phase = ROM4_LONG_FRAME;
-    radio->rom4_report_flags = radio->started = 0;
-    radio->frames = 0;
-    radio->window_close = 0;
-    radio->rom4_fcch = (DspBootFcch){0};
 }
 
 static void rom4_start_hunt(DspBootRadio *radio, uint16_t channel, uint64_t rtc)

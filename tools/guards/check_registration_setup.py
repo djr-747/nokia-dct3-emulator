@@ -50,7 +50,10 @@ EXPECTED_SERVICE_PC = 0x0021FFA0
 # On this same binary the old BSI alone gives 42,000,021. Restoring
 # VBATT=0x2C0 as well as BSI=0x150 reproduces 41,999,948. In every
 # case the service PC and the entire standby LCD are identical.
-EXPECTED_SERVICE_STEP = 43_048_404
+# NSE-1 v5.30 reaches service 1,094 instructions earlier after restoring
+# settings. Replaying the previous chip on the same binary gives 43,048,404.
+# Both reach the same PC, register and hold the identical standby display.
+EXPECTED_SERVICE_STEP = 43_047_310
 EXPECTED_STEPS = 50_000_000
 EXPECTED_3310_STEPS = 100_000_000
 

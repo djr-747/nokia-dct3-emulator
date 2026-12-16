@@ -902,6 +902,7 @@
         "src/services/cobba_serial.h",
         "src/services/dct3_calcul.h",
         "src/services/eeprom_provision.h",
+        "src/services/factory_eeprom.h",
         "src/services/identity_provision.h",
         "src/services/rom6_identity.h",
         "src/services/rom6_audio_provision.h",
