@@ -9,7 +9,7 @@ static uint8_t s_frames[TCH_AUDIO_FIXTURE_MAX_FRAMES]
 static unsigned s_count;
 static int s_tried;
 static int s_identity_tried;
-static char s_imsi[32];
+static char s_imsi_override[32];
 static char s_smsc[32];
 
 /* First GSM-FR frame of tools/generate_test_audio.py's procedural signal,
@@ -74,32 +74,38 @@ void tch_audio_fixture_reset(void)
     s_count = 0u;
     s_tried = 0;
     s_identity_tried = 0;
-    s_imsi[0] = '\0';
+    s_imsi_override[0] = '\0';
     s_smsc[0] = '\0';
+}
+
+int tch_audio_fixture_live_peer_imsi(const char *fallback_imsi,
+                                    char *imsi, size_t imsi_cap)
+{
+    /* Only the host overrides live for the whole process. A mounted SIM
+     * can change after boot, including on the first browser restore. */
+    if (!s_identity_tried) {
+        const char *env_imsi = getenv("GSM_LIVE_PEER_IMSI");
+        const char *env_smsc = getenv("GSM_LIVE_PEER_SMSC");
+        snprintf(s_imsi_override, sizeof s_imsi_override, "%s", env_imsi ? env_imsi : "");
+        snprintf(s_smsc, sizeof s_smsc, "%s",
+                 env_smsc && *env_smsc ? env_smsc : "98765");
+        s_identity_tried = 1;
+    }
+    const char *target = s_imsi_override[0] ? s_imsi_override : fallback_imsi;
+    if (!imsi || !target || strlen(target) >= imsi_cap)
+        return 0;
+    /* Machine configuration passes its fallback in the output buffer. */
+    memmove(imsi, target, strlen(target) + 1u);
+    return 1;
 }
 
 int tch_audio_fixture_live_peer_identity(const char *fallback_imsi,
                                          char *imsi, size_t imsi_cap,
                                          char *smsc, size_t smsc_cap)
 {
-    const char *env_imsi;
-    const char *env_smsc;
-
-    if (!imsi || !imsi_cap || !smsc || !smsc_cap ||
-        (!fallback_imsi && !s_identity_tried))
+    if (!smsc || !tch_audio_fixture_live_peer_imsi(fallback_imsi, imsi, imsi_cap) ||
+        strlen(s_smsc) >= smsc_cap)
         return 0;
-    if (!s_identity_tried) {
-        env_imsi = getenv("GSM_LIVE_PEER_IMSI");
-        env_smsc = getenv("GSM_LIVE_PEER_SMSC");
-        snprintf(s_imsi, sizeof s_imsi, "%s",
-                 env_imsi && *env_imsi ? env_imsi : fallback_imsi);
-        snprintf(s_smsc, sizeof s_smsc, "%s",
-                 env_smsc && *env_smsc ? env_smsc : "98765");
-        s_identity_tried = 1;
-    }
-    if (strlen(s_imsi) + 1u > imsi_cap || strlen(s_smsc) + 1u > smsc_cap)
-        return 0;
-    memcpy(imsi, s_imsi, strlen(s_imsi) + 1u);
     memcpy(smsc, s_smsc, strlen(s_smsc) + 1u);
     return 1;
 }

@@ -10,9 +10,10 @@
 #include "machine/dsp_domain.h"
 #include "gsm/radio/clocks.h"
 #include "host/audio.h"
+#include "host/tch_audio_fixture.h"
+#include "hw/sim/sim.h"
 #ifdef DCT3_WEB_HLE
 #include "gsm/radio/gsm_radio_tch_audio.h"
-#include "host/tch_audio_fixture.h"
 #endif
 #include <emscripten.h>
 #include <stdio.h>
@@ -71,10 +72,23 @@ Dsp54ImageResolveError web_radio_machine_init(Dct3Machine *machine,
 }
 
 static GsmLivePeer g_web_peer;
+static const Mad2 *web_handset;
+
+/* The browser mounts its saved card after creating the peer. Address a new
+ * transaction to that card and keep the same target through any retries. */
+static int web_paging_target(char imsi[GSM_LIVE_PEER_IMSI_MAX + 1])
+{
+    if (!web_handset || !g_web_peer.initialized)
+        return 0;
+    char current[16];
+    mad2_sim_current_imsi(web_handset, current);
+    return tch_audio_fixture_live_peer_imsi(current, imsi, GSM_LIVE_PEER_IMSI_MAX + 1);
+}
 
 enum { WEB_SMS_QUEUE_CAP = 7, WEB_SMS_PORT_OCTETS = 7, WEB_SMS_CONCAT_OCTETS = 5 };
 
 typedef struct WebSmsPart {
+    char imsi[GSM_LIVE_PEER_IMSI_MAX + 1];
     size_t length;
     uint8_t bytes[GSM_SMS_MAX_TPDU_BYTES];
 } WebSmsPart;
@@ -162,6 +176,7 @@ static void web_sms_step(const CobbaRfState *rf)
         !gsm_bts_lu_accept_current(&rf->bts.lu_accept, rf->bts.epoch))
         return;
     const WebSmsPart *part = &g_web_sms.parts[g_web_sms.head];
+    memcpy(g_web_peer.imsi, part->imsi, sizeof g_web_peer.imsi);
     const GsmMtSmsConfig config = {
         .smsc = { .digits = g_web_peer.smsc }, .rp_mr = g_web_sms.rp_reference,
     };
@@ -180,6 +195,9 @@ static int web_sms_queue(Dct3Machine *machine, const char *originator,
     if (!g_web_peer.initialized || !originator || !data || !length ||
         length > WEB_SMS_QUEUE_CAP * GSM_SMS_MAX_SEPTETS ||
         dsp_domain_sync_reason(machine, DSP_SYNC_SERVICE_CONFIGURATION) != 0)
+        return 0;
+    char target[GSM_LIVE_PEER_IMSI_MAX + 1] = {0};
+    if (!web_paging_target(target))
         return 0;
     GsmSmsDeliver deliver = {0};
     const GsmMtSmsAddress sender = { .digits = originator };
@@ -231,6 +249,7 @@ static int web_sms_queue(Dct3Machine *machine, const char *originator,
         memcpy(deliver.ud, data + offset, deliver.ud_len);
         WebSmsPart *part = &g_web_sms.parts[
             (g_web_sms.head + g_web_sms.count + i) % WEB_SMS_QUEUE_CAP];
+        memcpy(part->imsi, target, sizeof part->imsi);
         if (gsm_sms_deliver_encode(&deliver, part->bytes, sizeof part->bytes,
                                    &part->length) != GSM_SMS_OK)
             return 0;
@@ -325,6 +344,7 @@ int web_peer_init(Dct3Machine *machine) {
     config.mo_call_alert_dwell_frames = 1;
     if (!gsm_live_peer_init(&g_web_peer, &config))
         return 0;
+    web_handset = &machine->mad2;
     memset(&g_web_sms, 0, sizeof g_web_sms);
 #ifdef DCT3_WEB_HLE
     /* A reboot has just rebound the radio to the configured fixture. */
@@ -356,6 +376,10 @@ void web_peer_step_event(Dct3Machine *machine)
 
 int web_peer_incoming_call(const char *number) {
     GsmLivePeerMtCallRequest request = { .caller_number = number };
+    if (g_web_peer.state == GSM_LIVE_PEER_READY &&
+        g_web_peer.mo_owner == GSM_LIVE_PEER_MO_NONE &&
+        !web_paging_target(g_web_peer.imsi))
+        return 0;
     return gsm_live_peer_request_mt_call(&g_web_peer, &request);
 }
 

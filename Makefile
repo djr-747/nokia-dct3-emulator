@@ -319,7 +319,7 @@ test: sim-tools-test
 
 .PHONY: web-sim-test
 web-sim-test: build/sim_card $(OUT_JS) web/sim-cards.js tests/test_web_sim.mjs
-	@node tests/test_web_sim.mjs
+	@node tests/test_web_sim.mjs "$(OUT_DIR)"
 
 .PHONY: web-mu4-test
 web-mu4-test: $(OUT_JS) web/mu4.js tests/test_web_mu4.mjs

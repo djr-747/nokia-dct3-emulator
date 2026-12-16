@@ -1961,8 +1961,11 @@ size_t dct3_web_sim_save(uint8_t *out, size_t capacity) {
     return out ? sim_save(c, out, capacity) : sim_image_size(c);
 }
 static int web_mount_card(const SimCard *card) {
+    /* APDU totals survive a reboot with the tray. They cannot tell us
+     * whether this boot has started using the card. A pre-start restore
+     * must configure the cell immediately, without a hot removal. */
     return g_core && g_model && machine_mount_sim(&g_mach, card,
-        g_step != 0 || g_mach.mad2.sim.apdus || g_mach.mad2.sim.present_seen);
+        g_step != 0 || g_mach.mad2.sim.present_seen || g_mach.mad2.sim.insert_cyc);
 }
 EMSCRIPTEN_KEEPALIVE
 int dct3_web_sim_new(int profile) {

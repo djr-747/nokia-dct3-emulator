@@ -18,9 +18,10 @@ const uint8_t *tch_audio_fixture_frames(void);
 unsigned tch_audio_fixture_frame_count(void);
 void tch_audio_fixture_reset(void);
 
-/* Cache the optional console identity knobs at the host edge.  `imsi` is the
- * caller's already-provisioned fallback; the returned buffers are validated
- * by gsm_live_peer_init before use. */
+/* Only explicit host settings persist. Resolve the supplied SIM identity
+ * again for each new destination. The fallback may alias the output. */
+int tch_audio_fixture_live_peer_imsi(const char *fallback_imsi,
+                                    char *imsi, size_t imsi_cap);
 int tch_audio_fixture_live_peer_identity(const char *fallback_imsi,
                                          char *imsi, size_t imsi_cap,
                                          char *smsc, size_t smsc_cap);

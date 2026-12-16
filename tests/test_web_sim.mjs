@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import '../web/sim-cards.js';
 
@@ -20,8 +20,9 @@ if (!existsSync(fw)) {
 }
 const work = mkdtempSync(join(tmpdir(), 'dct3-sim-test-'));
 try {
-  process.chdir(join(root, 'web'));
-  const mod = await require('../web/dct3.js')();
+  const web = process.argv[2] ? resolve(process.argv[2]) : join(root, 'web');
+  process.chdir(web);
+  const mod = await require(join(web, 'dct3.js'))();
   mod.FS.writeFile('/fw.fls', readFileSync(fw));
   const sim = globalThis.DCT3SimCards.engine(mod);
   function boot() {
@@ -93,6 +94,45 @@ try {
   assert.ok(sim.present());
   assert.deepEqual(sim.save(), edited);
   console.log('PASS WASM/native profiles, migration, invalid loads, carrier edits, restart and live tray');
+
+  if (mod._dct3_web_radio_status) {
+    const status = mod.cwrap('dct3_web_radio_status', 'string', []);
+    const call = mod.cwrap('dct3_web_incoming_call', 'number', ['string']);
+    const sms = mod.cwrap('dct3_web_incoming_sms', 'number', ['string', 'string']);
+    function until(label, condition, seconds = 15) {
+      for (let i = 0; i < seconds * 60; i++) {
+        mod._dct3_web_run_cycles(216667);
+        assert.equal(mod._dct3_web_reset_total(), 0, label + ' reset');
+        assert.equal(mod._dct3_web_powered_off(), 0, label + ' powered off');
+        const r = JSON.parse(status());
+        if (condition(r)) return r;
+      }
+      assert.fail(label + ' timed out ' + status());
+    }
+    // Match the browser order. Boot creates the peer with the retained
+    // card, then IndexedDB restores a different card before the first APDU.
+    function restore(previous, card) {
+      mod.FS.writeFile('/fw.fls', readFileSync(fw));
+      assert.equal(mod._dct3_web_boot(), 0);
+      assert.equal(sim.profile(), previous);
+      sim.load(card);
+      assert.ok(sim.present() && !sim.pending(), 'pre-boot restore caused a live tray swap');
+      assert.deepEqual(sim.save(), card);
+      return until('registration', r => r.registered && r.state === 'ready', 30);
+    }
+    const first = restore('Optus', profileImages.Default);
+    assert.equal(sms('73876', 'Paging test'), 1);
+    const delivered = until('incoming SMS', r => !r.queued && r.state === 'ready' && r.progress === 'complete');
+    assert.ok(delivered.pages > first.pages && delivered.rach > first.rach && delivered.uplink > first.uplink);
+
+    const second = restore('Default', edited);
+    assert.equal(call('73876'), 1);
+    const ring = until('incoming call', r => r.state === 'mt-call' &&
+      r.progress === 'handset-response' && r.speech > second.speech);
+    assert.ok(ring.pages > second.pages && ring.rach > second.rach && ring.uplink > second.uplink);
+    assert.equal(ring.connected, 0);
+    console.log('PASS stock 3310 received SMS and call after the browser restored different SIMs');
+  }
 } finally {
   rmSync(work, {recursive: true, force: true});
 }
