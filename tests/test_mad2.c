@@ -581,17 +581,17 @@ static void test_profile_hal(void) {
     mad2_write(&g_tm, 0, 0x20033, 1, 0x02);
     CHECK("8250 keypad line lights keypad independently", g_m.led_kbd);
 
-    const char *nam[] = {"2100", "3610"};
-    for (unsigned i = 0; i < sizeof nam / sizeof *nam; ++i) {
-        mad2_init(&g_m, model_by_name(nam[i]));
+    const char *const shared[] = {"2100", "3610", "5210"};
+    for (unsigned i = 0; i < sizeof shared / sizeof *shared; ++i) {
+        mad2_init(&g_m, model_by_name(shared[i]));
         mad2_write(&g_tm, 0, MMIO_BASE + 0x20, 1, 0x08);
-        CHECK_EQ("NAM ignores split LCD line", emu_led_bits(&g_tm), 0);
+        CHECK_EQ("shared lights ignore split LCD line", emu_led_bits(&g_tm), 0);
         mad2_write(&g_tm, 0, MMIO_BASE + 0x33, 1, 0x02);
-        CHECK_EQ("NAM KBLIGHTS illuminates glass and keys", emu_led_bits(&g_tm), 3);
+        CHECK_EQ("KBLIGHTS illuminates glass and keys", emu_led_bits(&g_tm), 3);
         mad2_write(&g_tm, 0, MMIO_BASE + 0x20, 1, 0);
-        CHECK_EQ("NAM GenIO cannot extinguish the shared light", emu_led_bits(&g_tm), 3);
+        CHECK_EQ("GenIO cannot extinguish the shared light", emu_led_bits(&g_tm), 3);
         mad2_write(&g_tm, 0, MMIO_BASE + 0x33, 1, 0x20);
-        CHECK_EQ("NAM timeout extinguishes both banks", emu_led_bits(&g_tm), 0);
+        CHECK_EQ("KBLIGHTS timeout extinguishes both banks", emu_led_bits(&g_tm), 0);
     }
 }
 

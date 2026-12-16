@@ -94,9 +94,11 @@ const ModelProfile model_5210 = {
     },
     .rom6_identity = 1,
     .flash_audio_defaults = &audio_defaults_5210,
-    // Period-correct backlight: the orange glow. 0xRRGGBB,
-    // consumed by the harness tints (web palette / gui_sdl LCD bg).
-    .led = { .lcd_rgb = 0xFFA040, .kbd_rgb = 0xFFA040 },
+    // NSM-5 N310 pin 7 (KBLIGHTS) controls both orange LED banks.
+    .led = {
+        .lcd_rgb = 0xFFA040, .kbd_rgb = 0xFFA040,
+        .control_port = 0x33, .lcd_mask = 0x02, .single_backlight = 1,
+    },
     .battery = {
         // BLB-2, nominal 68 kΩ BSI. ADC codes include the board calibration.
         .vbatt = 0x244, .bsi = 0x2F9, .temp = 0x140, .charger = 0,
