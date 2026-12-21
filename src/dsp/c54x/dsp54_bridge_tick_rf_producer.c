@@ -35,7 +35,8 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
 
 static Dsp54RfProducerRequest ctsi_rf_producer_request(
     CobbaRfOwner *owner, uint16_t channel, uint64_t elapsed_qs,
-    Dsp54RfProducerTrigger trigger)
+    Dsp54RfProducerTrigger trigger, Dsp54MachineStamp now,
+    const Dsp54RfBlockAdvance *advance)
 {
     int scan_profile = ctsi_rx_scan_block_profile_active();
     int search_dwell = 0;
@@ -44,8 +45,11 @@ static Dsp54RfProducerRequest ctsi_rf_producer_request(
         .channel = channel,
         .elapsed_qs = elapsed_qs,
         .host_cycle = g_host_cycle,
-        .rtc_mono = g_bc ? g_bc->tick_svc.clock.rtc_mono : 0u,
-        .dsp_steps = g_bc ? g_bc->tick_svc.clock.dsp_steps : 0u,
+        .rtc_mono = now.mono_cycles,
+        .dsp_steps = now.dsp_steps,
+        .consumed_deadline = advance ? advance->deadline : 0u,
+        .consumed_events = advance ? advance->events : 0u,
+        .consumed_valid = advance != NULL,
     };
 
     /* P04=0032 is a live latch decision, not a sticky scan selection. The
@@ -480,21 +484,19 @@ Dsp54RfProducerOwnership dsp54_bridge_rf_emit_producer(
     fifo_head_before = owner->handset->fifo_head;
     fifo_dropped_before = owner->handset->fifo_dropped;
     fifo_underruns_before = owner->handset->fifo_underruns;
-    /* An early arm may need a fresh capture at its first FIFO edge. */
+    /* A dedicated timeslot can begin after the P04 strobe. Common
+     * channels retain the bank selected by P04 through the first read. */
     if (bridge && ctsi_rx_immediate_block_profile_active() &&
-        (owner->radio->rx_assignment.valid || bridge->rf_early_common_slot)) {
+        owner->radio->rx_assignment.valid) {
         const DspRadioPort *radio = &bridge->tick_svc.radio;
         Dsp54RfP04Result profile = dsp54_rf_p04_result_for_topology(
             (Dsp54RfProtocol)radio->dsp_image_protocol, g_port4_latch,
             (Dsp54RfTopology)radio->rf_topology);
-        uint64_t streaming_slot = bridge->rf_early_common_slot;
-        uint64_t ready = streaming_slot
-            ? request->consumed_deadline
-            : cobba_rf_capture_ready_cycle(owner, profile.capture_geometry,
-                  g_slottimer_deadline, NULL, &streaming_slot);
+        uint64_t streaming_slot = 0u;
+        uint64_t ready = cobba_rf_capture_ready_cycle(owner, profile.capture_geometry,
+            bridge->rf_frame_counter.fine_deadline, NULL, &streaming_slot);
         if (ready && request->rtc_mono >= ready &&
             request->rtc_mono - ready < GSM_QS_PER_MCU_CYCLE) {
-            bridge->rf_early_common_slot = 0u;
             cobba_rf_latched_capture_setup_invalidate(owner->state);
             CobbaRfLatchResult result = streaming_slot
                 ? cobba_rf_latch_streaming_capture(owner, request->channel,
@@ -705,6 +707,7 @@ Dsp54RfProducerOwnership dsp54_bridge_rf_emit_producer(
     return DSP54_RF_PRODUCER_PHYSICAL;
 }
 
+#if defined(DSP54_TEST_HOOKS)
 Dsp54RfProducerOwnership dsp54_bridge_rf_produce_window(
     CobbaRfState *rf, uint16_t channel, uint64_t elapsed_qs,
     Dsp54RfProducerTrigger trigger)
@@ -712,16 +715,19 @@ Dsp54RfProducerOwnership dsp54_bridge_rf_produce_window(
     CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
     return dsp54_bridge_rf_produce_window_with_gates(
         &owner, channel, elapsed_qs, trigger,
-        ctsi_rx_block_gate_vector(rf && rf->radio.on));
+        ctsi_rx_block_gate_vector(rf && rf->radio.on),
+        (Dsp54MachineStamp){g_bc->tick_svc.clock.rtc_mono, g_bc->tick_svc.clock.dsp_steps}, NULL);
 }
+#endif
 
 Dsp54RfProducerOwnership dsp54_bridge_rf_produce_window_with_gates(
     struct CobbaRfOwner *owner, uint16_t channel, uint64_t elapsed_qs,
     Dsp54RfProducerTrigger trigger,
-    Dsp54RfRxBlockGateVector producer_gates)
+    Dsp54RfRxBlockGateVector producer_gates, Dsp54MachineStamp now,
+    const Dsp54RfBlockAdvance *advance)
 {
     Dsp54RfProducerRequest request = ctsi_rf_producer_request(
-        owner, channel, elapsed_qs, trigger);
+        owner, channel, elapsed_qs, trigger, now, advance);
     Dsp54Pa09LiveEdgeFifoState before;
     Dsp54RfProducerOwnership ownership;
     Dsp54RfProducerResult admission_result = { 0 };
@@ -750,8 +756,7 @@ Dsp54RfProducerOwnership dsp54_bridge_rf_produce_window_with_gates(
     if (ownership == DSP54_RF_PRODUCER_PHYSICAL && g_bc &&
         request.plan.mode == DSP54_RF_PRODUCER_MODE_TIMED_AIR)
         (void)dsp54_bridge_pa09_live_edge_admit_block(
-            g_bc, (Dsp54MachineStamp){ request.rtc_mono, request.dsp_steps },
-            request.host_cycle, owner, channel, &before,
+            g_bc, now, request.host_cycle, owner, channel, &before,
             &admission_result);
     return ownership;
 }

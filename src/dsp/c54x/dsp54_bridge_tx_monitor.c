@@ -25,40 +25,6 @@ static struct TxEventMonitor *dsp54_bridge_tx_monitor_for(
     return binding->tx_monitor;
 }
 
-static uint64_t tx_frame_roll_strict(uint64_t deadline, uint64_t now,
-                                     uint64_t period)
-{
-    uint64_t elapsed;
-    uint64_t steps;
-
-    if (!period || deadline > now)
-        return deadline;
-    elapsed = now - deadline;
-    steps = elapsed / period + 1u;
-    if (steps > (UINT64_MAX - deadline) / period)
-        return UINT64_MAX;
-    return deadline + steps * period;
-}
-
-int dsp54_bridge_tx_epoch_advance(
-    int freeframe_enabled, int epoch_valid, uint64_t *epoch_next,
-    unsigned *epoch_generation, uint64_t now_cycle, uint64_t period)
-{
-    uint64_t old_next;
-    uint64_t next;
-
-    if (!freeframe_enabled || !epoch_valid || !epoch_next ||
-        !epoch_generation || !period || !*epoch_next)
-        return 0;
-    old_next = *epoch_next;
-    next = tx_frame_roll_strict(old_next, now_cycle, period);
-    if (next != old_next) {
-        *epoch_next = next;
-        ++*epoch_generation;
-    }
-    return 1;
-}
-
 static inline int dsp54_bridge_tx_service_bound(
     const DspRadioPort *radio, const CobbaRfTxTiming *timing,
     struct TxEventMonitor *monitor,

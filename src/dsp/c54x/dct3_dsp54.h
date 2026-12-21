@@ -52,7 +52,8 @@ Dsp54GrantPortHooks dsp54_exchange_grant_port_hooks(Dsp54 *d,
 void   dsp54_enable_mad2_clock(Dsp54 *d);
 int  dsp54_halted(const Dsp54 *d);
 
-/* BSCR bit 3 pulses the handset mailbox doorbell. */
+/* DSPIF reports the current HINT level. Only rising edges set IRQ4. */
+int dsp54_hint_asserted(const Dsp54 *d);
 unsigned long long dsp54_hint_edges(const Dsp54 *d);
 
 uint16_t dsp54_serial_control(const Dsp54 *d, unsigned port);

@@ -95,12 +95,6 @@ void dsp54_reset_trace_emit(const Dsp54ResetTraceEvent *event)
                     "@dsp_steps=%lluk\n",
                     steps_k(event->dsp_steps));
             break;
-        case DSP54_RESET_TRACE_RING_DOORBELL:
-            fprintf(stderr,
-                    "[dsp54] RING-DOORBELL(legacy) [0x20008] bit1 -> vec %d "
-                    "@dsp_steps=%lluk\n",
-                    event->intvec, steps_k(event->dsp_steps));
-            break;
         case DSP54_RESET_TRACE_INJECT_INVALID:
             fprintf(stderr,
                     "[dsp54] MDISND-INJECT invalid or over-capacity spec; "

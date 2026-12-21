@@ -27,7 +27,6 @@ struct Dsp54BridgeCtx;
 struct CobbaRfOwner;
 struct CobbaRfTxTiming;
 
-int dsp54_bridge_slottimer_due(struct Dsp54BridgeCtx *bridge, Dsp54MachineStamp now);
 int c54x_native_tx_timing(struct Dsp54BridgeCtx *bridge, Dsp54MachineStamp now,
                           struct CobbaRfTxTiming *out);
 int c54x_native_tx_timing_or_service_empty(struct Dsp54BridgeCtx *bridge,

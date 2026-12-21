@@ -38,45 +38,6 @@ static int g_rf_alignment_trace_after_set;
 static int g_rf_alignment_trace_until_set;
 static uint64_t g_rf_alignment_trace_after;
 static uint64_t g_rf_alignment_trace_until;
-static unsigned g_ctsi_log_n;
-static unsigned g_ctsi_install_log_n;
-static int g_ctsi_free_frame_trace = -1;
-static unsigned g_ctsi_free_frame_trace_n;
-
-
-static int ctsi_free_frame_trace_enabled(void)
-{
-    if (g_ctsi_free_frame_trace < 0)
-        g_ctsi_free_frame_trace =
-            getenv("DSP54_CTSI_FREEFRAME_TRACE") ? 1 : 0;
-    return g_ctsi_free_frame_trace;
-}
-
-int dsp54_diag_ctsi_counter_admit(int enabled)
-{
-    if (!enabled)
-        return 0;
-    return g_ctsi_log_n++ < 8192u;
-}
-
-int dsp54_diag_ctsi_install_admit(int enabled)
-{
-    return enabled && g_ctsi_install_log_n++ < 64u;
-}
-
-
-
-int dsp54_diag_ctsi_freeframe_admit(void)
-{
-    if (!ctsi_free_frame_trace_enabled())
-        return 0;
-    return g_ctsi_free_frame_trace_n++ < 64u;
-}
-
-void dsp54_diag_ctsi_install_reset(void)
-{
-    g_ctsi_install_log_n = 0u;
-}
 
 static void private_obs_report(void)
 {

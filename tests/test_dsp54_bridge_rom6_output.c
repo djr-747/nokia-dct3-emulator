@@ -218,7 +218,6 @@ static void test_rom6_timed_output_bridge_contracts(void)
 
     memset(&g_hot_env, 0, sizeof g_hot_env);
     g_hot_env.init = 1;
-    g_hot_env.ctsi_rx_block_clock = 1;
     dsp54_bridge_rf_counter_init(&c->rf_frame_counter);
     dsp54_bridge_timed_output_init(&c->timed_output);
     c->sem.rxstream_on = 0u;
@@ -226,7 +225,7 @@ static void test_rom6_timed_output_bridge_contracts(void)
      * observable even with the live lock and closed stream below. */
     c->rf_block_next = 0u;
     c->rf_block_generation = 42u;
-    c->slottimer_deadline = pa15_deadline;
+    c->rf_frame_counter.fine_deadline = pa15_deadline;
     rf->radio.on = 1u;
     rf->radio.rx_assignment.valid = 0u;
     rf->bts_locked = 1u;
@@ -240,7 +239,7 @@ static void test_rom6_timed_output_bridge_contracts(void)
     c54x_port_write(c, 0x0Du, 0xc001u);
     CHECK(c54x_port_read(c, 0x0Du) == 1u);
     c54x_port_write(c, 0x0Du, 0xc000u); /* load count zero */
-    c->slottimer_deadline = pa15_deadline;
+    c->rf_frame_counter.fine_deadline = pa15_deadline;
     c54x_port_write(c, 0x30u, 0x0100u);
     c54x_port_write(c, 0x31u, 0x47BEu);
     c54x_port_write(c, 0x32u, 0x4400u);
@@ -288,7 +287,7 @@ static void test_rom6_timed_output_bridge_contracts(void)
     c54x_port_write(c, 0x32u, 0x1234u);
     CHECK(rf->handset.synth_arfcn == COBBA_RF_ARFCN_UNTUNED);
     CHECK(c->timed_output.pending == 0u);
-    CHECK(c->slottimer_deadline == pa15_deadline);
+    CHECK(c->rf_frame_counter.fine_deadline == pa15_deadline);
     CHECK(c->rf_block_next == 0u);
     CHECK(c->rf_block_generation == 42u);
 
@@ -693,7 +692,6 @@ static void test_rom6_timed_output_bridge_contracts(void)
      * port surface. ECE7 unmasks bit 12; only an actual PA1 W1C write should
      * clear it, and this source must not borrow the FIQ1/bit-1 route. */
     {
-        int saved_cmdlevel = c->cmdlevel_knob;
         int saved_dsp_run = c->dsp_run;
         mad2_dsp_c54x_ensure_init(m);
         CHECK(c->dsp != NULL);
@@ -711,7 +709,6 @@ static void test_rom6_timed_output_bridge_contracts(void)
         CHECK(dsp54_bridge_rf_counter_write_load(
                   &c->rf_frame_counter, 0u, 2200u) ==
               DSP54_RF_COUNTER_OK);
-        c->cmdlevel_knob = 1;
         dsp54_bridge_activate_ctx(c);
         mach.mad2.fiq_pending &= (uint8_t)~0x02u;
         timed_output_test_clock(c, 2200u);
@@ -768,7 +765,6 @@ static void test_rom6_timed_output_bridge_contracts(void)
         CHECK(dsp54_bridge_rf_counter_write_load(
                   &c->rf_frame_counter, 0u, 1200u) ==
               DSP54_RF_COUNTER_OK);
-        c->cmdlevel_knob = saved_cmdlevel;
     }
 
     /* A complete P30=0 tuple is a timed serial-shift disable. It retires at

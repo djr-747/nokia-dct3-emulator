@@ -284,6 +284,11 @@ void dsp54_hpi_drop_stall(Dsp54 *d)
         d->chip.hpi = (Mad2Hpi){ 0 };
 }
 
+int dsp54_hint_asserted(const Dsp54 *d)
+{
+    return d && mad2_dsp_hint(&d->chip);
+}
+
 unsigned long long dsp54_hint_edges(const Dsp54 *d)
 {
     return d ? d->chip.hint_edges : 0;

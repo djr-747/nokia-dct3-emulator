@@ -630,11 +630,6 @@ static void test_5110_donor_network_record(void) {
 
 #include "test_mad2_accessory.h"
 
-// IRQ4 is the DSP mailbox doorbell (handler 0x2BCEF0), NOT Timer0 — Timer0
-// expiry drives the OS scheduler tick on FIQ4 (Blacksphere section 8). A Timer0
-// reprogram must therefore not wipe a pending doorbell: the 6110 stall lost
-// HINT edges 25/26 exactly this way (T0_DEST writes at rtc ~79.848M cleared
-// bit4 with no handler run, mailbox never cleared, MDI parked after #26).
 static void test_nested_interrupt_guard(void) {
     printf("[irq] nested CTSI guards preserve pending lines and outer mask\n");
     fixture();
@@ -659,34 +654,62 @@ static void test_nested_interrupt_guard(void) {
     }
 }
 
-static void test_t0_reprogram_preserves_irq4(void) {
-    printf("[irq] Timer0 reprogram preserves pending DSP doorbell IRQ4\n");
+#include "test_mad2_timer0.h"
+
+static void test_activity_clock(void) {
+    printf("[fiq] masked activity still latches and keeps phase\n");
     fixture();
-    g_m.irq_pending = 0;
-    mad2_raise_irq(&g_m, 4);   // simulated DSP HINT doorbell
-    CHECK("doorbell pending", (g_m.irq_pending & 0x10u) != 0);
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x12, 2, 0x1234);   // T0_DEST reprogram
-    CHECK("T0_DEST write keeps pending doorbell", (g_m.irq_pending & 0x10u) != 0);
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x12 + 1, 1, 0x56); // high-byte write too
-    CHECK("T0_DEST+1 write keeps pending doorbell", (g_m.irq_pending & 0x10u) != 0);
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x09, 1, 0x10);     // handler ack clears it
-    CHECK("IRQ_ACT handler ack clears doorbell", (g_m.irq_pending & 0x10u) == 0);
+    const uint32_t period = DCT3_ARM_HZ / 100u;
+    g_m.fiq_mask = 0xffu;
+    g_m.int_ctrl = 0;
+    CHECK_EQ("activity reset", g_m.fiq8_ctrl, 4);
+    mad2_write(&g_tm, 0, MMIO_BASE + IO_PUP_FIQ8, 1, 7u);
+    CHECK_EQ("write does not assert ACT", g_m.fiq8_ctrl, 5);
+    mad2_timers_tick(&g_m, NULL, period - 1u);
+    CHECK_EQ("ACT clear before first edge", g_m.fiq8_ctrl, 5);
+    mad2_timers_tick(&g_m, NULL, period);
+    CHECK_EQ("masked ACT visible at 0x16",
+             mad2_read(&g_tm, 0, MMIO_BASE + IO_PUP_FIQ8, 1, 0), 7);
+    CHECK("masked activity cannot interrupt", mad2_fiq_poll(&g_m) < 0);
+    mad2_timers_tick(&g_m, NULL, period + 97u);
+    mad2_write(&g_tm, 0, MMIO_BASE + IO_PUP_FIQ8, 1, 1u);
+    CHECK_EQ("unmask retains ACT without W1C", mad2_fiq_poll(&g_m), 8);
+    mad2_write(&g_tm, 0, MMIO_BASE + IO_PUP_FIQ8, 1, 3u);
+    CHECK_EQ("W1C clears ACT", g_m.fiq8_ctrl, 1);
+    mad2_timers_tick(&g_m, NULL, 2u * period);
+    CHECK_EQ("unmask and ack keep cadence", mad2_fiq_poll(&g_m), 8);
+    mad2_timers_tick(&g_m, NULL, 12u * period);
+    CHECK_EQ("late service counts every edge", g_m.fiq8_ticks, 12u);
+    for (int control = 6; control >= 2; control -= 4) {
+        mad2_write(&g_tm, 0, MMIO_BASE + IO_PUP_FIQ8, 1, control);
+        mad2_timers_tick(&g_m, NULL, (20u - control) * period);
+        CHECK_EQ("disabled clock remains idle", g_m.fiq8_ctrl, control & 4u);
+        CHECK_EQ("disabled clock does not count", g_m.fiq8_ticks, 12u);
+    }
 }
 
-static void test_t0_destination_match(void) {
-    printf("[fiq] Timer0 records only real destination matches\n");
+static void test_sleep_rollover(void) {
     fixture();
-    const uint32_t dest = 100;
-    const uint32_t due = (uint32_t)((dest * DCT3_ARM_HZ + DCT3_T0_HZ - 1u) / DCT3_T0_HZ);
-    mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DEST, 2, dest);
-    mad2_timers_tick(&g_m, NULL, due - 1u);
-    CHECK_EQ("no match before compare", g_m.timer0_matches, 0);
-    CHECK_EQ("no FIQ4 before compare", g_m.fiq_pending & 0x10u, 0);
-    mad2_timers_tick(&g_m, NULL, due);
-    CHECK_EQ("one match at compare", g_m.timer0_matches, 1);
-    CHECK_EQ("compare raises FIQ4", g_m.fiq_pending & 0x10u, 0x10u);
-    mad2_timers_tick(&g_m, NULL, due + 1u);
-    CHECK_EQ("no duplicate match on next cycle", g_m.timer0_matches, 1);
+    const uint32_t step = 12288u;
+    const uint32_t rollover = 32768u * step;
+    const uint32_t reg = MMIO_BASE + IO_SLEEP_CTR;
+    g_m.fiq_mask = 0xffu;
+    mad2_timers_tick(&g_m, NULL, rollover - 1u);
+    CHECK_EQ("last sleep count", mad2_read(&g_tm, 0, reg, 2, 0), 0x7fffu);
+    CHECK_EQ("sleep high byte", mad2_read(&g_tm, 0, reg, 1, 0), 0x7fu);
+    CHECK_EQ("sleep low byte", mad2_read(&g_tm, 0, reg + 1u, 1, 0), 0xffu);
+    CHECK_EQ("companion at top", mad2_read(&g_tm, 0, reg + 2u, 2, 0), 0x7fffu);
+    CHECK_EQ("T0 cannot post FIQ5", g_m.fiq_pending & 32u, 0);
+    mad2_timers_tick(&g_m, NULL, rollover);
+    CHECK_EQ("natural sleep wrap", mad2_read(&g_tm, 0, reg, 2, 0), 0);
+    CHECK_EQ("fixed companion at zero", mad2_read(&g_tm, 0, reg + 2u, 2, 0), 0x7fffu);
+    CHECK_EQ("sleep flag clear at zero", g_m.fiq_pending & 32u, 0);
+    mad2_timers_tick(&g_m, NULL, rollover + step);
+    CHECK_EQ("sleep flag visible by one", g_m.fiq_pending & 32u, 32u);
+    uint8_t retained = g_m.fiq_pending & ~32u;
+    mad2_write(&g_tm, 0, MMIO_BASE + IO_FIQ_ACT, 1, 32u);
+    mad2_timers_tick(&g_m, NULL, rollover + step * 2u);
+    CHECK_EQ("sleep W1C leaves other sources", g_m.fiq_pending, retained);
 }
 
 // --- 24C16 bit-bang engine round-trip (refactor Phase 10.9) ------------------
@@ -1494,7 +1517,6 @@ static void test_machine_wrapper(void) {
 }
 
 #include "test_mad2_charger.h"
-
 int main(void) {
     printf("=== mad2 device-model unit tests ===\n");
     test_reset_request_is_fail_closed();
@@ -1521,8 +1543,11 @@ int main(void) {
     test_mbus();
     test_profile_hal();
     test_5110_donor_network_record();
+    test_activity_clock();
     test_t0_reprogram_preserves_irq4();
+    test_mad2_timer0();
     test_t0_destination_match();
+    test_sleep_rollover();
     test_nested_interrupt_guard();
     test_empty_accessory_connector();
     test_nse5_accessory_adc();

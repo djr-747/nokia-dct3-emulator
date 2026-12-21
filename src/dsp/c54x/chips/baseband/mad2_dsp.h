@@ -64,6 +64,7 @@ typedef struct {
 bool mad2_dsp_init(Mad2Dsp *chip, const Mad2DspImage *image);
 void mad2_dsp_reset(Mad2Dsp *chip);
 void mad2_dsp_rebind(Mad2Dsp *chip);
+bool mad2_dsp_hint(const Mad2Dsp *chip);
 uint16_t *mad2_dsp_host_window(Mad2Dsp *chip);
 /* MCU byte addresses. An asynchronous store takes priority over the
  * DSP. Stores already in the DSP clock domain share the same RAM. */

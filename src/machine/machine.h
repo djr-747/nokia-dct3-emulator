@@ -360,15 +360,9 @@ void machine_dsp_backend_reset(Dct3Machine *mach, const DspOps *dsp);
 void machine_tick(Dct3Machine *m, uint32_t cycles);
 uint64_t machine_next_event_cycle(Dct3Machine *m);
 /* A nonzero deadline permits clock-only steps on a read-only MCU wait loop
- * strictly before that RTC. Poll the DSP and interrupts at every step and
- * close the span before any ordinary instruction or frontend callback. */
+ * strictly before that RTC. Poll the DSP and interrupts at every step. */
 uint64_t machine_wait_deadline(Dct3Machine *mach);
-static inline void machine_wait_advance(Dct3Machine *mach, uint32_t cycles)
-{
-    mach->mad2.rtc_mono += cycles - mach->mad2.rtc_last_cyc;
-    mach->mad2.rtc_last_cyc = cycles;
-}
-void machine_wait_close(Dct3Machine *mach);
+
 /* Generic core fetch-view callback; ctx is the owning Dct3Machine. */
 const uint32_t *machine_flash_fetch_words(void *ctx, uint32_t *mask,
                                          dct3_io2_fetch_read_fn *read);

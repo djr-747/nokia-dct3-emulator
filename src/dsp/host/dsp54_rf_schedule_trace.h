@@ -22,10 +22,9 @@ typedef enum Dsp54RfScheduleReason {
     DSP54_RF_SCHEDULE_REASON_FCCH_SEED,
     DSP54_RF_SCHEDULE_REASON_ASYNC_CATCHUP,
     DSP54_RF_SCHEDULE_REASON_P03_RESET,
-    DSP54_RF_SCHEDULE_REASON_P03_RETAINED_RESTORE,
-    DSP54_RF_SCHEDULE_REASON_P03_DEFAULT_ARM,
-    DSP54_RF_SCHEDULE_REASON_P03_ALIGN,
-    DSP54_RF_SCHEDULE_REASON_P03_DISARM,
+    /* Value 4 is reserved; keep later reason values stable. */
+    DSP54_RF_SCHEDULE_REASON_P03_DEFAULT_ARM = 5,
+    DSP54_RF_SCHEDULE_REASON_P03_DISARM = 7,
     DSP54_RF_SCHEDULE_REASON_BLOCK_ADVANCE,
     DSP54_RF_SCHEDULE_REASON_SHARED_FRAME_HANDOFF,
     DSP54_RF_SCHEDULE_REASON_DEFERRED_P0F_START,
@@ -44,10 +43,9 @@ typedef enum Dsp54RfScheduleReason {
 typedef enum Dsp54RfTimingProfile {
     DSP54_RF_TIMING_PROFILE_UNKNOWN = 0,
     DSP54_RF_TIMING_PROFILE_TIMED,
-    DSP54_RF_TIMING_PROFILE_SHORT,
-    DSP54_RF_TIMING_PROFILE_IMMEDIATE,
-    DSP54_RF_TIMING_PROFILE_RETAINED,
-    DSP54_RF_TIMING_PROFILE_DEFERRED,
+    DSP54_RF_TIMING_PROFILE_IMMEDIATE = 3,
+    /* Value 4 is reserved; keep deferred at value 5. */
+    DSP54_RF_TIMING_PROFILE_DEFERRED = 5,
 } Dsp54RfTimingProfile;
 
 /* Decision reasons are emitted at the branch that took them. This mapper
@@ -60,12 +58,8 @@ static inline Dsp54RfTimingProfile dsp54_rf_timing_profile_for_reason(
     case DSP54_RF_SCHEDULE_REASON_SHARED_FRAME_HANDOFF:
     case DSP54_RF_SCHEDULE_REASON_RETUNE_RESEED:
         return DSP54_RF_TIMING_PROFILE_TIMED;
-    case DSP54_RF_SCHEDULE_REASON_P03_RETAINED_RESTORE:
-        return DSP54_RF_TIMING_PROFILE_RETAINED;
     case DSP54_RF_SCHEDULE_REASON_P03_DEFAULT_ARM:
         return DSP54_RF_TIMING_PROFILE_IMMEDIATE;
-    case DSP54_RF_SCHEDULE_REASON_P03_ALIGN:
-        return DSP54_RF_TIMING_PROFILE_SHORT;
     case DSP54_RF_SCHEDULE_REASON_P04_DEFERRED_ARM:
     case DSP54_RF_SCHEDULE_REASON_DEFERRED_P0F_START:
         return DSP54_RF_TIMING_PROFILE_DEFERRED;
@@ -89,9 +83,7 @@ static inline const char *dsp54_rf_timing_profile_name(
 {
     switch (profile) {
     case DSP54_RF_TIMING_PROFILE_TIMED: return "timed";
-    case DSP54_RF_TIMING_PROFILE_SHORT: return "short";
     case DSP54_RF_TIMING_PROFILE_IMMEDIATE: return "immediate";
-    case DSP54_RF_TIMING_PROFILE_RETAINED: return "retained";
     case DSP54_RF_TIMING_PROFILE_DEFERRED: return "deferred";
     case DSP54_RF_TIMING_PROFILE_UNKNOWN:
     default: return "unknown";
@@ -100,18 +92,13 @@ static inline const char *dsp54_rf_timing_profile_name(
 
 typedef struct Dsp54RfScheduleSnapshot {
     uint64_t active_deadline;
-    uint64_t retained_deadline;
     uint32_t rf_block_generation;
-    uint8_t retained_valid;
 } Dsp54RfScheduleSnapshot;
 
-/* By-value inputs and result for the existing RX block-clock producer gate.
- * The profile fields describe the current P04/P29 profile; active preserves
- * the existing CTSI contract, and due is set only after its deadline advance
- * succeeds. */
+/* By-value inputs and result for the RX block-clock producer gate. Profile
+ * fields describe the current P04/P29 state; active uses the shared
+ * local-epoch predicate, and due is set only after deadline advance succeeds. */
 typedef struct Dsp54RfRxBlockGateVector {
-    uint8_t clock_enabled;
-    uint8_t async_force;
     uint8_t rx_enabled;
     uint8_t rf_enabled;
     uint8_t short_profile;
@@ -122,6 +109,14 @@ typedef struct Dsp54RfRxBlockGateVector {
     uint8_t active;
     uint8_t due;
 } Dsp54RfRxBlockGateVector;
+
+/* Shared production/observer predicate for an armed local-epoch RX block. */
+static inline int dsp54_rf_rx_block_active(
+    const Dsp54RfRxBlockGateVector *g)
+{
+    return g && g->rx_enabled && g->rf_enabled && g->deadline_armed &&
+           g->local_epoch_valid;
+}
 
 typedef struct Dsp54RfScheduleEvent {
     Dsp54RfScheduleEventKind kind;
@@ -186,8 +181,7 @@ typedef enum Dsp54RfCounterP01Cause {
     DSP54_RF_COUNTER_P01_CAUSE_NONE = 0,
     DSP54_RF_COUNTER_P01_CAUSE_API_PAYLOAD_WRITE,
     DSP54_RF_COUNTER_P01_CAUSE_TIMER_ASSERT,
-    DSP54_RF_COUNTER_P01_CAUSE_DSP_ACK,
-    DSP54_RF_COUNTER_P01_CAUSE_MCU_FIQ_ACK_STROBE,
+    DSP54_RF_COUNTER_P01_CAUSE_MCU_FIQ_ACK_STROBE = 4,
     DSP54_RF_COUNTER_P01_CAUSE_DSP_PA1_ACK,
     DSP54_RF_COUNTER_P01_CAUSE_OUTPUT_TRANSFER_COMPLETE,
 } Dsp54RfCounterP01Cause;

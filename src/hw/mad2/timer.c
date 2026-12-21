@@ -1,11 +1,103 @@
-// MAD2 interrupt-controller poll (refactor Phase 10: src/hw/mad2/timer.c):
-// the lowest-pending unmasked IRQ/FIQ reads. Pure observation over the
-// device struct (const Mad2*); the edge-raising tick driver lives in
-// src/machine/scheduler.c.
+/* MAD2 timer clocks and interrupt delivery. */
+#include "hw/mad2/mmio.h"
 
-#include "hw/mad2/mad2.h"
+/* Sleep advances every 32 raw pulses. On entry to phases 1, 2 and
+ * 3 the divider misses that pulse. Four sleep steps consume 125
+ * divider pulses in 128 raw pulses. Count from power-on so a divider
+ * write cannot move the common sleep phase. */
+static uint64_t timer_units(uint64_t raw)
+{
+    return raw - raw / 32u + raw / 128u;
+}
 
-#include <stdint.h>
+/* First raw pulse at which the requested divider pulse has occurred. */
+static uint64_t raw_pulse(uint64_t units)
+{
+    unsigned tail = (unsigned)(units % 125u);
+    return 128u * (units / 125u) + tail + (tail ? (tail - 1u) / 31u : 0u);
+}
+
+static uint16_t timer_count(const CtsiTimer0 *t, uint64_t units)
+{
+    return (uint16_t)(t->base + (units - t->origin) / (t->divider + 1u));
+}
+
+uint16_t ctsi_t0_value(const CtsiTimer0 *t, uint64_t now)
+{
+    return timer_count(t, timer_units(now / MAD2_PULSE));
+}
+
+uint8_t ctsi_t0_countdown(const CtsiTimer0 *t, uint64_t now)
+{
+    uint64_t units = timer_units(now / MAD2_PULSE);
+    return (uint8_t)(t->divider - (units - t->origin) % (t->divider + 1u));
+}
+
+/* Schedule just the next observable compare transition. The comparator
+ * samples the preceding count on a raw edge. Once acknowledged it has
+ * to sample a low level before another high can latch. */
+static void timer_schedule(CtsiTimer0 *t, uint64_t cycle)
+{
+    uint64_t raw = cycle / MAD2_PULSE;
+    uint64_t units = timer_units(raw);
+    uint16_t delta = (uint16_t)(t->dest - timer_count(t, units));
+    /* For a low sample, wait one increment if still equal. A
+     * mismatch can be sampled on the very next raw edge. */
+    if (t->wait_low)
+        delta = delta == 0u ? 1u : 0u;
+    if (delta) {
+        unsigned period = t->divider + 1u;
+        uint64_t start = units - (units - t->origin) % period;
+        raw = raw_pulse(start + (uint64_t)delta * period);
+    }
+    t->sample = (raw + 1u) * MAD2_PULSE;
+}
+
+void ctsi_t0_init(CtsiTimer0 *t)
+{
+    *t = (CtsiTimer0){ .divider = 31, .dest = 0xffff, .reload = UINT64_MAX };
+    timer_schedule(t, 0);
+}
+
+void ctsi_t0_write_div(CtsiTimer0 *t, uint64_t now, uint8_t value)
+{
+    /* A same-value write reloads too. The old countdown continues
+     * through the transfer edge, even when it expires on that edge. */
+    t->next_divider = value;
+    t->reload = (now / MAD2_PULSE + 3u) * MAD2_PULSE;
+}
+
+void ctsi_t0_rearm(CtsiTimer0 *t, uint64_t now, bool cleared)
+{
+    if (cleared)
+        t->wait_low = 1;
+    timer_schedule(t, now);
+}
+
+bool ctsi_t0_service(CtsiTimer0 *t, uint64_t now)
+{
+    bool match = false;
+    for (uint64_t at; (at = ctsi_t0_deadline(t)) <= now;) {
+        if (at == t->sample) {
+            if (t->wait_low)
+                t->wait_low = 0;
+            else {
+                match = true;
+                t->sample = UINT64_MAX; /* disarmed until acknowledged */
+            }
+        }
+        if (at == t->reload) {
+            uint64_t units = timer_units(at / MAD2_PULSE);
+            t->base = timer_count(t, units);
+            t->origin = units;
+            t->divider = t->next_divider;
+            t->reload = UINT64_MAX;
+        }
+        if (t->sample != UINT64_MAX)
+            timer_schedule(t, at);
+    }
+    return match;
+}
 
 int mad2_irq_poll(const Mad2* m) {
     int irq = -1;

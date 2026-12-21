@@ -399,8 +399,7 @@ static void test_event_aux_control(Dct3Machine *mach, const DspOps *ops,
     mad2_write(mach, 0, hpi + 2u * (head + 1u), 2, version == 4 ? 0 : 0x0080u);
     mad2_write(mach, 0, hpi + 2u * (head + 2u), 2, version == 4 ? 0x010au : 0x0104u);
     mad2_write(mach, 0, hpi + 0xa4u, 2, head + 3u);
-    if (version == 6)
-        mad2_write(mach, 0, 0x20008u, 1, 2);
+    mad2_write(mach, 0, 0x20008u, 1, 2);
     advance_boot_event(mach, ops, ctx, svc);
     const uint64_t consumed = mach->mad2.rtc_mono;
     const uint64_t command = consumed + (version == 4 ? 10u : 14u);
@@ -546,6 +545,7 @@ static void test_event_cold_boot(bool fault_case)
         const uint32_t version = 4u + i * 2u;
         mach.mad2.model = profiles[i];
         CHECK(machine_attach_dsp_cold_boot(&mach, version, trailer) == 0);
+        CHECK((mach.mad2.fiq_pending & 3u) == 2u);
         const DspOps *ops = machine_active_dsp(&mach);
         void *ctx = machine_dsp_ctx(&mach.mad2, ops);
 
@@ -727,17 +727,18 @@ static void test_event_cold_boot(bool fault_case)
         CHECK(ops->next_wake(ctx, &svc) == UINT64_MAX);
 
         if (version == 6) {
-            mad2_write(&mach, 0, 0x20009u, 1, 1u << 4);
-            mad2_write(&mach, 0, hpi + 0xa8u, 2, 0x900fu);
-            mad2_write(&mach, 0, hpi + 0xe0u, 2, 1);
-            CHECK(ops->next_wake(ctx, &svc) == UINT64_MAX);
-            mad2_write(&mach, 0, 0x30000u, 1, 4);
-            CHECK(ops->next_wake(ctx, &svc) == UINT64_MAX);
-            mad2_write(&mach, 0, 0x30001u, 1, 4);
-            mach.mad2.rtc_mono = ops->next_wake(ctx, &svc);
-            ops->advance_to(ctx, &svc, mach.mad2.rtc_mono);
-            CHECK(mad2_read(&mach, 0, hpi + 0xe0u, 2, 0) == 0);
-            CHECK(mach.mad2.irq_pending & (1u << 4));
+            for (unsigned lane = 0; lane < 2; ++lane) {
+                mad2_write(&mach, 0, 0x20009u, 1, 1u << 4);
+                mad2_write(&mach, 0, hpi + 0xa8u, 2, 0x900fu);
+                mad2_write(&mach, 0, hpi + 0xe0u, 2, 1);
+                CHECK(ops->next_wake(ctx, &svc) == UINT64_MAX);
+                mad2_write(&mach, 0, 0x30000u + lane, 1, 4);
+                CHECK(ops->next_wake(ctx, &svc) != UINT64_MAX);
+                mach.mad2.rtc_mono = ops->next_wake(ctx, &svc);
+                ops->advance_to(ctx, &svc, mach.mad2.rtc_mono);
+                CHECK(mad2_read(&mach, 0, hpi + 0xe0u, 2, 0) == 0);
+                CHECK(mach.mad2.irq_pending & (1u << 4));
+            }
 
             /* The host waits for an empty short mailbox before requesting
              * sweep continuation pages. */
@@ -756,10 +757,10 @@ static void test_event_cold_boot(bool fault_case)
         mad2_write(&mach, 0, hpi + 4u, 4, 0x00d00003u);
         mad2_write(&mach, 0, hpi + 8u, 4, 0x0101e000u);
         mad2_write(&mach, 0, hpi + 0xa4u, 2, 6u);
-        if (version == 6) {
-            CHECK(ops->next_wake(ctx, &svc) == UINT64_MAX);
-            mad2_write(&mach, 0, 0x20008u, 1, 2);
-        }
+        CHECK(ops->next_wake(ctx, &svc) == UINT64_MAX);
+        mad2_write(&mach, 0, 0x20008u, 1, 1u);
+        CHECK(ops->next_wake(ctx, &svc) == UINT64_MAX);
+        mad2_write(&mach, 0, 0x20008u, 1, 2u);
         CHECK(mad2_read(&mach, 0, hpi + 0xa6u, 2, 0) == 0);
         CHECK(!(mach.mad2.fiq_pending & 2u));
         mach.mad2.rtc_mono = ops->next_wake(ctx, &svc);
@@ -771,8 +772,7 @@ static void test_event_cold_boot(bool fault_case)
         mad2_write(&mach, 0, hpi + 12u, 4, 0x06701304u);
         mad2_write(&mach, 0, hpi + 16u, 4, 0x12345678u);
         mad2_write(&mach, 0, hpi + 0xa4u, 2, 10u);
-        if (version == 6)
-            mad2_write(&mach, 0, 0x20008u, 1, 2);
+        mad2_write(&mach, 0, 0x20008u, 1, 2);
         mach.mad2.rtc_mono = ops->next_wake(ctx, &svc);
         ops->advance_to(ctx, &svc, mach.mad2.rtc_mono);
         CHECK(mad2_read(&mach, 0, hpi + 0xa6u, 2, 0) == 10);
@@ -792,8 +792,7 @@ static void test_event_cold_boot(bool fault_case)
         for (unsigned address = 24; address < 44; address += 4)
             mad2_write(&mach, 0, hpi + address, 4, 0);
         mad2_write(&mach, 0, hpi + 0xa4u, 2, 22u);
-        if (version == 6)
-            mad2_write(&mach, 0, 0x20008u, 1, 2);
+        mad2_write(&mach, 0, 0x20008u, 1, 2);
         mad2_write(&mach, 0, 0x20009u, 1, 1u << 4);
         mach.mad2.rtc_mono = ops->next_wake(ctx, &svc);
         ops->advance_to(ctx, &svc, mach.mad2.rtc_mono);
@@ -824,8 +823,7 @@ static void test_event_cold_boot(bool fault_case)
 
         mad2_write(&mach, 0, hpi + 44, 4, 0x02700d00u);
         mad2_write(&mach, 0, hpi + 0xa4u, 2, 24u);
-        if (version == 6)
-            mad2_write(&mach, 0, 0x20008u, 1, 2);
+        mad2_write(&mach, 0, 0x20008u, 1, 2);
         mach.mad2.rtc_mono = ops->next_wake(ctx, &svc);
         ops->advance_to(ctx, &svc, mach.mad2.rtc_mono);
         CHECK(mad2_read(&mach, 0, hpi + 0xa6u, 2, 0) == 24);
@@ -860,8 +858,7 @@ static void test_event_cold_boot(bool fault_case)
              * The first notification preserves the consumer cursor. */
             mad2_write(&mach, 0, hpi + 48u, 2, 0x0253u);
             mad2_write(&mach, 0, hpi + 0xa4u, 2, 25u);
-            if (version == 6)
-                mad2_write(&mach, 0, 0x20008u, 1, 2);
+            mad2_write(&mach, 0, 0x20008u, 1, 2);
             mach.mad2.rtc_mono = ops->next_wake(ctx, &svc);
             CHECK(mach.mad2.rtc_mono != UINT64_MAX);
             ops->advance_to(ctx, &svc, mach.mad2.rtc_mono);
@@ -870,8 +867,7 @@ static void test_event_cold_boot(bool fault_case)
 
             mad2_write(&mach, 0, hpi + 50u, 2, 0u);
             mad2_write(&mach, 0, hpi + 0xa4u, 2, 26u);
-            if (version == 6)
-                mad2_write(&mach, 0, 0x20008u, 1, 2);
+            mad2_write(&mach, 0, 0x20008u, 1, 2);
             mach.mad2.rtc_mono = ops->next_wake(ctx, &svc);
             const uint64_t fault_rtc = mach.mad2.rtc_mono;
             CHECK(fault_rtc != UINT64_MAX);
@@ -1029,8 +1025,7 @@ static void test_event_cold_boot(bool fault_case)
          * consume it nor post its reply after the worker is reset. */
         mad2_write(&mach, 0, hpi + 48u, 4, 0x02700d00u);
         mad2_write(&mach, 0, hpi + 0xa4u, 2, 26u);
-        if (version == 6)
-            mad2_write(&mach, 0, 0x20008u, 1, 2);
+        mad2_write(&mach, 0, 0x20008u, 1, 2);
         const uint64_t old_deadline = ops->next_wake(ctx, &svc);
         CHECK(old_deadline > mach.mad2.rtc_mono && old_deadline != UINT64_MAX);
         if (version == 4) {

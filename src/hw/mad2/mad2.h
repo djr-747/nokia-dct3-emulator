@@ -35,6 +35,20 @@ typedef struct Dct3Machine Dct3Machine;
 
 typedef int (*Dct3AudioInput)(Mad2 *, int, uint64_t sample_cycle, int16_t *);
 
+/* The programmed divider transfers to the running countdown on a
+ * later prescaler edge. Counter and countdown are projections from
+ * the last transfer, including when the divider is unchanged. */
+typedef struct {
+    uint64_t origin;           // elapsed Timer0 pulses at the last load
+    uint64_t reload;           // pending divider transfer, ARM cycles
+    uint64_t sample;           // next low or high sample, ARM cycles
+    uint16_t base;             // count at origin
+    uint16_t dest;
+    uint8_t divider;
+    uint8_t next_divider;
+    uint8_t wait_low;          // acknowledged, needs a sampled mismatch
+} CtsiTimer0;
+
 struct Mad2 {
     int verbose;                // log decoded CCONT/LCD transactions
     Dsp54RfProtocol board_protocol;  // selected at construction, including warm reset
@@ -148,36 +162,19 @@ struct Mad2 {
     // (WDTRESET=1 to arm). Service-mode inhibit (WDTSERVICE) logs WDT=0 instead
     // of latching power_off. Toggle via dct3_web_set_wdt_service.
 
-    // --- Timer1 free-running counter + FIQ5 overflow + 0x16 enable -----------
-    // MADos Timer1 (hw/timer.c) is a 16-bit free-running time base at IO_CTSI_TMR1
-    // (I/O 0x20004); timer_get_raw_time reads the 16-bit value, and on overflow the
-    // handler timer_int_handler_time accumulates +0x7FFF on FIQ5 (int_fiq_set_handler
-    // 0x05). Enable/disable is in IO_PUP_FIQ8 (I/O 0x20016) bit0 (EN) / bit2 (MSK):
-    // timer_disable clears bit0 + sets bit2, timer_enable does the inverse. We derive
-    // the 16-bit counter from CPU cycles, raise FIQ5 on each wrap (only while enabled
-    // and unmasked per 0x16), so a firmware timer-disable actually quiesces it.
-    uint8_t  fiq8_ctrl;         // I/O 0x20016 IO_PUP_FIQ8 (ct_timer): bit0 EN, bit1 ACT, bit2 MSK
-    uint8_t  t1_ovf_en;         // FIQ5/Timer1-overflow interrupt enable (decoupled from fiq8_ctrl)
-    uint16_t t1_counter;        // 0x20004 Timer1 free-running 16-bit value (derived from cycles) — LEGACY, now lazy via mad2_t1_value
-    uint16_t t1_last;           // last sampled value (for wrap detection) — LEGACY (pre cached-target)
-    uint64_t t1_wrap_next;      // cycle-cached next 16-bit-wrap target (per-tick compare; recomputed at edge)
-    uint64_t t1_overflows;      // count of FIQ5 (Timer1-overflow) interrupts raised
-    uint32_t t1_hz;             // Timer1/CTSI tick rate saved with the counter state
-    uint32_t fiq8_hz;           // FIQ8 centisecond clock rate saved with the timer state
+    CtsiTimer0 t0;
+    uint32_t timer0_matches;
+    uint64_t sleep_next;        // first count after the 15-bit wrap
+    uint8_t  fiq8_ctrl;         // 0x16 EN, ACT and MSK
     uint8_t  intctrl_gate;      // master interrupt gating policy saved with the controller state
-    uint64_t fiq8_next_cyc;     // explicit next ct_timer/FIQ8 deadline (0 = disabled/masked)
-    uint64_t fiq8_ticks;        // count of FIQ8 ct_timer interrupts raised (centisecond tick)
+    uint64_t fiq8_next_cyc;     // next ACT deadline (0 = disabled)
+    uint64_t fiq8_ticks;        // activity ticks, including masked ticks
 
     // MBUS UART transmit engine (0x18 control / 0x19 status / 0x1A data) +
     // receive FIFO — hw/mbus/mbus.h carries the register/behavior contract
     // (held by value; zeroed with the machine).
     MbusState mbus;
     uint8_t  audio_accessory; // Physical attachment, hook and GenIO edge state. Zero is empty.
-
-    // Keep these slots at their original offsets in the MCORE snapshot.
-    uint32_t retired_fiq4_period;
-    uint32_t timer0_matches;    // Timer0 destination matches that raise FIQ4
-    uint64_t reserved_fiq4_deadline;
 
     // DSP code-block upload handshake (boot). The MCU uploads DSP code blocks from
     // its own list; per block it copies the data into shared RAM, writes the reply
@@ -238,11 +235,6 @@ struct Mad2 {
     // (F-A: the keep-alive suppress latch moved into DspDriverState.
     // COSIM-GROUNDED: the real ROM-4 DSP is SILENT on MDIRCV at standby —
     // it has no 0xE4 MDI-activity watchdog to feed. Default 0.)
-    uint16_t t0_div;            // 0x0F  Timer0 divider
-    uint16_t t0_dest;          // 0x12  Timer0 destination -> IRQ4
-    uint16_t t0_counter;        // 0x10  Timer0 current value (derived from cycles)
-    uint16_t t0_last;           // for edge/crossing detection
-    uint16_t t0_offset;         // continuity offset: keeps the count fixed across a divider change
     uint64_t irqs_raised;       // delivered count
     uint64_t fiqs_raised;       // delivered FIQ count (MBUS TxD etc.)
 
@@ -575,6 +567,16 @@ static inline void mad2_ack_irq  (Mad2* m, int line) { m->irq_pending &= (uint8_
 
 // Persist the serial-bus external 24C16 EEPROM (5110/6110/3210) to a file — EE5110SAVE bake/persist.
 void ext_eeprom_save(Mad2* m, const char* path);
+
+static inline void mad2_advance_clock(Mad2 *m, uint32_t cycles)
+{
+    /* The core rebases its signed instruction clock at DCT3_EVENT_SLICE. */
+    uint32_t delta = cycles - m->rtc_last_cyc;
+    if (cycles < m->rtc_last_cyc)
+        delta += 0x20000000u;
+    m->rtc_mono += delta;
+    m->rtc_last_cyc = cycles;
+}
 
 // Advance the timers from the CPU cycle count and latch timer IRQs.
 // `dsp` is the resolved backend (machine_active_dsp at the composition edge):

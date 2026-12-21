@@ -160,13 +160,6 @@ int  dsp54_diag_hwtrace_take(unsigned *count);      /* count == &quota(kind) */
 unsigned *dsp54_diag_hwtrace_quota(Dsp54DiagQuota q);
 int  dsp54_diag_hwtrace_take_report(void);
 
-/* CTSI counter/free-frame diagnostics retain their historical bounded
- * quotas, but their state belongs to this diagnostics module. */
-int  dsp54_diag_ctsi_counter_admit(int enabled);
-int  dsp54_diag_ctsi_install_admit(int enabled);
-int  dsp54_diag_ctsi_freeframe_admit(void);
-void dsp54_diag_ctsi_install_reset(void);
-
 /* DSPIFAUDIT: every MCU access to the DSPIF/CTSI MMIO blocks
  * (DSP54_DSPIFAUDIT). */
 struct Mad2;

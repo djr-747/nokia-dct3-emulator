@@ -9,8 +9,9 @@
 typedef struct Dsp54RfCounter {
     uint16_t top;
     uint16_t loaded_count;
-    /* ROM6 P10: nine-bit count of fine-counter rollovers (bench verified). */
+    /* P10 advances only on P0D carries. P11 is its inclusive top. */
     uint16_t loaded_rollovers;
+    uint16_t coarse_top;
     uint64_t anchor_tick;
     /* Stable identity of the current handset-local timing epoch; unlike
      * anchor_tick this does not change on ordinary phase-preserving loads. */
@@ -64,6 +65,14 @@ Dsp54RfCounterStatus dsp54_rf_counter_read(const Dsp54RfCounter *counter,
 
 Dsp54RfCounterStatus dsp54_rf_counter_read_rollovers(
     const Dsp54RfCounter *counter, uint64_t now, uint16_t *rollovers);
+
+/* P10/P11 writes retain the fine count and its next tick. */
+Dsp54RfCounterStatus dsp54_rf_counter_write_coarse(
+    Dsp54RfCounter *counter, uint64_t now, int top, uint16_t value);
+
+/* Next rising coarse equality, irrespective of the fine compare. */
+Dsp54RfCounterStatus dsp54_rf_counter_next_coarse(
+    const Dsp54RfCounter *counter, uint64_t now, uint16_t target, uint64_t *tick);
 
 /* Return the absolute monotonic tick at which target is next equal to the
  * derived counter. This query has no IRQ, one-shot, or re-arm side effect.

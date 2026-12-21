@@ -344,8 +344,7 @@ void rf_capture_lifecycle_emit(Dsp54MachineStamp now, void *rf_arg, const char *
     dsp54_ports_trace_life(g_rf_lifecycle_n, event, reason,
                            g_host_cycle, now.mono_cycles, now.dsp_steps,
                            life_mode, life_desc, &rf, &cap,
-                           g_rf_block_next, g_rf_block_retained_next,
-                           g_rxstream_on);
+                           g_rf_block_next, g_rxstream_on);
 }
 
 /* Setup-generation observer used only by the bounded after-window ledger.
@@ -632,20 +631,15 @@ void p29trace_emit(Dsp54MachineStamp now, void *rf_arg, char dir, uint16_t pa, u
     dsp54_ports_trace_p29(trace_n++, dir, pa, val,
                           g_host_cycle, now.mono_cycles, now.dsp_steps,
                           g_port3_latch, g_port4_latch,
-                          g_ctsi_counter_block.count,
-                          g_ctsi_counter_block.period,
-                          g_ctsi_counter_block.shadow_valid ? 1u : 0u,
-                          g_ctsi_counter_block.shadow_period,
-                          g_ctsi_counter_block.shadow_edges,
-                          g_ctsi_epoch.p0e_last,
+                          ctsi_fine_sample(now),
+                          g_bc->rf_frame_counter.counter.top + 1u,
+                          g_bc->rf_frame_counter.counter.top,
                           g_frame_tick_next, g_rf_block_next,
-                          g_slottimer_deadline,
-                          g_ctsi_free_frame_valid ? 1u : 0u,
-                          g_ctsi_free_frame_next,
-                          g_ctsi_free_frame_generation,
-                          g_bc->ctsi_port0f_active_value,
-                          g_bc->ctsi_port0f_active_phasebank,
-                          g_bc->ctsi_port0f_phasebank_selected,
+                          g_bc->rf_frame_counter.fine_deadline,
+                          g_bc->rx_frame_next, g_bc->sch_frame_origin,
+                          g_bc->rf_frame_counter.compare,
+                          g_bc->ctsi_rx_compare_selected,
+                          g_bc->ctsi_rx_capture_selected,
                           g_bc->ctsi_rx_frame_hold,
                           g_bc->fcch_epoch_stage,
                           g_bc->fcch_epoch_p29_stage,

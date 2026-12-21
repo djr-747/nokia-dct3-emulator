@@ -36,7 +36,6 @@ void dsp54_bridge_arm_startup_diagnostics(
     int log_enabled,
     int cosim_enabled,
     int ratio,
-    int intvec,
     const Dsp54ImageSpec *image,
     const char *program_path,
     size_t program_bytes)
@@ -117,7 +116,6 @@ void dsp54_bridge_arm_startup_diagnostics(
             .protocol = image ? (unsigned)image->protocol : 0u,
             .cosim = cosim_enabled,
             .ratio = ratio,
-            .intvec = intvec,
             .path = program_path,
             .image = image ? image->name : "?",
         };

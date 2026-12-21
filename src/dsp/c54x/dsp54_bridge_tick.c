@@ -146,391 +146,50 @@ void dsp54_bridge_tx_iq_observer_bind(
         bridge->rach_service.tx_iq_observer = observer;
 }
 
-/* Export one validated handset-local hardware clock to the neutral COBBA
- * lane scheduler.  The provider is selected from the actual programmed RF
- * counter or anchored CTSI state; BTS time, image identity, freeframe probes,
- * and rephase knobs are intentionally outside this contract. */
-static enum Dsp54TxTimingProvider c54x_native_tx_provider(
-    const Dsp54BridgeCtx *bridge, Dsp54MachineStamp now)
+/* The local serving clock also supplies the release edge of a queued
+ * RACH. Before serving sync, a programmed GSM period and an armed fine
+ * match expose wrap and compare independently to the TX scheduler. */
+int c54x_native_tx_timing(Dsp54BridgeCtx *bridge, Dsp54MachineStamp now,
+                          CobbaRfTxTiming *out)
 {
-    const Dsp54RfCounter *rf;
-    const Dsp54CounterBlock *ctsi;
-    int rf_ready, ctsi_ready;
-    uint64_t rf_anchor;
-
-    if (!bridge)
-        return DSP54_TX_TIMING_PROVIDER_NONE;
-    rf = &bridge->rf_frame_counter.counter;
-    ctsi = &bridge->counter;
-    rf_ready = rf->configured && rf->valid && rf->epoch_generation != 0u &&
-               c54x_rf_frame_period(&bridge->rf_frame_counter);
-    ctsi_ready = ctsi->valid && ctsi->frame_anchored &&
-                 ctsi->period == GSM_QS_PER_FRAME;
-    if (rf_ready && now.mono_cycles / GSM_QS_PER_MCU_CYCLE <
-                    rf->anchor_tick)
-        rf_ready = 0;
-    if (ctsi_ready && now.mono_cycles < ctsi->tick_cycle)
-        ctsi_ready = 0;
-    if (!rf_ready)
-        return ctsi_ready ? DSP54_TX_TIMING_PROVIDER_CTSI_COUNTER
-                          : DSP54_TX_TIMING_PROVIDER_NONE;
-    if (!ctsi_ready)
-        return DSP54_TX_TIMING_PROVIDER_RF_COUNTER;
-    if (rf->anchor_tick > UINT64_MAX / GSM_QS_PER_MCU_CYCLE)
-        return DSP54_TX_TIMING_PROVIDER_CTSI_COUNTER;
-    rf_anchor = rf->anchor_tick * GSM_QS_PER_MCU_CYCLE;
-    if (rf_anchor > ctsi->tick_cycle)
-        return DSP54_TX_TIMING_PROVIDER_RF_COUNTER;
-    if (rf_anchor < ctsi->tick_cycle)
-        return DSP54_TX_TIMING_PROVIDER_CTSI_COUNTER;
-    return DSP54_TX_TIMING_PROVIDER_NONE;
-}
-
-static void c54x_sync_rf_anchor_epoch(Dsp54BridgeCtx *bridge)
-{
-    uint32_t rf_epoch;
-
-    if (!bridge)
-        return;
-    rf_epoch = dsp54_bridge_rf_anchor_epoch(&bridge->rf_frame_counter);
-    if (!rf_epoch)
-        return;
-    if (!bridge->epoch.rf_anchor_epoch_seen) {
-        bridge->epoch.rf_anchor_epoch_seen = rf_epoch;
-        if (!bridge->epoch.unified_anchor_generation)
-            bridge->epoch.unified_anchor_generation = 1u;
-        return;
-    }
-    if (bridge->epoch.rf_anchor_epoch_seen == rf_epoch)
-        return;
-    bridge->epoch.rf_anchor_epoch_seen = rf_epoch;
-    if (bridge->epoch.unified_anchor_generation == UINT64_MAX)
-        bridge->epoch.unified_anchor_generation = 1u;
-    else if (!bridge->epoch.unified_anchor_generation)
-        bridge->epoch.unified_anchor_generation = 1u;
-    else
-        ++bridge->epoch.unified_anchor_generation;
-}
-
-static int c54x_ctsi_tx_counter_advance(Dsp54BridgeCtx *bridge,
-                                        Dsp54MachineStamp now)
-{
-    Dsp54CounterBlock *counter;
-    uint64_t scale, ticks;
-
-    if (!bridge)
+    const uint64_t scale = GSM_QS_PER_MCU_CYCLE;
+    if (!out || !bridge)
         return 0;
-    counter = &bridge->counter;
-    if (!counter->valid || !counter->period ||
-        bridge->slottimer_scale <= 0 || now.mono_cycles < counter->tick_cycle)
-        return 0;
-    scale = (uint64_t)bridge->slottimer_scale;
-    const uint64_t elapsed = now.mono_cycles - counter->tick_cycle;
-    if (elapsed < scale)
-        return 1;
-    ticks = elapsed / scale;
-    counter->tick_cycle += ticks * scale;
-    if (!counter->shadow_valid) {
-        counter->count = (uint32_t)((counter->count + ticks) %
-                                    counter->period);
-        return 1;
-    }
-    while (ticks) {
-        uint64_t to_edge = counter->period - counter->count;
-        if (ticks < to_edge) {
-            counter->count += (uint32_t)ticks;
-            break;
-        }
-        ticks -= to_edge;
-        counter->count = 0u;
-        if (counter->shadow_edges)
-            --counter->shadow_edges;
-        if (!counter->shadow_edges) {
-            counter->period = counter->shadow_period;
-            counter->shadow_period = 0u;
-            counter->shadow_valid = 0;
-        }
-    }
-    return 1;
-}
-
-static int c54x_native_tx_timing_observe(
-    Dsp54BridgeCtx *bridge, Dsp54MachineStamp now,
-    CobbaRfTxTiming *out, Dsp54TxTimingSnapshot *snapshot)
-{
-    enum Dsp54TxTimingProvider provider;
-    uint64_t scale;
-    /* An independent projection can mutate the serialized equality cache,
-     * even when it observes a timestamp outside the current grant. */
-    if (bridge && bridge->sem.rf_runtime)
+    if (bridge->sem.rf_runtime)
         bridge->sem.rf_runtime->tail_until = 0;
-
-    if (snapshot) {
-        memset(snapshot, 0, sizeof *snapshot);
-        snapshot->service_now = now.mono_cycles;
-        snapshot->scale = bridge && bridge->slottimer_scale > 0
-                        ? (uint64_t)bridge->slottimer_scale : 0u;
-        if (bridge) {
-            const Dsp54RfCounter *rf_counter =
-                &bridge->rf_frame_counter.counter;
-            snapshot->counter_top = bridge->rf_frame_counter.counter.top;
-            snapshot->counter_loaded_count =
-                bridge->rf_frame_counter.counter.loaded_count;
-            snapshot->counter_valid = rf_counter->valid ? 1u : 0u;
-            snapshot->counter_anchored = rf_counter->valid ? 1u : 0u;
-            snapshot->counter_period = (uint32_t)rf_counter->top + 1u;
-            if (rf_counter->anchor_tick <=
-                UINT64_MAX / (uint64_t)GSM_QS_PER_MCU_CYCLE)
-                snapshot->counter_tick = rf_counter->anchor_tick *
-                    (uint64_t)GSM_QS_PER_MCU_CYCLE;
-            snapshot->compare_value = bridge->rf_frame_counter.compare;
-            snapshot->compare_valid = bridge->rf_frame_counter.compare_valid;
-            snapshot->compare_armed = bridge->rf_frame_counter.compare_armed;
-        }
-    }
-
-    if (!out) {
-        if (snapshot)
-            snapshot->gate = DSP54_TX_TIMING_NO_OUTPUT;
-        return 0;
-    }
-    if (!bridge) {
-        if (snapshot)
-            snapshot->gate = DSP54_TX_TIMING_COUNTER_INVALID;
-        return 0;
-    }
-    /* SCH-seeded TX frame epoch (oracle path, passing 2026-09-01): the
-     * local SCH compare rides a dedicated 5000-qs lattice whose phase is
-     * the capture-derived sub-frame position, honest by construction.  The
-     * bias-accumulated CTSI counter grid below sits 267 qs off that
-     * lattice at TCH time, so prefer the epoch whenever its seed is live
-     * and fall back to the counter grid only when the seed is stale. */
-    if (g_hot_env.ctsi_freeframe && bridge->tx_frame_epoch_valid) {
-        uint64_t epoch_scale = bridge->slottimer_scale > 0
-                             ? (uint64_t)bridge->slottimer_scale : 0u;
-        uint64_t frame_period = ctsi_free_frame_period_cycles();
-
-        if (epoch_scale && frame_period &&
-            ctsi_tx_frame_epoch_advance(now) &&
-            bridge->tx_frame_epoch_next &&
-            bridge->tx_frame_epoch_phase_qs < 5000u) {
-            memset(out, 0, sizeof *out);
-            out->now_cycle = now.mono_cycles;
-            out->frame_next = bridge->tx_frame_epoch_next;
-            out->frame_period_cycles = frame_period;
-            out->timing_generation = bridge->tx_frame_epoch_generation
-                                   ? bridge->tx_frame_epoch_generation : 1u;
-            out->anchor_generation = g_ctsi_trace_epoch_generation
-                                   ? g_ctsi_trace_epoch_generation : 1u;
-            out->cycles_per_qs = (uint32_t)epoch_scale;
-            out->frame_phase_qs = bridge->tx_frame_epoch_phase_qs;
-            out->unified_valid = 1;
-            out->phase_valid = 1;
-            if (snapshot) {
-                snapshot->provider = DSP54_TX_TIMING_PROVIDER_TX_EPOCH;
-                snapshot->gate = DSP54_TX_TIMING_OK;
-            }
-            return 1;
-        }
-    }
-    if (bridge->slottimer_scale > 0 &&
-        bridge->rf_frame_counter.epoch_scale != (uint32_t)bridge->slottimer_scale)
-        dsp54_bridge_rf_counter_note_scale(
-            &bridge->rf_frame_counter,
-            (uint32_t)bridge->slottimer_scale);
-    provider = c54x_native_tx_provider(bridge, now);
-    if (provider == DSP54_TX_TIMING_PROVIDER_RF_COUNTER)
-        c54x_sync_rf_anchor_epoch(bridge);
-    if (snapshot)
-        snapshot->provider = provider;
-    if (provider == DSP54_TX_TIMING_PROVIDER_NONE) {
-        if (snapshot)
-            snapshot->gate = (bridge->rf_frame_counter.counter.configured &&
-                              bridge->rf_frame_counter.counter.valid &&
-                              bridge->counter.valid &&
-                              bridge->counter.frame_anchored)
-                           ? DSP54_TX_TIMING_PROVIDER_AMBIGUOUS
-                           : DSP54_TX_TIMING_COUNTER_INVALID;
-        return 0;
-    }
-    scale = provider == DSP54_TX_TIMING_PROVIDER_RF_COUNTER
-          ? (uint64_t)GSM_QS_PER_MCU_CYCLE
-          : (bridge->slottimer_scale > 0
-             ? (uint64_t)bridge->slottimer_scale : 0u);
-    if (!scale || scale > UINT32_MAX) {
-        if (snapshot)
-            snapshot->gate = DSP54_TX_TIMING_SCALE_INVALID;
-        return 0;
-    }
-    if (snapshot)
-        snapshot->scale = scale;
-    memset(out, 0, sizeof *out);
-    out->now_cycle = now.mono_cycles;
-    out->cycles_per_qs = (uint32_t)scale;
-    out->frame_phase_qs = 0u;
-    out->unified_valid = 1;
-    out->phase_valid = 1;
-    if (provider == DSP54_TX_TIMING_PROVIDER_RF_COUNTER) {
-        uint64_t now_qs = now.mono_cycles / GSM_QS_PER_MCU_CYCLE;
-        uint64_t wrap_qs = 0u;
-        uint64_t compare_qs = 0u;
-        uint16_t count = 0u;
-        /* Provider selection proved configured, loaded and at or past
-         * the anchor. Live lane scheduling uses only the equality
-         * deadlines, so only the snapshot needs this instantaneous count. */
-        Dsp54RfCounterStatus status = snapshot ? dsp54_rf_counter_read(
-            &bridge->rf_frame_counter.counter, now_qs, &count)
-            : DSP54_RF_COUNTER_OK;
-        /* A3: reuse the cached wrap/compare deadlines while the full
-         * counter-state key matches and both remain strictly future
-         * (the absolute next-equality ticks are pure functions of
-         * that state). Any programming, generation, anchor, or
-         * expiry change recomputes below. */
-        {
-            Dsp54BridgeRfCounter *fc = &bridge->rf_frame_counter;
-            int cache_hit = fc->cache_valid &&
-                status == DSP54_RF_COUNTER_OK &&
-                fc->cache_timing_generation == fc->timing_generation &&
-                fc->cache_epoch_generation ==
-                    fc->counter.epoch_generation &&
-                fc->cache_anchor_tick == fc->counter.anchor_tick &&
-                fc->cache_top == fc->counter.top &&
-                fc->cache_loaded_count == fc->counter.loaded_count &&
-                fc->cache_compare == fc->compare &&
-                fc->cache_compare_valid == fc->compare_valid &&
-                fc->cache_compare_armed == fc->compare_armed &&
-                now_qs < fc->cache_wrap_qs &&
-                now_qs < fc->cache_compare_qs;
-            if (cache_hit) {
-                wrap_qs = fc->cache_wrap_qs;
-                compare_qs = fc->cache_compare_qs;
-            } else if (!fc->compare_valid || !fc->compare_armed ||
-                status != DSP54_RF_COUNTER_OK ||
-                dsp54_rf_counter_next_equality_tick(
-                    &fc->counter, now_qs, 0u,
-                    DSP54_RF_COUNTER_STRICTLY_FUTURE, &wrap_qs) !=
-                    DSP54_RF_COUNTER_OK ||
-                dsp54_rf_counter_next_equality_tick(
-                    &fc->counter, now_qs, fc->compare,
-                    DSP54_RF_COUNTER_STRICTLY_FUTURE, &compare_qs) !=
-                    DSP54_RF_COUNTER_OK || wrap_qs > UINT64_MAX / scale ||
-                compare_qs > UINT64_MAX / scale) {
-                if (snapshot)
-                    snapshot->gate = DSP54_TX_TIMING_COUNTER_INVALID;
-                return 0;
-            } else {
-                fc->cache_wrap_qs = wrap_qs;
-                fc->cache_compare_qs = compare_qs;
-                fc->cache_timing_generation = fc->timing_generation;
-                fc->cache_epoch_generation =
-                    fc->counter.epoch_generation;
-                fc->cache_anchor_tick = fc->counter.anchor_tick;
-                fc->cache_top = fc->counter.top;
-                fc->cache_loaded_count = fc->counter.loaded_count;
-                fc->cache_compare = fc->compare;
-                fc->cache_compare_valid = fc->compare_valid;
-                fc->cache_compare_armed = fc->compare_armed;
-                fc->cache_valid = 1u;
-            }
-        }
-        out->frame_wrap_cycle = wrap_qs * scale;
-        out->compare_edge_cycle = compare_qs * scale;
-        out->frame_next = out->compare_edge_cycle;
-        out->frame_period_cycles =
-            ((uint64_t)bridge->rf_frame_counter.counter.top + 1u) * scale;
-        out->compare_value = bridge->rf_frame_counter.compare;
-        out->compare_valid = bridge->rf_frame_counter.compare_valid;
-        out->compare_armed = bridge->rf_frame_counter.compare_armed;
-        out->timing_generation = bridge->rf_frame_counter.timing_generation
-                               ? bridge->rf_frame_counter.timing_generation : 1u;
-        out->anchor_generation = bridge->epoch.unified_anchor_generation
-                               ? bridge->epoch.unified_anchor_generation : 1u;
-        if (snapshot) {
-            snapshot->trace_generation = out->anchor_generation;
-            snapshot->counter_block = 0u;
-            snapshot->counter_valid = 1u;
-            snapshot->counter_anchored = 1u;
-            snapshot->counter_count = count;
-            snapshot->counter_period =
-                (uint32_t)bridge->rf_frame_counter.counter.top + 1u;
-            snapshot->counter_top = bridge->rf_frame_counter.counter.top;
-            snapshot->counter_loaded_count =
-                bridge->rf_frame_counter.counter.loaded_count;
-            snapshot->counter_tick =
-                bridge->rf_frame_counter.counter.anchor_tick *
-                GSM_QS_PER_MCU_CYCLE;
-            snapshot->frame_wrap_cycle = out->frame_wrap_cycle;
-            snapshot->compare_edge_cycle = out->compare_edge_cycle;
-            snapshot->compare_value = bridge->rf_frame_counter.compare;
-            snapshot->compare_valid =
-                bridge->rf_frame_counter.compare_valid;
-            snapshot->compare_armed =
-                bridge->rf_frame_counter.compare_armed;
-        }
+    *out = (CobbaRfTxTiming){
+        .now_cycle = now.mono_cycles,
+        .cycles_per_qs = GSM_QS_PER_MCU_CYCLE,
+    };
+    if (bridge->sch_frame_origin) {
+        out->frame_next = ctsi_sch_frame_next(bridge, now.mono_cycles);
+        out->frame_period_cycles = GSM_MCU_CYCLES_PER_FRAME;
+        out->timing_generation = ctsi_sch_frame_generation(bridge, out->frame_next);
+        out->anchor_generation = bridge->sem.rf_sync_generation;
+        out->frame_phase_qs = (bridge->sch_frame_origin / scale) % GSM_QS_PER_FRAME;
     } else {
-        if (!c54x_ctsi_tx_counter_advance(bridge, now) ||
-            !bridge->counter.period) {
-            if (snapshot)
-                snapshot->gate = DSP54_TX_TIMING_COUNTER_INVALID;
+        Dsp54BridgeRfCounter *fc = &bridge->rf_frame_counter;
+        const uint64_t tick = now.mono_cycles / scale;
+        uint64_t wrap, compare;
+        if (!fc->counter.epoch_generation || !c54x_rf_frame_period(fc) ||
+            !fc->compare_valid || !fc->compare_armed ||
+            dsp54_rf_counter_next_equality_tick(&fc->counter, tick, 0u,
+                DSP54_RF_COUNTER_STRICTLY_FUTURE, &wrap) != DSP54_RF_COUNTER_OK ||
+            dsp54_rf_counter_next_equality_tick(&fc->counter, tick, fc->compare,
+                DSP54_RF_COUNTER_STRICTLY_FUTURE, &compare) != DSP54_RF_COUNTER_OK ||
+            wrap > UINT64_MAX / scale || compare > UINT64_MAX / scale)
             return 0;
-        }
-        {
-            uint64_t remaining_qs = bridge->counter.count
-                                  ? bridge->counter.period -
-                                    bridge->counter.count
-                                  : bridge->counter.period;
-            if (remaining_qs > UINT64_MAX / scale ||
-                bridge->counter.tick_cycle > UINT64_MAX -
-                    remaining_qs * scale) {
-                if (snapshot)
-                    snapshot->gate = DSP54_TX_TIMING_COUNTER_INVALID;
-                return 0;
-            }
-            out->frame_next = bridge->counter.tick_cycle +
-                              remaining_qs * scale;
-            out->frame_period_cycles =
-                (uint64_t)bridge->counter.period * scale;
-        }
-        out->timing_generation = bridge->counter.generation
-                               ? bridge->counter.generation : 1u;
-        /* Counter generation advances on ordinary P0E frame programming.
-         * That is a schedule-generation detail, not a handset-local phase
-         * change.  Anchor identity is bumped only by CTSI sync/reset or a
-         * changed-period reprogram, so queued ordinary P39 lanes survive the
-         * intervening frame rolls. */
-        out->anchor_generation = bridge->epoch.unified_anchor_generation
-                               ? bridge->epoch.unified_anchor_generation : 1u;
-        if (snapshot) {
-            snapshot->trace_generation = out->anchor_generation;
-            snapshot->counter_block = 1u;
-            snapshot->counter_valid = 1u;
-            snapshot->counter_anchored = 1u;
-            snapshot->counter_count = bridge->counter.count;
-            snapshot->counter_period = bridge->counter.period;
-            snapshot->counter_top = bridge->counter.period
-                                  ? bridge->counter.period - 1u : 0u;
-            snapshot->counter_loaded_count = bridge->counter.count;
-            snapshot->counter_tick = bridge->counter.tick_cycle;
-            snapshot->frame_wrap_cycle = out->frame_next;
-        }
+        out->frame_wrap_cycle = wrap * scale;
+        out->frame_next = out->compare_edge_cycle = compare * scale;
+        out->frame_period_cycles = ((uint64_t)fc->counter.top + 1u) * scale;
+        out->compare_value = fc->compare;
+        out->compare_armed = out->compare_valid = 1;
+        out->timing_generation = fc->timing_generation;
+        out->anchor_generation = dsp54_bridge_rf_anchor_epoch(fc);
     }
-    if (!out->frame_next || !out->frame_period_cycles) {
-        if (snapshot)
-            snapshot->gate = DSP54_TX_TIMING_DEADLINE_ZERO;
-        return 0;
-    }
-    if (snapshot)
-        snapshot->gate = DSP54_TX_TIMING_OK;
+    out->phase_valid = out->unified_valid = 1;
     return 1;
 }
-
-int c54x_native_tx_timing(Dsp54BridgeCtx *bridge,
-                                 Dsp54MachineStamp now,
-                                 CobbaRfTxTiming *out)
-{
-    return c54x_native_tx_timing_observe(bridge, now, out, NULL);
-}
-
 
 // Platform pump. Always run the legacy handshake work; in co-sim, advance the
 // real DSP by the independently clocked budget accumulated since the last pump.
@@ -635,19 +294,9 @@ static uint64_t dsp54_bridge_compute_next_due(Dsp54BridgeCtx *bridge,
     if (bridge->timed_output.pending && bridge->timed_output.deadline_valid &&
         bridge->timed_output.deadline_rtc_mono < due)
         due = bridge->timed_output.deadline_rtc_mono;
-    if (dsp54_bridge_rf_counter_selected(
-            bridge->selected_image_protocol,
-            bridge->selected_image_protocol_valid)) {
-        if (bridge->rf_frame_counter.compare_armed &&
-            bridge->slottimer_deadline &&
-            bridge->slottimer_deadline < due)
-            due = bridge->slottimer_deadline;
-    } else if (dsp54_bridge_rf_counter_legacy_selected(
-                   bridge->selected_image_protocol,
-                   bridge->selected_image_protocol_valid)) {
-        if (g_slottimer_deadline && g_slottimer_deadline < due)
-            due = g_slottimer_deadline;
-    }
+    uint64_t slot = dsp54_bridge_slot_deadline(bridge);
+    if (slot < due)
+        due = slot;
     /* Master timeline work fires on the next quarter-symbol boundary;
      * the caller supplies the tick-scope owner's BTS clock scalars so
      * this helper adds no new radio-aggregate reach. */
@@ -718,30 +367,6 @@ uint8_t c54x_mdi_peek(const struct Mad2 *m, void *ctx, uint32_t mcu_addr) {
     return (mcu_addr & 1u) ? (uint8_t)(w & 0xFFu) : (uint8_t)(w >> 8);
 }
 
-/* ATD3e: exact call-site due test for dsp54_bridge_slottimer_service.
- * Replicates BOTH provider branches' full entry conditions: the RF
- * counter branch (ROM6) and the legacy branch keyed on
- * g_slottimer_deadline (ROM4), selected the same way the service
- * selects them. ATD3c gated only the RF condition for every model
- * and starved the legacy branch. */
-int dsp54_bridge_slottimer_due(Dsp54BridgeCtx *bridge,
-                                      Dsp54MachineStamp now)
-{
-    slottimer_lazy();
-    if (dsp54_bridge_rf_counter_selected(
-            bridge ? bridge->selected_image_protocol : 0u,
-            bridge ? bridge->selected_image_protocol_valid : 0u))
-        return g_slottimer && g_dsp_run && bridge &&
-               bridge->rf_frame_counter.compare_armed &&
-               now.mono_cycles >= bridge->slottimer_deadline;
-    if (dsp54_bridge_rf_counter_legacy_selected(
-            bridge ? bridge->selected_image_protocol : 0u,
-            bridge ? bridge->selected_image_protocol_valid : 0u))
-        return g_slottimer && g_dsp_run && g_slottimer_deadline &&
-               now.mono_cycles >= g_slottimer_deadline;
-    return 0;
-}
-
 static void __attribute__((noinline))
 dsp54_bridge_accif_service(Dsp54BridgeCtx *bridge, Dsp54MachineStamp now)
 {
@@ -749,16 +374,8 @@ dsp54_bridge_accif_service(Dsp54BridgeCtx *bridge, Dsp54MachineStamp now)
                                                 now.mono_cycles, dsp54_bridge_requests_read_pa1(bridge));
     if (requests) {
         dsp54_bridge_requests_assert(bridge, now, requests);
-        cmdlevel_eval(now.dsp_steps);
+        cmdlevel_eval();
     }
-}
-
-uint64_t dsp54_bridge_rom6_slot_deadline(const Dsp54BridgeCtx *bridge)
-{
-    return bridge->rf_frame_counter.compare_armed && bridge->slottimer_knob > 0 &&
-           dsp54_bridge_rf_counter_selected(bridge->selected_image_protocol,
-                                           bridge->selected_image_protocol_valid)
-        ? bridge->slottimer_deadline : UINT64_MAX;
 }
 
 static inline void dsp54_bridge_rf_master_at(CobbaRfOwner *owner, uint64_t rtc)
@@ -817,7 +434,7 @@ static void rf_grant_schedule(Dsp54RfGrant *grant, uint64_t rtc,
     if (pa09->pending && (!serviced || pa09->deadline_rtc_mono > rtc) &&
         pa09->deadline_rtc_mono < due)
         due = pa09->deadline_rtc_mono;
-    uint64_t slot = dsp54_bridge_rom6_slot_deadline(grant->bridge);
+    uint64_t slot = dsp54_bridge_slot_deadline(grant->bridge);
     if ((!serviced || slot > rtc) && slot < due)
         due = slot;
     uint64_t serial = dsp54_accessory_deadline(&grant->bridge->accessory);
@@ -877,8 +494,7 @@ static __attribute__((noinline)) void rf_grant_step(
             dsp54_bridge_timed_output_service(bridge, now, rtc);
             dsp54_bridge_rf_master_at(owner, rtc);
             (void)dsp54_bridge_pa09_probe_service(bridge, now, rtc, owner);
-            if (dsp54_bridge_rom6_slot_deadline(bridge) <= rtc)
-                dsp54_bridge_slottimer_service(bridge, now, &bridge->tick_svc);
+            dsp54_bridge_slottimer_service(bridge, now);
             rf_grant_stamp(&grant, rtc_end);
             rf_grant_schedule(&grant, rtc, true);
             continue;
@@ -909,10 +525,11 @@ static bool rf_grant_projects_ports(Dsp54BridgeCtx *bridge,
         (start + 1u) / GSM_QS_PER_MCU_CYCLE == end / GSM_QS_PER_MCU_CYCLE)
         return false;
     if (bridge->state != 1 || !bridge->dsp_run || !bridge->cosim_active ||
-        g_hot_env.ctsi_pre_dsp_expiry ||
-        !dsp54_rf_topology_has_pa09(svc->radio.rf_topology) ||
+        /* P03 fills the FIFO before this grant. Its last word must
+         * already be on air, including when the grant ends on a tick. */
+        (bridge->rf_block_next && bridge->rf_block_next <= end) ||
         dsp54_bridge_timed_output_deadline(&bridge->timed_output) <= end ||
-        dsp54_bridge_rom6_slot_deadline(bridge) <= end ||
+        dsp54_bridge_slot_deadline(bridge) <= end ||
         dsp54_accessory_deadline(&bridge->accessory) <= end ||
         (pa09->pending && pa09->deadline_rtc_mono <= end) ||
         pa09->inflight || pa09->phase_capture_pending ||
@@ -972,7 +589,6 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
      * from the worker. Exact grants serialize the subscribed observer. */
     if (dsp54_diag_initlog_enabled())
         c54x_hub_pending_snapshot(ctx, NULL, &snap_fiq);
-    g_ctsi_tick_rtc = clk.rtc_mono;
     /* A sample belongs only to the current host tick.  Make consumers fall
      * back to live reads until the post-slice sample below is published
      * (important when a DSP store hook invokes CMDLEVEL during the slice). */
@@ -1022,7 +638,9 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
         !rf->rf_master_service_dirty && rf->bts_on &&
         clk.rtc_mono >= rf->bts.clock.cycle) {
         rf->bts.clock.cycle = clk.rtc_mono;
-    } else if (new_rf_qs && rom6_timed_output &&
+    } else if (new_rf_qs &&
+               dsp54_bridge_rf_counter_selected(bridge->selected_image_protocol,
+                                                bridge->selected_image_protocol_valid) &&
                rf_grant_projects_ports(bridge, svc)) {
         project_rf_ports = true;
     } else {
@@ -1036,14 +654,10 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
     /* UNFAITHFULL independent diagnostic deadline: request-row polling and
      * one block do not require physical P03/RX/PLL/capture gates. */
     dsp54_bridge_descriptor_oracle_service(bridge, now, cobba_owner,
-        bridge->slottimer_scale > 0 ? (uint64_t)bridge->slottimer_scale : 0u);
+        GSM_QS_PER_MCU_CYCLE);
     /* HAGAR cycle grants enter the compare tick with PA0F already
      * visible. The post-slice service handles writes at this tick. */
-    if ((rom6_timed_output &&
-         dsp54_rf_topology_has_pa09(svc->radio.rf_topology) &&
-         dsp54_bridge_rom6_slot_deadline(bridge) <= now.mono_cycles) ||
-        (g_hot_env.ctsi_pre_dsp_expiry && dsp54_bridge_slottimer_due(bridge, now)))
-        dsp54_bridge_slottimer_service(bridge, now, svc);
+    dsp54_bridge_slottimer_service(bridge, now);
 /* The RF snapshot/P03SCHED/RFLOG/XCCHCAP/FIFO provenance bundle is a
  * read-only forensic observer.  Keep the complete block available to
  * diagnostic builds, but remove it from the canonical bridge tick at
@@ -1086,7 +700,7 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                     "mode=%04x desc=%04x rx=%u aligned=%d prov=%d "
                     "xcch_mode=%04x xcch_sched=%04x cap_mode=%04x cap_desc=%04x "
                     "hint=%llu ring_rcv=%04x ring_snd=%04x ts0=%d cb_next=%llu "
-                    "ft_next=%llu epoch_ft_next=%llu\n",
+                    "ft_next=%llu\n",
                     ++rf_snap_trace_n,
                     (unsigned long long)clk.dsp_steps,
                     (unsigned long long)g_host_cycle,
@@ -1097,8 +711,7 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                     (unsigned long long)g_hint_irq_seen,
                     g_ring_fiq_rcv, g_ring_fiq_snd, g_ts0_seen0080,
                     (unsigned long long)g_cobba_cb_next,
-                    (unsigned long long)g_frame_tick_next,
-                    (unsigned long long)g_ctsi_epoch.ft_next_snapshot);
+                    (unsigned long long)g_frame_tick_next);
         }
         if (p03schedtrace_pc(pc))
             p03schedtrace_emit(clk.rtc_mono, clk.dsp_steps, pc, "pc", g_rxstream_on);
@@ -1207,7 +820,7 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
      * outside the frame-tick branch above: a 5000-qs CTSI deadline must not be
      * the only opportunity to observe a 32-qs p03-owned block edge. */
     if (!rom6_timed_output)
-        ctsi_rx_block_async_service(now, rf);
+        (void)ctsi_rx_block_service(now, rf, DSP54_RF_BLOCK_SERVICE_ASYNC);
     c54x_hub_lazy_init(ctx);
     /* The first selected image binding may be installed by hub lazy-init
      * above. Port callbacks query the bound identity directly; refresh this
@@ -1471,82 +1084,6 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
          * but private resident tuple stores cannot enqueue it. */
         cobba_rf_rach_service_ctx(&bridge->rach_service, cobba_owner);
 
-        /* The serving-3800 ownership probe intentionally lets the physical
-         * match/request survive while suppressing only its aggregate INT2
-         * edge.  Release after the synchronous receive callback has returned
-         * through the 0x9D20/0x9D37 service and the ROM has restored limit=7;
-         * this is the smallest point at which the retained request may be
-         * delivered without editing ROM state or the event cursor. */
-        if (g_hot_env.ctsi_hold_serving3800 &&
-            g_ctsi_serving3800_held && !g_ctsi_serving3800_released &&
-            g_dsp &&
-            dsp54_diag_data_peek(g_dsp, 0x194Cu) == 0x0050u &&
-            dsp54_diag_data_peek(g_dsp, 0x00ACu) == 0x0002u &&
-            dsp54_diag_data_peek(g_dsp, 0x19FFu) == 0x0007u &&
-            !(dsp54_diag_data_peek(g_dsp, 0x195Cu) & 0x0002u)) {
-            Dsp54Status release_st;
-            dsp54_diag_status(g_dsp, &release_st);
-            g_ctsi_serving3800_held = 0;
-            g_ctsi_serving3800_released = 1;
-            bridge->cmdlevel_sample_current = false;
-            g_cmdlevel_state = 0;
-            fprintf(stderr,
-                    "[dsp54] CTSI-HOLD-SERVING3800 release host=%llu "
-                    "hold_host=%llu pc=%04x idx=%04x limit=%04x "
-                    "state=%04x local=%04x/%04x/%04x/%04x air=%u/%u/%c\n",
-                    (unsigned long long)g_host_cycle,
-                    (unsigned long long)g_ctsi_serving3800_hold_host,
-                    release_st.pc, dsp54_diag_data_peek(g_dsp, 0x19FEu),
-                    dsp54_diag_data_peek(g_dsp, 0x19FFu),
-                    dsp54_diag_data_peek(g_dsp, 0x195Cu),
-                    dsp54_diag_data_peek(g_dsp, 0x0913u),
-                    dsp54_diag_data_peek(g_dsp, 0x0914u),
-                    dsp54_diag_data_peek(g_dsp, 0x0915u),
-                    dsp54_diag_data_peek(g_dsp, 0x0916u),
-                    dsp54_diag_rf_last_frame(), dsp54_diag_rf_last_pos(),
-                    dsp54_diag_rf_last_burst() ? dsp54_diag_rf_last_burst() : '-');
-            /* p1 bit 3 remains latched from the comparator match.  Re-run the
-             * ordinary level comparator now that the hold is gone so exactly
-             * one normal INT2 edge is generated. */
-            cmdlevel_eval(clk.dsp_steps);
-        }
-
-        /* The terminal-service probe uses the same ownership boundary as the
-         * proven 3800 match/wake discriminator, but only for the event-table
-         * 15000 generation.  The retained request is delivered after the
-         * callback has returned through 0x9D37 and restored limit=7; this
-         * preserves the ROM walker and all raw DROM reads. */
-        if (g_hot_env.ctsi_hold_terminal_service &&
-            g_ctsi_terminal_service_held &&
-            !g_ctsi_terminal_service_released && g_dsp &&
-            dsp54_diag_data_peek(g_dsp, 0x194Cu) == 0x0050u &&
-            dsp54_diag_data_peek(g_dsp, 0x00ACu) == 0x0002u &&
-            dsp54_diag_data_peek(g_dsp, 0x19FFu) == 0x0007u &&
-            !(dsp54_diag_data_peek(g_dsp, 0x195Cu) & 0x0002u)) {
-            Dsp54Status release_st;
-            dsp54_diag_status(g_dsp, &release_st);
-            g_ctsi_terminal_service_held = 0;
-            g_ctsi_terminal_service_released = 1;
-            bridge->cmdlevel_sample_current = false;
-            g_cmdlevel_state = 0;
-            fprintf(stderr,
-                    "[dsp54] CTSI-HOLD-TERMINAL-SERVICE release host=%llu "
-                    "hold_host=%llu pc=%04x idx=%04x limit=%04x "
-                    "state=%04x local=%04x/%04x/%04x/%04x air=%u/%u/%c\n",
-                    (unsigned long long)g_host_cycle,
-                    (unsigned long long)g_ctsi_terminal_service_hold_host,
-                    release_st.pc, dsp54_diag_data_peek(g_dsp, 0x19FEu),
-                    dsp54_diag_data_peek(g_dsp, 0x19FFu),
-                    dsp54_diag_data_peek(g_dsp, 0x195Cu),
-                    dsp54_diag_data_peek(g_dsp, 0x0913u),
-                    dsp54_diag_data_peek(g_dsp, 0x0914u),
-                    dsp54_diag_data_peek(g_dsp, 0x0915u),
-                    dsp54_diag_data_peek(g_dsp, 0x0916u),
-                    dsp54_diag_rf_last_frame(), dsp54_diag_rf_last_pos(),
-                    dsp54_diag_rf_last_burst() ? dsp54_diag_rf_last_burst() : '-');
-            cmdlevel_eval(clk.dsp_steps);
-        }
-
         /* DSP54_WAITTRACE=1 — read-only host-tick ledger for the two
          * completion waits in resident ROM 0x4C6F.  COREPCWHEN proves the
          * retired instruction edges, but an IDLE instruction stops the core
@@ -1605,7 +1142,7 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                             dsp54_diag_data_peek(g_dsp, 0x195Cu),
                             dsp54_diag_data_peek(g_dsp, 0x19FEu),
                             dsp54_diag_data_peek(g_dsp, 0x19FFu),
-                            (unsigned long long)g_slottimer_deadline,
+                            (unsigned long long)g_bc->rf_frame_counter.fine_deadline,
                             (unsigned long long)g_ctsi_port0f_generation,
                             wt_st.ifr, wt_st.imr,
                             wt_rf.frame, wt_rf.pos,
@@ -1744,88 +1281,25 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
               int cl_edge = (e != hi_seen_cl); hi_seen_cl = e;
               dsp54_diag_commlog_hint(clk.dsp_steps, cl_edge, e); } }
         }
-        /* Cursor-to-FIQ delivery remains an UNFAITHFULL compatibility
-         * mechanism: the MDIRCV tail path is still modeled for all profiles,
-         * while MDISND-head FIQ1 is suppressed for selected ROM6. Its FIQ1
-         * request/ACK experiment uses the typed MCU bus and DSP PA1 paths. */
+        /* Cursor samples are scheduler/observer state only. ARM FIQ0/1
+         * come from PA1 writes, including repeated writes at the same
+         * cursor. Moving either ring by itself raises no interrupt. */
         {
-        /* Ring sampling below remains an emulator compatibility mechanism;
-         * it never reads or dispatches MDI record contents. */
-        { static int rf_init = 0, rf_on = 0;
-          uint16_t rf_rcv = g_ring_fiq_rcv, rf_snd = g_ring_fiq_snd;
-          const int rom6_requests = dsp54_bridge_requests_selected(g_bc);
-          if (!rf_init) { rf_init = 1; rf_on = dsp54_faithful("DSP54_RINGFIQ"); }
-          if (rf_on && g_dsp_run) {
-              uint16_t rcv = 0, snd = 0;
-              const MdiCursorSnapshot *sample = dsp54_ring_snapshot_current();
-              {
-                  if (sample) {
-                      rcv = sample->rcv_tail;
-                      if (!rom6_requests) snd = sample->snd_head;
-                  } else {
-                      (void)dsp54_hpi_shared_read(g_dsp, 0x08E4u, &rcv);
-                      if (!rom6_requests)
-                          (void)dsp54_hpi_shared_read(g_dsp, 0x0853u, &snd);
-                  }
-              }
-              if (rf_rcv == 0xFFFF) rf_rcv = rcv;             // prime on first sight (not a transition)
-              else if (rcv != rf_rcv) { svc->irq.raise_fiq(svc->irq.ctx, 0); rf_rcv = rcv;   // FIQ0 = MDIRCV
-                  if (mdi_trace_level() || g_log) { static unsigned n; char og[80];
-                      mdi_trace_origin_fields(og, sizeof og);
-                      /* TEMP-DIAG leg-4 MDIRCV census (remove after fix). */
-                      if (++n <= 1000000) rf_trace_mdi_fiq("FIQ0 MDIRCV", "tail",
-                      rcv & 0xFF, og, (unsigned long long)(clk.dsp_steps/1000)); } }
-              if (!rom6_requests) {
-                  if (rf_snd == 0xFFFF) rf_snd = snd;
-                  else if (snd != rf_snd) { svc->irq.raise_fiq(svc->irq.ctx, 1); rf_snd = snd;   // legacy FIQ1 = MDISND
-                      if (mdi_trace_level() || g_log) { static unsigned n; char og[80];
-                          mdi_trace_origin_fields(og, sizeof og);
-                          /* TEMP-DIAG leg-4 MDIRCV census (remove after fix). */
-                          if (++n <= 1000000) rf_trace_mdi_fiq("FIQ1 MDISND", "head",
-                          snd & 0xFF, og, (unsigned long long)(clk.dsp_steps/1000)); } }
-              }
-              g_ring_fiq_rcv = rf_rcv;
-              if (rom6_requests) {
-                  g_dsp->quiet_ring_sample_valid = !sample || g_dsp->quiet_full_sample_current;
-              }
-              if (!rom6_requests) g_ring_fiq_snd = rf_snd;
-          }
+        if (g_dsp_run) {
+            const MdiCursorSnapshot *sample = dsp54_ring_snapshot_current();
+            if (sample) {
+                g_ring_fiq_rcv = sample->rcv_tail;
+                g_ring_fiq_snd = sample->snd_head;
+                g_bc->mdi_post_tail = sample->snd_tail;
+                g_bc->mdi_post_seen = 1u;
+            }
+            g_dsp->quiet_ring_sample_valid = !sample || g_dsp->quiet_full_sample_current;
         }
-        // === DSP54_FRAMETICK — the CTSI frame-sync interrupt INT0 (vec16) ==================
-        // FAITHFUL DEFAULT under DSP54_COSIM since 2026-07-30 (DSP54_FRAMETICK=0 opts out).
-        // This is the stimulus the GSM layer runs on: without it the DSP completes its
-        // identity/self-test exchange and then idles forever, which is why the co-sim never
-        // produced a single GSM report. With it the real mask ROM sweeps the MCU's SEARCH_LIST
-        // and posts ALL_RSSI_RESULTS (d2m 0x8B) + NO_PSW_FOUND (d2m 0x8A).
-        //   PERIOD: taken from the firmware's OWN frame-length register — DSP port 0x0E, which
-        //   it programs to 4999 (+1 = 5000 quarter-symbols = 1250 symbols = one 4.615 ms TDMA
-        //   frame) and later retunes to 1350 in the radio sequencer. Times DSP54_SLOTTIMER_SCALE
-        //   host cycles per quarter-symbol (12 at 13 MHz). DSP54_FRAMEPER overrides for A/B.
-        //   ARM: CCONT register 0x06 bit1 — see the gate comment below.
-        // DSP54_FRAMETICK=1 (legacy explicit form; the block below is now default-on):
-        // the DSP's autonomous poll cadence is the external MAD2 frame-sync interrupt INT0 (vec16 ->
-        // frame ISR 0x3204, which reads the frame-status port pa33). MADos confirms mdi_send rings NO
-        // doorbell (ref/Nok-MADos-master/hw/mdi.c) — the MCU just advances the MDISND tail and the DSP
-        // consumes the ring on its own frame cadence. Without a frame tick the DSP never re-polls after
-        // the initial host-cmd arm (the cosim faked the wake via the [0x20008]->vec25 hack). Period =
-        // DSP54_FRAMEPER hardware cycles (default 50000). Kept OFF by default so the tested config stays
-        // byte-identical; promote to faithful-default only once it's proven to drive consumption.
-        { static int ft_init = 0, ft_on = 0; static long ft_per = 50000;
-          long ft_last_cur = (long)g_frame_tick_last_cur;
-          unsigned long long ft_next = g_frame_tick_next;
-          uint16_t ft_last_mode = g_frame_tick_last_mode
-                                ? g_frame_tick_last_mode : 0xffffu;
-          /* Diagnostic-only snapshot proof.  The v3 machine envelope already
-           * serializes epoch.ft_next_snapshot, while this live executor
-           * deadline/cadence is now context-owned.  When enabled, report the
-           * first bounded state mismatch before the normal scheduler can
-           * re-arm it from current host time.  This observer never changes
-           * timing or DSP/RF state. */
-          static int bts_xcch_delay_applied;
+        /* The frame clock runs while the DSP runs. Port 0x0E supplies
+         * its inclusive top, typically 4999 quarter-symbols. A frame
+         * boundary and a receiver-ready interrupt are distinct events. */
+        {
 #if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
-          static int frame_snap_trace = -1;
-          static unsigned frame_snap_trace_n;
-          static uint64_t frame_snap_trace_after;
           static unsigned ctsi_ledger_n;
           static unsigned ctsi_irq_ledger_n;
           static unsigned ctsi_xcch_irq_ledger_n;
@@ -1845,19 +1319,7 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
 #if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
           int same_tick_rf_block = 0;
 #endif
-          if (!ft_init) { ft_init = 1; ft_on = dsp54_faithful("DSP54_FRAMETICK");
-              const char *p = getenv("DSP54_FRAMEPER"); if (p && *p) ft_per = strtol(p, 0, 0);
-              else ft_per = 0;                      /* 0 = derive from the frame-length reg */
-              if (ft_per < 0) ft_per = 0; }
 #if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
-          if (frame_snap_trace < 0)
-          {
-              const char *trace = getenv("DSP54_FRAME_SNAPSHOT_TRACE");
-              const char *after = getenv("DSP54_FRAME_SNAPSHOT_TRACE_AFTER");
-              frame_snap_trace = trace ? 1 : 0;
-              frame_snap_trace_after = after && *after
-                  ? strtoull(after, NULL, 0) : 0u;
-          }
           if (!rx_admission_trace_after_init) {
               const char *after = getenv("DSP54_RX_ADMISSION_TRACE_AFTER");
               rx_admission_trace_after = after && *after
@@ -1885,345 +1347,54 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
               rx_block_gates = ctsi_rx_block_gate_vector(rf && rf->radio.on);
               rx_block_clock = rx_block_gates.active;
           }
-          /* Derive the period from the LIVE frame-length register each time we re-arm, so a
-           * retune (the sequencer drops it 4999 -> 1350) changes the cadence like real HW. */
-          long ft_cur = ft_per;
-          uint32_t ft_qs = g_slottimer_framelen
-                         ? (uint32_t)g_slottimer_framelen + 1u : 5000u;
-          if (!ft_cur) { slottimer_lazy();
-              ft_qs = g_slottimer_framelen ? (uint32_t)g_slottimer_framelen + 1u : 5000u;
-              // Capture modes ([0xAC] = 1 PSW hunt / 2 SCH capture / 9 hunt arm): on real
-              // HW INT0 in these modes is the COBBA RX sample-block interrupt — the serial
-              // RX FIFO strobes one ISR per 16-complex block at 2x symbol rate = 8 symbols
-              // = 32 quarter-symbols. The frame-length cadence is only the idle/RSSI pace.
-              // Without block pacing the PSW hunt starves: its 17-block metric primer never
-              // completes and the FCCH detector never evaluates a single metric (measured).
-              // Gated on the RF model (DSP54_RFMODEL): the block interrupt only means
-              // anything when there is an RX sample stream behind port 0x27 to block up,
-              // and the whole RF path is opt-in so the default cadence stays byte-identical.
-              // ...AND only while the receiver is actually streaming: DSP port 0x03 bit0
-              // (see g_rxstream_on). A capture window is one-shot — the RX-mode setter arms
-              // the stream, the ISR counts [0xAF] blocks down, and at 0 the DSP clears bit0
-              // itself. Without that gate the block strobe kept firing after the window
-              // closed and the mode-2 (SCH capture) FIR at 0x33C9 kept storing 16 words per
-              // ISR through its LINEAR output pointer [0xB1] — measured: [0xAF] wrapped
-              // 0 -> 0xFFFF at DSP insn 301843 and [0xB1] walked from 0x121E into the stack
-              // at 0x1EC3, overwriting the vec16 return address with a sample value, so the
-              // RETE at 0x340F branched to PC 0x0002 and the DSP ran away. That crash — not
-              // any signal-model effect — is what killed cell search under DSP54_RFMODEL=1.
-              // Resample after the DSP slice, which can write P04.
-              if (!rom6_timed_output && rf->radio.on && !rx_block_clock &&
-                  g_rxstream_on &&
-                  (ctsi_rx_immediate_block_profile_active() ||
-                   ctsi_rx_sch_terminal_profile_active()))
-                  ft_qs = 32u;
-              ft_cur = (long)ft_qs * g_slottimer_scale; }
-          if (ft_cur < 1) ft_cur = 1;
-#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
-          if (frame_snap_trace && frame_snap_trace_n < 32u &&
-              (clk.dsp_steps >= frame_snap_trace_after) &&
-              g_ctsi_epoch.ft_next_snapshot != ft_next) {
-              /* Keep this deliberately bounded and read-only.  The first
-               * line on a resumed process shows the saved epoch deadline
-               * beside the zero/uninitialized live static; a cold process
-               * reaches the same boundary with both values established by
-               * the prior tick. */
-              fprintf(stderr,
-                      "[dsp54] FRAME-SNAPSHOT-PROBE #%u dsp=%llu host=%llu "
-                      "rtc=%llu ft_next=%llu epoch_ft_next=%llu "
-                      "ft_cur=%ld ft_last_cur=%ld mode=%04x desc=%04x\n",
-                      ++frame_snap_trace_n,
-                      (unsigned long long)(clk.dsp_steps),
-                      (unsigned long long)g_host_cycle,
-                      (unsigned long long)(clk.rtc_mono),
-                      (unsigned long long)ft_next,
-                      (unsigned long long)g_ctsi_epoch.ft_next_snapshot,
-                      ft_cur, ft_last_cur,
-                      g_dsp ? dsp54_diag_data_peek(g_dsp, 0x00acu) : 0u,
-                      g_dsp ? dsp54_diag_data_peek(g_dsp, 0x194cu) : 0u);
-          }
-#endif
-          if (g_hot_env.ctsi_counter_immediate_reload &&
-              g_ctsi_counter_immediate_frame_pending && ft_next) {
-              uint64_t old_frame_deadline = ft_next;
-              ft_next = g_ctsi_counter_immediate_frame_deadline;
-              g_ctsi_counter_immediate_frame_pending = 0;
-              fprintf(stderr,
-                      "[dsp54] CTSI-COUNTER immediate-frame-commit "
-                      "host=%llu old_deadline=%llu new_deadline=%llu "
-                      "ft_qs=%u\n",
-                      (unsigned long long)clk.rtc_mono,
-                      (unsigned long long)old_frame_deadline,
-                      (unsigned long long)ft_next, (unsigned)ft_qs);
-          }
-          /* The shared timer owns one active terminal across reload-period
-           * changes. Separate-clock probes below retain their own phase and
-           * never move the immutable BTS clock. */
-          /* A cadence change is already visible at the CTSI/COBBA boundary:
-           * ft_cur comes from the programmed frame length or the physical P03
-           * receive-block clock.  Do not consult the resident's private
-           * capture-state flag to decide whether the peripheral retunes. */
-          /* P0E and P03/P04 select the reload period/source for the next
-           * terminal; they do not restart an already-running shared count.
-           * Explicit separate-clock experiments may still re-arm their own
-           * producer on a genuine long/32-qs domain crossing below. */
-          if (ft_last_cur && ft_cur != ft_last_cur && ft_next && g_dsp &&
-              ctsi_frame_clock_domain_changed(
-                  (uint64_t)ft_last_cur, (uint64_t)ft_cur,
-                  (uint64_t)(g_slottimer_scale > 0
-                                 ? g_slottimer_scale : 12))) {
-              if (g_hot_env.ctsi_unified && g_ctsi_epoch.unified_valid) {
-                  /* One local CTSI epoch owns both the long GSM-frame
-                   * compare and the short COBBA block cadence.  A mode
-                   * change must not re-anchor the frame compare at host
-                   * ``now``; only the block-side deadline is allowed to
-                   * start from this transition. */
-                  uint64_t block_period = 32u * (uint64_t)
-                      (g_slottimer_scale > 0 ? g_slottimer_scale : 12);
-                  uint64_t frame_period =
-                      g_ctsi_epoch.unified_frame_period_cycles
-                          ? g_ctsi_epoch.unified_frame_period_cycles
-                          : ctsi_free_frame_period_cycles();
-                  if ((uint64_t)ft_cur <= block_period) {
-                      ctsi_candidate_frame_set(now, &ft_next,
-                                               g_host_cycle + (uint64_t)ft_cur,
-                                               "unified-block-arm");
+          /* P0E clocks the long frame. While the receiver shares this
+           * executor, each 16-complex sample block occupies 32 quarter
+           * symbols. An independent P03 producer owns its own deadline. */
+          const bool shared_block = !rom6_timed_output && rf && rf->radio.on &&
+              !rx_block_clock && g_rxstream_on &&
+              (ctsi_rx_immediate_block_profile_active() ||
+               ctsi_rx_sch_terminal_profile_active());
+          const uint32_t ft_qs = shared_block ? 32u :
+              dsp54_bridge_frame_period_qs(&bridge->rf_frame_counter);
+          const long ft_cur = (long)ft_qs * GSM_QS_PER_MCU_CYCLE;
+          /* Reload changes leave the running deadline intact. A switch
+           * between frame and FIFO cadence selects a new clock source. */
+          const bool nominal_rx = bridge->rx_frame_next &&
+              ft_cur == (long)GSM_MCU_CYCLES_PER_FRAME;
+          const bool change = g_frame_tick_next && g_dsp &&
+              ctsi_frame_clock_domain_changed(bridge->frame_period_cycles,
+                                               (uint64_t)ft_cur, GSM_QS_PER_MCU_CYCLE);
+          if (g_dsp_run) {
+              if (change || !g_frame_tick_next) {
+                  const bool resume = change ? bridge->rx_frame_next && ft_qs > 32u
+                                             : nominal_rx;
+                  if (resume) {
+                      bridge->rx_frame_next = ctsi_frame_roll_strict(
+                          bridge->rx_frame_next, g_host_cycle, GSM_MCU_CYCLES_PER_FRAME);
+                      ctsi_set_frame_deadline(now, bridge->rx_frame_next, "frame-restore");
                   } else {
-                      g_ctsi_epoch.unified_frame_period_cycles = frame_period;
-                      g_ctsi_epoch.unified_frame_next = ctsi_frame_roll_strict(
-                          g_ctsi_epoch.unified_frame_next, g_host_cycle,
-                          frame_period);
-                      ctsi_candidate_frame_set(now, &ft_next,
-                                               g_ctsi_epoch.unified_frame_next,
-                                               "unified-frame-restore");
-                  }
-                  ++g_ctsi_epoch.unified_generation;
-              } else if (g_hot_env.ctsi_freeframe && g_ctsi_free_frame_valid) {
-                  /* The shared historical deadline changes units when RX
-                   * switches between the 5000-qs frame cadence and 32-qs
-                   * FIFO blocks.  Keep the local frame compare untouched;
-                   * only the block-side deadline is restarted here. */
-                  uint64_t block_period = (uint64_t)ft_cur;
-                  if (ft_cur <= (long)(32u * (g_slottimer_scale > 0
-                                              ? g_slottimer_scale : 12))) {
-                      ctsi_candidate_frame_set(now, &ft_next,
-                                               g_host_cycle + block_period,
-                                               "freeframe-block-arm");
-                  } else {
-                      uint64_t frame_period = ctsi_free_frame_period_cycles();
-                      g_ctsi_free_frame_next = ctsi_frame_roll_strict(
-                          g_ctsi_free_frame_next, g_host_cycle, frame_period);
-                      ctsi_candidate_frame_set(now, &ft_next,
-                                               g_ctsi_free_frame_next,
-                                               "freeframe-frame-restore");
-                  }
-                  ++g_ctsi_free_frame_generation;
-              } else if (g_hot_env.ctsi_persist_frame &&
-                  g_ctsi_persist_frame_valid) {
-                  ctsi_candidate_frame_set(now, &ft_next,
-                                           ctsi_frame_roll_strict(
-                                               ft_next, g_host_cycle,
-                                               (uint64_t)ft_cur),
-                                           "frame-persist-retune");
-              } else {
-                  /* P03/P04 select between the shared 32-qs receive-block
-                   * source and the programmed P0E frame source.  A source
-                   * change transfers the terminal to the newly selected
-                   * divider; carrying the almost-expired block terminal into
-                   * the 5,000-qs domain produces a spurious early INT0 and
-                   * phase-locks the following P10/P0F acquisition attempts.
-                   * Restart from this external clock-selection edge only.
-                   * No resident PC/RAM/descriptor or BTS time participates,
-                   * and the edge does not manufacture an interrupt. */
-                  ctsi_candidate_frame_set(now, &ft_next,
-                                           g_host_cycle + (uint64_t)ft_cur,
-                                           "source-domain-commit");
-              }
-          }
-          ft_last_cur = ft_cur;
-          /* CTSI derives its frame clock from the 13 MHz clock while the DSP
-           * runs. CCONT register 6 bit 1 enables the separate RTC; using it
-           * as a CTSI gate starves 7110's receive producer. RX admission below
-           * controls INT0 delivery without stopping the shared counter. */
-          if (ft_on && g_dsp_run) {
-              if (ft_next == 0) {
-                  if (g_ctsi_epoch.unified_valid &&
-                      g_ctsi_epoch.unified_phase_valid &&
-                      ft_cur == (long)g_ctsi_epoch.unified_frame_period_cycles) {
-                      uint64_t period = g_ctsi_epoch.unified_frame_period_cycles;
-                      g_ctsi_epoch.unified_frame_next = ctsi_frame_roll_strict(
-                          g_ctsi_epoch.unified_frame_next, g_host_cycle,
-                          period);
-                      ctsi_candidate_frame_set(now, &ft_next,
-                                               g_ctsi_epoch.unified_frame_next,
-                                               "unified-frame-arm");
-                      ++g_ctsi_epoch.unified_generation;
-                  } else if (g_hot_env.ctsi_freeframe && g_ctsi_free_frame_valid &&
-                      ft_cur == (long)ctsi_free_frame_period_cycles()) {
-                      g_ctsi_free_frame_next = ctsi_frame_roll_strict(
-                          g_ctsi_free_frame_next, g_host_cycle,
-                          ctsi_free_frame_period_cycles());
-                      ctsi_candidate_frame_set(now, &ft_next,
-                                               g_ctsi_free_frame_next,
-                                               "freeframe-frame-arm");
-                  } else {
-                      ctsi_candidate_frame_set(now, &ft_next,
-                                               g_host_cycle + (unsigned long long)ft_cur,
-                                               "frame-arm");
+                      ctsi_set_frame_deadline(now, g_host_cycle + (uint64_t)ft_cur,
+                                              change ? "source-domain-commit" : "frame-arm");
                   }
               }
-              /* Diagnostic-only timing discriminator.  After the serving
-               * command is posted, the resident enters a mode-10 setup
-               * window before its first xCCH mode-2 capture.  Delay that
-               * local CTSI deadline by a supplied number of quarter-symbols
-               * without moving the immutable BTS cursor.  This tests whether
-               * the first post-SCH window is simply opening before the next
-               * scheduled B opportunity; production leaves the value zero. */
-              if (g_hot_env.bts_xcch_delay_qs ||
-                  g_hot_env.ctsi_eventbank_boundary_reset) {
-                  uint16_t timer_mode = g_dsp ? dsp54_diag_data_peek(g_dsp, 0x00ACu) : 0xffffu;
-                  CobbaRfOwner cobba_owner8 = cobba_rf_owner_from_state(rf);
-                  if (!bts_xcch_delay_applied && g_hot_env.bts_xcch_delay_qs &&
-                      dsp54_diag_rf_bts_timeline() && cobba_rf_xcch_pending(&cobba_owner8) &&
-                      !g_ctsi_persist_frame_valid &&
-                      timer_mode == 10u && ft_last_mode != 10u &&
-                      dsp54_diag_data_peek(g_dsp, 0x1836u) == 0x0050u) {
-                      uint64_t old_deadline = ft_next;
-                      ctsi_candidate_frame_set(now, &ft_next,
-                          ft_next + g_hot_env.bts_xcch_delay_qs * 12u,
-                          "frame-bts-xcch-delay");
-                      bts_xcch_delay_applied = 1;
-                      if (g_rflog || g_fcchpairtrace)
-                          fprintf(stderr,
-                                  "[dsp54] BTS-XCCH-DELAY qs=%llu deadline=%llu->%llu "
-                                  "host=%llu mode=%04x cfg=%04x airfn=%u\n",
-                                  (unsigned long long)g_hot_env.bts_xcch_delay_qs,
-                                  (unsigned long long)old_deadline,
-                                  (unsigned long long)ft_next,
-                                  (unsigned long long)g_host_cycle, timer_mode,
-                                  dsp54_diag_data_peek(g_dsp, 0x1836u),
-                                  dsp54_diag_rf_last_frame());
-                  }
-                  /* Boundary-only event-bank probe.  The ROM's first mode-2
-                   * INT2 can arrive with the mode-10 cursor still at index 7;
-                   * its walker then pre-increments to index 8 and reads the
-                   * word after the DROM delay table.  If channel installation
-                   * commits a fresh CTSI event bank here, the reset must be
-                   * visible before that first expiry.  Keep this opt-in and
-                   * never infer the production contract from the poke. */
-                  {
-                      static int boundary_reset_done;
-                      if (g_hot_env.ctsi_eventbank_boundary_reset &&
-                          !boundary_reset_done && dsp54_diag_rf_bts_timeline() &&
-                          timer_mode == 2u && ft_last_mode != 2u && g_dsp &&
-                          dsp54_diag_data_peek(g_dsp, 0x194Cu) == 0x0040u) {
-                          uint16_t old_idx = dsp54_diag_data_peek(g_dsp, 0x19FEu);
-                          uint16_t old_limit = dsp54_diag_data_peek(g_dsp, 0x19FFu);
-                          uint16_t old_state = dsp54_diag_data_peek(g_dsp, 0x195Bu);
-                          if ((old_state & 0x0200u) && old_idx >= 0x0007u) {
-                              boundary_reset_done = 1;
-                              dsp54_diag_data_poke(g_dsp, 0x19FEu, 0x0000u);
-                              fprintf(stderr,
-                                      "[dsp54] CTSI-EVENTBANK-BOUNDARY-RESET "
-                                      "mode=%04x desc=%04x prev_mode=%04x "
-                                      "idx=%04x limit=%04x state=%04x -> idx=0000 "
-                                      "rtc=%llu host=%llu local=%04x/%04x/%04x/%04x "
-                                      "ft_deadline=%llu\n",
-                                      timer_mode,
-                                      dsp54_diag_data_peek(g_dsp, 0x194Cu),
-                                      ft_last_mode, old_idx, old_limit, old_state,
-                                      (unsigned long long)clk.rtc_mono,
-                                      (unsigned long long)g_host_cycle,
-                                      dsp54_diag_data_peek(g_dsp, 0x0913u),
-                                      dsp54_diag_data_peek(g_dsp, 0x0914u),
-                                      dsp54_diag_data_peek(g_dsp, 0x0915u),
-                                      dsp54_diag_data_peek(g_dsp, 0x0916u),
-                                      (unsigned long long)ft_next);
-                          }
-                      }
-                  }
-                  ft_last_mode = timer_mode;
-              }
-              /* Separate COBBA producer clock discriminator.  Port 0x03 is
-               * the physical RX/DMA gate; once asserted, 32-qs blocks mature
-               * from their own absolute deadline across the mode 0x0A -> 2
-               * transition.  The long frame/event deadline below is left
-               * untouched, so this branch cannot re-anchor CTSI time. */
-                  Dsp54RfBlockAdvance rf_block_advance = { 0 };
-                  if (!rom6_timed_output && rx_block_clock &&
-                      !g_hot_env.ctsi_rx_block_async &&
-                      dsp54_bridge_rf_block_deadline_advance_due(
-                          bridge, clk.rtc_mono,
-                          DSP54_RF_BLOCK_SERVICE_TICK,
-                          &rf_block_advance)) {
-                  rx_block_gates.due = 1u;
-                  uint64_t block_deadline = rf_block_advance.deadline;
-                  uint64_t block_events = rf_block_advance.events;
-                  uint64_t elapsed_qs = rf_block_advance.elapsed_qs;
-                  ++g_rf_block_generation;
-                  dsp54_bridge_rf_schedule_edge(bridge,
-                      rf_block_advance.reason, rf_block_advance.before,
-                      g_host_cycle, clk.rtc_mono, now.dsp_steps,
-                      block_deadline, block_events, 1);
+              bridge->frame_period_cycles = (uint32_t)ft_cur;
+              /* A DSP write can open P03 during the slice. The same
+               * absolute deadline also guards against double service. */
+              if (rx_block_clock) {
+                  const uint64_t delivered = ctsi_rx_block_service(
+                      now, rf, DSP54_RF_BLOCK_SERVICE_TICK);
 #if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
-                  same_tick_rf_block = 1;
-#endif
-#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
-                  rf_edge_total += block_events;
-                  rf_delivered_total++;
-                  rf_collapsed_total += block_events - 1u;
-#endif
-                  int producer_claimed = 0;
-                  int live_edge_hidden = 0;
-                  if (rf->radio.on && g_rxstream_on) {
-                      CobbaRfOwner producer_owner =
-                          cobba_rf_owner_from_state(rf);
-                      Dsp54Pa09LiveEdgeFifoState live_before;
-                      Dsp54RfProducerOwnership ownership;
-                      Dsp54RfProducerResult admission_result = { 0 };
-                      Dsp54RfProducerRequest producer = {
-                          .plan = dsp54_rf_producer_plan(
-                              DSP54_RF_PRODUCER_TRIGGER_P03_DEADLINE,
-                              0, 0, 0),
-                          .channel = c54x_rf_channel(rf),
-                          .elapsed_qs = elapsed_qs,
-                          .host_cycle = g_host_cycle,
-                          .rtc_mono = clk.rtc_mono,
-                          .dsp_steps = now.dsp_steps,
-                          .consumed_deadline = block_deadline,
-                          .consumed_events = block_events,
-                          .consumed_valid = 1u,
-                      };
-                      dsp54_bridge_pa09_live_edge_fifo_snapshot(
-                          bridge, &producer_owner, &live_before);
-                      bridge->pa09_compare.live_edge_block_hidden = 0u;
-                      ownership = dsp54_bridge_rf_emit_producer(
-                          bridge, &producer_owner, &producer, rx_block_gates);
-                      producer_claimed = ownership !=
-                          DSP54_RF_PRODUCER_PHYSICAL;
-                      if (ownership == DSP54_RF_PRODUCER_PHYSICAL) {
-                          (void)dsp54_bridge_pa09_live_edge_admit_block(
-                              bridge, now, g_host_cycle, &producer_owner,
-                              producer.channel, &live_before,
-                              &admission_result);
-                          live_edge_hidden = bridge->pa09_compare.
-                              live_edge_block_hidden != 0u;
-                      }
-                      rf_window_note_block((unsigned)block_events);
+                  if (delivered) {
+                      same_tick_rf_block = 1;
+                      rf_edge_total += delivered;
+                      rf_delivered_total++;
+                      rf_collapsed_total += delivered - 1u;
                   }
-                  ctsi_rx_block_note_delivery(clk.rtc_mono);
-                  if (!producer_claimed && !live_edge_hidden)
-                      ctsi_int0_deliver(now, "rf-block", block_events);
-                  ctsi_rx_edge_ledger_block(now, rf, "frame-executor",
-                                             block_deadline,
-                                             g_rf_block_next,
-                                             block_events);
-                  p0000_window_block(now, rf, "frame-executor",
-                                     block_deadline,
-                                     g_rf_block_next,
-                                     block_events);
+#else
+                  (void)delivered;
+#endif
               }
-              if (g_host_cycle >= ft_next) {
+              if (g_host_cycle >= g_frame_tick_next) {
                   if (g_fcchpairtrace &&
                       g_ctsi_sch_phase_join.pending_service) {
                       CobbaRfContractState phase_rf;
@@ -2243,11 +1414,11 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                               (unsigned long long)g_ctsi_sch_phase_join.generation,
                               (unsigned long long)
                                   g_ctsi_sch_phase_join.programmed_deadline,
-                              (unsigned long long)ft_next,
+                              (unsigned long long)g_frame_tick_next,
                               (unsigned long long)g_host_cycle,
                               (unsigned long long)
-                                  (g_host_cycle >= ft_next
-                                       ? g_host_cycle - ft_next : 0u),
+                                  (g_host_cycle >= g_frame_tick_next
+                                       ? g_host_cycle - g_frame_tick_next : 0u),
                               (unsigned long long)(g_host_cycle / 12u),
                               (unsigned long long)(g_host_cycle % 12u),
                               (unsigned long long)phase_rf.master_cycle,
@@ -2257,94 +1428,6 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                               phase_rf.frame, phase_rf.pos,
                               dsp54_diag_data_peek(g_dsp, 0x00ACu),
                               dsp54_diag_data_peek(g_dsp, 0x194Cu));
-                  }
-                  /* Shadow/commit discriminator: a post-install 0x994F
-                   * compare becomes active at the first long handset-frame
-                   * boundary after the ROM write.  The commit uses the
-                   * boundary timestamp, not the host time at which this
-                   * scheduler happens to service the edge, and leaves the
-                   * event cursor/ROM state untouched.  Short 32-qs FIFO
-                   * edges are deliberately not activation edges. */
-                  if (g_hot_env.ctsi_shadow_commit &&
-                      g_ctsi_shadow_pending &&
-                      g_ctsi_shadow_program_host < clk.rtc_mono &&
-                      (uint64_t)ft_cur >
-                          32u * (uint64_t)(g_slottimer_scale > 0
-                                               ? g_slottimer_scale : 12)) {
-                      uint64_t commit_host = ft_next;
-                      uint64_t shadow_ticks = g_ctsi_shadow_value
-                                            ? (uint64_t)g_ctsi_shadow_value
-                                            : 1u;
-                      uint64_t old_active_deadline = g_slottimer_deadline;
-                      uint64_t active_deadline =
-                          commit_host + shadow_ticks *
-                          (uint64_t)(g_slottimer_scale > 0
-                                         ? g_slottimer_scale : 12);
-                      CobbaRfContractState shadow_rf;
-                      dsp54_diag_rf_contract_state(&shadow_rf);
-                      g_slottimer_deadline = active_deadline;
-                      g_slottimer_qs = (uint32_t)shadow_ticks;
-                      g_bc->ctsi_port0f_active_value = g_ctsi_shadow_value;
-                      g_bc->ctsi_port0f_active_phasebank = 0;
-                      g_ctsi_shadow_active_generation =
-                          g_ctsi_shadow_bank_generation;
-                      g_ctsi_shadow_pending = 0;
-                      ++g_ctsi_shadow_commit_n;
-                      fprintf(stderr,
-                              "[dsp54] CTSI-SHADOW commit #%u host=%llu "
-                              "edge=%llu p0f_gen=%llu shadow_gen=%llu "
-                              "epoch=%llu value=%04x ticks=%llu "
-                              "active_deadline=%llu old_active=%llu "
-                              "air=%u/t3=%u/pos=%u/%c mode=%04x desc=%04x\n",
-                              g_ctsi_shadow_commit_n,
-                              (unsigned long long)clk.rtc_mono,
-                              (unsigned long long)commit_host,
-                              (unsigned long long)g_ctsi_shadow_program_generation,
-                              (unsigned long long)g_ctsi_shadow_active_generation,
-                              (unsigned long long)g_ctsi_shadow_program_epoch,
-                              g_ctsi_shadow_value,
-                              (unsigned long long)shadow_ticks,
-                              (unsigned long long)active_deadline,
-                              (unsigned long long)old_active_deadline,
-                              shadow_rf.frame, shadow_rf.frame % 51u,
-                              shadow_rf.pos,
-                              shadow_rf.burst ? shadow_rf.burst : '-',
-                              dsp54_diag_data_peek(g_dsp, 0x00ACu),
-                              dsp54_diag_data_peek(g_dsp, 0x194Cu));
-                  }
-                  /* Release the single queued pre-SCH compare at the first
-                   * descriptor-0040 frame edge.  Setting its deadline to the
-                   * current host cycle lets the normal p0F expiry block below
-                   * deliver the queued event in this same tick; no ROM/RAM
-                   * cursor or BTS state is modified by the probe. */
-                  if (g_hot_env.ctsi_hold_presch_compare &&
-                      g_ctsi_presch_compare_held &&
-                      !g_ctsi_presch_compare_released &&
-                      dsp54_diag_rf_bts_timeline() &&
-                      dsp54_diag_data_peek(g_dsp, 0x00ACu) == 0x0002u &&
-                      dsp54_diag_data_peek(g_dsp, 0x194Cu) == 0x0040u) {
-                      g_ctsi_presch_compare_held = 0;
-                      g_ctsi_presch_compare_released = 1;
-                      g_slottimer_qs = g_ctsi_presch_compare_qs;
-                      g_slottimer_deadline = g_host_cycle;
-                      fprintf(stderr,
-                              "[dsp54] CTSI-HOLD-PRESCH release host=%llu "
-                              "queued_deadline=%llu qs=%u mode=%04x desc=%04x "
-                              "idx=%04x limit=%04x local=%04x/%04x/%04x/%04x "
-                              "air=%u/%u/%c\n",
-                              (unsigned long long)g_host_cycle,
-                              (unsigned long long)g_ctsi_presch_compare_deadline,
-                              (unsigned)g_ctsi_presch_compare_qs,
-                              dsp54_diag_data_peek(g_dsp, 0x00ACu),
-                              dsp54_diag_data_peek(g_dsp, 0x194Cu),
-                              dsp54_diag_data_peek(g_dsp, 0x19FEu),
-                              dsp54_diag_data_peek(g_dsp, 0x19FFu),
-                              dsp54_diag_data_peek(g_dsp, 0x0913u),
-                              dsp54_diag_data_peek(g_dsp, 0x0914u),
-                              dsp54_diag_data_peek(g_dsp, 0x0915u),
-                              dsp54_diag_data_peek(g_dsp, 0x0916u),
-                              dsp54_diag_rf_last_frame(), dsp54_diag_rf_last_pos(),
-                              dsp54_diag_rf_last_burst() ? dsp54_diag_rf_last_burst() : '-');
                   }
                   /* P03 withdraws only the COBBA FIFO producer.  It masks
                    * a selected 32-qs block edge, but the independent long
@@ -2374,68 +1457,37 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                        * until the next physical P03 arm; no resident
                        * mode/count/descriptor participates. */
                       if (!g_rxstream_on && g_bc->ctsi_rx_frame_hold) {
-                          ctsi_candidate_frame_set(now, &ft_next,
-                              ctsi_frame_roll_strict(
-                                  ft_next, g_host_cycle, (uint64_t)ft_cur),
+                          ctsi_set_frame_deadline(now, ctsi_frame_roll_strict(
+                                  g_frame_tick_next, g_host_cycle, (uint64_t)ft_cur),
                               "p03-capture-hold");
                           if (g_hot_env.ctsi_p03_capture_hold_trace &&
                               g_host_cycle >= p03_capture_hold_trace_after &&
                               p03_capture_hold_n++ < 64u)
                               fprintf(stderr,
                                       "[dsp54] CTSI-P03-CAPTURE-HOLD "
-                                      "host=%llu next=%llu p0f=%04x/%04x "
-                                      "bank=%u/%u\n",
+                                      "host=%llu next=%llu p0f=%04x "
+                                      "rx=%u/%u\n",
                                       (unsigned long long)g_host_cycle,
-                                      (unsigned long long)ft_next,
-                                      g_bc->ctsi_port0f_active_value,
-                                      g_ctsi_port0f_last_write,
-                                      (unsigned)g_bc->ctsi_port0f_active_phasebank,
-                                      (unsigned)g_bc->ctsi_port0f_phasebank_selected);
+                                      (unsigned long long)g_frame_tick_next,
+                                      g_bc->rf_frame_counter.compare,
+                                      (unsigned)g_bc->ctsi_rx_compare_selected,
+                                      (unsigned)g_bc->ctsi_rx_capture_selected);
                           goto frame_tick_done;
                       }
                   }
                   if (!ctsi_frame_terminal_deliverable(
                           (uint64_t)ft_cur, g_rxstream_on != 0,
-                          (uint64_t)(g_slottimer_scale > 0
-                                         ? g_slottimer_scale : 12)) ||
+                          (uint64_t)GSM_QS_PER_MCU_CYCLE) ||
                       ctsi_frame_serial_hold(
                           (uint64_t)ft_cur, g_rxstream_on != 0,
-                          (uint64_t)(g_slottimer_scale > 0
-                                         ? g_slottimer_scale : 12),
+                          (uint64_t)GSM_QS_PER_MCU_CYCLE,
                           g_dsp && dsp54_serial_rx_enabled(g_dsp, 0u))) {
-                      if (g_hot_env.ctsi_unified && g_ctsi_epoch.unified_valid) {
-                          uint64_t period =
-                              g_ctsi_epoch.unified_frame_period_cycles
-                                  ? g_ctsi_epoch.unified_frame_period_cycles
-                                  : ctsi_free_frame_period_cycles();
-                          g_ctsi_epoch.unified_frame_period_cycles = period;
-                          g_ctsi_epoch.unified_frame_next = ctsi_frame_roll_strict(
-                              g_ctsi_epoch.unified_frame_next, g_host_cycle,
-                              period);
-                          ctsi_candidate_frame_set(now, &ft_next,
-                                                   g_ctsi_epoch.unified_frame_next,
-                                                   "unified-capture-stop");
-                          ++g_ctsi_epoch.unified_generation;
-                      } else if (g_hot_env.ctsi_freeframe &&
-                          g_ctsi_free_frame_valid) {
+                      if (bridge->rx_frame_next) {
                           /* RX closure ends only the block clock.  The
                            * local GSM-frame compare remains alive and will
                            * be restored when the scheduler returns to its
                            * 5000-qs cadence. */
-                          ctsi_candidate_frame_set(now, &ft_next, 0,
-                                                   "freeframe-capture-stop");
-                      } else if (g_hot_env.ctsi_persist_frame &&
-                          g_ctsi_persist_frame_valid) {
-                          /* RX disable has already withdrawn INT0 at the
-                           * port-3 boundary.  Keep the free-running local
-                           * phase, consume this compare quietly, and do not
-                           * manufacture a catch-up block or a new host-time
-                           * epoch. */
-                          ctsi_candidate_frame_set(now, &ft_next,
-                                                   ctsi_frame_roll_strict(
-                                                       ft_next, g_host_cycle,
-                                                       (uint64_t)ft_cur),
-                                                   "frame-persist-quiet");
+                          ctsi_set_frame_deadline(now, 0, "freeframe-capture-stop");
                       } else {
                           /* P03 withdraws the COBBA FIFO/INT0 consumer; it
                            * does not stop or clear the shared CTSI counter.
@@ -2443,11 +1495,9 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                            * absolute grid so the next receive window sees
                            * the FCCH-installed epoch instead of a host-now
                            * re-arm. */
-                          ctsi_candidate_frame_set(now, &ft_next,
-                                                   ctsi_frame_roll_strict(
-                                                       ft_next, g_host_cycle,
-                                                       (uint64_t)ft_cur),
-                                                   "frame-rx-gate-roll");
+                          ctsi_set_frame_deadline(now, ctsi_frame_roll_strict(
+                                                       g_frame_tick_next, g_host_cycle,
+                                                       (uint64_t)ft_cur), "frame-rx-gate-roll");
                       }
                       goto frame_tick_done;
                   }
@@ -2456,92 +1506,20 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                    * its FIFO.  Assert it even while vec16 is active: IFR retains
                    * the request and the queued block is consumed after RETE.
                    */
-                  uint64_t events;
-                  uint64_t deadline_before = ft_next;
-                  if (g_ctsi_epoch.unified_valid &&
-                      g_ctsi_epoch.unified_phase_valid &&
-                      ft_cur == (long)g_ctsi_epoch.unified_frame_period_cycles) {
-                      uint64_t period = g_ctsi_epoch.unified_frame_period_cycles;
-                      uint64_t frame_deadline = g_ctsi_epoch.unified_frame_next;
-                      if (!frame_deadline || frame_deadline > g_host_cycle)
-                          frame_deadline = ft_next;
-                      events = 1u + (g_host_cycle - frame_deadline) / period;
-                      g_ctsi_epoch.unified_frame_next = frame_deadline +
-                                                        events * period;
-                      ctsi_candidate_frame_set(now, &ft_next,
-                                               g_ctsi_epoch.unified_frame_next,
-                                               "unified-frame-expiry");
-                      ++g_ctsi_epoch.unified_generation;
-                  } else if (g_hot_env.ctsi_freeframe &&
-                      g_ctsi_free_frame_valid &&
-                      ft_cur == (long)ctsi_free_frame_period_cycles()) {
-                      uint64_t period = ctsi_free_frame_period_cycles();
-                      if (g_ctsi_free_frame_next != ft_next)
-                          g_ctsi_free_frame_next = ft_next;
-                      events = 1u + (g_host_cycle -
-                                     g_ctsi_free_frame_next) / period;
-                      g_ctsi_free_frame_next += events * period;
-                      ctsi_candidate_frame_set(now, &ft_next,
-                                               g_ctsi_free_frame_next,
-                                               "freeframe-expiry");
-                      ++g_ctsi_free_frame_generation;
-                  } else {
-                      events = 1u + (g_host_cycle - ft_next) /
-                               (uint64_t)ft_cur;
-                      ctsi_candidate_frame_set(now, &ft_next,
-                          ft_next + events * (uint64_t)ft_cur,
-                          "frame-expiry");
-                  }
-                  if (g_hot_env.ctsi_port0e_shadow_reload &&
-                      g_ctsi_port0e_shadow_pending &&
-                      (uint64_t)ft_cur >
-                          32u * (uint64_t)(g_slottimer_scale > 0
-                                               ? g_slottimer_scale : 12)) {
-                      if (g_ctsi_port0e_shadow_edges > events)
-                          g_ctsi_port0e_shadow_edges -= (unsigned)events;
-                      else
-                          g_ctsi_port0e_shadow_edges = 0;
-                      if (!g_ctsi_port0e_shadow_edges) {
-                          uint64_t new_period =
-                              ((uint64_t)g_ctsi_port0e_shadow_value + 1u) *
-                              (uint64_t)(g_slottimer_scale > 0
-                                             ? g_slottimer_scale : 12);
-                          uint64_t commit_edge = deadline_before +
-                              (events - 1u) * (uint64_t)ft_cur;
-                          uint64_t new_deadline = commit_edge + new_period;
-                          CobbaRfContractState shadow_rf;
-                          while (new_deadline <= g_host_cycle)
-                              new_deadline += new_period;
-                          g_slottimer_framelen = g_ctsi_port0e_shadow_value;
-                          ft_last_cur = (long)new_period;
-                          ctsi_candidate_frame_set(now, &ft_next, new_deadline,
-                                                   "p0e-shadow-commit");
-                          dsp54_diag_rf_contract_state(&shadow_rf);
-                          fprintf(stderr,
-                                  "[dsp54] CTSI-P0E-SHADOW commit gen=%u "
-                                  "host=%llu edge=%llu value=%04x period=%llu "
-                                  "next=%llu air=%u/%u/%c\n",
-                                  g_ctsi_port0e_shadow_generation,
-                                  (unsigned long long)g_host_cycle,
-                                  (unsigned long long)commit_edge,
-                                  g_ctsi_port0e_shadow_value,
-                                  (unsigned long long)new_period,
-                                  (unsigned long long)new_deadline,
-                                  shadow_rf.frame, shadow_rf.pos,
-                                  shadow_rf.burst ? shadow_rf.burst : '-');
-                          g_ctsi_port0e_shadow_pending = 0;
-                      }
-                  }
+                  const uint64_t deadline_before = g_frame_tick_next;
+                  const uint64_t events = 1u + (g_host_cycle - deadline_before) / (uint64_t)ft_cur;
+                  const uint64_t next = deadline_before + events * (uint64_t)ft_cur;
+                  ctsi_set_frame_deadline(now, next, "frame-expiry");
+                  if (nominal_rx)
+                      bridge->rx_frame_next = next;
                   /* An already-short shared executor can hand its next phase
                    * to the independent 32-qs producer.  Deferred long P0F
                    * profiles are transferred by the P0F one-shot expiry,
                    * not by this distinct frame-timer terminal. */
-                  if (!rom6_timed_output &&
-                      g_hot_env.ctsi_rx_block_clock && g_rxstream_on &&
-                      !rx_block_clock && ft_qs == 32u) {
+                  if (shared_block) {
                       Dsp54RfScheduleSnapshot rf_before =
                           dsp54_bridge_rf_schedule_snapshot(bridge);
-                      dsp54_bridge_rf_block_deadline_set(bridge, ft_next);
+                      dsp54_bridge_rf_block_deadline_set(bridge, g_frame_tick_next);
                       dsp54_bridge_rf_schedule_edge(bridge,
                           DSP54_RF_SCHEDULE_REASON_SHARED_FRAME_HANDOFF,
                           rf_before, g_host_cycle, clk.rtc_mono,
@@ -2571,7 +1549,7 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                                   (unsigned long long)g_host_cycle,
                                   (unsigned long long)events, (unsigned)ft_qs,
                                   ft_cur, (unsigned long long)deadline_before,
-                                  (unsigned long long)ft_next,
+                                  (unsigned long long)g_frame_tick_next,
                                   dsp54_diag_data_peek(g_dsp, 0x00acu),
                                   dsp54_diag_data_peek(g_dsp, 0x194cu),
                                   dsp54_diag_data_peek(g_dsp, 0x0913u),
@@ -2613,8 +1591,7 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                   /* A 32-qs deadline is the COBBA FIFO producer even in the
                    * proven acquisition path; only the long local-frame
                    * deadline is a CTSI frame source. */
-                  const char *int0_source = ft_qs == 32u
-                                           ? "rf-block" : "ctsi-frame";
+                  const char *int0_source = shared_block ? "rf-block" : "ctsi-frame";
 #if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
                   int p0032_trace =
                       g_hot_env.rx_admission_trace &&
@@ -2632,11 +1609,11 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                               "p0f_deadline=%llu p03=%04x\n",
                               (unsigned long long)g_host_cycle,
                               (unsigned long long)deadline_before,
-                              (unsigned long long)ft_next,
+                              (unsigned long long)g_frame_tick_next,
                               (unsigned long long)events,
                               (unsigned)ft_qs, (unsigned)rx_block_clock,
                               (unsigned long long)g_rf_block_next,
-                              (unsigned long long)g_slottimer_deadline,
+                              (unsigned long long)g_bc->rf_frame_counter.fine_deadline,
                               g_port3_latch);
                   }
 #endif
@@ -2657,7 +1634,7 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                                   (unsigned long long)clk.dsp_steps,
                                   (unsigned long long)clk.rtc_mono,
                                   (unsigned long long)events, (unsigned)ft_qs,
-                                  ft_cur, (unsigned long long)ft_next,
+                                  ft_cur, (unsigned long long)g_frame_tick_next,
                                   dsp54_diag_pc(), timer_mode, timer_desc,
                                   dsp54_diag_data_peek(g_dsp, 0x0913u),
                                   dsp54_diag_data_peek(g_dsp, 0x193Du), timer_xcch);
@@ -2712,12 +1689,12 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                       uint64_t elapsed_qs = events * (uint64_t)ft_qs;
                       diagnostic_block_claimed =
                           dsp54_bridge_rf_produce_window_with_gates(
-                          cobba_owner, c54x_rf_channel(rf), elapsed_qs,
-                          DSP54_RF_PRODUCER_TRIGGER_FRAME_EDGE,
-                          rx_block_gates) == DSP54_RF_PRODUCER_DIAGNOSTIC_CLAIM;
+                              cobba_owner, cobba_rf_receiver_channel(cobba_owner), elapsed_qs,
+                              DSP54_RF_PRODUCER_TRIGGER_FRAME_EDGE, rx_block_gates,
+                              now, NULL) == DSP54_RF_PRODUCER_DIAGNOSTIC_CLAIM;
                       rf_window_note_block((unsigned)events);
                       p0000_window_block(now, rf, "shared",
-                                         deadline_before, ft_next, events);
+                                         deadline_before, g_frame_tick_next, events);
 #if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
                       if (hwtrace_block) {
                           dsp54_diag_rf_contract_state(&rf_after);
@@ -2759,12 +1736,14 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                    * saved callback pointer). Ownership belongs to the
                    * receive arm and survives P0F expiry and P03 close.
                    * Keep the frame compare running without a FIFO IRQ. */
-                  int suppress_frame_int0 =
-                      ft_qs > 32u && !strcmp(int0_source, "ctsi-frame") &&
-                      (pa09_owns_block_int0 ||
-                       (g_hot_env.ctsi_rx_block_suppress_frame_int0 &&
-                        ((rx_block_clock && g_rxstream_on) ||
-                         (!g_rxstream_on && bridge->rf_block_irq_owner))));
+                  /* No INT0 was seen on any of the three dies with just
+                   * the counter and request ports programmed. Bound the
+                   * existing frame source to a configured radio interface.
+                   * The exact enable signal within P03/P04 is still open. */
+                  int unconfigured = !g_port3_latch && !g_port4_latch;
+                  int suppress_frame_int0 = unconfigured ||
+                      (!shared_block && (pa09_owns_block_int0 || rx_block_clock ||
+                       (rf->radio.on && !g_rxstream_on && bridge->rf_block_irq_owner)));
 #if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
                   uint64_t last_block_host =
                       ctsi_rx_block_last_delivery_host();
@@ -2783,10 +1762,10 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                               (unsigned long long)g_host_cycle,
                               (unsigned long long)deadline_before,
                               (unsigned long long)events,
-                              (unsigned long long)ft_next,
+                              (unsigned long long)g_frame_tick_next,
                               (unsigned)ft_qs, ft_cur,
                               g_port3_latch, g_port4_latch,
-                              g_bc->ctsi_port0f_active_value,
+                              g_bc->rf_frame_counter.compare,
                               (unsigned)(g_rxstream_on != 0),
                               (unsigned)(rx_block_clock != 0),
                               (unsigned)c54x_hub_ccont_frame_bit(ctx),
@@ -2892,10 +1871,9 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                               "pre_pc=%04x post_pc=%04x pre_ifr=%04x "
                               "post_ifr=%04x imr=%04x pre_st1=%04x post_st1=%04x "
                               "pre_idle=%u post_idle=%u serviced=%u "
-                              "local=%04x/%04x/%04x/%04x raw_p10=%04x model_p10=%04x "
-                              "epoch_bias_qs=%lld epoch_gen=%llu p0f_gen=%llu "
-                              "air=%u/%u/%c compare_bank=%s "
-                              "shadow_gen=%llu shadow_active=%llu ctsi_irq_before_ifr_known=%04x ctsi_irq_after_ifr_known=%04x\n",
+                              "local=%04x/%04x/%04x/%04x p0d=%04x p10=%04x "
+                              "epoch_gen=%llu p0f_gen=%llu air=%u/%u/%c "
+                              "ctsi_irq_before_ifr_known=%04x ctsi_irq_after_ifr_known=%04x\n",
                               irq_xcch ? "xcch" : "other", irq_n,
                               (unsigned long long)g_host_cycle,
                               (unsigned long long)events,
@@ -2914,16 +1892,12 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                               dsp54_diag_data_peek(g_dsp, 0x0914u),
                               dsp54_diag_data_peek(g_dsp, 0x0915u),
                               dsp54_diag_data_peek(g_dsp, 0x0916u),
-                              (uint16_t)((clk.rtc_mono / 12u) & 0xffffu),
-                              ctsi_epoch_port10(now),
-                              (long long)g_ctsi_epoch.phase_bias_qs,
-                              (unsigned long long)g_ctsi_trace_epoch_generation,
+                              ctsi_fine_sample(now), ctsi_port10_return_value(now),
+                              (unsigned long long)g_rf_sync_generation,
                               (unsigned long long)g_ctsi_port0f_generation,
                               ctsi_irq_rf.frame, ctsi_irq_rf.pos,
                               ctsi_irq_rf.burst ? ctsi_irq_rf.burst : '-',
-                              ctsi_compare_bank_label(),
-                              (unsigned long long)g_ctsi_shadow_bank_generation,
-                              (unsigned long long)g_ctsi_shadow_active_generation, ctsi_irq_before.ifr_known, ctsi_irq_after.ifr_known);
+                              ctsi_irq_before.ifr_known, ctsi_irq_after.ifr_known);
                   }
 #endif
                   if (g_log) { static unsigned n; if (++n <= 8) fprintf(stderr,
@@ -2931,16 +1905,6 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
                       (unsigned long long)g_host_cycle, ft_cur); }
 frame_tick_done: ;
               }
-              if (ctsi_epoch_candidate_enabled())
-                  g_ctsi_epoch.ft_next_snapshot = ft_next;
-          /* Persist the live deadline/cadence state even when the frame gate
-           * is inactive.  This also covers the quiet/early-goto paths, so a
-           * machine snapshot taken on the next ARM boundary sees exactly the
-           * state that the uninterrupted run will use. */
-          g_frame_tick_next = ft_next;
-          g_frame_tick_last_cur = (int64_t)ft_last_cur;
-          g_frame_tick_last_mode = ft_last_mode == 0xffffu
-                                 ? 0u : ft_last_mode;
           }
         }
         // === DSP54_COBBA — fake COBBA-GJ codec: the codec FRAME CLOCK (vec20 RINT0) =========
@@ -3104,71 +2068,11 @@ frame_tick_done: ;
                   g_cobba_loopback_done = 1;
           }
         }
-        /* ROM6 request writes invalidate the sampled inputs. ROM4 still
-         * samples direct ring stores between event callbacks. DSPEDGE
-         * disables periodic sampling while retaining the event hooks. */
+        /* Catch requests posted by a peripheral during the grant. */
         if (!bridge->cmdlevel_sample_current)
-            cmdlevel_eval(clk.dsp_steps);
-        /* Service compares made due by this slice and the ROM4/diagnostic
-         * post-slice paths. ROM6 timed output is handled separately.
-         * (ATD3c tried gating this call on the RF compare condition;
-         * the service also owns the legacy-provider branch keyed on
-         * g_slottimer_deadline, so the gate starved ROM4 models —
-         * reverted. ATD3e gates on dsp54_bridge_slottimer_due, which
-         * replicates both providers' full entry conditions.) */
-              if (dsp54_bridge_slottimer_due(bridge, now))
-                  dsp54_bridge_slottimer_service(bridge, now, svc);
-        // DSP54_CMDPOLL=1 (EXPLICIT opt-in, default OFF): the host-command channel INT2 (vec18 ->
-        // 0x3598/0x35B9) is NOT MCU-pulsed (the command poster 0x272018 writes only [0x30000]+
-        // [0x20008]; 0x3598 is IVT-only). So INT2 must be a SEPARATE periodic source — a tick that
-        // makes the DSP poll the LATCHED port1 cmd word (cmd=(~[0x100AA])&[0x100A8]) and act on it:
-        // bit1 -> 0x3621 arms the MDISND dequeue ([0x866]bit0). This probe fires vec18 every
-        // DSP54_CMDPOLLPER hardware cycles to test that timer-poll model.
-        { static int cp_init = 0, cp_on = 0; static long cp_per = 50000; static unsigned long long cp_next = 0;
-          if (!cp_init) { cp_init = 1; cp_on = getenv("DSP54_CMDPOLL") ? 1 : 0;
-              const char *p = getenv("DSP54_CMDPOLLPER"); if (p && *p) cp_per = strtol(p, 0, 0);
-              if (cp_per < 1) cp_per = 1; }
-          if (cp_on && g_dsp_run) {
-              if (cp_next == 0) cp_next = g_host_cycle + (unsigned long long)cp_per;
-              else if (g_host_cycle >= cp_next) {
-                  uint64_t events = 1u + (g_host_cycle - cp_next) / (uint64_t)cp_per;
-                  cp_next += events * (uint64_t)cp_per;
-                  dsp54_host_interrupt(g_dsp, 18);   // INT2 = host-cmd poll (vec18 -> 0x3598/0x35B9)
-                  if (g_log) { static unsigned n; if (++n <= 8) fprintf(stderr,
-                      "[dsp54] CMDPOLL: INT2 (vec18 host-cmd poll) @cycle=%llu (period=%ld)\n",
-                      (unsigned long long)g_host_cycle, cp_per); }
-              }
-          }
-        }
-        // Level-trigger experiment: a single DSPINT edge that lands while the DSP has INTM=1
-        // (mid DSP-math block-repeat) goes pending then is lost. Re-pulse periodically to test
-        // whether the host-cmd ISR runs once it gets an INTM=0 window. Only after the firmware
-        // has issued at least one real doorbell (g_dspint_edges>0), so we don't poke pre-boot.
-        if (g_intrepeat && g_dspint_edges && !g_intrepeat_next_cycle)
-            g_intrepeat_next_cycle = g_host_cycle + (uint64_t)g_intrepeat;
-        if (g_intrepeat_next_cycle && g_host_cycle >= g_intrepeat_next_cycle) {
-            uint64_t periods = 1u +
-                (g_host_cycle - g_intrepeat_next_cycle) / (uint64_t)g_intrepeat;
-            g_intrepeat_next_cycle += periods * (uint64_t)g_intrepeat;
-            if (g_log) {
-                static int nlog = 0;
-                if (nlog < 12) { nlog++;
-                    Dsp54Status st; dsp54_diag_status(g_dsp, &st);
-                    fprintf(stderr, "[dsp54] INTREPEAT inject vec=%d @%lluk pre{pc=0x%04X idle=%d INTM=%d imr.b2=%d ifr.b2=%d pmst=0x%04X iptr=0x%X} st_ifr_known=%04x\n",
-                            g_intvec, (unsigned long long)(clk.dsp_steps/1000), st.pc, st.idle,
-                            (st.st1>>11)&1, (st.imr>>2)&1, (st.ifr>>2)&1, st.pmst, (st.pmst>>7)&0x1FF, st.ifr_known);
-                }
-            }
-            dsp54_host_interrupt(g_dsp, g_intvec);
-            if (g_log) {
-                static int nlog2 = 0;
-                if (nlog2 < 12) { nlog2++;
-                    Dsp54Status st; dsp54_diag_status(g_dsp, &st);
-                    fprintf(stderr, "[dsp54]   post-inject{pc=0x%04X idle=%d INTM=%d ifr.b2=%d} st_ifr_known=%04x\n",
-                            st.pc, st.idle, (st.st1>>11)&1, (st.ifr>>2)&1, st.ifr_known);
-                }
-            }
-        }
+            cmdlevel_eval();
+        /* Covers equality and newly armed compares in an unprojected grant. */
+        dsp54_bridge_slottimer_service(bridge, now);
         // DSP54_PCHIST=1: every ~5M MCU steps, snapshot where the DSP is parked + whether
         // INT2 is unmasked / it's IDLE. Pins the boot blocker during co-sim bring-up.
         if (g_log) {

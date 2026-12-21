@@ -2,10 +2,9 @@
  * Extracted from the bridge body; all state is context-owned.  Reads
  * g_hot_env (shared immutable env config) and comm/diag seams via the
  * internal header. */
-#include "dsp54_bridge_internal.h"
+#include "dsp54_bridge_prelude.h"
 #include "lib/c54/c54.h"
 #include "dsp54_bridge_rf_edge.h"
-#include "dsp54_ctsi_p0f.h"
 #include "dsp54_rf_edge_contract.h"
 #include "hw/mad2/mad2.h"
 #include "dsp54_bridge_cobba.h"
@@ -13,21 +12,12 @@
 #include "dsp54_bridge_hpi.h"
 #include "dsp54_rf_refill_trace.h"
 #include "gsm/radio/clocks.h"
+#include "gsm/l1/gsm_dl.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "mad2/cobba.h"
 #include "dct3_dsp54.h"
-
-static void ctsi_anchor_bump(Dsp54BridgeCtx *c)
-{
-    if (!c)
-        return;
-    if (c->epoch.unified_anchor_generation == UINT64_MAX)
-        c->epoch.unified_anchor_generation = 1u;
-    else
-        ++c->epoch.unified_anchor_generation;
-}
 
 Dsp54MachineStamp dsp54_machine_stamp(const struct Mad2 *m)
 {
@@ -38,574 +28,6 @@ Dsp54MachineStamp dsp54_machine_stamp(const struct Mad2 *m)
     }
     return stamp;
 }
-
-void dsp54_ctsi_counter_advance(Dsp54BridgeCtx* c, Dsp54MachineStamp now)
-{
-    uint64_t scale, ticks;
-
-    if (!g_hot_env.ctsi_counter_block || !c->counter.valid)
-        return;
-    scale = c->slottimer_scale > 0 ? (uint64_t)c->slottimer_scale : 12u;
-    if (now.mono_cycles < c->counter.tick_cycle ||
-        now.mono_cycles - c->counter.tick_cycle < scale)
-        return;
-    ticks = (now.mono_cycles - c->counter.tick_cycle) / scale;
-    c->counter.tick_cycle += ticks * scale;
-    /* Keep the retained P0F event bank independent from the visible P0E
-     * terminal once the install-boundary transaction has seeded it. */
-    if (c->ctsi_p0f_phasebank.valid)
-        (void)dsp54_ctsi_p0f_phasebank_value(c, now);
-    if (!c->counter.period)
-        return;
-    if (!g_hot_env.ctsi_counter_shadow_reload ||
-        !c->counter.shadow_valid) {
-        c->counter.count =
-            (uint32_t)((c->counter.count + ticks) %
-                       c->counter.period);
-        return;
-    }
-    while (ticks) {
-        uint64_t to_edge = c->counter.period -
-                           c->counter.count;
-        if (ticks < to_edge) {
-            c->counter.count += (uint32_t)ticks;
-            break;
-        }
-        ticks -= to_edge;
-        c->counter.count = 0;
-        if (c->counter.shadow_valid && c->counter.shadow_edges)
-            --c->counter.shadow_edges;
-        if (c->counter.shadow_valid && !c->counter.shadow_edges) {
-            uint32_t old_period = c->counter.period;
-            c->counter.period =
-                c->counter.shadow_period;
-            c->counter.shadow_valid = 0;
-            c->counter.shadow_period = 0u;
-            if (dsp54_diag_ctsi_counter_admit(g_hot_env.ctsi_counter_log_all))
-                fprintf(stderr,
-                        "[dsp54] CTSI-COUNTER shadow-commit gen=%u "
-                        "host=%llu period=%u->%u remaining_ticks=%llu\n",
-                        c->counter.generation,
-                        (unsigned long long)c->counter.tick_cycle,
-                        old_period, c->counter.period,
-                        (unsigned long long)ticks);
-        }
-    }
-}
-
-void dsp54_ctsi_counter_sync(Dsp54BridgeCtx* c, Dsp54MachineStamp now)
-{
-    int64_t phase;
-    uint64_t scale, raw_qs;
-    uint32_t period;
-
-    if (!g_hot_env.ctsi_counter_block)
-        return;
-    scale = c->slottimer_scale > 0 ? (uint64_t)c->slottimer_scale : 12u;
-    period = c->slottimer_framelen
-           ? (uint32_t)c->slottimer_framelen + 1u : 5000u;
-    raw_qs = now.mono_cycles / scale;
-    phase = (int64_t)raw_qs + c->epoch.phase_bias_qs;
-    phase %= (int64_t)period;
-    if (phase < 0)
-        phase += period;
-    c->counter.valid = 1;
-    c->counter.count = (uint32_t)phase;
-    c->counter.period = period;
-    c->counter.tick_cycle = now.mono_cycles - (now.mono_cycles % scale);
-    /* Acquisition replaces the local epoch, so it also retires any serving
-     * P0F bank retained across an earlier channel detour.  A plain SCH sync
-     * is not enough to select that second bank: the exact no-P04 P10/P0E
-     * install transaction below owns its seed. */
-    memset(&c->ctsi_p0f_phasebank, 0,
-           sizeof c->ctsi_p0f_phasebank);
-    /* The sync also starts a new counter/compare provenance epoch.  An
-     * install transaction armed before this boundary cannot consume a later
-     * P0F generation or restore its pre-sync phase into the fresh epoch. */
-    memset(&c->ctsi_install_boundary, 0,
-           sizeof c->ctsi_install_boundary);
-    memset(&c->ctsi_serving_bank, 0, sizeof c->ctsi_serving_bank);
-    /* SCH acquisition retires the retained phase bank, but it does not
-     * change which external P0F compare path the hardware selected.  The
-     * cold-registration path starts with the comparator selected and relies
-     * on that path to deliver the first 0x80 scheduler edge.  Preserve OFF
-     * as OFF; any active selection (including a stale traffic-observed
-     * latch) is normalized to the fresh pre-traffic state so it cannot block
-     * a subsequent seed. */
-    if (c->ctsi_port0f_phasebank_selected !=
-            DSP54_CTSI_P0F_SELECTED_OFF)
-        c->ctsi_port0f_phasebank_selected =
-            DSP54_CTSI_P0F_SELECTED_PRE_TRAFFIC;
-    ++c->counter.generation;
-    ctsi_anchor_bump(c);
-    if (dsp54_diag_ctsi_counter_admit(g_hot_env.ctsi_counter_log_all))
-        fprintf(stderr,
-                "[dsp54] CTSI-COUNTER sync gen=%u host=%llu count=%u "
-                "period=%u subtick=%llu bias=%lld\n",
-                c->counter.generation,
-                (unsigned long long)now.mono_cycles,
-                c->counter.count, c->counter.period,
-                (unsigned long long)(now.mono_cycles % scale),
-                (long long)c->epoch.phase_bias_qs);
-}
-
-void dsp54_ctsi_counter_program_p0e(Dsp54BridgeCtx* c, Dsp54MachineStamp now,
-                                    uint16_t value,
-                                    int frame_anchor_commit)
-{
-    uint32_t old_period, new_period, old_count;
-
-    if (!g_hot_env.ctsi_counter_block)
-        return;
-    new_period = (uint32_t)value + 1u;
-    if (!new_period)
-        new_period = 65536u;
-    if (!c->counter.valid) {
-        c->counter.valid = 1;
-        c->counter.count = 0u;
-        c->counter.period = new_period;
-        c->counter.tick_cycle = now.mono_cycles;
-        c->counter.frame_anchored = 0;
-        ++c->counter.generation;
-        if (!c->epoch.unified_anchor_generation)
-            c->epoch.unified_anchor_generation = 1u;
-        if (dsp54_diag_ctsi_counter_admit(g_hot_env.ctsi_counter_log_all))
-            fprintf(stderr,
-                    "[dsp54] CTSI-COUNTER p0e-init gen=%u host=%llu "
-                    "value=%04x count=0 period=%u\n",
-                    c->counter.generation,
-                    (unsigned long long)now.mono_cycles, value, new_period);
-        return;
-    }
-    dsp54_ctsi_counter_advance(c, now);
-    old_period = c->counter.period;
-    old_count = c->counter.count;
-    if (old_period != new_period)
-        ctsi_anchor_bump(c);
-    /* The frame reload is a compound peripheral transaction: the ROM samples
-     * P10 and immediately commits the new terminal through P0E.  It marks the
-     * frame bank established for the active/shadow lifecycle, but P0E is not a
-     * counter load and must preserve the sampled running phase.  The caller
-     * classifies this solely from the external P10 -> P0E port ordering inside
-     * one CTSI tick. */
-    if (frame_anchor_commit && !c->counter.frame_anchored) {
-        c->counter.frame_anchored = 1;
-        if (dsp54_diag_ctsi_counter_admit(g_hot_env.ctsi_counter_log_all))
-            fprintf(stderr,
-                    "[dsp54] CTSI-COUNTER frame-commit gen=%u host=%llu "
-                    "count=%u period=%u\n",
-                    c->counter.generation,
-                    (unsigned long long)now.mono_cycles,
-                    c->counter.count, c->counter.period);
-    }
-    old_count = c->counter.count;
-    if (new_period < old_period && old_count >= new_period) {
-        /* The timer block itself owns both the running P10 count and the P0E
-         * terminal.  When software programs a smaller terminal that the live
-         * count has already passed, that replacement cannot wait for an
-         * old-period edge: it becomes active immediately while preserving
-         * elapsed phase, which the range fold below exposes in the new
-         * domain.  This decision uses only externally programmable/readable
-         * timer state; it does not inspect ROM PC, private memory,
-         * descriptors, MDI traffic, or BTS time. */
-        c->counter.period = new_period;
-        c->counter.shadow_valid = 0;
-        c->counter.shadow_period = 0u;
-        c->counter.shadow_edges = 0u;
-        if (dsp54_diag_ctsi_counter_admit(g_hot_env.ctsi_counter_log_all))
-            fprintf(stderr,
-                    "[dsp54] CTSI-COUNTER terminal-replace-immediate gen=%u "
-                    "host=%llu count=%u period=%u->%u\n",
-                    c->counter.generation,
-                    (unsigned long long)now.mono_cycles,
-                    c->counter.count, old_period, new_period);
-    } else if (g_hot_env.ctsi_counter_shadow_reload &&
-        c->counter.frame_anchored &&
-        old_period != new_period && value == 0x1387u) {
-        /* The normal reload follows the transient shortened cycle.  Preserve
-         * the already-running edge and one complete old cycle, matching the
-         * active/shadow lifecycle under test elsewhere, but apply it to the
-         * actual p0E/p10/p0F counter domain.  Repeated steady writes must not
-         * restart the pending bank switch. */
-        if (!c->counter.shadow_valid ||
-            c->counter.shadow_period != new_period) {
-            c->counter.shadow_period = new_period;
-            c->counter.shadow_edges =
-                old_period == 0x249Fu &&
-                        g_hot_env.ctsi_counter_249e_shadow_edges
-                    ? g_hot_env.ctsi_counter_249e_shadow_edges
-                    : g_hot_env.ctsi_counter_shadow_edges;
-            c->counter.shadow_valid = 1;
-        }
-    } else if (!(g_hot_env.ctsi_counter_shadow_reload &&
-                 c->counter.shadow_valid &&
-                 c->counter.shadow_period == new_period)) {
-        c->counter.period = new_period;
-    }
-    /* Keep P10 in range for the active bank.  A smaller shadow terminal is
-     * not active yet: reducing the count against that pending value here can
-     * prevent the old bank from ever reaching its commit edge. */
-    if (c->counter.count >= c->counter.period)
-        c->counter.count %= c->counter.period;
-    if (g_hot_env.ctsi_counter_immediate_reload && value == 0x134Fu) {
-        uint64_t scale = c->slottimer_scale > 0
-                       ? (uint64_t)c->slottimer_scale : 12u;
-        uint32_t to_edge = new_period - c->counter.count;
-        uint64_t new_deadline = now.mono_cycles +
-                                (uint64_t)to_edge * scale;
-        /* This is deliberately an opt-in discriminator.  It models the
-         * counter terminal edge moving with the p0E write, while leaving the
-         * BTS timeline, ROM tuple and event cursor untouched. */
-        c->sem.ctsi_counter_immediate_frame_pending = 1;
-        c->sem.ctsi_counter_immediate_frame_deadline = new_deadline;
-        c->epoch.ft_next_snapshot = new_deadline;
-        fprintf(stderr,
-                "[dsp54] CTSI-COUNTER immediate-reload host=%llu "
-                "pc=%04x value=%04x count=%u period=%u "
-                "new_deadline=%llu remaining_qs=%u\n",
-                (unsigned long long)now.mono_cycles, dsp54_diag_pc(), value,
-                c->counter.count, new_period,
-                (unsigned long long)new_deadline, to_edge);
-    }
-    ++c->counter.generation;
-    if (dsp54_diag_ctsi_counter_admit(g_hot_env.ctsi_counter_log_all))
-        fprintf(stderr,
-                "[dsp54] CTSI-COUNTER p0e gen=%u host=%llu pc=%04x "
-                "value=%04x count=%u->%u period=%u->%u "
-                "p03=%04x p04=%04x p10=%u/%04x p0f=%04x/%llu "
-                "selected=%u retained=%u install=%u\n",
-                c->counter.generation,
-                (unsigned long long)now.mono_cycles, dsp54_diag_pc(), value,
-                old_count, c->counter.count,
-                old_period, c->counter.period,
-                c->port3_latch, c->port4_latch,
-                c->sem.ctsi_port10_latch_valid ? 1u : 0u,
-                c->sem.ctsi_port10_latched_value,
-                c->ctsi_port0f_active_value,
-                (unsigned long long)c->sem.ctsi_port0f_generation,
-                c->ctsi_port0f_phasebank_selected,
-                c->ctsi_p0f_phasebank.valid ? 1u : 0u,
-                c->ctsi_install_boundary.pending);
-}
-
-uint32_t dsp54_ctsi_counter_value(Dsp54BridgeCtx* c, Dsp54MachineStamp now)
-{
-    dsp54_ctsi_counter_advance(c, now);
-    return c->counter.count;
-}
-
-/* Reconstruct the phase of the externally installed serving bank at the
- * commit boundary.  The saved arm tuple is the only provenance for this
- * bank; advance it with the same whole-tick/scale semantics as the resident
- * counter, then install the resulting phase in the live counter.  The
- * transient traffic-bank count must not leak into the serving bank. */
-static void ctsi_install_boundary_restore_counter(
-    Dsp54BridgeCtx *c, Dsp54MachineStamp now,
-    const Dsp54CtsiInstallBoundary *install)
-{
-    uint64_t scale, ticks, tick_cycle;
-    uint32_t period, count;
-
-    if (!c || !install || !c->counter.valid)
-        return;
-    scale = c->slottimer_scale > 0 ? (uint64_t)c->slottimer_scale : 12u;
-    period = install->period_qs ? install->period_qs : 5000u;
-    count = install->arm_count;
-    tick_cycle = install->arm_tick_cycle;
-    if (now.mono_cycles >= tick_cycle && now.mono_cycles - tick_cycle >= scale) {
-        ticks = (now.mono_cycles - tick_cycle) / scale;
-        tick_cycle += ticks * scale;
-        if (period)
-            count = (uint32_t)((count + ticks) % period);
-    }
-    c->counter.count = count;
-    c->counter.tick_cycle = tick_cycle;
-    c->counter.period = period;
-    /* The traffic-bank shadow belonged to the transient install epoch.  The
-     * exact serving-bank commit consumes that shadow together with the
-     * restored phase; leaving its edges armed would leak a later terminal
-     * into the restored bank. */
-    c->counter.shadow_valid = 0;
-    c->counter.shadow_period = 0;
-    c->counter.shadow_edges = 0;
-}
-
-static void ctsi_install_boundary_clear_serving_bank(Dsp54BridgeCtx *c)
-{
-    if (c)
-        memset(&c->ctsi_serving_bank, 0, sizeof c->ctsi_serving_bank);
-}
-
-int dsp54_ctsi_install_boundary_p0e(Dsp54BridgeCtx *c, Dsp54MachineStamp now,
-                                    uint16_t value,
-                                    int frame_anchor_commit,
-                                    uint16_t port4_latch,
-                                    uint16_t sampled_p10,
-                                    uint64_t p0f_generation)
-{
-    Dsp54CtsiInstallBoundary *install;
-    int retained_bank;
-
-    if (!c)
-        return 0;
-    install = &c->ctsi_install_boundary;
-    /* The paired P10/P0E write starts the dedicated transient. The
-     * programmed extension offsets the captured frame phase for the
-     * P0F compare bank. P10 keeps its running count and enters the
-     * temporary period through the ordinary P0E programming path. */
-    if (frame_anchor_commit && value == 0x15f8u &&
-        c->ctsi_port0f_phasebank_selected ==
-            DSP54_CTSI_P0F_SELECTED_PRE_TRAFFIC &&
-        !c->ctsi_p0f_phasebank.valid && c->counter.period == 5000u) {
-        dsp54_ctsi_counter_advance(c, now);
-        dsp54_ctsi_p0f_phasebank_seed(c);
-        if (c->tx_frame_epoch_valid) {
-            const uint64_t scale = c->slottimer_scale > 0
-                ? (uint64_t)c->slottimer_scale : GSM_QS_PER_MCU_CYCLE;
-            const uint32_t extension_qs = (uint32_t)value + 1u - c->counter.period;
-            const uint32_t compare_origin_qs =
-                (c->tx_frame_epoch_phase_qs + extension_qs) % GSM_QS_PER_FRAME;
-            const uint32_t local_phase_qs =
-                (uint32_t)(c->counter.tick_cycle / scale % GSM_QS_PER_FRAME);
-            c->ctsi_p0f_phasebank.phase_qs =
-                (local_phase_qs + GSM_QS_PER_FRAME - compare_origin_qs) %
-                GSM_QS_PER_FRAME;
-        }
-    }
-    /* Before a retained serving bank exists, the same externally visible
-     * 249E -> 1387 pair establishes it without displacing a compare.  The
-     * second write is atomic with ordinary P0E programming: advance the live
-     * 9375-qs counter first, then capture its phase in the new 5000-qs bank.
-     * Later identical transactions see that valid bank and take the normal
-     * return path below. */
-    if (install->pending == 3u) {
-        install->pending = 0u;
-        ctsi_install_boundary_clear_serving_bank(c);
-        if (value == 0x1387u && port4_latch == 0x0834u &&
-            c->ctsi_port0f_phasebank_selected !=
-                DSP54_CTSI_P0F_SELECTED_OFF &&
-            c->counter.valid && c->counter.period == 0x249Fu) {
-            dsp54_ctsi_counter_advance(c, now);
-            c->ctsi_p0f_phasebank.valid = 1;
-            c->ctsi_p0f_phasebank.phase_qs =
-                c->counter.count % 5000u;
-            c->ctsi_p0f_phasebank.tick_cycle = c->counter.tick_cycle;
-            if (c->ctsi_port0f_phasebank_selected ==
-                    DSP54_CTSI_P0F_SELECTED_OFF)
-                c->ctsi_port0f_phasebank_selected =
-                    DSP54_CTSI_P0F_SELECTED_PRE_TRAFFIC;
-            if (dsp54_diag_ctsi_install_admit(
-                    g_hot_env.ctsi_counter_log_all))
-                fprintf(stderr,
-                        "[dsp54] CTSI-INSTALL-BANK bootstrap rtc=%llu "
-                        "p0e=%04x count=%u tick=%llu period=5000\n",
-                        (unsigned long long)now.mono_cycles, value,
-                        c->ctsi_p0f_phasebank.phase_qs,
-                        (unsigned long long)
-                            c->ctsi_p0f_phasebank.tick_cycle);
-            return 3;
-        }
-    }
-    /* Once the first later 0x0ED8 has consumed the install-boundary
-     * correction, only the very next normal 0x1387 write commits the
-     * installed bank.  This is still a peripheral transaction: advance the
-     * resident counter against its current (transient) period first, then
-     * select the captured 5000-qs bank and retire the shadow in one edge.
-     * Any other P0E write retires the one-shot without affecting the normal
-     * counter programmer below. */
-    if (install->pending == 2u) {
-        if (value == 0x1387u) {
-            ctsi_install_boundary_restore_counter(c, now, install);
-            install->pending = 0u;
-            ctsi_install_boundary_clear_serving_bank(c);
-            if (dsp54_diag_ctsi_install_admit(
-                    g_hot_env.ctsi_counter_log_all))
-                fprintf(stderr,
-                        "[dsp54] CTSI-INSTALL-BANK commit rtc=%llu "
-                        "p0e=%04x arm_count=%u arm_tick=%llu "
-                        "count=%u tick=%llu period=%u\n",
-                        (unsigned long long)now.mono_cycles,
-                        value, install->arm_count,
-                        (unsigned long long)install->arm_tick_cycle,
-                        c->counter.count,
-                        (unsigned long long)c->counter.tick_cycle,
-                        install->period_qs);
-            return 2;
-        }
-        install->pending = 0u;
-        ctsi_install_boundary_clear_serving_bank(c);
-    } else {
-        /* A new P0E write supersedes any unconsumed install transaction.
-         * This bounds the one-shot to the compare epoch immediately
-         * following the qualifying external write instead of letting it
-         * reach an unrelated later 0x0ED8. */
-        install->pending = 0u;
-        ctsi_install_boundary_clear_serving_bank(c);
-    }
-    retained_bank = c->ctsi_p0f_phasebank.valid &&
-                    c->ctsi_port0f_phasebank_selected !=
-                        DSP54_CTSI_P0F_SELECTED_OFF;
-    if (!frame_anchor_commit ||
-        (port4_latch != 0u && port4_latch != 0x0834u) ||
-        value != 0x249Eu ||
-        !c->counter.valid || c->counter.period != 5000u)
-        return 0;
-
-    /* A no-P04 249E install can arrive before the prior traffic bank's
-     * delayed 0155->0154 return edge.  Transfer only compare ownership back
-     * to PRE_TRAFFIC so that stale edge cannot consume the new generation.
-     * The retained phase, tick, validity, local retained-bank classification,
-     * and every visible counter field remain exactly as captured by the
-     * baseline path.  This is the validated hardware ownership contract, not
-     * an optional diagnostic candidate. */
-    if (port4_latch == 0u && retained_bank)
-        c->ctsi_port0f_phasebank_selected =
-            DSP54_CTSI_P0F_SELECTED_PRE_TRAFFIC;
-
-    if (!retained_bank && port4_latch == 0x0834u) {
-        if (c->ctsi_port0f_phasebank_selected ==
-                DSP54_CTSI_P0F_SELECTED_OFF)
-            return 0;
-        install->arm_rtc = now.mono_cycles;
-        install->arm_tick_cycle = c->counter.tick_cycle;
-        install->arm_p0f_generation = p0f_generation;
-        install->period_qs = 5000u;
-        install->arm_count = c->counter.count;
-        install->arm_counter_generation = c->counter.generation;
-        install->sampled_p10 = sampled_p10;
-        install->pending = 3u;
-        c->ctsi_serving_bank.saved_valid = 1;
-        c->ctsi_serving_bank.traffic_dedicated = 0;
-        c->ctsi_serving_bank.dedicated = (port4_latch == 0u);
-        if (dsp54_diag_ctsi_install_admit(
-                g_hot_env.ctsi_counter_log_all))
-            fprintf(stderr,
-                    "[dsp54] CTSI-INSTALL-BANK bootstrap-arm rtc=%llu "
-                    "p04=%04x p10=%04x p0e=%04x p0f_gen=%llu "
-                    "count=%u tick=%llu counter_gen=%u\n",
-                    (unsigned long long)now.mono_cycles, port4_latch,
-                    sampled_p10, value,
-                    (unsigned long long)p0f_generation,
-                    install->arm_count,
-                    (unsigned long long)install->arm_tick_cycle,
-                    install->arm_counter_generation);
-        return 3;
-    }
-
-    install->arm_rtc = now.mono_cycles;
-    install->arm_p0f_generation = p0f_generation;
-    install->period_qs = 5000u;
-    if (retained_bank) {
-        install->arm_count = dsp54_ctsi_p0f_phasebank_value(c, now);
-        install->arm_tick_cycle = c->ctsi_p0f_phasebank.tick_cycle;
-    } else {
-        install->arm_count = c->counter.count;
-        install->arm_tick_cycle = c->counter.tick_cycle;
-    }
-    install->arm_counter_generation = c->counter.generation;
-    install->sampled_p10 = sampled_p10;
-    install->pending = 1u;
-    c->ctsi_serving_bank.saved_valid = 1;
-    c->ctsi_serving_bank.traffic_dedicated = retained_bank ? 1 : 0;
-    c->ctsi_serving_bank.dedicated = (port4_latch == 0u);
-    /* The same external transaction captures the serving P0F compare bank
-     * before normal P0E programming switches the visible counter to the
-     * traffic terminal.  From here it advances continuously on 5000 qs. */
-    if (!retained_bank)
-        dsp54_ctsi_p0f_phasebank_seed(c);
-    if (dsp54_diag_ctsi_install_admit(g_hot_env.ctsi_counter_log_all))
-        fprintf(stderr,
-                "[dsp54] CTSI-INSTALL-BANK arm rtc=%llu p04=%04x "
-                "p10=%04x p0e=%04x p0f_gen=%llu period=%u count=%u "
-                "tick=%llu counter_gen=%u retained=%u\n",
-                (unsigned long long)now.mono_cycles, port4_latch,
-                sampled_p10, value,
-                (unsigned long long)p0f_generation, install->period_qs,
-                install->arm_count,
-                (unsigned long long)install->arm_tick_cycle,
-                install->arm_counter_generation,
-                retained_bank ? 1u : 0u);
-    return 1;
-}
-
-uint64_t dsp54_ctsi_install_boundary_adjust_p0f(
-    Dsp54BridgeCtx *c, Dsp54MachineStamp now, uint16_t value,
-    uint64_t p0f_generation, uint64_t ticks)
-{
-    Dsp54CtsiInstallBoundary *install;
-    uint64_t adjusted;
-
-    if (!c)
-        return ticks;
-    install = &c->ctsi_install_boundary;
-    if (install->pending != 1u || value != 0x0ED8u ||
-        p0f_generation <= install->arm_p0f_generation ||
-        !install->period_qs)
-        return ticks;
-
-    adjusted = ticks + install->period_qs;
-    if (adjusted < ticks)
-        adjusted = UINT64_MAX;
-    install->pending = 2u;
-    if (dsp54_diag_ctsi_install_admit(g_hot_env.ctsi_counter_log_all))
-        fprintf(stderr,
-                "[dsp54] CTSI-INSTALL-BANK consume rtc=%llu arm_rtc=%llu "
-                "p10=%04x p0f=%04x p0f_gen=%llu ticks=%llu->%llu "
-                "period=%u\n",
-                (unsigned long long)now.mono_cycles,
-                (unsigned long long)install->arm_rtc,
-                install->sampled_p10, value,
-                (unsigned long long)p0f_generation,
-                (unsigned long long)ticks,
-                (unsigned long long)adjusted, install->period_qs);
-    return adjusted;
-}
-
-
-
-
-/* ---- active bridge instance + state aliases (mirrors monolith prelude) ---- */
-Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
-#include "dsp54_bridge_prelude.h"
-/* Bound the optional p0F arm and expiry trace. */
-#define CTSI_INT2_WINDOW_LOG_CAP 65536u
-/* Private A/B state for the mode-4 terminal-target ownership probe. */
-/* Opt-in pending-event ownership probe.  A held compare is private bridge
- * state only; the ROM's event cursor and the immutable BTS remain untouched. */
-/* Opt-in terminal compare ownership probe.  This private state records only
- * that the serving event-table 0x3A98 write was parked; a later ROM p0F write
- * replaces it through the normal programming path. */
-/* Private serving-terminal epoch candidate.  The target is in host cycles;
- * it is never exposed to the ROM or used by acquisition/mode-4 paths. */
-/* RX gate state is defined with the other bridge latches below; keep a
- * forward declaration here for the early commit-edge observer. */
-/* Read-only provenance for the p13/p14/p15 timing-tuple ledger.  These are
- * intentionally raw last-programmed values, not a claim that the ports are
- * simple latches.  Keeping them outside the optional epoch candidate lets a
- * default replay show exactly what remains unmodelled. */
-/* Opt-in shadow/commit discriminator state.  These identifiers are kept
- * separate from the monotonically increasing p0F programming generation:
- * the latter records a ROM write, while the shadow generation records the
- * candidate bank that is waiting for a real frame-boundary activation. */
-
-const char *ctsi_compare_bank_label(void)
-{
-    if (!g_hot_env.ctsi_shadow_commit)
-        return "single";
-    if (g_ctsi_shadow_pending)
-        return "shadow-pending";
-    if (g_ctsi_shadow_active_generation)
-        return "shadow-active";
-    return "shadow-idle";
-}
-/* Opt-in event-script discriminator state.  The ROM's post-SCH port-0x0F
- * values are monotone positions within one script (with a decrease marking a
- * new script), rather than proof that the peripheral reloads a fresh relative
- * countdown from every write.  Keep this state separate from the historical
- * one-shot so the discriminator cannot affect acquisition unless explicitly
- * enabled. */
-/* Read-only ownership-join provenance.  These counters describe observed
- * ROM/peripheral boundaries; they do not define an alternate CTSI model. */
 
 #if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
 /* Read-only commit-edge discriminator.  PC 0x58E0 is the earliest resident
@@ -627,7 +49,7 @@ void ctsi_58e0_trace(Dsp54MachineStamp now, const Dsp54Status *st, const char *e
         return;
     fprintf(stderr,
             "[dsp54] CTSI-58E0 #%u edge=%s rtc=%llu host=%llu dsp=%llu "
-            "pc=%04x next=%04x p0f=%04x gen=%llu deadline=%llu qs=%u "
+            "pc=%04x next=%04x p0f=%04x gen=%llu deadline=%llu "
             "19fe=%04x 19ff=%04x mode=%04x desc=%04x p03=%u "
             "local=%04x/%04x/%04x/%04x air=fn:%u/t3:%u/pos:%u/%c "
             "master_qs=%llu phase=%u lock=%u\n",
@@ -635,10 +57,9 @@ void ctsi_58e0_trace(Dsp54MachineStamp now, const Dsp54Status *st, const char *e
             (unsigned long long)now.mono_cycles,
             (unsigned long long)g_host_cycle,
             (unsigned long long)now.dsp_steps,
-            st->pc, dsp54_diag_pc(), g_ctsi_port0f_last_write,
+            st->pc, dsp54_diag_pc(), g_bc->rf_frame_counter.compare,
             (unsigned long long)g_ctsi_port0f_generation,
-            (unsigned long long)g_slottimer_deadline,
-            (unsigned)g_slottimer_qs,
+            (unsigned long long)g_bc->rf_frame_counter.fine_deadline,
             dsp54_diag_data_peek(g_dsp, 0x19FEu), dsp54_diag_data_peek(g_dsp, 0x19FFu),
             dsp54_diag_data_peek(g_dsp, 0x00ACu), dsp54_diag_data_peek(g_dsp, 0x194Cu),
             (unsigned)g_rxstream_on,
@@ -648,100 +69,6 @@ void ctsi_58e0_trace(Dsp54MachineStamp now, const Dsp54Status *st, const char *e
             (unsigned long long)rf.master_qs, rf.bts_phase_qs, rf.bts_locked);
 }
 #endif
-
-/* Bounded CTSI arm ledger. Port 0x0F writes are the ROM-visible
- * compare/event-programming boundary; keep them distinct from INT0 block
- * edges and INT2 expiries when auditing the channel-install event bank. */
-/* Bounded local-frame deadline ownership ledger.  This is deliberately
- * separate from the INT0 edge ledger: a frame deadline can be created,
- * replaced, consumed, or stopped without an interrupt being accepted by the
- * DSP.  It is read-only and shares the existing CTSI ledger gate. */
-
-static int ctsi_int2_window_frame(uint32_t frame)
-{
-    hot_env_lazy();
-    return g_hot_env.ctsi_int2_window_on &&
-           frame >= g_hot_env.ctsi_int2_window_lo &&
-           frame <= g_hot_env.ctsi_int2_window_hi;
-}
-
-void ctsi_int2_window_arm_log(Dsp54MachineStamp now, uint64_t old_deadline,
-                                     uint64_t new_deadline, uint32_t qs)
-{
-    CobbaRfContractState rf;
-    Dsp54Status st;
-
-    if (!g_hot_env.ctsi_int2_window_on || !g_dsp ||
-        g_ctsi_int2_window_log_n >= CTSI_INT2_WINDOW_LOG_CAP)
-        return;
-    dsp54_diag_rf_contract_state(&rf);
-    if (!ctsi_int2_window_frame(rf.frame))
-        return;
-    dsp54_diag_status(g_dsp, &st);
-    fprintf(stderr,
-            "[dsp54] CTSIINT2-WINDOW #%u stage=arm event_gen=%llu "
-            "value=%04x old_deadline=%llu deadline=%llu qs=%u "
-            "host=%llu rtc=%llu pre_pc=%04x post_pc=%04x "
-            "pre_ifr=%04x post_ifr=%04x imr=%04x pre_st1=%04x "
-            "post_st1=%04x pre_intm=%u post_intm=%u pre_idle=%u "
-            "post_idle=%u mode=%04x desc=%04x idx=%04x limit=%04x "
-            "state=%04x p03=%u air=%u/%u/%c st_ifr_known=%04x\n",
-            ++g_ctsi_int2_window_log_n,
-            (unsigned long long)g_ctsi_port0f_generation,
-            g_ctsi_port0f_last_write,
-            (unsigned long long)old_deadline,
-            (unsigned long long)new_deadline, (unsigned)qs,
-            (unsigned long long)g_host_cycle,
-            (unsigned long long)now.mono_cycles,
-            st.pc, st.pc, st.ifr, st.ifr, st.imr, st.st1, st.st1,
-            (unsigned)!!(st.st1 & C54_INTM),
-            (unsigned)!!(st.st1 & C54_INTM), (unsigned)st.idle,
-            (unsigned)st.idle, dsp54_diag_data_peek(g_dsp, 0x00ACu),
-            dsp54_diag_data_peek(g_dsp, 0x194Cu), dsp54_diag_data_peek(g_dsp, 0x19FEu),
-            dsp54_diag_data_peek(g_dsp, 0x19FFu), dsp54_diag_data_peek(g_dsp, 0x195Bu),
-            (unsigned)g_rxstream_on, rf.frame, rf.pos,
-            rf.burst ? rf.burst : '-', st.ifr_known);
-}
-
-void ctsi_int2_window_expiry_begin(Dsp54MachineStamp now, uint64_t deadline,
-                                           uint32_t qs)
-{
-    CobbaRfContractState rf;
-    Dsp54Status st;
-
-    if (!g_hot_env.ctsi_int2_window_on || !g_dsp ||
-        g_ctsi_int2_window_log_n >= CTSI_INT2_WINDOW_LOG_CAP)
-        return;
-    dsp54_diag_rf_contract_state(&rf);
-    if (!ctsi_int2_window_frame(rf.frame))
-        return;
-    dsp54_diag_status(g_dsp, &st);
-    fprintf(stderr,
-            "[dsp54] CTSIINT2-WINDOW #%u stage=expiry event_gen=%llu "
-            "value=%04x deadline=%llu qs=%u host=%llu rtc=%llu "
-            "pre_pc=%04x post_pc=%04x pre_ifr=%04x post_ifr=%04x "
-            "imr=%04x pre_st1=%04x post_st1=%04x pre_intm=%u "
-            "post_intm=%u pre_idle=%u post_idle=%u mode=%04x desc=%04x "
-            "idx=%04x limit=%04x state=%04x p03=%u air=%u/%u/%c st_ifr_known=%04x\n",
-            ++g_ctsi_int2_window_log_n,
-            (unsigned long long)g_ctsi_port0f_generation,
-            g_ctsi_port0f_last_write,
-            (unsigned long long)deadline, (unsigned)qs,
-            (unsigned long long)g_host_cycle,
-            (unsigned long long)now.mono_cycles,
-            st.pc, st.pc, st.ifr, st.ifr, st.imr, st.st1, st.st1,
-            (unsigned)!!(st.st1 & C54_INTM),
-            (unsigned)!!(st.st1 & C54_INTM), (unsigned)st.idle,
-            (unsigned)st.idle, dsp54_diag_data_peek(g_dsp, 0x00ACu),
-            dsp54_diag_data_peek(g_dsp, 0x194Cu), dsp54_diag_data_peek(g_dsp, 0x19FEu),
-            dsp54_diag_data_peek(g_dsp, 0x19FFu), dsp54_diag_data_peek(g_dsp, 0x195Bu),
-            (unsigned)g_rxstream_on, rf.frame, rf.pos,
-            rf.burst ? rf.burst : '-', st.ifr_known);
-}
-
-/* Defined with the epoch observer below; the frame ledger is declared before
- * that helper so the ownership record can include the model readback. */
-uint16_t ctsi_epoch_port10(Dsp54MachineStamp now);
 
 const char *ctsi_trace_compare_action(uint64_t old_deadline,
                                              uint64_t new_deadline,
@@ -757,7 +84,7 @@ const char *ctsi_trace_compare_action(uint64_t old_deadline,
     return new_deadline ? "rearm_after_expiry" : "stale_expiry";
 }
 
-void ctsi_frame_ledger(const char *event, Dsp54MachineStamp now,
+static void ctsi_frame_ledger(const char *event, Dsp54MachineStamp now,
                               uint64_t old_deadline, uint64_t new_deadline)
 {
     CobbaRfContractState rf;
@@ -791,8 +118,8 @@ void ctsi_frame_ledger(const char *event, Dsp54MachineStamp now,
     dsp54_diag_status(g_dsp, &st);
     fprintf(stderr,
             "[dsp54] CTSI-FRAME #%u event=%s rtc=%llu host=%llu "
-            "old_deadline=%llu new_deadline=%llu raw_p10=%04x "
-            "model_p10=%04x epoch_gen=%llu p0f_gen=%llu "
+            "old_deadline=%llu new_deadline=%llu p0d=%04x p10=%04x "
+            "epoch_gen=%llu p0f_gen=%llu "
             "p0f_deadline=%llu p0e=%04x mode=%04x desc=%04x "
             "local=%04x/%04x/%04x/%04x event_idx=%04x event_limit=%04x "
             "state=%04x ifr=%04x imr=%04x air=%u/t3=%u/pos=%u/%c "
@@ -802,12 +129,11 @@ void ctsi_frame_ledger(const char *event, Dsp54MachineStamp now,
             (unsigned long long)g_host_cycle,
             (unsigned long long)old_deadline,
             (unsigned long long)new_deadline,
-            (uint16_t)((now.mono_cycles / 12u) & 0xffffu),
-            ctsi_epoch_port10(now),
-            (unsigned long long)g_ctsi_trace_epoch_generation,
+            ctsi_fine_sample(now), ctsi_port10_return_value(now),
+            (unsigned long long)g_rf_sync_generation,
             (unsigned long long)g_ctsi_port0f_generation,
-            (unsigned long long)g_slottimer_deadline,
-            g_ctsi_port0e_last_write,
+            (unsigned long long)g_bc->rf_frame_counter.fine_deadline,
+            g_bc->rf_frame_counter.counter.top,
             dsp54_diag_data_peek(g_dsp, 0x00ACu),
             dsp54_diag_data_peek(g_dsp, 0x194Cu),
             dsp54_diag_data_peek(g_dsp, 0x0913u),
@@ -822,131 +148,22 @@ void ctsi_frame_ledger(const char *event, Dsp54MachineStamp now,
             (unsigned long long)rf.emitted_qs, st.ifr_known);
 }
 
-/* This state belongs solely to the opt-in CTSI epoch discriminator.  It does
- * not define a new timer: it only remembers the ROM-visible programming
- * boundaries while the existing bridge one-shot keeps its normal semantics. */
-
-/* Opt-in register-level CTSI counter discriminator.  Unlike phase_bias_qs
- * modulo arithmetic, this retains a live count when p0E changes the terminal
- * count.  Host time advances it, p10 observes it, and p0F compares against
- * it.  No BTS state participates. */
-
-#ifdef DSP54_TEST_HOOKS
-uint64_t mad2_dsp_c54x_test_frame_roll_strict(uint64_t deadline, uint64_t now,
-                                              uint64_t period)
+/* Traces sample the same fine phase as P0D without touching the bus. */
+uint16_t ctsi_fine_sample(Dsp54MachineStamp now)
 {
-    return ctsi_frame_roll_strict(deadline, now, period);
+    uint16_t fine = 0;
+    dsp54_bridge_rf_counter_read(&g_bc->rf_frame_counter, now.mono_cycles, &fine);
+    return fine;
 }
 
-#endif
-
-/* Default log quotas are unchanged (32/128, boot-biased).  The opt-in
- * DSP54_CTSI_COUNTERLOG_ALL lifts them so a bounded detour-window
- * observation can capture the p0E/frame-commit/shadow timeline. */
-static const char *ctsi_epoch_policy_name(void)
-{
-    switch (g_hot_env.ctsi_epoch_policy) {
-    case 1: return "move";
-    case 2: return "cancel";
-    case 3: return "separate";
-    default:
-        if (g_hot_env.ctsi_shared_counter)
-            return "shared-counter";
-        if (g_hot_env.ctsi_port0f_epoch_absolute)
-            return "epoch-absolute";
-        if (g_hot_env.ctsi_port0f_phasebank ||
-            g_hot_env.ctsi_port0f_phasebank_full)
-            return "phasebank";
-        if (g_hot_env.ctsi_port0f_persistent)
-            return "persistent";
-        if (g_hot_env.ctsi_shared_phase)
-            return "shared-phase";
-        if (g_hot_env.ctsi_unified)
-            return "unified";
-        return g_hot_env.ctsi_epoch_compare ? "epoch-compare" : "off";
-    }
-}
-
-uint16_t ctsi_epoch_port10(Dsp54MachineStamp now)
-{
-    int64_t raw_qs = (int64_t)(now.mono_cycles / 12u);
-    return (uint16_t)(raw_qs + g_ctsi_epoch.phase_bias_qs);
-}
-
-/* The legacy epoch observer uses phase_bias_qs to describe the frame-deadline
- * correction itself.  That is not the RF mapping: at the confirmed SCH edge
- * the handset-local deadline and the independently running BTS cursor give us
- * one measured affine relation.  The shared-counter candidate keeps that
- * relation separately so p0F phase targets and the frame/RX compare consume
- * the same local quarter-symbol domain. */
-int64_t ctsi_shared_local_qs(Dsp54MachineStamp now)
-{
-    int64_t raw_qs = (int64_t)(now.mono_cycles / 12u);
-    if (g_hot_env.ctsi_shared_counter && g_ctsi_epoch.shared_epoch_valid)
-        return raw_qs + g_ctsi_epoch.shared_air_offset_qs;
-    return raw_qs + g_ctsi_epoch.phase_bias_qs;
-}
-
-int ctsi_shared_counter_enabled(void)
-{
-    return g_hot_env.ctsi_shared_counter &&
-           g_ctsi_epoch.shared_epoch_valid;
-}
-
-int ctsi_epoch_candidate_enabled(void)
-{
-    /* LB5: the nine knobs are immutable after hot_env_lazy; the OR is
-     * cached there (ctsi_epoch_any). Pre-init this reads 0, exactly
-     * as the uncached form did. */
-    return g_hot_env.ctsi_epoch_any;
-}
-
-/* ROM6 P10 is the nine-bit P0D rollover count, not elapsed quarter-symbols.
- * Older profiles retain their independent counter/epoch discriminators. */
+/* P10 is the nine-bit rollover count of the running P0D. */
 uint16_t ctsi_port10_return_value(Dsp54MachineStamp now)
 {
-    if (g_bc && dsp54_bridge_rf_counter_selected(
-            g_bc->selected_image_protocol, g_bc->selected_image_protocol_valid)) {
-        uint16_t rollovers = 0u;
+    uint16_t rollovers = 0u;
+    if (g_bc)
         dsp54_rf_counter_read_rollovers(&g_bc->rf_frame_counter.counter,
-                                      now.mono_cycles / 12u, &rollovers);
-        return rollovers;
-    }
-    if (g_hot_env.ctsi_counter_block && g_ctsi_counter_block.valid)
-        return (uint16_t)dsp54_ctsi_counter_value(g_bc, now);
-    if (ctsi_shared_counter_enabled())
-        return (uint16_t)ctsi_shared_local_qs(now);
-    if (ctsi_epoch_candidate_enabled())
-        return ctsi_epoch_port10(now);
-    if (g_hot_env.ctsi_port10_model)
-        return (uint16_t)((now.mono_cycles / 12u) & 0xffffu);
-    return 0;
-}
-
-/* ROM6's P0E latch (1387/07CF/0000 bench controls, 2026-11-13) supplies the
- * firmware's negative-phase wrap; zero hid behind sign-extended LDM.
- * Other profiles and explicit diagnostic modes keep their existing rules. */
-uint16_t ctsi_port0e_return_value(Dsp54MachineStamp now)
-{
-    uint64_t elapsed_qs;
-
-    if (g_hot_env.ctsi_port0e_model == 1 ||
-        (g_hot_env.ctsi_port0e_model == 0 && g_bc &&
-         dsp54_bridge_rf_counter_selected(g_bc->selected_image_protocol,
-                                         g_bc->selected_image_protocol_valid)))
-        return g_ctsi_port0e_last_write;
-    if (g_hot_env.ctsi_port0e_model != 2 || g_slottimer_scale <= 0)
-        return 0;
-    /* A reset/reinitialisation can move the emulated RTC behind the write
-     * anchor.  The diagnostic countdown must not wrap through uint64_t and
-     * turn that transient into a large apparent phase. */
-    if (now.mono_cycles < g_ctsi_port0e_anchor_host)
-        return g_ctsi_port0e_anchor_value;
-    elapsed_qs = (now.mono_cycles - g_ctsi_port0e_anchor_host) /
-                 (uint64_t)g_slottimer_scale;
-    if (elapsed_qs >= g_ctsi_port0e_anchor_value)
-        return 0;
-    return (uint16_t)(g_ctsi_port0e_anchor_value - elapsed_qs);
+            now.mono_cycles / GSM_QS_PER_MCU_CYCLE, &rollovers);
+    return rollovers;
 }
 
 /* Ports 0x13..0x15 are an unresolved ROM timing tuple.  This observer is
@@ -962,7 +179,6 @@ void ctsi_port1315_trace(Dsp54MachineStamp now, int is_write, uint16_t pa,
     unsigned *quota;
     unsigned cap;
     uint16_t mode, desc, found, idx, limit, state;
-    uint16_t raw_p10, epoch_p10, port10_rv;
 
     hot_env_lazy();
     if (!g_hot_env.ctsi_port1315_trace || !g_dsp)
@@ -991,17 +207,14 @@ void ctsi_port1315_trace(Dsp54MachineStamp now, int is_write, uint16_t pa,
     idx = dsp54_diag_data_peek(g_dsp, 0x19FEu);
     limit = dsp54_diag_data_peek(g_dsp, 0x19FFu);
     state = dsp54_diag_data_peek(g_dsp, 0x195Bu);
-    raw_p10 = (uint16_t)((now.mono_cycles / 12u) & 0xffffu);
-    epoch_p10 = ctsi_epoch_port10(now);
-    port10_rv = ctsi_port10_return_value(now);
 
     fprintf(stderr,
             "[dsp54] CTSI-PORT1315-%s #%u p%02x=%04x rtc=%llu host=%llu "
             "dsp=%llu pc=%04x image=live mode=%04x desc=%04x "
             "found=%04x idx=%04x/%04x state=%04x local=%04x/%04x/%04x/%04x "
-            "op02_17ad=%04x p10raw=%04x p10epoch=%04x p10rv=%04x "
+            "op02_17ad=%04x p0d=%04x p10=%04x "
             "p0e_last=%04x p0f_last=%04x p0f_gen=%llu p0f_deadline=%llu "
-            "p0f_qs=%u framelen=%04x fcch=%u/%u det=%u scharm=%u lock=%u "
+            "fcch=%u/%u det=%u scharm=%u lock=%u "
             "air=%u/t3=%u/pos=%u/%c master_qs=%llu emit_qs=%llu\n",
             is_write ? "WR" : "RD", ++*quota, pa, value,
             (unsigned long long)now.mono_cycles,
@@ -1013,11 +226,10 @@ void ctsi_port1315_trace(Dsp54MachineStamp now, int is_write, uint16_t pa,
             dsp54_diag_data_peek(g_dsp, 0x0915u),
             dsp54_diag_data_peek(g_dsp, 0x0916u),
             dsp54_diag_data_peek(g_dsp, 0x17ADu),
-            raw_p10, epoch_p10, port10_rv,
-            g_ctsi_port0e_last_write, g_ctsi_port0f_last_write,
+            ctsi_fine_sample(now), ctsi_port10_return_value(now),
+            g_bc->rf_frame_counter.counter.top, g_bc->rf_frame_counter.compare,
             (unsigned long long)g_ctsi_port0f_generation,
-            (unsigned long long)g_slottimer_deadline,
-            (unsigned)g_slottimer_qs, g_slottimer_framelen,
+            (unsigned long long)g_bc->rf_frame_counter.fine_deadline,
             rf.last_fcch_valid, rf.fcch_reference_valid,
             rf.detector_synced, rf.sch_capture_armed, rf.bts_locked,
             rf.frame, rf.frame % 51u, rf.pos, rf.burst ? rf.burst : '-',
@@ -1025,202 +237,33 @@ void ctsi_port1315_trace(Dsp54MachineStamp now, int is_write, uint16_t pa,
             (unsigned long long)rf.emitted_qs);
 }
 
-void ctsi_epoch_log(const char *event, Dsp54MachineStamp now,
-                           uint64_t old_ft_next, uint64_t new_ft_next,
-                           uint64_t old_deadline, uint64_t new_deadline,
-                           int64_t delta_qs)
+void ctsi_set_frame_deadline(Dsp54MachineStamp now, uint64_t deadline,
+                             const char *event)
 {
-    CobbaRfContractState rf;
-    uint16_t mode, desc;
-    uint16_t raw_p10 = (uint16_t)((now.mono_cycles / 12u) & 0xffffu);
-
-    if (!g_hot_env.ctsi_epoch_trace || !ctsi_epoch_candidate_enabled() ||
-        g_ctsi_epoch.log_n >= g_hot_env.ctsi_epoch_trace_max)
-        return;
-    dsp54_diag_rf_contract_state(&rf);
-    /* Keep a tiny boot prefix for provenance, then preserve this bounded
-     * ledger for the acquired lifecycle.  A rebase is the discriminator's
-     * decisive record, so it is never suppressed merely for being pre-lock. */
-    if (strncmp(event, "rebase", 6) != 0 && !rf.bts_locked &&
-        g_ctsi_epoch.log_n >= 8u)
-        return;
-    mode = g_dsp ? dsp54_diag_data_peek(g_dsp, 0x00ACu) : 0u;
-    desc = g_dsp ? dsp54_diag_data_peek(g_dsp, 0x194Cu) : 0u;
-    fprintf(stderr,
-            "[dsp54] CTSI-EPOCH #%u event=%s policy=%s rtc=%llu "
-            "raw_p10=%04x epoch_p10=%04x bias_qs=%lld p0e=%04x "
-            "p0f_gen=%llu p0f=%04x armed=%u old_ft_next=%llu new_ft_next=%llu "
-            "old_p0f_deadline=%llu new_p0f_deadline=%llu delta_qs=%lld "
-            "mode=%04x desc=%04x master_qs=%llu bts_phase=%u\n",
-            ++g_ctsi_epoch.log_n, event, ctsi_epoch_policy_name(),
-            (unsigned long long)now.mono_cycles, raw_p10,
-            ctsi_epoch_port10(now), (long long)g_ctsi_epoch.phase_bias_qs,
-            g_ctsi_epoch.p0e_last,
-            (unsigned long long)g_ctsi_epoch.p0f_generation,
-            g_ctsi_epoch.p0f_last, (unsigned)g_ctsi_epoch.p0f_armed,
-            (unsigned long long)old_ft_next, (unsigned long long)new_ft_next,
-            (unsigned long long)old_deadline, (unsigned long long)new_deadline,
-            (long long)delta_qs, mode, desc,
-            (unsigned long long)rf.master_qs, rf.bts_phase_qs);
+    const uint64_t previous = g_frame_tick_next;
+    g_frame_tick_next = deadline;
+    ctsi_frame_ledger(event, now, previous, deadline);
 }
-
-/* Opt-in local CTSI frame compare.  ``ft_next`` below is reused for 32-qs
- * FIFO blocks while RX is open, so it cannot by itself represent the
- * free-running 5000-qs local frame epoch. */
 
 void ctsi_epoch_reset(void)
 {
-    memset(&g_ctsi_epoch, 0, sizeof g_ctsi_epoch);
-    memset(&g_ctsi_counter_block, 0, sizeof g_ctsi_counter_block);
-    if (dsp54_bridge_active_ctx())
-        memset(&dsp54_bridge_active_ctx()->ctsi_p0f_phasebank, 0,
-               sizeof dsp54_bridge_active_ctx()->ctsi_p0f_phasebank);
-    if (dsp54_bridge_active_ctx())
-        dsp54_bridge_active_ctx()->ctsi_port0f_phasebank_selected =
-            DSP54_CTSI_P0F_SELECTED_OFF;
-    dsp54_diag_ctsi_install_reset();
+    g_bc->ctsi_rx_capture_selected = 0;
     dsp54_rf_refill_trace_reset();
-    /* Preserve the retired serving-bank bytes only for snapshot layout
-     * compatibility; they no longer participate in timing decisions. */
-    if (dsp54_bridge_active_ctx())
-        memset(&dsp54_bridge_active_ctx()->ctsi_serving_bank, 0,
-               sizeof dsp54_bridge_active_ctx()->ctsi_serving_bank);
-    if (dsp54_bridge_active_ctx())
-        memset(&dsp54_bridge_active_ctx()->ctsi_install_boundary, 0,
-               sizeof dsp54_bridge_active_ctx()->ctsi_install_boundary);
-    g_ctsi_port10_latch_valid = 0;
-    g_ctsi_port10_latched_value = 0;
-    g_ctsi_port10_latched_rtc = 0;
-    g_ctsi_port0e_shadow_pending = 0;
-    g_ctsi_port0e_shadow_value = 0;
-    g_ctsi_port0e_shadow_edges = 0;
-    g_ctsi_port0e_shadow_generation = 0;
-    g_ctsi_port0f_script_prev = 0;
-    g_ctsi_port0f_script_valid = 0;
-    g_ctsi_port0f_script_seq = 0;
-    g_ctsi_trace_epoch_generation = 0;
-    g_ctsi_free_frame_valid = 0;
-    g_ctsi_free_frame_next = 0;
-    g_ctsi_free_frame_generation = 0;
-    /* The typed CTSI provider is part of the reset domain too.  Retiring only
-     * the legacy observer bank would leave a stale scheduler clock usable. */
-    if (g_bc)
-        memset(&g_bc->counter, 0, sizeof g_bc->counter);
-    g_bc->tx_frame_epoch_valid = 0;
-    g_bc->tx_frame_epoch_next = 0;
-    g_bc->tx_frame_epoch_generation = 0;
-    g_bc->tx_frame_epoch_phase_qs = 0;
-    g_ctsi_shadow_pending = 0;
-    g_ctsi_shadow_value = 0;
-    g_ctsi_shadow_program_generation = 0;
-    g_ctsi_shadow_program_epoch = 0;
-    g_ctsi_shadow_program_host = 0;
-    g_ctsi_shadow_bank_generation = 0;
-    g_ctsi_shadow_active_generation = 0;
-    g_ctsi_shadow_program_n = 0;
-    g_ctsi_shadow_commit_n = 0;
+    g_rf_sync_generation = 0;
+    g_bc->sch_frame_origin = 0u;
+    g_bc->rx_frame_next = 0u;
 }
 
-/* This flag belongs to a deliberately narrow executor probe.  A real
- * SCH-derived rephase has occurred, so later closed-RX handling must not
- * silently discard that phase and recreate it from host "now".  It does not
- * imply an interpretation of port 0x0F or of a complete CTSI event bank. */
-
-/* Return the first deadline strictly after `now`, measured from the prior
- * absolute deadline.  In particular, this is intentionally not
- * `now + period`: host/DSP service latency must not define CTSI phase. */
-uint64_t ctsi_frame_roll_strict(uint64_t deadline, uint64_t now,
-                                       uint64_t period)
+/* Stay on the original grid even when service spans several edges.
+ * UINT64_MAX means no representable future edge. */
+uint64_t ctsi_frame_roll_strict(uint64_t deadline, uint64_t now, uint64_t period)
 {
-    /* First deadline strictly after `now`, measured from the prior absolute
-     * deadline.  Saturates at UINT64_MAX ("no representable future edge",
-     * matching the DspOps idle convention) instead of wrapping past the top
-     * of the time domain -- a wrap would re-enter the past and violate the
-     * strictly-after contract.  The time domain is host rtc_mono cycles,
-     * which cannot reach the saturation region in any real run. */
-    uint64_t elapsed, k;
-
     if (!period || deadline > now)
         return deadline;
-    elapsed = now - deadline;
-    k = elapsed / period + 1u;
-    if (k > (UINT64_MAX - deadline) / period)
-        return UINT64_MAX;
-    return deadline + k * period;
+    const uint64_t delta = period - (now - deadline) % period;
+    return delta > UINT64_MAX - now ? UINT64_MAX : now + delta;
 }
 
-uint64_t ctsi_free_frame_period_cycles(void)
-{
-    /* GSM's nominal local frame is 5000 quarter-symbols.  Keep this probe
-     * independent of the bridge's live port-0E retunes: those are precisely
-     * the other event/capture surfaces under investigation. */
-    long scale = g_slottimer_scale > 0 ? g_slottimer_scale : 12;
-    return 5000u * (uint64_t)scale;
-}
-
-static void ctsi_tx_frame_epoch_seed(Dsp54MachineStamp now, uint64_t target_qs)
-{
-    uint64_t scale;
-
-    if (!g_hot_env.ctsi_freeframe || !target_qs)
-        return;
-    scale = g_slottimer_scale > 0 ? (uint64_t)g_slottimer_scale : 12u;
-    if (target_qs > UINT64_MAX / scale)
-        return;
-    g_bc->tx_frame_epoch_next = target_qs * scale;
-    g_bc->tx_frame_epoch_phase_qs = (uint32_t)(target_qs % 5000u);
-    g_bc->tx_frame_epoch_valid = 1;
-    ++g_bc->tx_frame_epoch_generation;
-    if (dsp54_diag_ctsi_freeframe_admit())
-        fprintf(stderr,
-                "[dsp54] CTSI-TX-FRAME seed source=sch-p29 host=%llu "
-                "target_qs=%llu frame_next=%llu period=%llu phase_qs=%llu "
-                "gen=%u\n",
-                (unsigned long long)now.mono_cycles,
-                (unsigned long long)target_qs,
-                (unsigned long long)g_bc->tx_frame_epoch_next,
-                (unsigned long long)ctsi_free_frame_period_cycles(),
-                (unsigned long long)g_bc->tx_frame_epoch_phase_qs,
-                g_bc->tx_frame_epoch_generation);
-}
-
-/* Keep the TX frame comparator on its own local epoch.  The normal frame
- * executor reuses g_frame_tick_next for the 32-qs RX FIFO while P03 is open,
- * so that deadline is not a stable source for a native TX schedule.  This
- * probe is intentionally opt-in: only the validated SCH/P29 commit below
- * seeds the copy, and subsequent calls merely roll it by whole 5000-qs
- * periods.  In particular, no P10/P0E readback or counter write participates
- * in the phase mapping. */
-int ctsi_tx_frame_epoch_advance(Dsp54MachineStamp now)
-{
-    uint64_t period, old_next, next;
-
-    if (!g_hot_env.ctsi_freeframe ||
-        !g_bc->tx_frame_epoch_valid)
-        return 0;
-    period = ctsi_free_frame_period_cycles();
-    if (!period)
-        return 0;
-    old_next = g_bc->tx_frame_epoch_next;
-    if (!old_next)
-        return 0;
-    next = ctsi_frame_roll_strict(old_next, now.mono_cycles, period);
-    if (next != old_next) {
-        g_bc->tx_frame_epoch_next = next;
-        ++g_bc->tx_frame_epoch_generation;
-        if (dsp54_diag_ctsi_freeframe_admit())
-            fprintf(stderr,
-                    "[dsp54] CTSI-TX-FRAME roll gen=%u host=%llu "
-                    "old=%llu next=%llu period=%llu phase_qs=%llu\n",
-                    g_bc->tx_frame_epoch_generation,
-                    (unsigned long long)now.mono_cycles,
-                    (unsigned long long)old_next,
-                    (unsigned long long)next,
-                    (unsigned long long)period,
-                    (unsigned long long)g_bc->tx_frame_epoch_phase_qs);
-    }
-    return 1;
-}
 
 /* P0E is a reload-period register: changing one long CTSI period to another
  * does not restart the active count.  Crossing between the long CTSI compare
@@ -1269,14 +312,14 @@ int ctsi_frame_terminal_deliverable(uint64_t period,
 }
 
 /* A falling P03 edge completes the finite 0834 receive profile.  When the
- * active compare is the selected phase-bank 01F4 terminal, the frame-source
+ * active compare is the selected 01F4 receive terminal, the frame-source
  * interrupt remains masked until the next P03 rising edge. */
 int ctsi_rx_frame_hold_begin(uint16_t port4_latch,
                              uint16_t active_port0f_value,
-                             int active_phasebank)
+                             int rx_selected)
 {
     return port4_latch == 0x0834u &&
-           active_port0f_value == 0x01F4u && active_phasebank;
+           active_port0f_value == 0x01F4u && rx_selected;
 }
 
 /* RX stream/producer state is declared before the INT0 ownership helper so
@@ -1324,36 +367,14 @@ void ctsi_int0_deliver(Dsp54MachineStamp now, const char *source,
     fprintf(stderr,
             "[dsp54] INT0-SOURCE source=%s same_host_edge=%u events=%llu "
             "host=%llu rtc=%llu rx=%u "
-            "rf_block_next=%llu frame_snapshot=%llu\n",
+            "rf_block_next=%llu frame_next=%llu\n",
             trace_source, (unsigned)same_host_edge,
             (unsigned long long)events,
             (unsigned long long)g_host_cycle,
             (unsigned long long)now.mono_cycles,
             (unsigned)g_rxstream_on,
             (unsigned long long)g_rf_block_next,
-            (unsigned long long)g_ctsi_epoch.ft_next_snapshot);
-}
-
-/* Definitions live below the port/trace helpers; keep the async producer
- * helper above the frame executor without relying on implicit declarations. */
-
-/* P03 is the physical RX/FIFO enable.  Before the first SCH-derived local
- * CTSI rephase, acquisition normally retains the shared executor.  The exact
- * P04/P0F deferred-hunt terminal advances the external FCCH transaction to
- * REFINEMENT, which is also a valid local CTSI origin for its independent
- * 32-qs producer.  Neither CTSI nor COBBA can inspect the resident's
- * mode/descriptor DARAM, so those cells must not participate in this
- * decision.  The explicit async knob remains only as a diagnostic force. */
-static int ctsi_rx_block_async_contract(int clock_enabled,
-                                        int diagnostic_force,
-                                        int rx_enabled,
-                                        int rf_enabled,
-                                        int local_epoch_valid,
-                                        int deadline_armed)
-{
-    return clock_enabled && rx_enabled && rf_enabled &&
-           deadline_armed &&
-           (local_epoch_valid || diagnostic_force);
+            (unsigned long long)g_frame_tick_next);
 }
 
 /* P04=0032 is the repeatedly observed measurement-scan profile. Those P03
@@ -1370,34 +391,34 @@ static int ctsi_rx_short_block_profile(uint16_t port4_latch,
 }
 
 /* The completed scan-to-hunt transaction is externally unique: P04=3A98,
- * active P0F=3A98 in the non-phase bank, then P03 assertion.  It first waits
+ * P0F=3A98 without receive selection, then P03 assertion.  It first waits
  * on that programmed long compare; expiry transfers the still-open hunt to
  * the independent 32-qs producer.  P04 alone is deliberately insufficient. */
 static int ctsi_rx_deferred_block_profile(uint16_t port4_latch,
                                           uint16_t active_port0f_value,
-                                          int active_phasebank,
+                                          int rx_selected,
                                           int p29_transaction_pending)
 {
     return port4_latch == 0x3A98u &&
            active_port0f_value == 0x3A98u &&
-           !active_phasebank && !p29_transaction_pending;
+           !rx_selected && !p29_transaction_pending;
 }
 
 /* P04=0834 opens the independent producer on a serving 01F4 compare or a
- * phase-bank 0ED8 compare. The 0ED8 arm lets the receiver fill the DSP's
+ * selected 0ED8 compare. The 0ED8 arm lets the receiver fill the DSP's
  * sample ring before the measurement starts. The absolute 3A98 acquisition
  * compare retains the shared deadline for its first SCH block. */
 static int ctsi_rx_immediate_block_profile(uint16_t port4_latch,
                                            int p29_transaction_pending,
                                            uint16_t active_port0f_value,
-                                           int active_phasebank)
+                                           int rx_selected)
 {
     if (p29_transaction_pending)
         return 0;
     if (port4_latch == 0u || port4_latch == 0x0299u)
         return 1;
     return port4_latch == 0x0834u &&
-           active_phasebank &&
+           rx_selected &&
            (active_port0f_value == 0x01F4u || active_port0f_value == 0x0ED8u);
 }
 
@@ -1410,17 +431,21 @@ int ctsi_rx_short_block_profile_active(void)
 int ctsi_rx_deferred_block_profile_active(void)
 {
     return ctsi_rx_deferred_block_profile(
-        g_port4_latch, g_bc->ctsi_port0f_active_value,
-        g_bc->ctsi_port0f_active_phasebank != 0u,
+        g_port4_latch, g_bc->rf_frame_counter.compare,
+        g_bc->ctsi_rx_compare_selected != 0u,
         g_bc->fcch_epoch_p29_stage != 0u);
 }
 
 int ctsi_rx_immediate_block_profile_active(void)
 {
+    /* The 0299 gain updates consume samples before the final P29
+     * write. Waiting for that write would stall the gain loop. */
+    if (g_bc->fcch_epoch_p29_stage && g_port4_latch == 0x0299u)
+        return (g_port3_latch & 1u) && g_bc->fcch_epoch_stage == FCCH_EPOCH_READY;
     return ctsi_rx_immediate_block_profile(
         g_port4_latch, g_bc->fcch_epoch_p29_stage != 0u,
-        g_bc->ctsi_port0f_active_value,
-        g_bc->ctsi_port0f_active_phasebank != 0u);
+        g_bc->rf_frame_counter.compare,
+        g_bc->ctsi_rx_compare_selected != 0u);
 }
 
 /* P04=0032 selects the untimed power-scan producer. Read the live latch so
@@ -1512,7 +537,7 @@ int ctsi_rx_search_verify_dwell_active(uint16_t synth_arfcn)
     return 0;
 }
 
-/* SCH-capture terminal: P04=0834 with a phase-bank compare while an FCCH P29
+/* SCH-capture terminal: P04=0834 with a selected compare while an FCCH P29
  * transaction is in flight (observed: P0F=03e8 with mode=000a/desc=0040).
  * Production is the live 32-qs service the tick already provides; naming it
  * keeps the unknown-profile halt off the hunt's own terminal.  P0F=01F4 under
@@ -1521,11 +546,11 @@ int ctsi_rx_search_verify_dwell_active(uint16_t synth_arfcn)
 static int ctsi_rx_sch_terminal_profile(uint16_t port4_latch,
                                         int p29_transaction_pending,
                                         uint16_t active_port0f_value,
-                                        int active_phasebank)
+                                        int rx_selected)
 {
     if (!p29_transaction_pending)
         return 0;
-    if (port4_latch != 0x0834u || !active_phasebank)
+    if (port4_latch != 0x0834u || !rx_selected)
         return 0;
     return active_port0f_value != 0x01F4u;
 }
@@ -1534,37 +559,12 @@ int ctsi_rx_sch_terminal_profile_active(void)
 {
     return ctsi_rx_sch_terminal_profile(
         g_port4_latch, g_bc->fcch_epoch_p29_stage != 0u,
-        g_bc->ctsi_port0f_active_value,
-        g_bc->ctsi_port0f_active_phasebank != 0u);
+        g_bc->rf_frame_counter.compare,
+        g_bc->ctsi_rx_compare_selected != 0u);
 }
 
-/* ROM4 can program P04=0299 and run the timer script on the shared
- * frame compare while the P29 acquisition is still open. The second
- * P29 write can fall on either side of 0ED8. Only the last P29 write
- * transfers ownership to the SCH capture deadline. This describes
- * the existing clock to the diagnostic, without arming a 32-qs clock. */
-static int ctsi_rx_shared_acquisition_active(void)
-{
-    if (g_bc->tick_svc.radio.dsp_image_protocol != DSP54_RF_PROTOCOL_ROM4 ||
-        g_bc->fcch_epoch_stage != FCCH_EPOCH_READY ||
-        !g_bc->fcch_epoch_origin_qs || !g_frame_tick_next ||
-        g_port4_latch != 0x0299u || !(g_port3_latch & 1u) ||
-        g_bc->ctsi_port0f_active_phasebank)
-        return 0;
-    const uint16_t word = g_bc->ctsi_port0f_active_value;
-    switch (g_bc->fcch_epoch_p29_stage) {
-    case 1u:
-        return word == 0x03E8u || word == 0x0612u || word == 0x09C4u ||
-               word == 0x0BB8u || word == 0x0ED8u;
-    case 2u:
-        return word == 0x0ED8u || word == 0x3A98u;
-    default:
-        return 0;
-    }
-}
-
-/* The unknown-profile halt checks both the active RX producers and
- * the shared compare that owns a pending acquisition. */
+/* The receiver profile controls the sample clock independently
+ * of the fine timer target programmed by the guest. */
 int ctsi_rx_profile_known(void)
 {
     if (ctsi_rx_scan_block_profile_active())
@@ -1575,8 +575,7 @@ int ctsi_rx_profile_known(void)
         return 1;
     if (ctsi_rx_immediate_block_profile_active())
         return 1;
-    return ctsi_rx_sch_terminal_profile_active() ||
-           ctsi_rx_shared_acquisition_active();
+    return ctsi_rx_sch_terminal_profile_active();
 }
 
 /* Default-off unknown-profile catcher.  When DSP54_UNKNOWN_PROFILE_HALT is
@@ -1623,7 +622,7 @@ void ctsi_unknown_profile_halt(Dsp54MachineStamp now, const char *trigger,
     fprintf(stderr,
             "[dsp54] UNKNOWN-PROFILE-HALT trigger=%s written=%04x "
             "host=%llu rtc=%llu dsp=%llu "
-            "p03=%04x p04=%04x p0f=%04x/%04x bank=%u/%u "
+            "p03=%04x p04=%04x p0f=%04x rx=%u/%u "
             "p29=sweep:%04x/image:%04x/capture:%04x "
             "counter=%u/%u deadline=%llu "
             "mode=%04x desc=%04x count=%04x b1=%04x seen=%d\n",
@@ -1633,14 +632,13 @@ void ctsi_unknown_profile_halt(Dsp54MachineStamp now, const char *trigger,
             (unsigned long long)now.mono_cycles,
             (unsigned long long)now.dsp_steps,
             g_port3_latch, g_port4_latch,
-            g_bc->ctsi_port0f_active_value,
-            g_ctsi_port0f_last_write,
-            (unsigned)g_bc->ctsi_port0f_active_phasebank,
-            (unsigned)g_bc->ctsi_port0f_phasebank_selected,
+            g_bc->rf_frame_counter.compare,
+            (unsigned)g_bc->ctsi_rx_compare_selected,
+            (unsigned)g_bc->ctsi_rx_capture_selected,
             g_bc->ctsi_p29_sweep_state,
             g_bc->ctsi_p29_image_state,
             g_bc->capture_p29_stage,
-            g_ctsi_counter_block.count, g_ctsi_counter_block.period,
+            ctsi_fine_sample(now), g_bc->rf_frame_counter.counter.top + 1u,
             (unsigned long long)g_rf_block_next,
             mode, desc, count, b1, seen);
     fflush(stderr);
@@ -1661,16 +659,7 @@ int ctsi_fcch_sweep_origin(uint64_t close_qs, int sweep_complete,
     if (!origin_qs || !close_qs || !sweep_complete)
         return 0;
     origin = close_qs - close_qs % frame_qs;
-    /* The +52-frame SCH capture schedule below is defined from an FCCH
-     * frame: origin phases (frame mod 51) 0/10/20/30/40 land the target on
-     * SCH frames 1/11/21/31/41, the same lattice gsm_ts0_sched transmits.
-     * A hunt close that lands off the FCCH grid (the DSP closes when its
-     * own refinement loop finishes, not necessarily on a burst) would aim
-     * the capture at a non-SCH frame, so the serving burst never arrives
-     * and the epoch strands at READY.  Resolve the origin back to the
-     * FCCH frame the refinement keyed on: the most recent FCCH frame at
-     * or before the close.  A close already on an FCCH frame is unchanged.
-     * Fail closed at the air epoch (never underflow to a wrapped origin). */
+    /* Keep the last FCCH on the recovered local frame grid. */
     guard = 0u;
     while (origin >= frame_qs && guard < 64u &&
            (unsigned)((origin / frame_qs) % 51u) % 10u != 0u) {
@@ -1692,46 +681,43 @@ int ctsi_fcch_sweep_origin(uint64_t close_qs, int sweep_complete,
  * program the same raw word without owning a receiver transfer. */
 uint16_t ctsi_p03_compare_completion(uint16_t port3_latch,
                                      uint16_t active_port0f_value,
-                                     int active_phasebank)
+                                     int rx_selected)
 {
     if (active_port0f_value == 0x0ED8u &&
-        (active_phasebank || (port3_latch & 0x0001u)))
+        (rx_selected || (port3_latch & 0x0001u)))
         port3_latch &= (uint16_t)~0x0100u;
     return port3_latch;
 }
 
-/* The first SCH window uses the same receive lead as a latched P04
- * image. The first FIFO edge ends a 32-word transfer. Without the
- * lead its first word is already at the nominal frame boundary.
- * The frame compare after acquisition stays on the original grid. */
-static uint64_t ctsi_fcch_sch_target_qs(uint64_t origin_qs, Dsp54RfProtocol protocol,
-                                        uint16_t p04, Dsp54RfTopology topology)
+/* The P29 gain update can finish while P03 is already sampling TS0.
+ * Keep the next block of that stream on its original clock. A receiver
+ * with no live block must wait for a future SCH prefix. */
+static uint64_t ctsi_fcch_sch_deadline(uint64_t now, uint64_t pending,
+                                       Dsp54RfProtocol protocol, uint16_t p04,
+                                       Dsp54RfTopology topology, uint64_t *sch_qs)
 {
     const Dsp54RfP04Result profile =
         dsp54_rf_p04_result_for_topology(protocol, p04, topology);
-    return origin_qs + 52u * GSM_QS_PER_FRAME + 32u -
-           profile.capture_geometry.ordinary_lead_qs;
-}
-
-static uint64_t ctsi_sch_serving_target_qs(uint64_t origin_qs)
-{
-    return origin_qs + 103u * GSM_QS_PER_FRAME + 32u;
-}
-
-/* The hunt-completion origin feeds a fixed +103-frame capture/serve
- * schedule (one 51-multiframe to the SCH capture, another to serving).
- * A resident that runs its SCH transaction after that horizon (observed:
- * the 8810 runs its 0834 SCH transaction ~160 frames after the 0884 hunt
- * arm, after intervening 0299 measurements and 0834 captures) can never
- * commit from the stored origin: the serving target lies in the past and
- * every retry refuses the same way, stranding the epoch at READY.
- * Staleness is a pure function of the stored origin and live handset
- * time; no descriptor, DSP PC/RAM or BTS cursor participates. */
-int ctsi_fcch_origin_stale(uint64_t origin_qs, uint64_t now_qs)
-{
-    if (!origin_qs)
-        return 0;
-    return ctsi_sch_serving_target_qs(origin_qs) <= now_qs;
+    const uint64_t scale = GSM_QS_PER_MCU_CYCLE;
+    uint64_t fn = now / scale / GSM_QS_PER_FRAME;
+    for (unsigned n = 0; n <= 51u; ++n, ++fn) {
+        if (gsm_ts0_sched(fn % 51u) != 'S')
+            continue;
+        const uint64_t frame = fn * GSM_QS_PER_FRAME;
+        const uint64_t first = frame + 32u - profile.capture_geometry.ordinary_lead_qs;
+        if (first > UINT64_MAX / scale)
+            return 0u;
+        uint64_t deadline = first * scale;
+        if (deadline <= now) {
+            if (pending <= now || pending / scale >= frame + GSM_QS_PER_SLOT)
+                continue;
+            deadline = pending;
+        }
+        if (sch_qs)
+            *sch_qs = frame;
+        return deadline;
+    }
+    return 0u;
 }
 
 /* P29's low bits and bit 12 come from handset calibration arithmetic, not
@@ -1792,12 +778,12 @@ int ctsi_capture_p29_sequence_advance(uint16_t *sequence_stage,
  * READY retains the latest completed window until its P29 transaction commits;
  * another completed refinement may replace that pending origin. */
 int ctsi_fcch_refinement_complete(uint16_t epoch_stage, uint16_t p04,
-                                   uint16_t active_p0f, int phasebank)
+                                   uint16_t active_p0f, int rx_selected)
 {
     return (epoch_stage == FCCH_EPOCH_REFINEMENT ||
             epoch_stage == FCCH_EPOCH_READY) &&
            p04 != 0x3A98u && p04 != 0x0032u &&
-           active_p0f == 0x3A98u && !phasebank;
+           active_p0f == 0x3A98u && !rx_selected;
 }
 
 /* A full measurement sweep is distinct from the short finite-image P29
@@ -1976,20 +962,21 @@ int ctsi_fcch_epoch_commit(Dsp54MachineStamp now, uint64_t origin_qs)
 
     if (!origin_qs || !g_frame_tick_next)
         return 0;
-    scale = g_slottimer_scale > 0 ? (uint64_t)g_slottimer_scale : 12u;
+    scale = GSM_QS_PER_MCU_CYCLE;
     const DspRadioPort *radio = &g_bc->tick_svc.radio;
-    target_qs = ctsi_fcch_sch_target_qs(origin_qs,
-        (Dsp54RfProtocol)radio->dsp_image_protocol, g_port4_latch,
-        (Dsp54RfTopology)radio->rf_topology);
     now_qs = now.mono_cycles / scale;
-    if (target_qs <= now_qs)
+    const bool streaming = g_rxstream_on && radio->rf && radio->rf->radio.on;
+    const uint64_t deadline = ctsi_fcch_sch_deadline(
+        now.mono_cycles, streaming ? g_rf_block_next : 0u,
+        (Dsp54RfProtocol)radio->dsp_image_protocol, g_port4_latch,
+        (Dsp54RfTopology)radio->rf_topology, &g_bc->fcch_epoch_origin_qs);
+    if (!deadline)
         return 0;
+    target_qs = deadline / scale;
     remaining_qs = g_frame_tick_next > now.mono_cycles
                  ? (g_frame_tick_next - now.mono_cycles) / scale : 0u;
     predicted_qs = now_qs + remaining_qs;
-    if (target_qs <= predicted_qs)
-        return 0;
-    delta_qs = target_qs - predicted_qs;
+    delta_qs = target_qs > predicted_qs ? target_qs - predicted_qs : 0;
 
     if (g_hot_env.ctsi_fcch_epoch_trace)
         fprintf(stderr,
@@ -2002,18 +989,8 @@ int ctsi_fcch_epoch_commit(Dsp54MachineStamp now, uint64_t origin_qs)
                 (unsigned long long)delta_qs,
                 (unsigned long long)now.mono_cycles);
 
-    /* The timer deadline and its readable counter are one CTSI peripheral.
-     * Rebase both from the same local transaction so later P10/P0F activity
-     * cannot observe a split epoch. */
-    g_frame_tick_next = target_qs * scale;
-    g_ctsi_epoch.ft_next_snapshot = g_frame_tick_next;
-    /* The pending P03 setup transaction and the long frame compare are two
-     * outputs of the same CTSI shadow-bank switch.  While the FCCH epoch is
-     * READY, the setup window deliberately remains on the shared compare;
-     * committing the bank installs the first short-block edge at the SCH
-     * capture deadline.  This preserves the physical P03 gate without
-     * consulting resident mode/descriptor state or the BTS cursor. */
-    if (g_rxstream_on && g_hot_env.ctsi_rx_block_clock) {
+    ctsi_set_frame_deadline(now, deadline, "fcch-origin");
+    if (streaming && g_rf_block_next != deadline) {
         Dsp54RfScheduleSnapshot rf_before =
             dsp54_bridge_rf_schedule_snapshot(g_bc);
         dsp54_bridge_rf_block_deadline_set(g_bc, g_frame_tick_next);
@@ -2021,36 +998,32 @@ int ctsi_fcch_epoch_commit(Dsp54MachineStamp now, uint64_t origin_qs)
             DSP54_RF_SCHEDULE_REASON_FCCH_SEED, rf_before, g_host_cycle,
             now.mono_cycles, now.dsp_steps, 0u, 0u, 0);
     }
-    /* Seed the replacement counter from the same local frame origin as the
-     * SCH deadline. The displaced deadline can belong to the old producer
-     * cadence, so its displacement has no meaning for the new counter. */
-    g_ctsi_epoch.phase_bias_qs = -(int64_t)origin_qs;
-    g_ctsi_counter_block.shadow_valid = 0;
-    g_ctsi_counter_block.shadow_period = 0u;
-    g_ctsi_counter_block.shadow_edges = 0u;
-    ++g_ctsi_trace_epoch_generation;
-    dsp54_ctsi_counter_sync(g_bc, now);
-    /* A new acquisition invalidates any previous diagnostic TX epoch.  The
-     * replacement is intentionally seeded only when the validated serving
-     * SCH/P29 transaction commits below. */
-    g_bc->tx_frame_epoch_valid = 0;
-    g_bc->tx_frame_epoch_next = 0;
-    g_bc->tx_frame_epoch_phase_qs = 0;
-    /* The FCCH shadow-bank commit rebases the running counter and publishes
-     * the future SCH terminal, but it does not itself load the serving-frame
-     * phase.  Leave that load pending for the next external P10/P0E sampling
-     * transaction.  This keeps acquisition and serving-bank ownership
-     * distinct without consulting DSP PC, DARAM, descriptors or BTS time. */
-    g_ctsi_counter_block.frame_anchored = 0;
+    /* Apply the acquired origin to the single handset counter. */
+    Dsp54BridgeRfCounter *frame = &g_bc->rf_frame_counter;
+    if (frame->counter.valid && origin_qs <= now_qs) {
+        /* Use the burst coordinate supplied by the RF front end. */
+        const unsigned lead = radio->rf && radio->rf->radio.legacy_rf_rx_window
+                            ? 56u : 0u;
+        const uint64_t period = frame->counter.top + 1u;
+        uint16_t phase = (uint16_t)((now_qs - origin_qs + period -
+                                     lead % period) % period);
+        Dsp54RfCounterEqualityPolicy policy =
+            dsp54_bridge_counter_write_policy(g_bc, now);
+        if (dsp54_bridge_rf_counter_write_load(frame, phase, now.mono_cycles)
+                == DSP54_RF_COUNTER_OK)
+            dsp54_bridge_counter_schedule(g_bc, now, policy,
+                DSP54_RF_COUNTER_OP_LOAD, phase);
+    }
+    ++g_rf_sync_generation;
+    /* Acquisition withdraws the old TX reference. The RX compare can
+     * continue through the search until the next validated SCH. */
+    g_bc->sch_frame_origin = 0u;
     if (g_hot_env.ctsi_fcch_epoch_trace)
         fprintf(stderr,
                 "[dsp54] CTSI-FCCH-EPOCH-COMMIT deadline=%llu "
-                "counter=%u period=%u tick=%llu anchored=%u bias=%lld\n",
+                "counter=%u period=%u\n",
                 (unsigned long long)g_frame_tick_next,
-                g_ctsi_counter_block.count, g_ctsi_counter_block.period,
-                (unsigned long long)g_ctsi_counter_block.tick_cycle,
-                (unsigned)g_ctsi_counter_block.frame_anchored,
-                (long long)g_ctsi_epoch.phase_bias_qs);
+                ctsi_fine_sample(now), frame->counter.top + 1u);
     return 1;
 }
 
@@ -2076,8 +1049,11 @@ int ctsi_sch_epoch_commit(Dsp54MachineStamp now, struct CobbaRfState *rf,
 
     if (!origin_qs || !g_frame_tick_next)
         return 0;
-    scale = g_slottimer_scale > 0 ? (uint64_t)g_slottimer_scale : 12u;
-    target_qs = ctsi_sch_serving_target_qs(origin_qs);
+    scale = GSM_QS_PER_MCU_CYCLE;
+    const uint64_t offset = 51u * GSM_QS_PER_FRAME + 32u;
+    if (origin_qs > UINT64_MAX / scale - offset)
+        return 0;
+    target_qs = origin_qs + offset;
     now_qs = now.mono_cycles / scale;
     if (target_qs <= now_qs)
         return 0;
@@ -2092,54 +1068,23 @@ int ctsi_sch_epoch_commit(Dsp54MachineStamp now, struct CobbaRfState *rf,
      * next same-position SCH edge is one 51-frame multiframe later and forms
      * the serving epoch.  Both operands are handset-local CTSI timestamps;
      * no descriptor, DSP PC, private RAM or BTS cursor participates. */
-    g_frame_tick_next = target_qs * scale;
-    g_ctsi_epoch.ft_next_snapshot = g_frame_tick_next;
-    if (g_hot_env.ctsi_freeframe) {
-        /* Retain the validated handset-local SCH deadline as the frame-side
-         * event-bank terminal.  The shared live deadline is later reused by
-         * the 32-qs P03/FIFO block source; keeping this second peripheral
-         * terminal lets a return to the frame source resume the same local
-         * epoch instead of restarting at host ``now``.  This is the deadline
-         * derived above from external capture/timer transactions: no BTS
-         * cursor, DSP PC, private RAM, mode or descriptor participates. */
-        g_ctsi_free_frame_valid = 1;
-        g_ctsi_free_frame_next = g_frame_tick_next;
-        ++g_ctsi_free_frame_generation;
-    }
-    /* The SCH handoff moves the frame deadline. The old shared deadline
-     * can belong to the receive FIFO cadence, so its displacement does
-     * not measure a change to the running P10 counter. Preserve the
-     * counter phase when retiring the old compare bank. */
-    if (g_ctsi_counter_block.valid) {
-        dsp54_ctsi_counter_advance(g_bc, now);
-        g_ctsi_epoch.phase_bias_qs =
-            (int64_t)g_ctsi_counter_block.count - (int64_t)now_qs;
-    } else {
-        g_ctsi_epoch.phase_bias_qs -= (int64_t)delta_qs;
-    }
-    ++g_ctsi_trace_epoch_generation;
-    dsp54_ctsi_counter_sync(g_bc, now);
-    g_ctsi_counter_block.frame_anchored = 0;
-    /* This is the sole seed point for the investigation-only TX frame epoch.
-     * target_qs carries the local SCH compare (phase 32 in the current
-     * peripheral contract); it is independent of the running P10 value. */
-    ctsi_tx_frame_epoch_seed(now, target_qs);
+    ctsi_set_frame_deadline(now, target_qs * scale, "sch-origin");
+    g_bc->rx_frame_next = g_frame_tick_next;
+    g_bc->sch_frame_origin = g_frame_tick_next;
+    ++g_rf_sync_generation;
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
     cobba_rf_align_sch(&cobba_owner);
     /* Fresh SCH-handoff lock (if acquired): surface the tuned carrier. */
     cobba_meas_join_update(g_bc, rf->handset.synth_arfcn);
-    CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(rf);
-    cobba_rf_ctsi_sync_consume(&cobba_owner2);
+    cobba_rf_ctsi_sync_consume(&cobba_owner);
     if (g_hot_env.ctsi_fcch_epoch_trace)
         fprintf(stderr,
                 "[dsp54] CTSI-SCH-EPOCH-COMMIT host=%llu target=%llu "
-                "delta=%llu counter=%u period=%u tick=%llu bias=%lld\n",
+                "delta=%llu counter=%u period=%u\n",
                 (unsigned long long)now.mono_cycles,
                 (unsigned long long)g_frame_tick_next,
                 (unsigned long long)delta_qs,
-                g_ctsi_counter_block.count, g_ctsi_counter_block.period,
-                (unsigned long long)g_ctsi_counter_block.tick_cycle,
-                (long long)g_ctsi_epoch.phase_bias_qs);
+                ctsi_fine_sample(now), g_bc->rf_frame_counter.counter.top + 1u);
     return 1;
 }
 
@@ -2148,25 +1093,20 @@ Dsp54RfRxBlockGateVector ctsi_rx_block_gate_vector(int rf_enabled)
     Dsp54RfRxBlockGateVector gates = { 0 };
     int p29_pending = g_bc->fcch_epoch_p29_stage != 0u;
 
-    gates.clock_enabled = g_hot_env.ctsi_rx_block_clock ? 1u : 0u;
-    gates.async_force = g_hot_env.ctsi_rx_block_async ? 1u : 0u;
     gates.rx_enabled = g_rxstream_on ? 1u : 0u;
     gates.rf_enabled = rf_enabled ? 1u : 0u;
     gates.short_profile = ctsi_rx_short_block_profile(
         g_port4_latch, p29_pending) ? 1u : 0u;
     gates.p04_scan_profile = g_port4_latch == 0x0032u ? 1u : 0u;
     gates.p29_pending = p29_pending ? 1u : 0u;
+    /* A completed SCH or active FCCH refinement establishes a local
+     * phase. Earlier acquisition uses the shared frame executor. */
     gates.local_epoch_valid =
-        g_ctsi_trace_epoch_generation != 0u ||
+        g_rf_sync_generation != 0u ||
         g_bc->fcch_epoch_stage == FCCH_EPOCH_REFINEMENT ||
-        (g_bc->fcch_epoch_stage == FCCH_EPOCH_READY &&
-         g_bc->ctsi_port0f_active_value == 0x3A98u &&
-         !g_bc->ctsi_port0f_active_phasebank) ? 1u : 0u;
+        g_bc->fcch_epoch_stage == FCCH_EPOCH_READY;
     gates.deadline_armed = g_rf_block_next != 0u ? 1u : 0u;
-    gates.active = ctsi_rx_block_async_contract(
-        gates.clock_enabled, gates.async_force, gates.rx_enabled,
-        gates.rf_enabled, gates.local_epoch_valid,
-        gates.deadline_armed) ? 1u : 0u;
+    gates.active = dsp54_rf_rx_block_active(&gates);
     return gates;
 }
 
@@ -2222,11 +1162,10 @@ typedef struct {
     uint32_t source_capture_expected_epoch;
     uint64_t source_qs;
     uint64_t host, dsp, rtc;
-    uint64_t frame_next, frame_snapshot, rf_next, deadline, next_deadline;
+    uint64_t frame_next, rf_next, deadline, next_deadline;
     uint64_t events;
-    uint64_t arm_now, counter_tick, p10_rtc;
+    uint64_t arm_now, counter_tick;
     unsigned counter_valid:1;
-    unsigned counter_anchored:1;
     unsigned p10_valid:1;
     unsigned rf_locked:1;
     unsigned rf_cfg_frozen:1;
@@ -2269,7 +1208,7 @@ typedef struct {
     uint32_t p27_capture_epoch;
     unsigned port_window;
     uint16_t old_p03, new_p03, p04_latch, p0f_active;
-    uint64_t arm_now, edge_host, edge_dsp, frame_next, frame_snapshot;
+    uint64_t arm_now, edge_host, edge_dsp, frame_next;
     uint64_t old_rf_next, new_rf_next;
     CtsiRxEdgeLedgerRecord records[CTSI_RX_EDGE_LEDGER_CAP];
 } CtsiRxEdgeLedger;
@@ -2352,20 +1291,20 @@ static void ctsi_rx_edge_ledger_fill(CtsiRxEdgeLedgerRecord *r,
     r->rtc = now.mono_cycles;
     r->p03 = g_port3_latch;
     r->p04 = g_port4_latch;
-    r->p0f = g_ctsi_port0f_last_write;
-    r->p0e = g_ctsi_port0e_last_write;
-    r->p10 = g_ctsi_port10_latch_valid ? g_ctsi_port10_latched_value : 0u;
-    r->p10_valid = g_ctsi_port10_latch_valid ? 1u : 0u;
-    r->p10_rtc = g_ctsi_port10_latched_rtc;
+    r->p0f = g_bc->rf_frame_counter.compare;
+    r->p0e = g_bc->rf_frame_counter.counter.top;
+    r->p10_valid = dsp54_rf_counter_read_rollovers(
+        &g_bc->rf_frame_counter.counter, now.mono_cycles / GSM_QS_PER_MCU_CYCLE,
+        &r->p10) == DSP54_RF_COUNTER_OK;
     r->frame_next = g_frame_tick_next;
-    r->frame_snapshot = g_ctsi_epoch.ft_next_snapshot;
     r->rf_next = g_rf_block_next;
-    r->counter_valid = g_ctsi_counter_block.valid ? 1u : 0u;
-    r->counter_count = (uint16_t)g_ctsi_counter_block.count;
-    r->counter_period = (uint16_t)g_ctsi_counter_block.period;
-    r->counter_tick = g_ctsi_counter_block.tick_cycle;
-    r->counter_anchored = g_ctsi_counter_block.frame_anchored ? 1u : 0u;
-    r->counter_generation = g_ctsi_counter_block.generation;
+    const Dsp54RfCounter *counter = &g_bc->rf_frame_counter.counter;
+    r->counter_valid = dsp54_bridge_rf_counter_read(
+        &g_bc->rf_frame_counter, now.mono_cycles, &r->counter_count)
+        == DSP54_RF_COUNTER_OK;
+    r->counter_period = counter->top + 1u;
+    r->counter_tick = counter->anchor_tick * GSM_QS_PER_MCU_CYCLE;
+    r->counter_generation = counter->epoch_generation;
     memset(&rf, 0, sizeof rf);
     /* Host/BTS contract facts are diagnostic authority, even for a deferred
      * observer.  Keep them behind the audited, fail-closed seam; callers that
@@ -2482,7 +1421,6 @@ void ctsi_rx_edge_ledger_p03(Dsp54MachineStamp now, struct CobbaRfState *rf,
     l->edge_host = g_host_cycle;
     l->edge_dsp = now.dsp_steps;
     l->frame_next = g_frame_tick_next;
-    l->frame_snapshot = g_ctsi_epoch.ft_next_snapshot;
     l->old_rf_next = old_rf_next;
     l->new_rf_next = new_rf_next;
 
@@ -2682,9 +1620,9 @@ static void ctsi_rx_edge_ledger_print_record(
             "[dsp54] RXLEDGER seq=%u kind=%u dir=%c pa=%02x val=%04x "
             "old=%04x new=%04x rise=%u path=%s host=%llu dsp=%llu rtc=%llu "
             "p03=%04x p04=%04x p0f=%04x p0e=%04x p10=%04x/v%u "
-            "frame_next=%llu frame_snapshot=%llu rf_next=%llu "
+            "frame_next=%llu rf_next=%llu "
             "deadline=%llu next=%llu events=%llu "
-            "counter=%u/%u/%u/%llu/%u/gen%u "
+            "counter=%u/%u/%u/%llu/gen%u "
             "rf=frame:%u/pos:%u/lock:%u/frozen:%u/rx:%u/fifo:%u/sample_fifo:%u/empty:%u/"
             "cfg:%u/asg:%u/acfg:%u/anative:%u/master_qs:%llu/emitted_qs:%llu "
             "cap=e%u/bg%u/fg%u/arm%u/cur%u/%u/v%u/a%u/setup%u/tok%u/%u/%u/%u/slot%u/"
@@ -2697,13 +1635,12 @@ static void ctsi_rx_edge_ledger_print_record(
             (unsigned long long)r->rtc, r->p03, r->p04, r->p0f, r->p0e,
             r->p10, r->p10_valid,
             (unsigned long long)r->frame_next,
-            (unsigned long long)r->frame_snapshot,
             (unsigned long long)r->rf_next,
             (unsigned long long)r->deadline,
             (unsigned long long)r->next_deadline,
             (unsigned long long)r->events,
             r->counter_valid, r->counter_count, r->counter_period,
-            (unsigned long long)r->counter_tick, r->counter_anchored,
+            (unsigned long long)r->counter_tick,
             r->counter_generation,
             r->rf_frame, r->rf_pos, r->rf_locked, r->rf_cfg_frozen,
             r->rf_rx_enabled, r->rf_fifo_count, r->rf_sample_fifo,
@@ -2774,7 +1711,7 @@ void ctsi_rx_edge_ledger_flush(void)
  * producer delivery (each block
  * service raises exactly one INT0 with the same event count, so block
  * records give the INT0 cadence), P0F one-shot expiries, FIFO occupancy,
- * and P27 sample reads.  All inputs are external port/bank latches and the
+ * and P27 sample reads.  All inputs are external port latches and the
  * public COBBA contract (FIFO count, last-sample provenance); no DSP PC,
  * private DARAM, descriptor, mode, payload, model ID, or BTS cursor
  * participates, and nothing here feeds back into timing or FIFO behavior.
@@ -2849,7 +1786,7 @@ static void p0000_ledger_fill(P0000LedgerRecord *r, Dsp54MachineStamp now,
     r->rtc = now.mono_cycles;
     r->p03 = g_port3_latch;
     r->p04 = g_port4_latch;
-    r->p0f = g_bc->ctsi_port0f_active_value;
+    r->p0f = g_bc->rf_frame_counter.compare;
     r->p29_fcch = (uint8_t)(g_bc->fcch_epoch_p29_stage & 0xFFu);
     r->p29_cap = (uint8_t)(g_bc->capture_p29_stage & 0xFFu);
     {   /* P0000 ledger is diagnostic: observe the FIFO through the named
@@ -3057,19 +1994,6 @@ void p0000_window_flush(void)
 }
 
 #ifdef DSP54_TEST_HOOKS
-int mad2_dsp_c54x_test_rx_block_async_contract(int clock_enabled,
-                                                int diagnostic_force,
-                                                int rx_enabled,
-                                                int rf_enabled,
-                                                int local_epoch_valid,
-                                                int deadline_armed)
-{
-    return ctsi_rx_block_async_contract(clock_enabled, diagnostic_force,
-                                        rx_enabled, rf_enabled,
-                                        local_epoch_valid,
-                                        deadline_armed);
-}
-
 int mad2_dsp_c54x_test_rx_short_block_profile(uint16_t port4_latch,
                                                int p29_transaction_pending)
 {
@@ -3079,26 +2003,28 @@ int mad2_dsp_c54x_test_rx_short_block_profile(uint16_t port4_latch,
 
 int mad2_dsp_c54x_test_rx_deferred_block_profile(
     uint16_t port4_latch, uint16_t active_port0f_value,
-    int active_phasebank, int p29_transaction_pending)
+    int rx_selected, int p29_transaction_pending)
 {
     return ctsi_rx_deferred_block_profile(port4_latch, active_port0f_value,
-                                          active_phasebank,
+                                          rx_selected,
                                           p29_transaction_pending);
 }
 
 int mad2_dsp_c54x_test_rx_immediate_block_profile(
     uint16_t port4_latch, int p29_transaction_pending,
-    uint16_t active_port0f_value, int active_phasebank)
+    uint16_t active_port0f_value, int rx_selected)
 {
     return ctsi_rx_immediate_block_profile(
         port4_latch, p29_transaction_pending, active_port0f_value,
-        active_phasebank);
+        rx_selected);
 }
 
 uint64_t mad2_dsp_c54x_test_fcch_sch_target_qs(uint64_t origin_qs, Dsp54RfProtocol protocol,
                                                uint16_t p04, Dsp54RfTopology topology)
 {
-    return ctsi_fcch_sch_target_qs(origin_qs, protocol, p04, topology);
+    const uint64_t scale = GSM_QS_PER_MCU_CYCLE;
+    return origin_qs > UINT64_MAX / scale ? 0u :
+        ctsi_fcch_sch_deadline(origin_qs * scale, 0u, protocol, p04, topology, NULL) / scale;
 }
 
 int mad2_dsp_c54x_test_fcch_sweep_origin(uint64_t close_qs,
@@ -3108,18 +2034,12 @@ int mad2_dsp_c54x_test_fcch_sweep_origin(uint64_t close_qs,
     return ctsi_fcch_sweep_origin(close_qs, sweep_complete, origin_qs);
 }
 
-int mad2_dsp_c54x_test_fcch_origin_stale(uint64_t origin_qs,
-                                          uint64_t now_qs)
-{
-    return ctsi_fcch_origin_stale(origin_qs, now_qs);
-}
-
 int mad2_dsp_c54x_test_fcch_refinement_complete(uint16_t epoch_stage,
                                                 uint16_t p04,
                                                 uint16_t active_p0f,
-                                                int phasebank)
+                                                int rx_selected)
 {
-    return ctsi_fcch_refinement_complete(epoch_stage, p04, active_p0f, phasebank);
+    return ctsi_fcch_refinement_complete(epoch_stage, p04, active_p0f, rx_selected);
 }
 
 uint16_t mad2_dsp_c54x_test_fcch_close_stage(uint16_t current_stage,
@@ -3174,42 +2094,38 @@ int mad2_dsp_c54x_test_measurement_p29_image_complete(
 
 uint16_t mad2_dsp_c54x_test_p03_compare_completion(
     uint16_t port3_latch, uint16_t active_port0f_value,
-    int active_phasebank)
+    int rx_selected)
 {
     return ctsi_p03_compare_completion(port3_latch, active_port0f_value,
-                                       active_phasebank);
+                                       rx_selected);
 }
 
 #endif
 
-void ctsi_rx_block_async_service(Dsp54MachineStamp now, struct CobbaRfState *rf)
+/* Inspect the gate on both sides of the DSP slice. Advancing the
+ * deadline first lets only one side consume an edge. A late grant
+ * retains the original deadline and count through FIFO admission. */
+uint64_t ctsi_rx_block_service(Dsp54MachineStamp now, struct CobbaRfState *rf,
+                               Dsp54RfBlockService service)
 {
-    Dsp54RfBlockAdvance advance;
-    Dsp54RfRxBlockGateVector producer_gates;
-    uint64_t deadline, events, elapsed_qs;
-    Dsp54RfScheduleSnapshot rf_before;
-
-    /* Nothing can produce before the peripheral's next deadline. Keep the
-     * full gate snapshot and due-advance on the actual edge; their not-due
-     * paths have no device or observer side effects. */
     if (!g_rf_block_next || now.mono_cycles < g_rf_block_next)
-        return;
-    producer_gates = ctsi_rx_block_gate_vector(rf && rf->radio.on);
-    if (!producer_gates.active ||
+        return 0u;
+    const bool before_slice = service == DSP54_RF_BLOCK_SERVICE_ASYNC;
+    Dsp54RfRxBlockGateVector gates = ctsi_rx_block_gate_vector(rf && rf->radio.on);
+    Dsp54RfBlockAdvance advance;
+    if (!gates.active ||
         !dsp54_bridge_rf_block_deadline_advance_due(
-            g_bc, now.mono_cycles, DSP54_RF_BLOCK_SERVICE_ASYNC, &advance))
-        return;
-    producer_gates.due = 1u;
-    deadline = advance.deadline;
-    events = advance.events;
-    elapsed_qs = advance.elapsed_qs;
-    rf_before = advance.before;
+            g_bc, now.mono_cycles, service, &advance))
+        return 0u;
+
+    gates.due = 1u;
+    const uint64_t deadline = advance.deadline;
+    const uint64_t events = advance.events;
     ++g_rf_block_generation;
-    dsp54_bridge_rf_schedule_edge(g_bc,
-        advance.reason, rf_before, g_host_cycle,
+    dsp54_bridge_rf_schedule_edge(g_bc, advance.reason, advance.before, g_host_cycle,
         now.mono_cycles, now.dsp_steps, deadline, events, 1);
 
-    if (g_hot_env.ctsi_fcch_epoch_trace &&
+    if (before_slice && g_hot_env.ctsi_fcch_epoch_trace &&
         g_bc->fcch_epoch_stage == FCCH_EPOCH_COMMITTED &&
         deadline == g_frame_tick_next)
         fprintf(stderr,
@@ -3224,7 +2140,7 @@ void ctsi_rx_block_async_service(Dsp54MachineStamp now, struct CobbaRfState *rf)
                 (unsigned long long)events);
 
 #if C54X_DIAGNOSTIC_BUILD
-    int refill_trace_admitted = dsp54_rf_refill_trace_admit(now.dsp_steps);
+    int refill_trace_admitted = before_slice && dsp54_rf_refill_trace_admit(now.dsp_steps);
     CobbaRfContractState refill_rf;
     uint32_t refill_fifo_generation;
     if (refill_trace_admitted) {
@@ -3235,8 +2151,8 @@ void ctsi_rx_block_async_service(Dsp54MachineStamp now, struct CobbaRfState *rf)
 #endif
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
     Dsp54RfProducerOwnership ownership = dsp54_bridge_rf_produce_window_with_gates(
-        &cobba_owner, cobba_rf_receiver_channel(&cobba_owner), elapsed_qs,
-        DSP54_RF_PRODUCER_TRIGGER_P03_DEADLINE, producer_gates);
+        &cobba_owner, cobba_rf_receiver_channel(&cobba_owner), advance.elapsed_qs,
+        DSP54_RF_PRODUCER_TRIGGER_P03_DEADLINE, gates, now, &advance);
 #if C54X_DIAGNOSTIC_BUILD
     if (refill_trace_admitted) {
         bridge_rf_contract_peek(rf, &refill_rf);
@@ -3246,222 +2162,16 @@ void ctsi_rx_block_async_service(Dsp54MachineStamp now, struct CobbaRfState *rf)
             events, g_rf_block_generation);
     }
 #endif
-    if (ownership == DSP54_RF_PRODUCER_DIAGNOSTIC_CLAIM)
-        return; /* Deadline/air service advanced, diagnostic INT0 already sent. */
+    /* The diagnostic owner already signalled INT0. Its pre-slice
+     * path owns the window accounting as well. */
+    if (before_slice && ownership == DSP54_RF_PRODUCER_DIAGNOSTIC_CLAIM)
+        return events;
     rf_window_note_block((unsigned)events);
     ctsi_rx_block_note_delivery(now.mono_cycles);
-    if (!g_bc->pa09_compare.live_edge_block_hidden)
+    if (ownership == DSP54_RF_PRODUCER_PHYSICAL && !g_bc->pa09_compare.live_edge_block_hidden)
         ctsi_int0_deliver(now, "rf-block", events);
-    ctsi_rx_edge_ledger_block(now, rf, "async-service", deadline,
-                              g_rf_block_next, events);
-    p0000_window_block(now, rf, "async-service", deadline,
-                       g_rf_block_next, events);
-}
-
-/* The seven words immediately preceding the 0x3695 terminal handler are the
- * only ROM event positions that fit the observed one-frame phase script.  Keep
- * the classifier explicit: values read past DROM[0xB00E] (0x3986, 0x3A09,
- * ...) must not silently become new phase targets in the unified probe. */
-int ctsi_unified_active_word(uint16_t val, uint32_t *phase_qs)
-{
-    uint32_t phase;
-
-    switch (val) {
-    case 0x1072u: phase = 4210u; break;
-    case 0x01F4u: phase = 500u; break;
-    case 0x03E8u: phase = 1000u; break;
-    case 0x0612u: phase = 1554u; break;
-    case 0x09C4u: phase = 2500u; break;
-    case 0x0BB8u: phase = 3000u; break;
-    case 0x0ED8u: phase = 3800u; break;
-    default:
-        return 0;
-    }
-    if (phase_qs)
-        *phase_qs = phase;
-    return 1;
-}
-
-/* DSP54_CTSI_CANDIDATE is deliberately an observer, not another CTSI model.
- * `raw_qs` is the unmodified hardware-clock view, `epoch_qs`/`epoch_bias_qs`
- * describe a hypothetical local counter, and `frame_deadline` mirrors the
- * legacy ft_next executor.  The port-0F record similarly observes the
- * existing one-shot; neither record is used to calculate or dispatch an
- * event. */
-static struct {
-    uint64_t raw_qs;
-    uint64_t epoch_qs;
-    int64_t epoch_bias_qs;
-    int64_t last_rephase_qs;
-    uint64_t frame_deadline;
-    uint64_t frame_generation;
-    struct {
-        uint16_t value;
-        uint64_t generation;
-        uint64_t programmed_raw_qs;
-        uint64_t old_deadline;
-        uint64_t deadline;
-        int armed;
-    } p0f;
-    unsigned log_n;
-    unsigned boot_log_n;
-    unsigned postlock_log_n;
-    unsigned mandatory_log_n;
-} g_ctsi_candidate;
-
-static uint64_t ctsi_candidate_raw_qs(Dsp54MachineStamp now)
-{
-    return now.mono_cycles / 12u;
-}
-
-static uint16_t ctsi_candidate_local_p10(void)
-{
-    return (uint16_t)((int64_t)g_ctsi_candidate.raw_qs +
-                      g_ctsi_candidate.epoch_bias_qs);
-}
-
-void ctsi_candidate_log(const char *event,
-                               uint64_t old_frame, uint64_t new_frame)
-{
-    CobbaRfContractState rf;
-    int mandatory;
-
-    if (!g_hot_env.ctsi_candidate)
-        return;
-    /* Keep a compact provenance prefix, then reserve the regular ledger for
-     * the acquired lifecycle.  Rephase and HOLD-clear are explicit candidate
-     * state transitions, so they use their own bounded reserve and cannot be
-     * hidden by boot timer churn or consume the post-lock quota. */
-    mandatory = !strcmp(event, "frame-sync") || !strcmp(event, "dsp-hold-clear");
-    dsp54_diag_rf_contract_state(&rf);
-    if (mandatory) {
-        if (g_ctsi_candidate.mandatory_log_n >= 32u)
-            return;
-        g_ctsi_candidate.mandatory_log_n++;
-    } else if (rf.bts_locked) {
-        if (g_ctsi_candidate.postlock_log_n >= 128u)
-            return;
-        g_ctsi_candidate.postlock_log_n++;
-    } else {
-        if (g_ctsi_candidate.boot_log_n >= 8u)
-            return;
-        g_ctsi_candidate.boot_log_n++;
-    }
-    fprintf(stderr,
-            "[dsp54] CTSI-CANDIDATE #%u event=%s raw_qs=%llu raw_p10=%04x "
-            "epoch_qs=%llu epoch_bias_qs=%lld rephase_qs=%lld local_p10=%04x "
-            "frame=%llu->%llu frame_gen=%llu p0f_gen=%llu p0f=%04x "
-            "p0f_raw_qs=%llu p0f_legacy_deadline=%llu->%llu armed=%u bts_locked=%u\n",
-            ++g_ctsi_candidate.log_n, event,
-            (unsigned long long)g_ctsi_candidate.raw_qs,
-            (unsigned)(g_ctsi_candidate.raw_qs & 0xffffu),
-            (unsigned long long)g_ctsi_candidate.epoch_qs,
-            (long long)g_ctsi_candidate.epoch_bias_qs,
-            (long long)g_ctsi_candidate.last_rephase_qs,
-            ctsi_candidate_local_p10(),
-            (unsigned long long)old_frame, (unsigned long long)new_frame,
-            (unsigned long long)g_ctsi_candidate.frame_generation,
-            (unsigned long long)g_ctsi_candidate.p0f.generation,
-            g_ctsi_candidate.p0f.value,
-            (unsigned long long)g_ctsi_candidate.p0f.programmed_raw_qs,
-            (unsigned long long)g_ctsi_candidate.p0f.old_deadline,
-            (unsigned long long)g_ctsi_candidate.p0f.deadline,
-            (unsigned)g_ctsi_candidate.p0f.armed,
-            (unsigned)rf.bts_locked);
-}
-
-void ctsi_candidate_frame_set(Dsp54MachineStamp now, unsigned long long *frame,
-                                     unsigned long long value, const char *event)
-{
-    uint64_t old = *frame;
-    *frame = value;                 /* the legacy executor remains authoritative */
-    ctsi_frame_ledger(event, now, old, value);
-    if (!g_hot_env.ctsi_candidate)
-        return;
-    g_ctsi_candidate.raw_qs = ctsi_candidate_raw_qs(now);
-    if (value && !old)
-        g_ctsi_candidate.epoch_qs = g_ctsi_candidate.raw_qs;
-    g_ctsi_candidate.frame_deadline = value;
-    g_ctsi_candidate.frame_generation++;
-    ctsi_candidate_log(event, old, value);
-}
-
-void ctsi_candidate_frame_add(Mad2 *m, unsigned long long *frame,
-                                     unsigned long long delta, const char *event)
-{
-    ctsi_candidate_frame_set(dsp54_machine_stamp(m), frame, *frame + delta, event);
-}
-
-/* A frame-sync correction already has a legacy executor below.  This helper
- * performs that same arithmetic, then records the inverse local-counter
- * rebase as a signed observation; the hypothetical p10 value is log-only. */
-void ctsi_candidate_frame_rephase(Dsp54MachineStamp now, unsigned long long *frame,
-                                         uint64_t delta_qs)
-{
-    uint64_t old = *frame;
-    *frame += delta_qs * 12u;       /* preserve the existing executor exactly */
-    ctsi_frame_ledger("frame-sync", now, old, *frame);
-    if (!g_hot_env.ctsi_candidate)
-        return;
-    g_ctsi_candidate.raw_qs = ctsi_candidate_raw_qs(now);
-    g_ctsi_candidate.last_rephase_qs = -(int64_t)delta_qs;
-    g_ctsi_candidate.epoch_bias_qs += g_ctsi_candidate.last_rephase_qs;
-    g_ctsi_candidate.frame_deadline = *frame;
-    g_ctsi_candidate.frame_generation++;
-    ctsi_candidate_log("frame-sync", old, *frame);
-}
-
-/* DSP HOLD is a lifecycle boundary for the candidate ledger only.  It makes
- * no statement about hardware retention and does not touch the bridge timer,
- * RF cursor, DSP RAM, or any executor state. */
-void ctsi_candidate_reset_on_dsp_hold(Dsp54MachineStamp now)
-{
-    unsigned log_n, boot_log_n, postlock_log_n, mandatory_log_n;
-
-    if (!g_hot_env.ctsi_candidate)
-        return;
-    g_ctsi_candidate.raw_qs = ctsi_candidate_raw_qs(now);
-    ctsi_candidate_log("dsp-hold-clear",
-                       g_ctsi_candidate.frame_deadline, 0);
-    log_n = g_ctsi_candidate.log_n;
-    boot_log_n = g_ctsi_candidate.boot_log_n;
-    postlock_log_n = g_ctsi_candidate.postlock_log_n;
-    mandatory_log_n = g_ctsi_candidate.mandatory_log_n;
-    memset(&g_ctsi_candidate, 0, sizeof g_ctsi_candidate);
-    g_ctsi_candidate.log_n = log_n;
-    g_ctsi_candidate.boot_log_n = boot_log_n;
-    g_ctsi_candidate.postlock_log_n = postlock_log_n;
-    g_ctsi_candidate.mandatory_log_n = mandatory_log_n;
-    g_ctsi_candidate.raw_qs = ctsi_candidate_raw_qs(now);
-}
-
-void ctsi_candidate_p0f_program(Dsp54MachineStamp now, uint16_t value,
-                                       uint64_t old_deadline,
-                                       uint64_t deadline)
-{
-    if (!g_hot_env.ctsi_candidate)
-        return;
-    g_ctsi_candidate.raw_qs = ctsi_candidate_raw_qs(now);
-    g_ctsi_candidate.p0f.value = value;
-    g_ctsi_candidate.p0f.generation++;
-    g_ctsi_candidate.p0f.programmed_raw_qs = g_ctsi_candidate.raw_qs;
-    g_ctsi_candidate.p0f.old_deadline = old_deadline;
-    g_ctsi_candidate.p0f.deadline = deadline;
-    g_ctsi_candidate.p0f.armed = deadline > now.mono_cycles;
-    ctsi_candidate_log("p0f-program",
-                       g_ctsi_candidate.frame_deadline,
-                       g_ctsi_candidate.frame_deadline);
-}
-
-void ctsi_candidate_p0f_expiry(Dsp54MachineStamp now, uint64_t deadline)
-{
-    if (!g_hot_env.ctsi_candidate)
-        return;
-    g_ctsi_candidate.raw_qs = ctsi_candidate_raw_qs(now);
-    g_ctsi_candidate.p0f.old_deadline = deadline;
-    g_ctsi_candidate.p0f.deadline = 0;
-    g_ctsi_candidate.p0f.armed = 0;
-    ctsi_candidate_log("p0f-expiry",
-                       g_ctsi_candidate.frame_deadline,
-                       g_ctsi_candidate.frame_deadline);
+    const char *where = before_slice ? "async-service" : "frame-executor";
+    ctsi_rx_edge_ledger_block(now, rf, where, deadline, g_rf_block_next, events);
+    p0000_window_block(now, rf, where, deadline, g_rf_block_next, events);
+    return events;
 }

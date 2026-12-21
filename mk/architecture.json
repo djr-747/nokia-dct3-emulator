@@ -74,7 +74,6 @@
         "src/dsp/c54x/mu4/nand.h",
         "src/dsp/c54x/dsp54_accif.h",
         "src/dsp/c54x/dsp54_bridge_requests.h",
-        "src/dsp/c54x/dsp54_ctsi_p0f.h",
         "src/dsp/c54x/dsp54_bridge_tick.h",
         "src/dsp/c54x/dsp54_bridge_txlanes.h",
         "src/dsp/c54x/dsp54_rf_monitor_binding.h",

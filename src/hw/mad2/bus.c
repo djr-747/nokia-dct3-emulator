@@ -14,6 +14,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+static uint32_t timer_read(uint16_t word, uint32_t addr, int size)
+{
+    if (size >= 2)
+        return word;
+    return (addr & 1u) ? (word & 0xffu) : (word >> 8);
+}
+
 static void publish_buzzer_control(const Dct3Machine *mach)
 {
     if (mach->buzzer_control_sink)
@@ -199,7 +206,9 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
             case 0x19: return mbus_status(&m->mbus);
             case 0x1A: return mbus_rx_count(&m->mbus) > 0 ? mbus_rx_pop(&m->mbus, &m->fiq_pending) : (ram_value & 0xFF);  // MBUS RX byte
             case IO_IRQ_ACT:  return m->irq_pending;
-            case IO_FIQ_ACT:  return m->fiq_pending;
+            case IO_FIQ_ACT:
+                return size == 2 ? ((uint32_t)m->fiq_pending << 8) | m->irq_pending
+                                 : m->fiq_pending;
             case IO_IRQ_MASK: return m->irq_mask;
             case IO_FIQ_MASK: return m->fiq_mask;
             /* Firmware saves/restores this latch in nested critical sections.
@@ -208,32 +217,17 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
             case IO_ACCESSORY:
                 if (size == 1) return machine_audio_accessory_input(mach, ram_value);
                 break;
-            case IO_T0_DIV:   return m->t0_div & 0xFF;
-            case IO_T0_VAL:   return size >= 2 ? m->t0_counter : (m->t0_counter & 0xFF);
-            case IO_T0_VAL + 1: return (m->t0_counter >> 8) & 0xFF;
-            case IO_T0_DEST:  return size >= 2 ? m->t0_dest : (m->t0_dest & 0xFF);
-            case IO_T0_DEST + 1: return (m->t0_dest >> 8) & 0xFF;
-            // IO_CTSI_TMR1 (0x04/0x05): the 16-bit free-running Timer1 time base.
-            // timer_get_raw_time reads it; the timebase derives from CPU cycles and
-            // wraps -> FIQ5 (handled in mad2_timers_tick). This is the real Timer1
-            // counter (was previously aliased to t0_counter). Top bit kept clear so a
-            // sleep-counter consumer that expects a 15-bit value still works.
-            case IO_SLEEP_CTR:   return size >= 2 ? (mad2_t1_value(m) & 0x7FFF) : (mad2_t1_value(m) & 0xFF);
-            case IO_SLEEP_CTR + 1: return (mad2_t1_value(m) >> 8) & 0x7F;
-            // 0x20006: sleep-clock companion read by the boot finalize gate 0x2E4278,
-            // which requires ([0x20006] - [0x20004]) >= 30 sleep ticks before posting
-            // init-complete (0x2E433A -> logo). The CTSI/sleep clock runs at ~33055 Hz
-            // (= DCT3_T0_HZ), so 30 ticks ≈ 0.9 ms of real-HW wait (NOT 30 ms — earlier
-            // comment was off by ~30x). We HLE it as Timer1 + 0x40 so the firmware's
-            // check passes immediately. Skipping ~1ms is negligible for boot ordering;
-            // keeping this shortcut.
-            case IO_SLEEP_CTR + 2: {
-                uint32_t v = (mad2_t1_value(m) & 0x7FFF) + 0x40;
-                return size >= 2 ? (v & 0xFFFF) : (v & 0xFF);
-            }
-            case IO_SLEEP_CTR + 3: return (((mad2_t1_value(m) & 0x7FFF) + 0x40) >> 8) & 0xFF;
+            case IO_T0_DIV: return ctsi_t0_countdown(&m->t0, m->rtc_mono);
+            case IO_T0_VAL: case IO_T0_VAL + 1:
+                return timer_read(ctsi_t0_value(&m->t0, m->rtc_mono), addr, size);
+            case IO_T0_DEST: case IO_T0_DEST + 1:
+                return timer_read(m->t0.dest, addr, size);
+            case IO_SLEEP_CTR: case IO_SLEEP_CTR + 1:
+                return timer_read(mad2_sleep_value(m->rtc_mono), addr, size);
+            case IO_SLEEP_CTR + 2: case IO_SLEEP_CTR + 3:
+                return timer_read(0x7fffu, addr, size);
             case IO_CTSI_WDT: return m->wdt.reg;          // watchdog CTSI shadow readback
-            case IO_PUP_FIQ8: return m->fiq8_ctrl;        // Timer1/FIQ8 enable readback
+            case IO_PUP_FIQ8: return m->fiq8_ctrl;        // centisecond activity
             default:
                 // log fall-through MMIO reads (no explicit handler).
                 // Per-offset counter; dump via mad2_mmio_audit_dump from boot_trace.
@@ -267,20 +261,14 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
                    (unsigned long long)m->mcu_steps, og);
         }
     }
-    // DSPIF_LOG=1 (TEMP measurement): trace the MCU->DSP DSPIF doorbell at 0x30000
-    // (16-bit reg, BE: bit1=APIMODE enable DSP mailbox access, bit2=DSPINT interrupt
-    // the DSP). Question under test: does DSPINT fire as a bounded boot burst (~95 rings
-    // => could clock the DSP->MCU MDIRCV keep-alive to idx 0xDF then go silent like real
-    // HW) or sparsely forever (=> NOT the keep-alive clock)? Default OFF, no behaviour change.
+    // Count the same DSPIF strobes that reach the backend.
     {
         static int dspiflog = -1; static unsigned long long dn = 0, dint = 0;
         if (dspiflog < 0) dspiflog = getenv("DSPIF_LOG") ? 1 : 0;
         if (dspiflog && addr >= 0x00030000u && addr <= 0x00030001u) {
-            // byte/halfword writes to the reg both land here; bit2 in the low byte (BE 0x30001).
-            uint16_t v16 = (size >= 2) ? (uint16_t)value
-                         : (addr == 0x00030001u) ? (uint16_t)(value & 0xFF)
-                         : (uint16_t)((value & 0xFF) << 8);
-            int apimode = (v16 >> 1) & 1, dspint = (v16 >> 2) & 1;
+            uint16_t v16 = size == 1 ? (uint8_t)value : (uint16_t)value;
+            int apimode = (v16 >> 1) & 1;
+            int dspint = dsp_hpi_dspint_asserted(addr, size, value);
             if (dspint) dint++;
             uint32_t hp = m->fw.mdircv_head & m->mem_mask, tp = m->fw.mdircv_tail & m->mem_mask;
             unsigned head = m->mem ? ((m->mem[hp] << 8) | m->mem[hp + 1]) : 0;
@@ -437,28 +425,17 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
                 }
             }
             break;
-        case IO_PUP_FIQ8:   // ct_timer (FIQ8) ctrl: bit0 EN, bit1 ACT, bit2 MSK. timer_enable
-            // (0x2E6D8C) sets EN + clears MSK; timer_disable (0x2E6D74) writes 0x04 (MSK set).
-            // bit1 ACT is the HARDWARE interrupt-pending flag, WRITE-1-TO-CLEAR (ack): mad2 sets
-            // it each centisecond (mad2_timers_tick) and the FIQ8 handler 0x2E6DD4 acks it by
-            // writing ACT=1 ([0x20016]|=2). ACT must NOT latch set on a firmware write, or the
-            // FIQ dispatch loop 0x2E6FBE re-reads it as active and re-dispatches forever -> no
-            // yield -> reason-5 watchdog reboot (the old Stopwatch-Start crash; see
-            //). So a write clears ACT (the ack); EN/MSK latch. FIQ5
-            // (Timer1 overflow) is a SEPARATE interrupt acked via 0x20008 by handler 0x2E4418,
-            // so it is not touched here (it used to be, from the old FIQ5/FIQ8 conflation).
-            {
-                int was_running = (m->fiq8_ctrl & 0x01u) && !(m->fiq8_ctrl & 0x04u);
-                m->fiq8_ctrl = (uint8_t)(value & ~0x02u);        // EN/MSK latch; ACT never latches set
-                int now_running = (m->fiq8_ctrl & 0x01u) && !(m->fiq8_ctrl & 0x04u);
-                if (!now_running) {
-                    m->fiq8_next_cyc = 0;
-                } else if (!was_running || !m->fiq8_next_cyc) {
-                    uint64_t period = DCT3_ARM_HZ / (m->fiq8_hz ? m->fiq8_hz : 100u);
-                    m->fiq8_next_cyc = m->rtc_mono + (period ? period : 1u);
-                }
-            }
+        case IO_PUP_FIQ8: {
+            /* EN starts the 100 Hz clock. MSK gates delivery only. ACT
+             * survives control changes until firmware writes a one. */
+            uint8_t pending = (uint8_t)(m->fiq8_ctrl & ~value & 2u);
+            m->fiq8_ctrl = (uint8_t)((value & ~2u) | pending);
+            if (!(value & 1u))
+                m->fiq8_next_cyc = 0;
+            else if (!m->fiq8_next_cyc)
+                m->fiq8_next_cyc = m->rtc_mono + MAD2_ACTIVITY_PERIOD;
             break;
+        }
         case 0x18:
             mbus_ctrl_write(&m->mbus, (uint8_t)value, &m->fiq_pending);
             break;
@@ -561,24 +538,28 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             break;
         // GENSIO CCONT write + START are routed above the switch as profile data
         // (gensio.ccont_w / gensio.start) — see the LCD+CCONT block.
-        case IO_IRQ_ACT:  m->irq_pending &= ~(uint8_t)value; cc_int_update(&m->ccont, &m->irq_pending); break;  // write 1 to clear; CCONT line re-asserts IRQ2 if still pending
+        case IO_IRQ_ACT:
         case IO_FIQ_ACT: {
-            uint8_t written = (uint8_t)value;
+            /* A big-endian STRH acknowledges FIQ in the high byte and IRQ in the low. */
+            const int irq_only = addr == MMIO_BASE + IO_IRQ_ACT;
+            if (irq_only || size == 2) {
+                m->irq_pending &= (uint8_t)~value;
+                cc_int_update(&m->ccont, &m->irq_pending);
+                if (irq_only) break;
+            }
+            uint8_t written = (uint8_t)(size == 2 ? value >> 8 : value);
             uint8_t cleared = (uint8_t)(m->fiq_pending & written);
             m->fiq_pending &= (uint8_t)~written;
-            /* Keep the controller authoritative: backends see the write
-             * strobe and the actual pending 1->0 transition, never a direct
-             * pointer into MAD2 state. */
-            {
-                const DspOps* d = machine_active_dsp(mach);
-                if (d && d->fiq_ack) {
-                    DspFiqAckEvent event = { written, cleared };
-                    DspHostServices svc = machine_dsp_services(mach);
-                    d->fiq_ack(machine_dsp_ctx(m, d), &svc, &event);
-                }
+            if (cleared & 0x10u)
+                ctsi_t0_rearm(&m->t0, m->rtc_mono, true);
+            /* A strobe can post a request even with no pending bit to clear. */
+            const DspOps* d = machine_active_dsp(mach);
+            if (d && d->fiq_ack) {
+                DspFiqAckEvent event = { written, cleared };
+                DspHostServices svc = machine_dsp_services(mach);
+                d->fiq_ack(machine_dsp_ctx(m, d), &svc, &event);
             }
-            // Level-triggered sources are recomputed on the ACK event itself.
-            // This replaces the old per-instruction "re-raise" polling.
+            // Recompute level-triggered sources on acknowledgement.
             if (cleared & (1u << 7)) simi_detect_ack(&m->sim, m->rtc_mono);
             if ((written & (1u << 6)) && (m->sim.uart_int & 0x70u)) // RXRDY|WWT|TXEMPTY
                 mad2_raise_fiq(m, 6);
@@ -591,37 +572,17 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             machine_write_fiq_mask(mach, (uint8_t)value);
             break;
         case IO_INT_CTRL: m->int_ctrl = (uint8_t)value; break;
-        case IO_T0_DIV: {
-            // The physical Timer0 counter keeps its current value when the prescaler is
-            // reprogrammed — only the FUTURE tick rate changes. Our count is an absolute
-            // function of (rtc_mono, divider), so a divider change would make it jump
-            // discontinuously (the 3310 ROM writes 0x0F=0xFF once at 0x2E4156: a raw 256x
-            // drop). Recompute a continuity offset so the visible count is unchanged at the
-            // instant of the write; post-change it advances at the new rate from there.
-            uint8_t newdiv = (uint8_t)value;
-            if (newdiv != (uint8_t)m->t0_div) {
-                uint16_t before = m->t0_counter;
-                uint64_t nd = (uint64_t)newdiv + 1;
-                uint16_t after_raw = (uint16_t)((m->rtc_mono * DCT3_T0_HZ) / (DCT3_ARM_HZ * nd));
-                m->t0_offset = (uint16_t)(before - after_raw);
-            }
-            m->t0_div = newdiv;
+        case IO_T0_DIV:
+            ctsi_t0_write_div(&m->t0, m->rtc_mono, (uint8_t)value);
             break;
-        }
-        case IO_T0_DEST:
-            if (size >= 2) m->t0_dest = (uint16_t)value;
-            else m->t0_dest = (uint16_t)((m->t0_dest & 0xFF00) | (uint8_t)value);
-            // No IRQ4 ack here: Timer0 expiry drives the OS scheduler tick on FIQ4
-            // (handler 0x2E5276 acks I/O 0x08 bit4), NOT IRQ4 — IRQ4 is the DSP
-            // mailbox doorbell (handler 0x2BCEF0; Blacksphere §8. §3's
-            // "Timer0->IRQ4" is the wrong line). Acking line 4 on a Timer0
-            // reprogram wiped a pending DSP doorbell before the core sampled it
-            // (6110 HINT edges 25/26 lost at rtc ~79.848M, mailbox never cleared,
-            // MDI parked after #26) — a race the byte-identical MDI bisection
-            // exposed through timing alone.
-            break;
-        case IO_T0_DEST + 1:
-            m->t0_dest = (uint16_t)((m->t0_dest & 0x00FF) | ((uint8_t)value << 8));
+        case IO_T0_DEST: case IO_T0_DEST + 1:
+            if (size == 1)
+                value = (addr & 1u) ? (m->t0.dest & 0xff00u) | (uint8_t)value
+                                    : (m->t0.dest & 0x00ffu) | ((uint8_t)value << 8);
+            m->t0.dest = (uint16_t)value;
+            /* DEST also clears a pending FIQ4, independently of IRQ4. */
+            ctsi_t0_rearm(&m->t0, m->rtc_mono, (m->fiq_pending & 0x10u) != 0);
+            mad2_ack_fiq(m, 4);
             break;
         case IO_PUP_GENOUT:
             // MCUGenOut4 selects the CHAPS voltage limit on early boards.

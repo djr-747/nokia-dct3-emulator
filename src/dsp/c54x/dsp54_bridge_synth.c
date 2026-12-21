@@ -1,3 +1,4 @@
+#include "gsm/radio/clocks.h"
 #include "dsp54_bridge_synth.h"
 #include "dsp54_rf_synth.h"
 #include "dsp54_bridge_cobba.h"
@@ -34,22 +35,11 @@ static int synth_trace(void)
 static void synth_reseed_dwell(struct Dsp54BridgeCtx *ctx, uint32_t lock_fn,
                               uint64_t lock_read)
 {
-    uint64_t scale;
-    uint64_t period;
-    Dsp54RfScheduleSnapshot rf_before;
-
-    hot_env_lazy();
-    if (!g_hot_env.ctsi_rx_block_clock)
+    if ((!lock_fn && !lock_read) || ctx->rf_block_next)
         return;
-    if (!lock_fn && !lock_read)
-        return;
-    if (ctx->rf_block_next)
-        return;
-    scale = (uint64_t)(ctx->slottimer_scale > 0 ? ctx->slottimer_scale : 12);
-    period = 32u * scale;
-    rf_before = dsp54_bridge_rf_schedule_snapshot(ctx);
+    Dsp54RfScheduleSnapshot rf_before = dsp54_bridge_rf_schedule_snapshot(ctx);
     dsp54_bridge_rf_block_deadline_set(
-        ctx, ctx->tick_svc.clock.rtc_mono + period);
+        ctx, ctx->tick_svc.clock.rtc_mono + 32u * GSM_QS_PER_MCU_CYCLE);
     ++ctx->rf_block_generation;
     dsp54_bridge_rf_schedule_edge(ctx,
         DSP54_RF_SCHEDULE_REASON_RETUNE_RESEED, rf_before,
@@ -220,7 +210,7 @@ static void synth_tune(struct Dsp54BridgeCtx *ctx, uint16_t channel)
      * deadline there breaks the MM exchange (5110 service latch).  The
      * radio-off early return above leaves synth_arfcn unchanged, so it is
      * excluded here as well. */
-    if (rf->handset.synth_arfcn != old_arfcn && !was_assigned &&
+    if (rf->radio.on && rf->handset.synth_arfcn != old_arfcn && !was_assigned &&
         !stream_was_open && !dsp54_bridge_timed_output_selected(ctx))
         synth_reseed_dwell(ctx, rf->bts_lock_fn, rf->bts_lock_read);
     /* NSK/NSB search-dwell channel walk: record unlocked tunes only (a

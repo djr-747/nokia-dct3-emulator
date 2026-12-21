@@ -5,6 +5,7 @@
 
 #include "dsp/host/dsp54_rf_schedule_trace.h"
 #include "dsp54_rf_counter.h"
+#include "gsm/radio/clocks.h"
 #include "models/dsp54_model_contract.h"
 
 /* Register latches around the pure handset counter.  This is per bridge
@@ -12,32 +13,28 @@
 typedef struct Dsp54BridgeRfCounter {
     Dsp54RfCounter counter;
     uint16_t compare;
+    uint16_t coarse_compare;
+    uint64_t fine_deadline;    /* absolute MCU cycles, zero is legal when armed */
+    uint64_t last_match_plus_one; /* suppress repeated equality on the same tick */
+    uint64_t coarse_deadline;  /* absolute MCU cycles, 0 if unreachable */
     uint8_t compare_valid;
     uint8_t compare_armed;
     /* A live frame trim changes the comparator epoch while preserving
      * the channel's time origin. Zero selects the raw counter epoch. */
     uint32_t frame_anchor_epoch;
     uint64_t timing_generation;
-    uint32_t epoch_scale;
+    uint64_t fine_matches;     /* diagnostic, independent of PA1 acknowledgement */
     uint16_t trace_n;
     uint8_t rejected_write_n;
     uint8_t unbound_read_n;
-    /* A3: cached next wrap/compare deadlines (absolute qs ticks).
-     * Exact while every key field matches the live counter state and
-     * both deadlines remain strictly in the future; the absolute
-     * next-equality ticks are pure functions of that state. */
-    uint64_t cache_wrap_qs;
-    uint64_t cache_compare_qs;
-    uint64_t cache_timing_generation;
-    uint64_t cache_anchor_tick;
-    uint32_t cache_epoch_generation;
-    uint16_t cache_top;
-    uint16_t cache_loaded_count;
-    uint16_t cache_compare;
-    uint8_t cache_compare_valid;
-    uint8_t cache_compare_armed;
-    uint8_t cache_valid;
 } Dsp54BridgeRfCounter;
+
+/* Only a receiver with no programmed counter uses the nominal cadence.
+ * An inclusive top of zero is a period of one. */
+static inline uint32_t dsp54_bridge_frame_period_qs(const Dsp54BridgeRfCounter *state)
+{
+    return state->counter.configured ? state->counter.top + 1u : GSM_QS_PER_FRAME;
+}
 
 static inline uint32_t dsp54_bridge_rf_anchor_epoch(const Dsp54BridgeRfCounter *state)
 {
@@ -51,7 +48,6 @@ static inline uint32_t dsp54_bridge_rf_anchor_epoch(const Dsp54BridgeRfCounter *
 typedef struct Dsp54BridgeRfCounterStamp {
     uint8_t selected_protocol;
     uint8_t selected_protocol_valid;
-    uint8_t timer_enabled;
     uint8_t active_armed;
     uint64_t rtc_mono;
     uint64_t host_cycle;
@@ -59,25 +55,12 @@ typedef struct Dsp54BridgeRfCounterStamp {
     uint64_t active_deadline;
 } Dsp54BridgeRfCounterStamp;
 
-typedef struct Dsp54BridgeRfCounterSchedule {
-    uint64_t deadline_rtc_mono;
-    uint32_t slottimer_qs;
-    uint8_t compare_armed;
-    uint8_t p0e_armed;
-    Dsp54RfCounterStatus match_status;
-} Dsp54BridgeRfCounterSchedule;
-
-/* ROM5/6 port semantics model P0E as an inclusive top and P0F as an
- * absolute count compare.  New writes include equality; a matching compare
- * stays armed for the next modulus, with expiry re-armed strictly in the
- * future to avoid repeating the current tick. These timer semantics remain
- * model assumptions pending handset validation, not proven silicon facts. */
+/* P0E is an inclusive terminal and P0F an absolute phase. Include
+ * equality on writes and advance strictly past a consumed match. */
 void dsp54_bridge_rf_counter_init(Dsp54BridgeRfCounter *state);
-void dsp54_bridge_rf_counter_note_scale(Dsp54BridgeRfCounter *state,
-                                        uint32_t scale);
 int dsp54_bridge_rf_counter_selected(uint8_t protocol,
                                      uint8_t protocol_valid);
-int dsp54_bridge_rf_counter_legacy_selected(uint8_t protocol,
+int dsp54_bridge_rom4_selected(uint8_t protocol,
                                            uint8_t protocol_valid);
 Dsp54RfCounterStatus dsp54_bridge_rf_counter_write_top(
     Dsp54BridgeRfCounter *state, uint32_t top, uint64_t rtc_mono);
@@ -95,14 +78,6 @@ Dsp54RfCounterStatus dsp54_bridge_rf_counter_deadline(
 Dsp54RfCounterStatus dsp54_rf_counter_capture_deadline(
     const Dsp54RfCounter *counter, uint16_t target, uint64_t rtc_mono,
     Dsp54RfCounterEqualityPolicy policy, uint64_t *deadline_rtc_mono);
-/* Update the bridge-owned one-shot deadline and optionally emit a bounded
- * observer row. The pure counter remains independent of timer delivery. */
-Dsp54RfCounterStatus dsp54_bridge_rf_counter_schedule(
-    Dsp54BridgeRfCounter *state, Dsp54BridgeRfCounterStamp stamp,
-    Dsp54RfCounterEqualityPolicy policy,
-    int trace_enabled, Dsp54RfCounterOp operation,
-    uint16_t write_value, Dsp54RfCounterStatus write_status,
-    Dsp54BridgeRfCounterSchedule *schedule);
 void dsp54_bridge_rf_counter_trace(
     Dsp54BridgeRfCounter *state, Dsp54BridgeRfCounterStamp stamp,
     Dsp54RfCounterEventKind kind, Dsp54RfCounterOp operation,

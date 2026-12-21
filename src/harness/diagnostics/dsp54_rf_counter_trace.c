@@ -90,7 +90,6 @@ static const char *counter_p01_cause_name(Dsp54RfCounterP01Cause cause)
     switch (cause) {
     case DSP54_RF_COUNTER_P01_CAUSE_API_PAYLOAD_WRITE: return "api-payload-write";
     case DSP54_RF_COUNTER_P01_CAUSE_TIMER_ASSERT: return "timer-assert";
-    case DSP54_RF_COUNTER_P01_CAUSE_DSP_ACK: return "dsp-ack";
     case DSP54_RF_COUNTER_P01_CAUSE_MCU_FIQ_ACK_STROBE:
         return "mcu-fiq-ack-strobe";
     case DSP54_RF_COUNTER_P01_CAUSE_DSP_PA1_ACK:

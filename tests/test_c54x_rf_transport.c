@@ -30,9 +30,6 @@ extern void hot_env_lazy(void);
 extern int dsp54_fcch_inject_due(const Dsp54HotEnv *env, uint64_t dsp_steps);
 extern void dsp54_fcch_inject_fired(Dsp54HotEnv *env, uint64_t dsp_steps);
 
-extern int mad2_dsp_c54x_test_rx_block_async_contract(
-    int clock_enabled, int diagnostic_force, int rx_enabled,
-    int rf_enabled, int local_epoch_valid, int short_block_profile);
 extern int mad2_dsp_c54x_test_rx_short_block_profile(uint16_t port4_latch,
 int p29_transaction_pending);
 extern int mad2_dsp_c54x_test_rx_deferred_block_profile(
@@ -513,31 +510,20 @@ static int rf_capture_setup_env_test(void)
     return 0;
 }
 
-/* The standard co-sim sub-knobs share one resolver and therefore one
- * contract: unset follows DSP54_COSIM presence, while an explicit non-empty
- * value wins even when COSIM is absent.  Exercise both the bridge cache and
- * the COBBA-facing resolver in fresh forked environments so no process-local
- * lazy-init state can mask a mismatch. */
-static int cosim_subknob_env_child(int cosim, const char *freeframe,
-                                   const char *pipeline, int want_freeframe,
-                                   int want_pipeline)
+/* P03 capture follows COSIM unless explicitly configured. SCH timing
+ * is independent of this capture option. */
+static void cosim_subknob_env_child(int cosim, const char *pipeline, int expected)
 {
     if (clearenv() != 0)
         _exit(2);
     if (cosim && setenv("DSP54_COSIM", "1", 1) != 0)
         _exit(3);
-    if (freeframe && setenv("DSP54_CTSI_FREEFRAME", freeframe, 1) != 0)
-        _exit(4);
     if (pipeline && setenv("DSP54_RF_CAPTURE_P03_PIPELINE", pipeline, 1) != 0)
         _exit(5);
     memset(&g_hot_env, 0, sizeof g_hot_env);
     hot_env_lazy();
-    if (dsp54_cosim_subknob_enabled("DSP54_CTSI_FREEFRAME") !=
-            want_freeframe ||
-        dsp54_cosim_subknob_enabled("DSP54_RF_CAPTURE_P03_PIPELINE") !=
-            want_pipeline ||
-        g_hot_env.ctsi_freeframe != want_freeframe ||
-        g_hot_env.rf_capture_p03_pipeline != want_pipeline)
+    if (dsp54_cosim_subknob_enabled("DSP54_RF_CAPTURE_P03_PIPELINE") != expected ||
+        g_hot_env.rf_capture_p03_pipeline != expected)
         _exit(6);
     _exit(0);
 }
@@ -546,19 +532,12 @@ static int cosim_subknob_env_test(void)
 {
     static const struct {
         int cosim;
-        const char *freeframe;
         const char *pipeline;
-        int want_freeframe;
         int want_pipeline;
     } cases[] = {
-        { 0, NULL, NULL, 0, 0 }, /* no COSIM, both unset */
-        { 1, NULL, NULL, 1, 1 }, /* COSIM promotes both defaults */
-        { 1, "0", "0", 0, 0 }, /* explicit opt-out wins */
-        { 1, "1", "1", 1, 1 }, /* explicit enable remains on */
-        { 0, "0", "0", 0, 0 }, /* explicit disable without COSIM */
-        { 0, "1", "1", 1, 1 }, /* explicit enable without COSIM */
-        { 1, "0", "1", 0, 1 }, /* overrides remain independent */
-        { 1, "1", "0", 1, 0 },
+        { 0, NULL, 0 }, { 1, NULL, 1 },
+        { 1, "0", 0 },  { 1, "1", 1 },
+        { 0, "0", 0 },  { 0, "1", 1 },
     };
 
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
@@ -567,9 +546,7 @@ static int cosim_subknob_env_test(void)
         if (pid < 0)
             return 1;
         if (pid == 0)
-            cosim_subknob_env_child(cases[i].cosim, cases[i].freeframe,
-                                    cases[i].pipeline,
-                                    cases[i].want_freeframe,
+            cosim_subknob_env_child(cases[i].cosim, cases[i].pipeline,
                                     cases[i].want_pipeline);
         if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) ||
             WEXITSTATUS(status) != 0) {
@@ -1205,22 +1182,20 @@ static int physical_rx_block_clock_contract_test(void)
     uint64_t origin_qs = 0u;
     uint16_t p29_stage = 0u;
 
-    /* After a physical SCH-derived local epoch, P03 alone admits the private
-     * block producer. No software mode, descriptor, or PC is an input. */
-    if (!mad2_dsp_c54x_test_rx_block_async_contract(
-            1, 0, 1, 1, 1, 1) ||
-        !mad2_dsp_c54x_test_rx_block_async_contract(
-            1, 1, 1, 1, 0, 1)) {
-        fprintf(stderr, "physical RX block-clock admission mismatch\n");
-        return 1;
-    }
-    if (mad2_dsp_c54x_test_rx_block_async_contract(0, 1, 1, 1, 1, 1) ||
-        mad2_dsp_c54x_test_rx_block_async_contract(1, 0, 0, 1, 1, 1) ||
-        mad2_dsp_c54x_test_rx_block_async_contract(1, 0, 1, 0, 1, 1) ||
-        mad2_dsp_c54x_test_rx_block_async_contract(1, 0, 1, 1, 0, 1) ||
-        mad2_dsp_c54x_test_rx_block_async_contract(1, 0, 1, 1, 1, 0)) {
-        fprintf(stderr, "RX block-clock physical gate admitted invalid state\n");
-        return 1;
+    /* Only the complete set of hardware inputs admits independent
+     * block service. Check all combinations, including an unarmed
+     * deadline with a valid local phase and its converse. */
+    for (unsigned mask = 0; mask < 16u; ++mask) {
+        const Dsp54RfRxBlockGateVector gates = {
+            .rx_enabled = mask & 1u,
+            .rf_enabled = (mask >> 1u) & 1u,
+            .local_epoch_valid = (mask >> 2u) & 1u,
+            .deadline_armed = (mask >> 3u) & 1u,
+        };
+        if (dsp54_rf_rx_block_active(&gates) != (mask == 15u)) {
+            fprintf(stderr, "RX block-clock admission mismatch (inputs=%u)\n", mask);
+            return 1;
+        }
     }
     if (mad2_dsp_c54x_test_rx_short_block_profile(0x0032u, 0) ||
         !mad2_dsp_c54x_test_rx_short_block_profile(0x0834u, 0) ||
@@ -1257,15 +1232,19 @@ static int physical_rx_block_clock_contract_test(void)
         fprintf(stderr, "P04 deferred block-profile classification mismatch\n");
         return 1;
     }
-    /* NSM-1 cold search closes on FCCH phase 40. The first 32 words
-     * end 32 qs before SCH 1214. The next two ten-frame retries land
-     * on FCCH, so the initial capture must include its full prefix. */
+    /* PLUSSA receives the first block at S+24, HAGAR at S-32.
+     * The latter belongs to the preceding frame. A passed prefix
+     * waits for the next real SCH opportunity. */
     if (mad2_dsp_c54x_test_fcch_sch_target_qs(5810000u, DSP54_RF_PROTOCOL_ROM4,
-            0x0299u, DSP54_RF_TOPOLOGY_UNKNOWN) != 6069968u ||
-        mad2_dsp_c54x_test_fcch_sch_target_qs(33710000u, DSP54_RF_PROTOCOL_ROM4,
-            0x0834u, DSP54_RF_TOPOLOGY_PLUSSA_CRFU) != 33970024u ||
+            0x0299u, DSP54_RF_TOPOLOGY_UNKNOWN) != 5814968u ||
+        mad2_dsp_c54x_test_fcch_sch_target_qs(8416244u, DSP54_RF_PROTOCOL_ROM4,
+            0x0299u, DSP54_RF_TOPOLOGY_HAGAR) != 8419968u ||
+        mad2_dsp_c54x_test_fcch_sch_target_qs(8419968u, DSP54_RF_PROTOCOL_ROM4,
+            0x0299u, DSP54_RF_TOPOLOGY_HAGAR) != 8469968u ||
+        mad2_dsp_c54x_test_fcch_sch_target_qs(8213080u, DSP54_RF_PROTOCOL_ROM4,
+            0x0299u, DSP54_RF_TOPOLOGY_PLUSSA_CRFU) != 8215024u ||
         mad2_dsp_c54x_test_fcch_sch_target_qs(33710000u, DSP54_RF_PROTOCOL_ROM6,
-            0x0032u, DSP54_RF_TOPOLOGY_HAGAR) != 33970032u) {
+            0x0032u, DSP54_RF_TOPOLOGY_HAGAR) != 33715032u) {
         fprintf(stderr, "FCCH-relative local SCH target mismatch\n");
         return 1;
     }

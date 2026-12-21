@@ -7,6 +7,11 @@
 enum { SWWSR = 0x28, BSCR = 0x29, HINT = 8, CLKMD = 0x58 };
 enum { OVERLAY_FIRST = 0x80, BANK_START = 0x8000, BANK_END = 0xe000 };
 
+bool mad2_dsp_hint(const Mad2Dsp *chip)
+{
+    return (chip->data[BSCR] & HINT) != 0;
+}
+
 uint16_t *mad2_dsp_host_window(Mad2Dsp *chip)
 {
     return chip->data + DSP_HPI_DATA_BASE;

@@ -23,6 +23,7 @@
 #include "core/dct3_core.h"
 #include "harness/arm_boot_image.h"
 #include "hw/mad2/mad2.h"
+#include "hw/mad2/mmio.h"
 #include "machine/machine.h"   // Harness owns a Dct3Machine (Phase 10.5b)
 #include "machine/dsp_cold_boot.h"
 #include "machine/dsp_domain.h"  // T3: DSP54_EXEC validation + worker detach
@@ -7882,10 +7883,10 @@ static int boot_trace_phase_verdict(const BootTraceConfig *cfg, BootTraceRun *ru
     provenance_out("  IRQs raised: %llu  FIQs raised: %llu   irq_pending=%02X irq_mask=%02X fiq_mask=%02X  t0_dest=%04X t0_cnt=%04X  DSP acks=%llu\n",
            (unsigned long long)run->h.mach.mad2.irqs_raised, (unsigned long long)run->h.mach.mad2.fiqs_raised,
            run->h.mach.mad2.irq_pending, run->h.mach.mad2.irq_mask, run->h.mach.mad2.fiq_mask,
-           run->h.mach.mad2.t0_dest, run->h.mach.mad2.t0_counter, (unsigned long long)mach_dsp_acks(&run->h.mach));
-    provenance_out("  FIQ5/Timer1 overflows: %llu (t1_hz=%u)   FIQ8/ct_timer ticks: %llu (fiq8_hz=%u)\n",
-           (unsigned long long)run->h.mach.mad2.t1_overflows, run->h.mach.mad2.t1_hz,
-           (unsigned long long)run->h.mach.mad2.fiq8_ticks, run->h.mach.mad2.fiq8_hz);
+           run->h.mach.mad2.t0.dest, ctsi_t0_value(&run->h.mach.mad2.t0, run->h.mach.mad2.rtc_mono), (unsigned long long)mach_dsp_acks(&run->h.mach));
+    provenance_out("  FIQ5 sleep events: %llu   activity ticks (100 Hz): %llu\n",
+           (unsigned long long)mad2_sleep_events(run->h.mach.mad2.rtc_mono),
+           (unsigned long long)run->h.mach.mad2.fiq8_ticks);
     provenance_out("  FLASH: %llu programs (%llu in EEPROM partition) / %llu erases   last=%06X sub-EEPROM write=%08X %s\n",
            (unsigned long long)run->h.mach.mad2.flash.programs, (unsigned long long)run->h.mach.mad2.flash.eeprom_programs,
            (unsigned long long)run->h.mach.mad2.flash.erases, run->h.mach.mad2.flash.last_cmd_addr,

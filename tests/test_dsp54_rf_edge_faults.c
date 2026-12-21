@@ -30,11 +30,11 @@ static int failures;
     failures++; } } while (0)
 
 typedef struct {
-    uint16_t port3, port4, slottimer_framelen;
-    uint32_t slottimer_qs, rf_block_generation;
+    uint16_t port3, port4, p0e_top;
+    uint16_t p0f;
+    uint32_t rf_block_generation;
     uint64_t slottimer_deadline, slottimer_fires;
-    uint64_t p0f_generation, rf_block_next, rf_block_retained_next;
-    int rf_block_retained_valid;
+    uint64_t p0f_generation, rf_block_next;
     unsigned fifo_count;
 } P04FaultSnapshot;
 
@@ -44,15 +44,13 @@ static P04FaultSnapshot p04_fault_snapshot(Dsp54BridgeCtx *c)
     P04FaultSnapshot snapshot = {
         c->port3_latch,
         c->port4_latch,
-        c->slottimer_framelen,
-        c->slottimer_qs,
+        c->rf_frame_counter.counter.top,
+        c->rf_frame_counter.compare,
         c->rf_block_generation,
-        c->slottimer_deadline,
-        c->slottimer_fires,
+        c->rf_frame_counter.fine_deadline,
+        c->rf_frame_counter.fine_matches,
         c->sem.ctsi_port0f_generation,
         c->rf_block_next,
-        c->rf_block_retained_next,
-        c->rf_block_retained_valid,
         cobba_rf_fifo_count(&owner),
     };
     return snapshot;
@@ -63,15 +61,13 @@ static void check_p04_fault_snapshot(const P04FaultSnapshot *before,
 {
     CHECK(before->port3 == after->port3);
     CHECK(before->port4 == after->port4);
-    CHECK(before->slottimer_framelen == after->slottimer_framelen);
-    CHECK(before->slottimer_qs == after->slottimer_qs);
+    CHECK(before->p0e_top == after->p0e_top);
+    CHECK(before->p0f == after->p0f);
     CHECK(before->slottimer_deadline == after->slottimer_deadline);
     CHECK(before->slottimer_fires == after->slottimer_fires);
     CHECK(before->p0f_generation == after->p0f_generation);
     CHECK(before->rf_block_next == after->rf_block_next);
     CHECK(before->rf_block_generation == after->rf_block_generation);
-    CHECK(before->rf_block_retained_next == after->rf_block_retained_next);
-    CHECK(before->rf_block_retained_valid == after->rf_block_retained_valid);
     CHECK(before->fifo_count == after->fifo_count);
 }
 
@@ -627,16 +623,13 @@ static void test_p04_edge_faults_are_early(void)
     CHECK(cobba_rf_fifo_count(&owner) > 0u);
 
     c->port3_latch = 0x0121u;
-    c->slottimer_deadline = 0x12345678u;
-    c->slottimer_framelen = 5000u;
-    c->slottimer_qs = 5000u;
-    c->slottimer_fires = 19u;
+    c->rf_frame_counter.fine_deadline = 0x12345678u;
+    c->rf_frame_counter.counter.top = 5000u;
+    c->rf_frame_counter.fine_matches = 19u;
     c->sem.ctsi_port0f_generation = 23u;
-    c->sem.ctsi_port0f_last_write = 0x0ED8u;
+    c->rf_frame_counter.compare = 0x0ED8u;
     c->rf_block_next = 0x23456789u;
     c->rf_block_generation = 29u;
-    c->rf_block_retained_next = 0x3456789Au;
-    c->rf_block_retained_valid = 1;
 
     run_p04_fault_case(c, DSP54_RF_PROTOCOL_ROM3, 0x0834u, 0, 0x0032u,
                        "unsupported", "rf-edge-p04-0032-unsupported");

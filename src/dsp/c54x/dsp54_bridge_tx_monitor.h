@@ -15,12 +15,6 @@ struct CobbaRfTxTiming;
 struct GsmRadioTxIqObserver;
 typedef struct CobbaRfTxTiming CobbaRfTxTiming;
 
-/* Roll a caller-owned local TX epoch strictly past the current host cycle.
- * The helper mutates only the supplied epoch fields and has no process state. */
-int dsp54_bridge_tx_epoch_advance(
-    int freeframe_enabled, int epoch_valid, uint64_t *epoch_next,
-    unsigned *epoch_generation, uint64_t now_cycle, uint64_t period);
-
 /* Service exactly one already-timed native TX boundary.  A NULL monitor uses
  * the legacy service entry point byte-for-byte; an attached monitor takes the
  * same typed radio port through the observer-aware service entry point. */

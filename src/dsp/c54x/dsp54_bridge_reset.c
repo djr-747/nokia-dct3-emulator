@@ -46,10 +46,11 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
     uint32_t startup_rf_epoch;
     unsigned startup_release_count;
     uint8_t selected_protocol, selected_protocol_valid;
-    int cosim, cmdlevel, hpivec, commlog, slottimer;
-    long slottimer_scale;
+    int cosim, commlog;
     if (!c54x_backend_can_warm_reset(c)) return;
-    dsp54_cmdlevel_cache_invalidate();
+    /* DSP reset preserves the settled PA1/PA2 handshake. Only the
+     * CPU interrupt flags and execution state restart. */
+    const Dsp54BridgeRequests requests = c->requests;
 
     dsp = c->dsp;
     startup = c->sem;
@@ -59,11 +60,7 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
     selected_protocol = c->selected_image_protocol;
     selected_protocol_valid = c->selected_image_protocol_valid;
     cosim = c->cosim_active;
-    cmdlevel = c->cmdlevel_knob;
-    hpivec = c->hpivec;
     commlog = c->commlog;
-    slottimer = c->slottimer_knob;
-    slottimer_scale = c->slottimer_scale;
 
     dsp54_sync_probe_reset();
     dsp54_ring_snapshot_invalidate();
@@ -87,11 +84,7 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
     c->accessory.external = external;
     c->state = 1;
     c->cosim_active = cosim;
-    c->cmdlevel_knob = cmdlevel;
-    c->hpivec = hpivec;
     c->commlog = commlog;
-    c->slottimer_knob = slottimer;
-    c->slottimer_scale = slottimer_scale;
     c->release_count = startup_release_count;
     c->selected_image_protocol = selected_protocol;
     c->selected_image_protocol_valid = selected_protocol_valid;
@@ -101,7 +94,11 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
         c->rf_frame_counter.counter.epoch_generation =
             startup_rf_epoch == UINT32_MAX ? 1u : startup_rf_epoch + 1u;
     dsp54_bridge_timed_output_init(&c->timed_output);
-    dsp54_bridge_requests_init(&c->requests);
+    if (dsp54_bridge_request_ports_independent(c)) {
+        c->requests = requests;
+        if (requests.mask_valid)
+            dsp54_accessory_set_mask(&c->accessory, requests.mask);
+    }
     c54x_backend_warm_reset_bind_p39(c, tick_services);
 
     /* Keep immutable startup policy; execution and transport state stays zero. */
@@ -109,8 +106,8 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
     KEEP_SEM(b195trace_on); KEEP_SEM(b195trace_lo); KEEP_SEM(b195trace_hi);
     KEEP_SEM(daramtrace_init); KEEP_SEM(daramtrace_on);
     KEEP_SEM(daramtrace_lo); KEEP_SEM(daramtrace_hi);
-    KEEP_SEM(ratio_num); KEEP_SEM(ratio_den); KEEP_SEM(intvec);
-    KEEP_SEM(log); KEEP_SEM(intrepeat); KEEP_SEM(p27_init);
+    KEEP_SEM(ratio_num); KEEP_SEM(ratio_den);
+    KEEP_SEM(log); KEEP_SEM(p27_init);
     KEEP_SEM(p27_on); KEEP_SEM(p27_val); KEEP_SEM(hwtrace);
     KEEP_SEM(hwtrace_max); KEEP_SEM(hwtrace_report_max);
     KEEP_SEM(port1_addr); KEEP_SEM(port1_waddr); KEEP_SEM(port2_addr);
@@ -129,10 +126,10 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
         mad2_dsp_data_write_observers_init(dsp, rf_runtime);
     }
     if (tick_services) c->tick_svc = *tick_services;
+    dsp54_bridge_counter_power_on(c, stamp.mono_cycles);
     c54x_backend_warm_reset_rebind_oracle(c, dsp);
     dsp54_ring_snapshot_invalidate();
     ctsi_epoch_reset();
-    ctsi_candidate_reset_on_dsp_hold(stamp);
 }
 
 /* External devices survive a DSP reset. Rebind them before power-on. */

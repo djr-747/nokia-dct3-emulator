@@ -10,8 +10,7 @@ BootTraceConfig g_boot_trace_config; /* zero-init: every knob NULL until populat
 int boot_trace_config_tick_diagnostics_requested(void)
 {
     const BootTraceConfig *cfg = &g_boot_trace_config;
-    return cfg->dsp54_cmdpoll || cfg->dsp54_frameper ||
-           cfg->dsp54_bts_xcch_delay || cfg->dsp54_pcwhen ||
+    return cfg->dsp54_pcwhen ||
            cfg->dsp54_pchist || cfg->dsp54_snapshot ||
            cfg->dsp54_waittrace || cfg->dsp54_pctrace ||
            cfg->dsp54_hslog || cfg->dsp54_hshalt || cfg->dsp54_hsstop;
@@ -282,9 +281,6 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("DSP54_SNAPSHOT_FIDELITY", dsp54_snapshot_fidelity),
     CFG_ROW("DSP54_BENCH_MCU_CYCLES", dsp54_bench_mcu_cycles),
     CFG_ROW("DSP54_SYNC_STATS", dsp54_sync_stats),
-    DSP_ADMISSION_ROW("DSP54_CMDPOLL", dsp54_cmdpoll),
-    DSP_ADMISSION_ROW("DSP54_FRAMEPER", dsp54_frameper),
-    DSP_ADMISSION_ROW("DSP54_BTS_XCCH_DELAY", dsp54_bts_xcch_delay),
     DSP_ADMISSION_ROW("DSP54_PCWHEN", dsp54_pcwhen),
     DSP_ADMISSION_ROW("DSP54_PCHIST", dsp54_pchist),
     DSP_ADMISSION_ROW("DSP54_SNAPSHOT", dsp54_snapshot),

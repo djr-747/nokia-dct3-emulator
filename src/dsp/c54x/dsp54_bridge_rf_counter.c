@@ -12,48 +12,24 @@ void dsp54_bridge_rf_counter_init(Dsp54BridgeRfCounter *state)
         return;
     old_epoch = state->counter.epoch_generation;
     old_timing_generation = state->timing_generation;
+    memset(state, 0, sizeof(*state));
     dsp54_rf_counter_init(&state->counter);
     if (old_epoch)
         state->counter.epoch_generation =
             old_epoch == UINT32_MAX ? 1u : old_epoch + 1u;
-    state->compare = 0u;
-    state->compare_valid = 0u;
-    state->compare_armed = 0u;
+    state->coarse_compare = 0x1ffu;
     state->timing_generation = old_timing_generation == UINT64_MAX
         ? 1u : old_timing_generation + 1u;
-    if (!old_timing_generation)
-        state->timing_generation = 1u;
-    state->trace_n = 0u;
-    state->rejected_write_n = 0u;
-    state->unbound_read_n = 0u;
-    state->epoch_scale = 0u;
-    state->frame_anchor_epoch = 0u;
-}
-
-void dsp54_bridge_rf_counter_note_scale(Dsp54BridgeRfCounter *state,
-                                        uint32_t scale)
-{
-    if (!state || !scale)
-        return;
-    if (state->epoch_scale && state->epoch_scale != scale) {
-        state->frame_anchor_epoch = 0u;
-        uint32_t epoch = state->counter.epoch_generation;
-        state->counter.epoch_generation =
-            epoch == UINT32_MAX ? 1u : epoch + 1u;
-    }
-    state->epoch_scale = scale;
 }
 
 int dsp54_bridge_rf_counter_selected(uint8_t protocol, uint8_t protocol_valid)
 {
-    /* ROM5 and ROM6 issue the same startup sequence: inclusive PA0E
-     * terminal 4999, inactive PA0F compare 15000 and timed PA04 outputs. */
-    return protocol_valid != 0u &&
-           (protocol == DSP54_RF_PROTOCOL_ROM5 ||
-            protocol == DSP54_RF_PROTOCOL_ROM6);
+    return protocol_valid && (protocol == DSP54_RF_PROTOCOL_ROM4 ||
+                              protocol == DSP54_RF_PROTOCOL_ROM5 ||
+                              protocol == DSP54_RF_PROTOCOL_ROM6);
 }
 
-int dsp54_bridge_rf_counter_legacy_selected(uint8_t protocol,
+int dsp54_bridge_rom4_selected(uint8_t protocol,
                                            uint8_t protocol_valid)
 {
     return protocol_valid != 0u &&
@@ -233,8 +209,7 @@ static void emit_counter_event(
     event.target_valid = state->compare_valid;
     event.match_status = (uint16_t)match_status;
     event.candidate_deadline = candidate_deadline;
-    event.candidate_armed = (uint8_t)(
-        match_status == DSP54_RF_COUNTER_OK && stamp.timer_enabled);
+    event.candidate_armed = (uint8_t)(match_status == DSP54_RF_COUNTER_OK);
     event.active_deadline = stamp.active_deadline;
     event.active_armed = stamp.active_armed;
     if (kind == DSP54_RF_COUNTER_EVENT_P01) {
@@ -282,54 +257,6 @@ void dsp54_bridge_rf_counter_trace_p01(
                        DSP54_RF_COUNTER_OP_UNKNOWN, trace_enabled, 0u,
                        DSP54_RF_COUNTER_OK, cause, cell_addr, old_value,
                        input_value, effective_value, request_detail);
-}
-
-Dsp54RfCounterStatus dsp54_bridge_rf_counter_schedule(
-    Dsp54BridgeRfCounter *state, Dsp54BridgeRfCounterStamp stamp,
-    Dsp54RfCounterEqualityPolicy policy,
-    int trace_enabled, Dsp54RfCounterOp operation,
-    uint16_t write_value, Dsp54RfCounterStatus write_status,
-    Dsp54BridgeRfCounterSchedule *schedule)
-{
-    Dsp54RfCounterStatus status;
-    uint64_t deadline = 0u;
-
-    if (!state || !schedule)
-        return DSP54_RF_COUNTER_INVALID_ARGUMENT;
-    if (write_status != DSP54_RF_COUNTER_OK)
-        return write_status;
-
-    /* ROM6 silicon compares the raw unsigned P0F word: with top31,
-     * targets30/31 request INT1, whereas FFFF never matches. PA09's
-     * provisional phase encoding is a separate query and is unchanged. */
-    status = dsp54_bridge_rf_counter_deadline(
-        state, stamp.rtc_mono, policy, &deadline);
-    state->compare_armed = (uint8_t)(
-        status == DSP54_RF_COUNTER_OK && stamp.timer_enabled != 0u);
-    schedule->p0e_armed = 0u;
-    schedule->compare_armed = state->compare_armed;
-    schedule->deadline_rtc_mono = state->compare_armed ? deadline : 0u;
-    schedule->slottimer_qs = 0u;
-    schedule->match_status = status;
-    if (state->compare_armed && deadline > stamp.rtc_mono) {
-        uint64_t delta = deadline - stamp.rtc_mono;
-        uint64_t qs = delta / (uint64_t)GSM_QS_PER_MCU_CYCLE;
-        if (delta % (uint64_t)GSM_QS_PER_MCU_CYCLE)
-            ++qs;
-        schedule->slottimer_qs = qs > UINT32_MAX ? UINT32_MAX
-                                                  : (uint32_t)qs;
-    }
-    stamp.active_deadline = schedule->deadline_rtc_mono;
-    stamp.active_armed = state->compare_armed;
-    dsp54_bridge_rf_counter_trace(
-        state, stamp, DSP54_RF_COUNTER_EVENT_SCHEDULE, operation,
-        trace_enabled, write_value, write_status);
-    if (status == DSP54_RF_COUNTER_TIME_OVERFLOW ||
-        status == DSP54_RF_COUNTER_INVALID_ARGUMENT)
-        dsp54_bridge_rf_counter_trace(
-            state, stamp, DSP54_RF_COUNTER_EVENT_REARM_ERROR,
-            DSP54_RF_COUNTER_OP_SCHEDULE, 0, write_value, status);
-    return status;
 }
 
 void dsp54_bridge_rf_counter_reject(

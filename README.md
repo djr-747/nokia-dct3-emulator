@@ -7,9 +7,42 @@ in the native SDL app or in your browser.
 
 Start in a Git checkout with `make gui`, supply your [handset firmware and saved data](#firmware-and-dsp-images), then run `./run 3310 gui`. HLE v2 runs the ROM4 and ROM6 profiles without a separate GSM DSP dump. With matching DSP images, `./run 3310 gui cosim=1` executes the original TMS320C54x code.
 
-## What’s changed since 29 November 2026
+## Changelog
 
-### The GSM DSP in HLE v2
+### 2026-12-22
+
+#### Rebuilding the MAD2 interrupt and timer model
+
+We ran diagnostics in RAM on a **Nokia 6110** (ROM4) and two
+**Nokia 8210s** (ROM5 and ROM6). We used the measurements to rebuild
+how the emulator keeps time and passes interrupts between the ARM and
+DSP. We then ran the same diagnostics in the emulator and compared
+the handlers, register values and counter readings with the phones.
+
+- **ARM and DSP messages.** Moving a queue pointer alone raised no
+  interrupt on any of the phones. The emulator now delivers requests
+  when firmware writes the interrupt registers in either direction.
+  HLE v2 uses the same ARM notification.
+- **GSM frame timing.** All three DSP ROMs now share one frame counter
+  model that runs from power-on. Timer matches and incoming radio
+  blocks can request interrupts independently. On the 5130, a gain
+  adjustment during a synchronisation burst now leaves the next
+  receive block on schedule, so the phone can retry and register.
+- **ARM clocks.** The phones advanced the Timer0 divider on 125 of
+  every 128 clock pulses. The emulator now reproduces that pattern
+  and reaches all 32 divider phases in the compare tests. Acknowledging
+  a match keeps the interrupt clear until the next match. The activity
+  timer keeps counting while its interrupt is masked.
+- **CPU use.** Removing duplicate timers and interrupt polling reduced
+  host CPU time in native C54x runs on the 3310, 6110 and 8210. Some
+  ROM4 firmware takes longer to register on the network.
+
+**Upgrading.** The machine snapshot format has changed. Start a fresh
+session with your existing [handset and SIM save files](#save-handset-and-sim-state).
+
+### 2026-12-21
+
+#### The GSM DSP in HLE v2
 
 **HLE v2 runs inside the same emulated hardware boundary as the original GSM DSP ROM.** It models ROM4 and ROM6 behaviour as timed events on the handset’s radio, audio codec and serial hardware. The stock ARM firmware still starts the DSP, uploads code, accesses shared memory through the host port (HPI) and handles DSP interrupts.
 
@@ -17,15 +50,15 @@ Ask a 5510 for its identity over FBUS and you can follow the whole exchange. HLE
 
 Run `./run 3310 gui` with your own handset firmware and persistent data. The standard profiles use HLE v2 by default, without a separate GSM DSP ROM dump. Add `cosim=1` and matching DSP images to execute the original C54x instructions. The 5510’s separate MU4 music DSP runs its own firmware in both modes.
 
-### A new C54x interpreter
+#### A new C54x interpreter
 
 Both DSPs in the 5510 use the same [C11 interpreter](src/lib/c54), each with its own memory, registers and clock. During a call the baseband DSP can wait for the next hardware event while the music DSP keeps its own schedule. The emulator can advance an idle DSP to that event without injecting messages into the firmware’s queues. The standard SDL build needs no profile training.
 
-### Take a SIM from the desktop to the browser
+#### Take a SIM from the desktop to the browser
 
 Create a test card with **Shift+F9** in SDL. Save it as a `.d3sim` file and import it under **SIM cards** in the browser. Your contacts, stored texts and PIN settings travel with the card. Test profiles include Telstra and Optus with different identities and SIM Toolkit menus. The [native SIM guide](docs/native-sim.md) covers the standalone C library, legacy saves and command-line tools. Keep card files private. They are unencrypted.
 
-### Handsets, music and service tools
+#### Handsets, music and service tools
 
 **All 29 handset profiles now register on the emulated network.** The [previous release](https://github.com/djr-747/nokia-dct3-emulator/tree/027552dde0af8132c6e8594938e8ab66545f9a98) registered 26 of its 28 profiles. The 8250 and 8290 now register, and this release adds the 3390. See the [per-model results](docs/MODELS.md) for the firmware tested and coverage of calls, speech and SMS.
 
@@ -41,7 +74,7 @@ Create a test card with **Shift+F9** in SDL. Save it as a `.d3sim` file and impo
 - **5110i firmware import.** The WinTesla reader now preserves all three length bytes. Earlier imports could lose the last 20 bytes of v5.53 or 104 bytes of v5.51. Affected v5.53 phones could register and still miss a charger insertion. Reassemble affected flash images from the original packages.
 
 
-### How the phone finds a cell
+#### How the phone finds a cell
 
 In native co-simulation, the base station (BTS) owns the GSM air clock.
 Its frame and timeslot schedule keeps advancing at the GSM rate as
@@ -59,8 +92,6 @@ Each emulator runs its own BTS. The authenticated relay carries signalling,
 GSM full-rate speech and SMS, and can hold offline SMS for up to three days.
 
 Coming from the July 2026 version? See the [upgrade notes](docs/upgrading-from-july-2026.md).
-
-## Earlier changes
 
 ### 2026-11-29
 

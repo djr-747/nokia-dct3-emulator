@@ -5,7 +5,7 @@
 
 struct Dsp54BridgeCtx;
 struct DspHostServices;
-uint64_t dsp54_bridge_rom6_slot_deadline(const struct Dsp54BridgeCtx *bridge);
+uint64_t dsp54_bridge_slot_deadline(const struct Dsp54BridgeCtx *bridge);
 uint32_t dsp54_bridge_accif_baud(const struct Dsp54BridgeCtx *bridge);
 
 bool dsp54_bridge_fbus_attach(void *ctx, struct DspFbus *bus);

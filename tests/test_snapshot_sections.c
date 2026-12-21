@@ -330,7 +330,7 @@ static void test_mad2_comp_registry(void) {
     // layout-change contract above.
     assert(MACHSNAP_VERSION == 13u); // separate SIM card and reader
     assert(MACHSNAP_MAD2_NCOMP == 11u);
-    assert(MACHSNAP_MAD2_VER == 6u);
+    assert(MACHSNAP_MAD2_VER == 7u);
     size_t expect = 16 + MCORE_BYTES
         + 16 + sizeof(((Dct3Machine*)0)->mad2.mbus)
         + 16 + sizeof(((Dct3Machine*)0)->mad2.keypad)
@@ -382,15 +382,16 @@ static void test_mad2_comp_roundtrip(void) {
     assert(memcmp(&out, &pod, sizeof pod) == 0);
     free(buf2);
 
-    // Earlier snapshots could contain a synthetic heartbeat and its count.
-    pod.mad2.retired_fiq4_period = 65000;
-    pod.mad2.reserved_fiq4_deadline = 130000;
+    // Preserve an in-flight divider change and an acknowledged compare.
+    pod.mad2.t0.divider = 31;
+    pod.mad2.t0.next_divider = 7;
+    pod.mad2.t0.reload = pod.mad2.rtc_mono + 456;
+    pod.mad2.t0.wait_low = 1;
+    pod.mad2.t0.sample = pod.mad2.rtc_mono + 72;
+    pod.mad2.sleep_next = pod.mad2.rtc_mono + 12345;
     assert(mach_mad2_comp_pack(&pod, buf, n) == n);
     assert(mach_mad2_comp_unpack(&out, buf, n) == 0);
-    assert(out.mad2.retired_fiq4_period == 0);
-    assert(out.mad2.reserved_fiq4_deadline == 0);
-    assert(out.mad2.timer0_matches == 0);
-    assert(out.mad2.fiq_pending == pod.mad2.fiq_pending);
+    assert(memcmp(&out, &pod, sizeof pod) == 0);
     free(buf);
 }
 

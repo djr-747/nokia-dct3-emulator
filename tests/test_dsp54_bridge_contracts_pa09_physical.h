@@ -24,7 +24,6 @@ static void pa09_probe_lifecycle_child(void)
     setenv("DSP54_COSIM", "1", 1);
     memset(&g_hot_env, 0, sizeof g_hot_env);
     g_hot_env.init = 1;
-    g_hot_env.ctsi_rx_block_clock = 1;
     machine_init(&mach, &model_3310);
     c = (Dsp54BridgeCtx *)mach.mad2.dsp_backend;
     CHECK(c != NULL);
@@ -80,6 +79,13 @@ static void pa09_probe_lifecycle_child(void)
     c->sem.host_cycle = 12345u;
     c->sem.rxstream_on = 0u;
     timed_output_test_clock(c, 1180u);
+    CHECK(c->rf_frame_counter.counter.valid);
+    CHECK(c->rf_frame_counter.compare_armed);
+    CHECK(c54x_port_read(c, 0x0Du) == 1180u / 12u);
+    /* Deliberately detach the counter for the missing-clock control.
+     * Power-on no longer supplies that negative fixture. */
+    dsp54_bridge_rf_counter_init(&c->rf_frame_counter);
+    CHECK(c->rf_frame_counter.fine_deadline == 0u);
     CHECK(c->rf_frame_counter.counter.valid == 0u);
     c54x_port_write(c, 0x09u, 3u);
     CHECK(c->pa09_compare.mode == DSP54_PA09_PROBE_DISABLED);
@@ -229,6 +235,8 @@ static void pa09_probe_lifecycle_child(void)
     if (!c->dsp)
         return;
     c->tick_svc = machine_dsp_tick_services(&mach);
+    CHECK(c54x_port_read(c, 1u) == 0x0409u);
+    c54x_port_write(c, 1u, 0x0409u);
     searchdwell_attach_rf(c, 600u);
     rf = c->tick_svc.radio.rf;
     owner = cobba_rf_owner_from_state(rf);
@@ -421,7 +429,6 @@ static void pa09_phase_capture_legacy_child(void)
     unsetenv("DSP54_ROM6_DESCRIPTOR_ORACLE_FIXTURE");
     memset(&g_hot_env, 0, sizeof g_hot_env);
     g_hot_env.init = 1;
-    g_hot_env.ctsi_rx_block_clock = 1;
 
     machine_init(&mach, &model_3310);
     c = (Dsp54BridgeCtx *)mach.mad2.dsp_backend;
@@ -549,10 +556,6 @@ static void pa09_phase_capture_live_child(void)
     setenv("DSP54_COSIM", "1", 1);
     setenv("DSP54_PRIVATE_OBS", "1", 1);
     setenv("DSP54_FCCH_REQUEST_JOIN", "1", 1);
-    unsetenv("DSP54_FRAMETICK");
-    unsetenv("DSP54_FRAMEPER");
-    unsetenv("DSP54_SLOTTIMER");
-    unsetenv("DSP54_CMDLEVEL");
     unsetenv("DSP54_COBBA");
     unsetenv("DSP54_RF_CELLS");
     unsetenv("DSP54_RFMODEL");
@@ -567,7 +570,6 @@ static void pa09_phase_capture_live_child(void)
     unsetenv("DSP54_ROM6_DESCRIPTOR_ORACLE_FIXTURE");
     memset(&g_hot_env, 0, sizeof g_hot_env);
     g_hot_env.init = 1;
-    g_hot_env.ctsi_rx_block_clock = 1;
 
     machine_init(&mach, &model_3310);
     c = (Dsp54BridgeCtx *)mach.mad2.dsp_backend;
@@ -731,8 +733,6 @@ static void p03_live_edge_scheduled_child(void)
     unsetenv("DSP54_ROM6_DESCRIPTOR_ORACLE_FIXTURE");
     memset(&g_hot_env, 0, sizeof g_hot_env);
     g_hot_env.init = 1;
-    g_hot_env.ctsi_rx_block_clock = 1;
-    g_hot_env.ctsi_rx_block_async = 1;
     CHECK(phase_trace != NULL && phase_trace_stderr >= 0);
     dsp54_rf_signal_join_fcch_phase_trace_test_reset();
     dsp54_rf_signal_join_fcch_phase_trace_prepare();
@@ -757,6 +757,7 @@ static void p03_live_edge_scheduled_child(void)
     if (!rf)
         return;
     CHECK(test_deliver_rom6_receiver(c));
+    c->sem.rf_sync_generation = 1u;
     rf->radio.on = 1u;
     rf->bts_on = 1;
     rf->radio.acquisition.rpf = 50000;
@@ -835,7 +836,7 @@ static void p03_live_edge_scheduled_child(void)
     for (unsigned block = 0u; block < 8u; ++block) {
         now.mono_cycles = 384u + (uint64_t)block * 384u;
         now.dsp_steps = now.mono_cycles;
-        ctsi_rx_block_async_service(now, rf);
+        ctsi_rx_block_service(now, rf, DSP54_RF_BLOCK_SERVICE_ASYNC);
         if (c->pa09_compare.live_edge_state == DSP54_PA09_LIVE_EDGE_NONE &&
             rf->handset.fifo_count == DSP54_PA09_PRODUCER_CADENCE_QS)
             target_qs = rf->handset.fifo_src_qs[
@@ -892,7 +893,7 @@ static void p03_live_edge_scheduled_child(void)
         dsp54_bridge_rf_block_deadline_set(c, now.mono_cycles + 384u);
         now.mono_cycles += 384u;
         now.dsp_steps += 384u;
-        ctsi_rx_block_async_service(now, rf);
+        ctsi_rx_block_service(now, rf, DSP54_RF_BLOCK_SERVICE_ASYNC);
         CHECK(c->pa09_compare.live_edge_state ==
               DSP54_PA09_LIVE_EDGE_WAITING);
         CHECK(c->pa09_compare.live_edge_block_hidden != 0u);
@@ -906,7 +907,7 @@ static void p03_live_edge_scheduled_child(void)
         dsp54_bridge_rf_block_deadline_set(c, now.mono_cycles + 384u);
         now.mono_cycles += 384u;
         now.dsp_steps += 384u;
-        ctsi_rx_block_async_service(now, rf);
+        ctsi_rx_block_service(now, rf, DSP54_RF_BLOCK_SERVICE_ASYNC);
         CHECK(c->pa09_compare.live_edge_state ==
               DSP54_PA09_LIVE_EDGE_NONE);
         CHECK(rf->handset.fifo_count == 0u);

@@ -17,7 +17,6 @@ void dsp54_bridge_arm_startup_diagnostics(
     int log_enabled,
     int cosim_enabled,
     int ratio,
-    int intvec,
     const struct Dsp54ImageSpec *image,
     const char *program_path,
     size_t program_bytes);

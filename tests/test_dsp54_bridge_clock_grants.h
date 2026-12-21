@@ -14,11 +14,12 @@ static void test_rom4_idle_requests(void)
     MdiCursorSnapshot sample = { .valid = 1u, .snd_tail = 8u, .snd_head = 4u, .rcv_tail = 9u };
     c.selected_image_protocol = DSP54_RF_PROTOCOL_ROM4;
     c.selected_image_protocol_valid = 1u;
-    c.cmdlevel_knob = 1;
     c.mdi_post_seen = 1u;
     c.mdi_post_tail = sample.snd_tail;
     c.sem.ring_fiq_snd = sample.snd_head;
     c.sem.ring_fiq_rcv = sample.rcv_tail;
+    CHECK(!dsp54_legacy_requests_quiet(&c, &sample));
+    c.cmdlevel_sample_current = true;
     CHECK(dsp54_legacy_requests_quiet(&c, &sample));
     CHECK(!dsp54_legacy_requests_quiet(&c, NULL));
     sample.snd_tail++;
@@ -34,9 +35,8 @@ static void test_rom4_idle_requests(void)
     CHECK(!dsp54_legacy_requests_quiet(&c, &sample));
     c.requests.mask = 8u;
     CHECK(dsp54_legacy_requests_quiet(&c, &sample));
-    c.serving3800_held = 1u;
-    CHECK(!dsp54_legacy_requests_quiet(&c, &sample));
-    CHECK(c.requests.pending == 8u && !c.cmdlevel_state);
+    CHECK(c.requests.pending == 8u &&
+          c.requests.line == DSP54_REQUEST_LINE_LOW);
 }
 
 static void test_tick_ratio_clocks(void)
@@ -302,8 +302,6 @@ static void test_scan_timing(Dsp54BridgeCtx *bridge, uint64_t now)
 {
     Dsp54BridgeRfCounter saved = bridge->rf_frame_counter;
     Dsp54BridgeRfCounter *fc = &bridge->rf_frame_counter;
-    const uint32_t epoch = bridge->epoch.rf_anchor_epoch_seen;
-    const uint64_t generation = bridge->epoch.unified_anchor_generation;
     CobbaRfTxTiming timing;
     const uint16_t tops[] = {1350u, 4998u, 5823u};
     for (unsigned i = 0; i < sizeof tops / sizeof tops[0]; ++i) {
@@ -311,11 +309,13 @@ static void test_scan_timing(Dsp54BridgeCtx *bridge, uint64_t now)
         CHECK(dsp54_bridge_rf_counter_write_top(fc, tops[i], now) == DSP54_RF_COUNTER_OK);
         CHECK(dsp54_bridge_rf_counter_write_load(fc, 0u, now) == DSP54_RF_COUNTER_OK);
         dsp54_bridge_rf_counter_write_compare(fc, 12u);
+        const uint32_t epoch = dsp54_bridge_rf_anchor_epoch(fc);
+        const uint64_t generation = fc->timing_generation;
         for (unsigned armed = 0; armed < 2; ++armed) {
             fc->compare_armed = (uint8_t)armed;
             CHECK(!mad2_dsp_c54x_test_native_tx_timing(bridge, now, 0u, &timing));
-            CHECK(bridge->epoch.rf_anchor_epoch_seen == epoch);
-            CHECK(bridge->epoch.unified_anchor_generation == generation);
+            CHECK(dsp54_bridge_rf_anchor_epoch(fc) == epoch);
+            CHECK(fc->timing_generation == generation);
         }
     }
     *fc = saved;
@@ -327,7 +327,6 @@ static void test_scan_timing(Dsp54BridgeCtx *bridge, uint64_t now)
 static void test_live_tx_frame_trim(Dsp54BridgeCtx *bridge, uint64_t now)
 {
     const Dsp54BridgeRfCounter saved = bridge->rf_frame_counter;
-    const Dsp54CtsiEpoch epoch = bridge->epoch;
     const uint32_t periods[] = {GSM_QS_PER_FRAME - 1u, GSM_QS_PER_FRAME + 1u};
     CobbaRfState *rf = calloc(1, sizeof *rf);
     CHECK(rf != NULL);
@@ -339,7 +338,6 @@ static void test_live_tx_frame_trim(Dsp54BridgeCtx *bridge, uint64_t now)
         const uint64_t duration = (uint64_t)periods[i] * GSM_QS_PER_MCU_CYCLE;
         CobbaRfTxTiming base = {0}, trimmed = {0}, next = {0};
         *fc = saved;
-        bridge->epoch = epoch;
         memset(rf, 0, sizeof *rf);
         rf->bts_on = rf->radio.init = rf->observer.tx_trace_init = 1;
         CHECK(mad2_dsp_c54x_test_native_tx_timing(bridge, now, 0u, &base));
@@ -391,7 +389,6 @@ static void test_live_tx_frame_trim(Dsp54BridgeCtx *bridge, uint64_t now)
     }
     /* A reduced terminal below the running count forces a rollover. */
     *fc = saved;
-    bridge->epoch = epoch;
     CobbaRfTxTiming before = {0}, after = {0};
     CHECK(mad2_dsp_c54x_test_native_tx_timing(bridge, now, 0u, &before));
     const uint64_t last = before.frame_wrap_cycle - GSM_QS_PER_MCU_CYCLE;
@@ -403,7 +400,6 @@ static void test_live_tx_frame_trim(Dsp54BridgeCtx *bridge, uint64_t now)
     CHECK(mad2_dsp_c54x_test_native_tx_timing(bridge, last, 0u, &after));
     CHECK(after.anchor_generation != before.anchor_generation);
     *fc = saved;
-    bridge->epoch = epoch;
     free(rf);
 }
 

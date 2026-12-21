@@ -48,7 +48,7 @@
         "src/dsp/c54x/*.h"
       ],
       "rule": "c54x-owner-backreference",
-      "baseline": 62,
+      "baseline": 57,
       "risk": "Bridge/HPI/diagnostic interiors can recover whole-machine owners",
       "containment": "No new occurrences; production bridge eventually receives only context/services +1 (2026-11-16, T6): dsp54_bridge_diag.c recovers its machine once to publish threaded codec PCM via the public dsp_domain API (same seam as the transitional-api +1). +1 (2026-11-16, T5d-1): same DSPIF deferral recovery line in mad2_dsp_c54x.c. +1 (2026-11-16, F3): c54x_crossing reads the owner link once to classify bus accesses from lifecycle-stable profile fields (pure; same recovery pattern as the read/write handlers it gates).",
       "exit": "Bridge receives narrow ports plus opaque context; no Mad2/Dct3Machine recovery",
@@ -146,7 +146,7 @@
         "src/dsp/c54x/*.h"
       ],
       "rule": "bridge-interior-coupling",
-      "baseline": 11,
+      "baseline": 9,
       "risk": "CTSI, ports, scheduling, transport and diagnostics share one internal header",
       "containment": "The P0F helper split is the one reviewed additional interior consumer; no other new translation unit may include the shared header",
       "exit": "Separate owners; production path free of diagnostic policy",
@@ -205,7 +205,7 @@
         "src/models/*.h"
       ],
       "rule": "whole-machine-reachability",
-      "baseline": 112,
+      "baseline": 111,
       "risk": "Hardware/model/composition surfaces expose foreign state via Mad2",
       "containment": "No new Mad2 references in hardware, model, or machine packages",
       "exit": "Hardware-only Mad2; access through machine/package APIs",
@@ -274,7 +274,7 @@
         "src/services/*.h"
       ],
       "rule": "diagnostic-policy-in-production",
-      "baseline": 758,
+      "baseline": 629,
       "risk": "Environment parsing and logging policy live inside production packages",
       "containment": "No new env-parsing, host-I/O, or logging-policy calls in production packages (now including dsp-hle). 2026-11-16 reviewed +3: T3 dsp_domain.c reads DSP54_EXEC once (cached; T0-frozen execution knob, validated again at the shell edge) and reports worker-creation/grant failure on stderr \u2014 composition policy, not a diagnostic collector. +2: T4 delay-injection test hook (DSP54_THREAD_DELAY_US/TICKS, cached reads in the worker tick; test-only, unset in normal runs). +3: T5 window probe (DSP54_WINDOW_PROBE cached read + atexit summary print; diagnostic only, off by default). +1: T5b IRQ edge-queue overflow halt report. +1: T5c DSP54_THREAD_SCHED cached read (T0-frozen knob). +2 (2026-11-16, T6): dsp_domain.c failure reporting for codec PCM queue allocation failure + overflow halt; defined-error reporting on the domain seam, no new env parsing. +1 (2026-11-16, T5d-1): deferred-input queue overflow halt report in dsp_domain.c. +2 (2026-11-16, T5d-2): DSP54_THREAD_WINDOW cached read + window-wait failure halt report in dsp_domain.c. +1 (2026-11-16, F1): grant stamp ring (DSP_DOMAIN_GRANT_CAP) allocation-failure report in dsp_domain.c; defined-error reporting on the domain seam, no new env parsing. 2026-12-04: moved the MMIO audit report to the diagnostics package.",
       "exit": "Immutable config and observer ports supplied at application edge",

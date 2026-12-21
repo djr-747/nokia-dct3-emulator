@@ -7,28 +7,6 @@
 #include "dsp/host/dsp_comm_trace.h"
 #include "dsp54_bridge_tick.h"
 
-static Dsp54BridgeRfCounterStamp hpi_counter_stamp(
-    const Dsp54BridgeCtx *bridge)
-{
-    Dsp54BridgeRfCounterStamp stamp = { 0 };
-    DspClock clock;
-
-    if (!bridge)
-        return stamp;
-    /* HPI stores run between native DSP ticks; the scheduler refreshed this
-     * value-only clock immediately before the current MCU instruction. */
-    clock = bridge->tick_svc.clock;
-    stamp.selected_protocol = bridge->selected_image_protocol;
-    stamp.selected_protocol_valid = bridge->selected_image_protocol_valid;
-    stamp.timer_enabled = (uint8_t)(bridge->slottimer_knob > 0);
-    stamp.active_armed = bridge->rf_frame_counter.compare_armed;
-    stamp.rtc_mono = clock.rtc_mono;
-    stamp.host_cycle = bridge->sem.host_cycle;
-    stamp.dsp_steps = clock.dsp_steps;
-    stamp.active_deadline = bridge->slottimer_deadline;
-    return stamp;
-}
-
 void dsp54_mcu_hpi_write(uint32_t a, uint16_t value)
 {
     /* MO_TCH_DIAG: m2d MDISND-tail payload capture for the 6150 call-2 TCH
@@ -70,30 +48,16 @@ void dsp54_mcu_hpi_write(uint32_t a, uint16_t value)
             }
         }
     }
-    /* The independently latched timer request survives MCU stores; its DSP
-     * acknowledgement is the path that clears it. */
-    if (a == g_port1_addr) {
-        uint16_t old_value = dsp54_hpi_read(g_dsp, g_port1_addr);
-        uint16_t input_value = value;
-        int independent_requests = dsp54_bridge_request_ports_independent(g_bc);
-
-        if (!independent_requests) {
-            slottimer_lazy();
-            if (g_slottimer && (old_value & 0x0008u))
-                value |= 0x0008u;
-        }
-        /* This row describes the shared API HPI payload cell only. On the
-         * validated ROM6 path the write is stored unchanged and does not
-         * assert the independent PA1 request state. */
-        if (g_bc &&
-            dsp54_bridge_rf_counter_selected(
-                g_bc->selected_image_protocol,
-                g_bc->selected_image_protocol_valid) &&
-            ((old_value | input_value | value) & 0x0008u)) {
+    /* The API payload and PA1 are independent on every measured DSP. */
+    if (a == g_port1_addr && g_hot_env.ctsi_port0f_trace &&
+        dsp54_bridge_request_ports_independent(g_bc)) {
+        const uint16_t old_value = dsp54_hpi_read(g_dsp, a);
+        if ((old_value | value) & DSP54_REQUEST_TIMER) {
             dsp54_bridge_rf_counter_trace_p01(
-                &g_bc->rf_frame_counter, hpi_counter_stamp(g_bc),
+                &g_bc->rf_frame_counter, dsp54_bridge_counter_stamp(g_bc, (Dsp54MachineStamp){
+                    g_bc->tick_svc.clock.rtc_mono, g_bc->tick_svc.clock.dsp_steps}),
                 DSP54_RF_COUNTER_P01_CAUSE_API_PAYLOAD_WRITE, a,
-                old_value, input_value, value, 1, NULL);
+                old_value, value, value, 1, NULL);
         }
     }
     dsp54_hpi_write(g_dsp, a, value);
@@ -109,8 +73,7 @@ uint32_t dsp54_hpi_norm(struct Mad2* m, uint32_t addr)
 /* ---- DSPIF control space ([0x30000]): APIMODE / DSPINT doorbell ------- */
 
 void dsp54_hpi_dspif_doorbell(struct Dsp54BridgeCtx* c,
-                              uint32_t addr, int size, uint32_t value,
-                              int hpivec, int gate_run)
+                              uint32_t addr, int size, uint32_t value)
 {
     if (c->state != 1 || !c->cosim_active)
         return;
@@ -121,9 +84,9 @@ void dsp54_hpi_dspif_doorbell(struct Dsp54BridgeCtx* c,
     // 0x30000 bit2 = HPIC DSPINT -> the DSP's HPINT = vec 25 (-> 0x3772, which sets the
     // idle work-bit [0x866]|=2 the dispatcher gates on, and services the [0x870] mailbox
     // via 0xA51B). TI HPI semantic: host writes HPIC.DSPINT -> DSP HPINT.
-    if (gate_run && dsp_hpi_dspint_asserted(addr, size, value)) {
+    if (c->dsp_run && dsp_hpi_dspint_asserted(addr, size, value)) {
         if (c->dsp)
-            dsp54_bridge_interrupt(c, hpivec);
+            dsp54_bridge_interrupt(c, 25);
         c->dspint_edges++;
     }
 }

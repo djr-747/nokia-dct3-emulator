@@ -18,11 +18,11 @@ typedef enum Dsp54ResetTraceKind {
     DSP54_RESET_TRACE_RELEASE_HEADER,
     DSP54_RESET_TRACE_RELEASED,
     DSP54_RESET_TRACE_HELD,
-    DSP54_RESET_TRACE_RING_DOORBELL,
-    DSP54_RESET_TRACE_INJECT_INVALID,
-    DSP54_RESET_TRACE_INJECT_REJECT_FULL,
-    DSP54_RESET_TRACE_INJECT_REJECT_PAYLOAD,
-    DSP54_RESET_TRACE_INJECT_ORIGIN,
+    /* Keep externally visible trace values stable when pruning events. */
+    DSP54_RESET_TRACE_INJECT_INVALID = 11,
+    DSP54_RESET_TRACE_INJECT_REJECT_FULL = 12,
+    DSP54_RESET_TRACE_INJECT_REJECT_PAYLOAD = 13,
+    DSP54_RESET_TRACE_INJECT_ORIGIN = 14,
 } Dsp54ResetTraceKind;
 
 typedef struct Dsp54ResetTraceEvent {
@@ -37,7 +37,6 @@ typedef struct Dsp54ResetTraceEvent {
     uint16_t value;
     int size;
     int release_count;
-    int intvec;
     uint16_t dsp_word;
     uint16_t warm_pc;
     uint16_t tail;

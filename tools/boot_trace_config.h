@@ -80,9 +80,6 @@ typedef struct BootTraceConfig {
     const char *dsp54_snapshot_fidelity; /* DSP54_SNAPSHOT_FIDELITY */
     const char *dsp54_bench_mcu_cycles;
     const char *dsp54_sync_stats; /* DSP54_SYNC_STATS */
-    const char *dsp54_cmdpoll;
-    const char *dsp54_frameper;
-    const char *dsp54_bts_xcch_delay;
     const char *dsp54_pcwhen;
     const char *dsp54_pchist;
     const char *dsp54_snapshot;
@@ -267,7 +264,7 @@ typedef struct BootTraceConfigEntry {
     const char *dflt;      /* NULL for every knob (absent == NULL) */
 } BootTraceConfigEntry;
 
-#define BOOT_TRACE_CONFIG_KNOB_COUNT 221
+#define BOOT_TRACE_CONFIG_KNOB_COUNT 218
 
 #define BOOT_TRACE_EXEC_TOGGLE_MAX 16u
 

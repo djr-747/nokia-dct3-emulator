@@ -430,16 +430,6 @@ void mad2_set_headset(Mad2* m, int connected)
         m->ccont.adc[0] = connected ? 0x000u : 0x03FFu;
 }
 
-static uint64_t mad2_timer0_next_match(const Mad2* m) {
-    uint64_t den = DCT3_ARM_HZ * ((uint64_t)m->t0_div + 1u);
-    uint64_t raw = (m->rtc_mono * DCT3_T0_HZ) / den;
-    uint16_t current = (uint16_t)(raw + m->t0_offset);
-    uint32_t delta = (uint16_t)(m->t0_dest - current);
-    if (!delta) delta = 65536u;
-    uint64_t target = raw + delta;
-    return (target * den + DCT3_T0_HZ - 1u) / DCT3_T0_HZ;
-}
-
 static void deadline_min(uint64_t* next, uint64_t candidate) {
     if (candidate && candidate < *next) *next = candidate;
 }
@@ -451,20 +441,27 @@ static bool machine_schedules_rf(const Dct3Machine *mach)
 }
 #endif
 
-uint64_t mad2_next_event_cycle(Mad2* m, const DspOps *dsp) {
-    if (!m) return UINT64_MAX;
-    uint64_t next = UINT64_MAX;
-    deadline_min(&next, sim_next_wake(m));
+/* Both the full event loop and the ARM busy-wait path must stop at
+ * the same peripheral edges. SIM and DSP have separate wait policies. */
+static uint64_t peripheral_deadline(Mad2 *m)
+{
+    uint64_t next = ctsi_t0_deadline(&m->t0);
+    deadline_min(&next, m->sleep_next);
     deadline_min(&next, m->rtc.min_next);
-    deadline_min(&next, m->rtc_sec_next);
-    deadline_min(&next, m->t1_wrap_next);
     deadline_min(&next, m->fiq8_next_cyc);
     deadline_min(&next, m->fiq3_deadline_cyc);
     deadline_min(&next, mbus_next_wake(&m->mbus));
     deadline_min(&next, m->wdt.deadline_cyc);
     deadline_min(&next, m->battery_deadline);
     deadline_min(&next, m->flash.deadline);
-    deadline_min(&next, mad2_timer0_next_match(m));
+    return next;
+}
+
+uint64_t mad2_next_event_cycle(Mad2* m, const DspOps *dsp) {
+    if (!m) return UINT64_MAX;
+    uint64_t next = peripheral_deadline(m);
+    deadline_min(&next, sim_next_wake(m));
+    deadline_min(&next, m->rtc_sec_next);
     const DspOps* d = dsp;
     if (d && d->next_wake) {
       void *ctx = machine_dsp_ctx(m, d);
@@ -479,19 +476,13 @@ uint64_t mad2_next_event_cycle(Mad2* m, const DspOps *dsp) {
     return next;
 }
 
-// Advance Timer0 from the CPU cycle count; latch IRQ4 when it crosses dest.
-// Use the real Timer0 frequency relative to the ARM clock so the firmware's
-// programmed intervals map to a faithful number of CPU cycles: Timer0 ticks at
-// 33055/(div+1) Hz, the MAD ARM at ~13 MHz. This keeps the scheduler tick and
-// timed checks consistent and avoids both the ISR-overshoot storm and timeouts.
-// (DCT3_ARM_HZ / DCT3_T0_HZ defined near the top with the IO offsets.)
 void mad2_timers_tick(Mad2* m, const DspOps *dsp, uint32_t cycles) {
-    // Monotonic time base for the CCONT RTC. cpu->cycles is periodically rebased down
-    // by 0x20000000 (DCT3_EVENT_SLICE) to avoid int32 overflow; undo that here so the
-    // accumulator only ever increases (1 RTC second = 13e6 cycles at the ARM clock).
-    { int64_t d = (int64_t)cycles - (int64_t)m->rtc_last_cyc;
-      if (d < 0) d += 0x20000000;
-      m->rtc_mono += (uint64_t)d; m->rtc_last_cyc = cycles; }
+    mad2_advance_clock(m, cycles);
+    if (m->rtc_mono >= ctsi_t0_deadline(&m->t0) &&
+        ctsi_t0_service(&m->t0, m->rtc_mono)) {
+        ++m->timer0_matches;
+        mad2_raise_fiq(m, 4);
+    }
     if (m->flash.deadline && m->rtc_mono >= m->flash.deadline)
         flash_advance_to(&m->flash, m->mem, m->mem_mask, m->rtc_mono);
     if (sim_next_wake(m) <= m->rtc_mono)
@@ -499,15 +490,9 @@ void mad2_timers_tick(Mad2* m, const DspOps *dsp, uint32_t cycles) {
     if ((m->ccont.adc[5] >= CCONT_CHARGER_PRESENT_ADC) != m->ccont.charger_present ||
         (m->battery_deadline && m->rtc_mono >= m->battery_deadline))
         mad2_service_charger(m);
-    // ===== PERF: nextEvent body-skip (the hot-path win) =======================================
-    // Profiling: the timer-edge body below (RTC-MIN..FIQ4) is ~73% of the 3310's runtime — NOT
-    // the arithmetic (removing individual timer divides changed nothing; skipping the whole body
-    // was 3.5x) but the cache pressure of touching ~20 scattered Mad2 fields + a per-tick FIQ2
-    // ack call EVERY instruction. When every edge source is quiescent the body is a no-op, so
-    // bypass it straight to the (free) DSP pump + Timer0. The guard covers EVERY source that can
-    // fire or needs per-tick servicing. Timer0 continues after the skipped block.
+    // Skip inactive sources on the per-instruction path.
     if (m->rtc_mono < m->rtc.min_next                 // RTC-MIN (INT5) not due
-        && m->rtc_mono < m->t1_wrap_next                 // Timer1 16-bit wrap not due
+        && m->rtc_mono < m->sleep_next
         && !m->rtc.alr_enabled                           // RTC-alarm subsystem not armed (block 1)
         && !(m->ccont.int_lines & 0x80)                     // no un-acked RTC-alarm line (block 2)
         && (!m->fiq8_next_cyc || m->rtc_mono < m->fiq8_next_cyc)
@@ -582,58 +567,21 @@ void mad2_timers_tick(Mad2* m, const DspOps *dsp, uint32_t cycles) {
         m->rtc.alr_assert_cyc = 0;
         cc_int_update(&m->ccont, &m->irq_pending);
     }
-    // Timer1: a 16-bit free-running time base (IO_CTSI_TMR1 0x20004) and an optional
-    // FIQ5 overflow interrupt. Two separate things, gated separately:
-    //
-    //  - The COUNTER free-runs continuously (33055 Hz CTSI timebase). It is a pure time
-    //    base read by timer_get_raw_time and by the boot sleep-finalize gate (0x2E4278
-    //    needs [0x20006]-[0x20004] >= 30), so it ALWAYS advances — independent of the
-    //    FIQ8 enable. Sampled from CPU cycles so it stays monotonic with the timebase.
-    //
-    //  - The FIQ5 OVERFLOW INTERRUPT fires on each 16-bit wrap, but ONLY while the
-    //    Timer1/FIQ8 overflow interrupt is enabled in IO_PUP_FIQ8 (0x20016 bit0 EN set,
-    //    bit2 MSK clear). The 3310 ROM NEVER writes 0x20016 — it relies on the reset
-    //    default having it ENABLED (see mad2_init). So fiq8_ctrl powers up ENABLED and
-    //    FIQ5 fires on every Timer1 wrap, matching real HW.
-    //
-    //    Why this matters: the firmware's FIQ5 handler 0x2E4418 -> 0x298F68 walks the
-    //    soft-timer list (its time base is the Timer0 counter), ages the timeout timers,
-    //    and turns the backlight LEDs off after the inactivity window. NOTHING else drives
-    //    that walk (the FIQ4/Timer0 handler 0x2E4426 runs a different worker, 0x298B20),
-    //    so FIQ5 is required for the LED timeout. The counter + wrap are derived from the
-    //    MONOTONIC rtc_mono accumulator (NOT the raw `cycles` arg — the web caller passes
-    //    cpu->cycles, which the core periodically rebases down by 0x20000000; using it
-    //    directly made Timer0/Timer1 jump backwards every ~41s, glitching anything that
-    //    reads them as an elapsed-time base, e.g. the stopwatch and the LED-timeout walk).
-    // PERF: cached 16-bit-wrap TARGET — per-tick is a single compare (no per-instruction
-    // mul+div). The Timer1 counter is computed lazily on READ (mad2_t1_value, IO_SLEEP_CTR);
-    // the next wrap boundary is recomputed (ceil) only AT the edge. Byte-identical: the wrap
-    // fires at the first instruction boundary where floor(rtc_mono*t1_hz/ARM_HZ) crosses the
-    // next 65536 multiple — exactly the old `c1 < prev1` crossing. ovf_en gates the FIQ, but
-    // the deadline always advances (ovf_en-independent), so toggling it behaves as before.
-    if (m->rtc_mono >= m->t1_wrap_next) {
-        if (m->t1_ovf_en) { m->t1_overflows++; mad2_raise_fiq(m, 5); }   // FIQ5 (0x2E4418)
-        uint64_t counts = (m->rtc_mono * (uint64_t)m->t1_hz) / DCT3_ARM_HZ;
-        uint64_t next_boundary = ((counts >> 16) + 1u) << 16;            // next 65536-count wrap
-        m->t1_wrap_next = (next_boundary * DCT3_ARM_HZ + m->t1_hz - 1u) / m->t1_hz;  // ceil -> rtc_mono
+    /* FIQL.5 first reads high alongside sleep count 1 following
+     * rollover. The adjacent terminal halfword stays at 0x7fff. */
+    if (m->rtc_mono >= m->sleep_next) {
+        uint64_t due = 1u + (m->rtc_mono - m->sleep_next) / MAD2_SLEEP_PERIOD;
+        m->sleep_next += due * MAD2_SLEEP_PERIOD;
+        mad2_raise_fiq(m, 5);
     }
-    // FIQ8 ct_timer: a 100 Hz periodic the firmware enables on demand (0x2E6D8C: 0x20016
-    // EN=1, MSK=0) to drive the centisecond soft-timers — the stopwatch up-counter
-    // [0x11139C] and countdown [0x111398], serviced by handler 0x2E6DD4. While enabled,
-    // set the hardware ACT bit (bit1) on each centisecond boundary so the FIQ dispatch
-    // loop 0x2E6FBE runs the handler; the handler acks ACT (write-1-to-clear) and
-    // mad2_fiq_poll asserts the FIQ until then. 1 centisecond = 13e6/100 cycles, derived
-    // from the MONOTONIC rtc_mono accumulator (not the rebased `cycles`). Disabled at
-    // boot (MSK set), so this is dormant until the firmware starts a stopwatch/countdown.
-    if (m->fiq8_next_cyc && m->rtc_mono >= m->fiq8_next_cyc &&
-        (m->fiq8_ctrl & 0x01) && !(m->fiq8_ctrl & 0x04)) {
-        uint64_t period = DCT3_ARM_HZ / (m->fiq8_hz ? m->fiq8_hz : 100u);
-        if (!period) period = 1;
-        uint64_t elapsed = m->rtc_mono - m->fiq8_next_cyc;
-        uint64_t events = 1u + elapsed / period;
-        m->fiq8_next_cyc += events * period;
-        m->fiq8_ctrl |= 0x02;         // ct_timer fired -> ACT pending (FIQ8)
-        m->fiq8_ticks += events;
+    /* The activity latch coalesces missed ticks. Its deadline keeps
+     * the original cadence across mask changes and acknowledgements. */
+    if (m->fiq8_next_cyc && m->rtc_mono >= m->fiq8_next_cyc) {
+        const uint64_t period = MAD2_ACTIVITY_PERIOD;
+        uint64_t due = 1u + (m->rtc_mono - m->fiq8_next_cyc) / period;
+        m->fiq8_next_cyc += due * period;
+        m->fiq8_ctrl |= 2u;
+        m->fiq8_ticks += due;
     }
     // Watchdog starvation diagnostic + (optional, armed-only) time-out reset. The
     // firmware kicks the dog regularly; if no kick arrives within the time-out window
@@ -784,19 +732,6 @@ void mad2_timers_tick(Mad2* m, const DspOps *dsp, uint32_t cycles) {
         native_d2m_observer_poll_snapshot(dm,
                                           have_mcu_ring_sample
                                               ? &mcu_ring_sample : NULL);
-    uint16_t c = mad2_t0_value(m);
-    uint16_t prev = m->t0_last;
-    m->t0_last = c;
-    m->t0_counter = c;
-    uint16_t span = (uint16_t)(c - prev);
-    if (span) {
-        uint16_t to_dest = (uint16_t)(m->t0_dest - prev);
-        if (to_dest != 0 && to_dest <= span) {
-            // Timer0's destination match raises the MCU scheduler's FIQ4.
-            ++m->timer0_matches;
-            mad2_raise_fiq(m, 4);
-        }
-    }
 
     // EEPROM re-provisioning service (services/identity_provision.c). Idle unless a run was
     // explicitly started, and then it only feeds MBUS frames the firmware's own service
@@ -818,24 +753,13 @@ uint64_t machine_wait_deadline(Dct3Machine *mach)
         (cc->int_lines & 0x80u) ||
         ((cc->adc[5] >= CCONT_CHARGER_PRESENT_ADC) != cc->charger_present) ||
         mach->mad2.rtc.min_next <= now ||
-        mach->mad2.t1_wrap_next <= now ||
         (mach->mad2.model && mach->mad2.model->calib_cksum_off) ||
         (mach->native_d2m.poll_enabled && !observe_dsp_ring_at_bus(mach)) ||
         mdi_trace_level() ||
-        identity_provision_state() == IDPROV_RUNNING ||
-        mach->mad2.t0_last != mad2_t0_value(&mach->mad2))
+        identity_provision_state() == IDPROV_RUNNING)
         return 0;
 
-    /* RTC-SEC is serviced only when the slow edge body runs. It
-     * cannot trigger that body by itself. */
-    deadline_min(&next, mach->mad2.rtc.min_next);
-    deadline_min(&next, mach->mad2.t1_wrap_next);
-    deadline_min(&next, mach->mad2.fiq8_next_cyc);
-    deadline_min(&next, mach->mad2.fiq3_deadline_cyc);
-    deadline_min(&next, mbus_next_wake(&mach->mad2.mbus));
-    deadline_min(&next, mach->mad2.wdt.deadline_cyc);
-    // Stable charger inputs only need a tick when the next battery step is due.
-    deadline_min(&next, mach->mad2.battery_deadline);
+    deadline_min(&next, peripheral_deadline(&mach->mad2));
     if (mach->mad2.mbus.txe || mach->mad2.mbus.rxdrdy || (mach->mad2.fiq_pending & (1u << 2))) {
         /* The ordinary scheduler stays in its slow body with these levels
          * set. A stationary level still has no per-step MBUS mutation,
@@ -844,12 +768,5 @@ uint64_t machine_wait_deadline(Dct3Machine *mach)
             return 0;
         deadline_min(&next, mach->mad2.rtc_sec_next);
     }
-    deadline_min(&next, mach->mad2.flash.deadline);
-    deadline_min(&next, mad2_timer0_next_match(&mach->mad2));
     return next > now ? next : 0;
-}
-
-void machine_wait_close(Dct3Machine *mach)
-{
-    mach->mad2.t0_last = mach->mad2.t0_counter = mad2_t0_value(&mach->mad2);
 }

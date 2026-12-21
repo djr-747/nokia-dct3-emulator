@@ -904,7 +904,6 @@ static void test_synth_tune_reseeds_with_mapping(void)
     CobbaRfState *rf;
     RfSynthModel model;
     uint16_t lo_a, lo_b, ch_a, ch_b;
-    int saved_block_clock;
 
     setenv("DSP54_COSIM", "1", 1);
     machine_init(&mach, &model_7110);
@@ -921,17 +920,12 @@ static void test_synth_tune_reseeds_with_mapping(void)
     model = (RfSynthModel)c->tick_svc.radio.rf_synth_model;
     CHECK(dwell_scan_carriers(model, &lo_a, &lo_b, &ch_a, &ch_b));
 
-    hot_env_lazy();
-    saved_block_clock = g_hot_env.ctsi_rx_block_clock;
-    g_hot_env.ctsi_rx_block_clock = 1;
-
     /* DISARM-cleared dwell, stream closed, settled on ch_a, with a lock
      * mapping from an earlier acquisition. */
     CHECK(!dsp54_rf_synth_port_write(c, 0x0Cu, 0x0000u));
     rf->handset.synth_arfcn = ch_a;
     rf->bts_lock_fn = 4242u;
     c->rf_block_next = 0u;
-    c->slottimer_scale = 12;
     c->tick_svc.clock.rtc_mono = 1000000u;
 
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, lo_b));
@@ -939,7 +933,6 @@ static void test_synth_tune_reseeds_with_mapping(void)
     CHECK(rf->handset.synth_arfcn == ch_b);
     CHECK(c->rf_block_next == 1000000u + 32u * 12u);
 
-    g_hot_env.ctsi_rx_block_clock = saved_block_clock;
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 }
 
@@ -955,7 +948,6 @@ static void test_synth_tune_skips_install_without_mapping(void)
     CobbaRfState *rf;
     RfSynthModel model;
     uint16_t lo_a, lo_b, ch_a, ch_b;
-    int saved_block_clock;
 
     setenv("DSP54_COSIM", "1", 1);
     machine_init(&mach, &model_7110);
@@ -972,17 +964,12 @@ static void test_synth_tune_skips_install_without_mapping(void)
     model = (RfSynthModel)c->tick_svc.radio.rf_synth_model;
     CHECK(dwell_scan_carriers(model, &lo_a, &lo_b, &ch_a, &ch_b));
 
-    hot_env_lazy();
-    saved_block_clock = g_hot_env.ctsi_rx_block_clock;
-    g_hot_env.ctsi_rx_block_clock = 1;
-
     /* Same gap tune, but no acquisition ever ran: mapping stays zero. */
     CHECK(!dsp54_rf_synth_port_write(c, 0x0Cu, 0x0000u));
     rf->handset.synth_arfcn = ch_a;
     rf->bts_lock_fn = 0u;
     rf->bts_lock_read = 0u;
     c->rf_block_next = 0u;
-    c->slottimer_scale = 12;
     c->tick_svc.clock.rtc_mono = 1000000u;
 
     CHECK(dsp54_rf_synth_port_write(c, 0x31u, lo_b));
@@ -990,7 +977,6 @@ static void test_synth_tune_skips_install_without_mapping(void)
     CHECK(rf->handset.synth_arfcn == ch_b);
     CHECK(c->rf_block_next == 0u);
 
-    g_hot_env.ctsi_rx_block_clock = saved_block_clock;
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 }
 

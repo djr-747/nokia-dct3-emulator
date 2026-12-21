@@ -34,14 +34,14 @@ static inline void dsp54_ports_trace_life(
     unsigned n, const char *event, const char *reason,
     uint64_t host, uint64_t rtc, uint64_t dsp, uint16_t mode, uint16_t desc,
     const CobbaRfContractState *rf, const CobbaRfCaptureSetupState *cap,
-    uint64_t block_next, uint64_t retained_next, unsigned rx)
+    uint64_t block_next, unsigned rx)
 {
     fprintf(stderr,
             "[dsp54] RF-CAP-LIFE #%u ev=%s why=%s host=%llu rtc=%llu dsp=%llu "
             "mode=%04x desc=%04x localqs=%llu fn=%u pos=%u/%c "
             "cap=e%u v%u a%u tok=%u/%u/%u/%u cur=%u/%u src=%llu/%u/%u/%c "
             "fifo=g%u n%u bts=emit:%llu master:%llu cfg:%u asg:%u/%u/%u "
-            "deadline=%llu retained=%llu rx=%u\n",
+            "deadline=%llu rx=%u\n",
             n, event, reason ? reason : "-",
             (unsigned long long)host,
             (unsigned long long)rtc,
@@ -58,8 +58,7 @@ static inline void dsp54_ports_trace_life(
             (unsigned long long)rf->master_qs, rf->config_epoch,
             rf->assignment_generation, rf->assignment_config_epoch,
             rf->assignment_native_config_epoch,
-            (unsigned long long)block_next,
-            (unsigned long long)retained_next, rx);
+            (unsigned long long)block_next, rx);
 }
 
 /* Host-only consumed-source group; no receiver queries or emulated state. */
@@ -210,18 +209,18 @@ static inline void dsp54_ports_trace_p03_handoff(
 static inline void dsp54_ports_trace_portledger(
     char dir, unsigned pa, unsigned val,
     uint64_t host, uint64_t rtc, uint64_t dsp, int have_timers,
-    uint64_t slot_deadline, uint64_t frame_next, unsigned last_mode,
-    unsigned free_valid, uint64_t free_next, unsigned free_generation,
+    uint64_t slot_deadline, uint64_t frame_next,
+    uint64_t rx_next, uint64_t sch_origin,
     const char *pc, const char *pc_source)
 {
     char timers[160];
 
     if (have_timers) {
         (void)snprintf(timers, sizeof timers,
-                       "timers=slot:%llu,frame:%llu,mode:%u,free:%u,next:%llu,gen:%u",
+                       "timers=slot:%llu,frame:%llu,rx_next:%llu,sch:%llu",
                        (unsigned long long)slot_deadline,
-                       (unsigned long long)frame_next, last_mode, free_valid,
-                       (unsigned long long)free_next, free_generation);
+                       (unsigned long long)frame_next, (unsigned long long)rx_next,
+                       (unsigned long long)sch_origin);
     } else {
         (void)snprintf(timers, sizeof timers, "timers=unavailable");
     }
@@ -240,11 +239,10 @@ static inline void dsp54_ports_trace_p29(
     unsigned seq, char dir, unsigned pa, unsigned val,
     uint64_t host, uint64_t rtc, uint64_t dsp, unsigned p03, unsigned p04,
     unsigned counter_count, unsigned counter_period,
-    unsigned counter_shadow_valid, unsigned counter_shadow_period,
-    unsigned counter_shadow_edges, unsigned p0e_last,
+    unsigned p0e_last,
     uint64_t frame_tick_next, uint64_t block_next, uint64_t slot_deadline,
-    unsigned free_valid, uint64_t free_next, unsigned free_generation,
-    unsigned bc_active_value, unsigned bc_active_phasebank,
+    uint64_t rx_next, uint64_t sch_origin,
+    unsigned compare, unsigned rx_compare,
     unsigned bc_selected, unsigned bc_hold, unsigned fcch_stage,
     unsigned fcch_p29_stage, unsigned capture_p29_stage,
     const CobbaRfCaptureSetupState *cap)
@@ -252,9 +250,9 @@ static inline void dsp54_ports_trace_p29(
     fprintf(stderr,
             "[dsp54] P29TRACE #%u dir=%c pa=%02x val=%04x host=%llu "
             "rtc=%llu dsp=%llu p03=%04x p04=%04x "
-            "counter=%u/%u shadow=%u/%u/%u p0e=%04x "
-            "deadline=frame:%llu block:%llu p0f:%llu free:%u/%llu/%u "
-            "bank=p0f:%04x/%u sel:%u hold:%u "
+            "counter=%u/%u p0e=%04x "
+            "deadline=frame:%llu block:%llu p0f:%llu rx_next:%llu sch:%llu "
+            "p0f=%04x rx_compare=%u sel=%u hold=%u "
             "stage=fcch:%u/%u capture:%u "
             "fifo=%u/g%u cap=e%u/v%u/a%u/setup%u/cur%u/%u\n",
             seq, dir, pa, val,
@@ -263,18 +261,13 @@ static inline void dsp54_ports_trace_p29(
             (unsigned long long)dsp,
             p03, p04,
             counter_count, counter_period,
-            counter_shadow_valid,
-            counter_shadow_period,
-            counter_shadow_edges,
             p0e_last,
             (unsigned long long)frame_tick_next,
             (unsigned long long)block_next,
             (unsigned long long)slot_deadline,
-            free_valid,
-            (unsigned long long)free_next,
-            free_generation,
-            bc_active_value,
-            bc_active_phasebank,
+            (unsigned long long)rx_next,
+            (unsigned long long)sch_origin,
+            compare, rx_compare,
             bc_selected,
             bc_hold,
             fcch_stage,
@@ -292,8 +285,7 @@ static inline void dsp54_ports_trace_port040b(
     unsigned mode, unsigned desc, unsigned idx, unsigned limit, unsigned state,
     unsigned local_fn, unsigned local_slot, unsigned local_phase,
     unsigned p0e, unsigned p0f, uint64_t p0f_generation,
-    uint64_t slot_deadline, unsigned slot_qs,
-    unsigned raw_p10, unsigned returned_p10, unsigned frame_len,
+    uint64_t slot_deadline, unsigned p0d, unsigned p10,
     const CobbaRfContractState *rf, unsigned ifr, unsigned ifr_known, unsigned imr)
 {
     fprintf(stderr,
@@ -301,8 +293,7 @@ static inline void dsp54_ports_trace_port040b(
             "pc=%04x pa=%02x val=%04x post_rpt=%u rx=%u "
             "mode=%04x desc=%04x idx=%04x/%04x state=%04x "
             "local=fn:%04x/t3:%u/slot:%04x/phase:%04x "
-            "p0e=%04x p0f=%04x/gen:%llu/deadline:%llu/qs:%u "
-            "p10=raw:%04x/returned:%04x frame_len:%04x "
+            "p0e=%04x p0f=%04x/gen:%llu/deadline:%llu p0d=%04x p10=%04x "
             "air=fn:%u/t3:%u/pos:%u/%c lock:%u master_qs:%llu emit_qs:%llu "
             "ifr=%04x ifr_known=%04x imr=%04x\n",
             seq, kind,
@@ -315,8 +306,7 @@ static inline void dsp54_ports_trace_port040b(
             p0e, p0f,
             (unsigned long long)p0f_generation,
             (unsigned long long)slot_deadline,
-            slot_qs,
-            raw_p10, returned_p10, frame_len,
+            p0d, p10,
             rf->frame, rf->frame % 51u, rf->pos, rf->burst ? rf->burst : '-',
             rf->bts_locked,
             (unsigned long long)rf->master_qs,

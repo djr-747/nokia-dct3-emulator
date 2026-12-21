@@ -69,8 +69,7 @@ static Dsp54ImageResolveError init_with_env(Dct3Machine *machine,
 static void test_backend_lazy_config_reinit(void)
 {
     static const char *const env_names[] = {
-        "DSP54_COSIM", "DSP54_RATIO_NUM",
-        "DSP54_RATIO_DEN", "DSP54_INTVEC",
+        "DSP54_COSIM", "DSP54_RATIO_NUM", "DSP54_RATIO_DEN",
         "DSP54_IMAGE", "DSP54_NODROM", "DSP54_FCCH_EPOCH_TRACE",
         "DSP54_P03_COMPLETION_TRACE", "DSP54_CTSI_P29_SWEEP_TRACE",
         "DSP54_CTSI_P03_CAPTURE_HOLD_TRACE", "DSP54_RX_ADMISSION_TRACE",
@@ -93,7 +92,6 @@ static void test_backend_lazy_config_reinit(void)
     setenv("DSP54_COSIM", "1", 1);
     setenv("DSP54_RATIO_NUM", "11", 1);
     setenv("DSP54_RATIO_DEN", "3", 1);
-    setenv("DSP54_INTVEC", "21", 1);
     setenv("DSP54_IMAGE", "firmware/dsp/rom4/program.be16", 1);
     setenv("DSP54_NODROM", "1", 1);
     setenv("DSP54_FCCH_EPOCH_TRACE", "1", 1);
@@ -112,7 +110,6 @@ static void test_backend_lazy_config_reinit(void)
     CHECK(first && first->state == 1 && first->dsp != 0);
     CHECK(first->cosim_active == 1);
     CHECK(first->sem.ratio_num == 11 && first->sem.ratio_den == 3);
-    CHECK(first->sem.intvec == 21);
     CHECK(g_hot_env.ctsi_fcch_epoch_trace == 1);
     CHECK(g_hot_env.ctsi_p03_completion_trace == 1);
     CHECK(g_hot_env.ctsi_p29_sweep_trace == 1);
@@ -146,7 +143,6 @@ static void test_backend_lazy_config_reinit(void)
      * that lifecycle invalidation—not pointer identity—drives re-parsing. */
     CHECK(second->cosim_active == 1);
     CHECK(second->sem.ratio_num == 11 && second->sem.ratio_den == 3);
-    CHECK(second->sem.intvec == 21);
     CHECK(g_hot_env.ctsi_fcch_epoch_trace == 1);
     CHECK(g_hot_env.ctsi_p03_completion_trace == 1);
     CHECK(g_hot_env.ctsi_p29_sweep_trace == 1);
@@ -164,11 +160,10 @@ static void test_backend_lazy_config_reinit(void)
      * must retire it rather than allowing a pre-lazy tick to leak old output. */
     second->rf_block_next = 1234u;
     second->rf_block_generation = 7u;
-    second->rf_block_retained_valid = 1;
-    second->free_frame_valid = 1;
-    second->free_frame_next = 5678u;
-    second->epoch.p0f_armed = 1;
-    second->counter.valid = 1;
+    second->sch_frame_origin = 1234u;
+    second->rx_frame_next = 5678u;
+    second->ctsi_rx_capture_selected = 1;
+    second->ctsi_rx_compare_selected = 1;
     second->cobba_par.iq = 0x1234u;
     second->p39.phase = 2u;
     second->p27_tx.active = 2u;
@@ -180,10 +175,9 @@ static void test_backend_lazy_config_reinit(void)
     CHECK(second->state == 0 && second->dsp == 0);
     CHECK(mad2_dsp_c54x.snapshot_size(second) == 0u);
     CHECK(second->rf_block_next == 0u &&
-          second->rf_block_generation == 0u &&
-          !second->rf_block_retained_valid);
-    CHECK(!second->free_frame_valid && second->free_frame_next == 0u);
-    CHECK(!second->epoch.p0f_armed && !second->counter.valid);
+          second->rf_block_generation == 0u);
+    CHECK(!second->sch_frame_origin && !second->rx_frame_next);
+    CHECK(!second->ctsi_rx_capture_selected && !second->ctsi_rx_compare_selected);
     CHECK(second->cobba_par.iq == 0u && second->p39.phase == 0u);
     CHECK(second->p27_tx.active == 0u && second->p27_tx.count == 0u);
     mad2_dsp_c54x_ensure_init(m);
@@ -336,9 +330,9 @@ int cobba_serial_contract_test(void)
  * port reads. ARFCN 1 at -60 dBm over a -110 dBm floor gives delta=50 dB
  * → meas 0x160+400=0x02F0, reg6 0x010+3=0x0013; ARFCN 2 at -80 dBm gives
  * delta=30 dB → meas 0x160+240=0x0250, reg6 0x010+1=0x0011; dead air
- * presents meas 0x0000 with reg5/6 at their defaults. The AGC cell
- * (port 0x0D) deliberately stays at the 0x160 nominal: it drives the
- * closed-loop TX power control, which vetoes uplink emission otherwise. */
+ * presents meas 0x0000 with reg5/6 at their defaults. The ROM4 P0D frame
+ * phase is programmed independently below; it must not be replaced by the
+ * COBBA's separate AGC state (whose default remains 0x0160). */
 static uint16_t join_serial_reg(Dsp54BridgeCtx *c, unsigned reg)
 {
     c54x_port_write(c, 0x2C, (uint16_t)(0x10u | (reg & 0x0Fu)));
@@ -383,6 +377,20 @@ static void join_lock(CobbaRfState *rf)
     cobba_rf_align_sch(&cobba_owner);
 }
 
+static void join_program_p0d_phase(Dsp54BridgeCtx *c)
+{
+    c54x_port_write(c, 0x0Eu, 4999u);
+    c54x_port_write(c, 0x0Du, 1234u);
+    CHECK(c54x_port_read(c, 0x0Du) == 1234u);
+}
+
+static void join_check_next_p0d_phase(Dsp54BridgeCtx *c, uint16_t expected)
+{
+    /* The local phase advances once per twelve MCU clock counts. */
+    c->tick_svc.clock.rtc_mono += 12u;
+    CHECK(c54x_port_read(c, 0x0Du) == expected);
+}
+
 int cobba_meas_join_contract_test(void)
 {
     static const char *const knob_names[] = {
@@ -417,6 +425,10 @@ int cobba_meas_join_contract_test(void)
     CHECK(c != NULL);
     join_attach_serving_rf(c, "1:-60,2:-80");
 
+    /* Program the independent ROM4 frame phase before exercising the RF
+     * measurement path. P0D is no longer the COBBA AGC value. */
+    join_program_p0d_phase(c);
+
     /* Unlocked tune of the serving carrier (v2: no lock needed): the
      * tuned carrier's power latches; AGC stays at the 0x160 nominal. */
     join_tune(c, 0x2727u); /* LEGACY N = 5030 + 1 */
@@ -424,7 +436,9 @@ int cobba_meas_join_contract_test(void)
     CHECK(join_rf.bts_locked == 0);
     CHECK(c54x_port_read(c, 0x3A) == 0x02F0);
     CHECK(c54x_port_read(c, 0x3B) == 0x02F0);
-    CHECK(c54x_port_read(c, 0x0D) == 0x0160);
+    join_check_next_p0d_phase(c, 1235u);
+    CHECK(c->cobba_par.agc == 0x0160u);
+    CHECK(c->cobba_par.pin_agc == 0u);
     CHECK(c54x_port_read(c, 0x38) == 0x0040);
     CHECK(join_serial_reg(c, 5) == 0x02F0);
     CHECK(join_serial_reg(c, 6) == 0x0013);
@@ -438,7 +452,8 @@ int cobba_meas_join_contract_test(void)
     CHECK(join_rf.bts_locked == 1);
     CHECK(c54x_port_read(c, 0x3A) == 0x02F0);
     CHECK(c54x_port_read(c, 0x3B) == 0x02F0);
-    CHECK(c54x_port_read(c, 0x0D) == 0x0160);
+    join_check_next_p0d_phase(c, 1236u);
+    CHECK(c->cobba_par.agc == 0x0160u);
     CHECK(c54x_port_read(c, 0x38) == 0x0040);
     CHECK(join_serial_reg(c, 5) == 0x02F0);
     CHECK(join_serial_reg(c, 6) == 0x0013);
@@ -452,7 +467,8 @@ int cobba_meas_join_contract_test(void)
     CHECK(join_rf.bts_locked == 1);
     CHECK(c54x_port_read(c, 0x3A) == 0x0250);
     CHECK(c54x_port_read(c, 0x3B) == 0x0250);
-    CHECK(c54x_port_read(c, 0x0D) == 0x0160);
+    join_check_next_p0d_phase(c, 1237u);
+    CHECK(c->cobba_par.agc == 0x0160u);
     CHECK(join_serial_reg(c, 5) == 0x0250);
     CHECK(join_serial_reg(c, 6) == 0x0011);
 
@@ -463,7 +479,8 @@ int cobba_meas_join_contract_test(void)
     CHECK(join_rf.handset.synth_arfcn == 3);
     CHECK(c54x_port_read(c, 0x3A) == 0x0000);
     CHECK(c54x_port_read(c, 0x3B) == 0x0000);
-    CHECK(c54x_port_read(c, 0x0D) == 0x0160);
+    join_check_next_p0d_phase(c, 1238u);
+    CHECK(c->cobba_par.agc == 0x0160u);
     CHECK(c54x_port_read(c, 0x38) == 0x0040);
     CHECK(join_serial_reg(c, 5) == COBBA_REG5_DEFAULT);
     CHECK(join_serial_reg(c, 6) == COBBA_REG6_DEFAULT);
@@ -478,7 +495,8 @@ int cobba_meas_join_contract_test(void)
     CHECK(join_rf.bts_locked == 1);
     CHECK(c54x_port_read(c, 0x3A) == 0x02F0);
     CHECK(c54x_port_read(c, 0x3B) == 0x02F0);
-    CHECK(c54x_port_read(c, 0x0D) == 0x0160);
+    join_check_next_p0d_phase(c, 1239u);
+    CHECK(c->cobba_par.agc == 0x0160u);
     CHECK(join_serial_reg(c, 5) == 0x02F0);
     CHECK(join_serial_reg(c, 6) == 0x0013);
     cobba_meas_join_update(c, 1u);
@@ -496,6 +514,7 @@ int cobba_meas_join_contract_test(void)
     CHECK(join_serial_reg(c, 5) == 0x0250);
     CHECK(join_serial_reg(c, 6) == 0x0011);
     CHECK(c54x_port_read(c, 0x38) == 0x0040);
+    join_check_next_p0d_phase(c, 1240u);
     CHECK((dsp54_data_peek(c->dsp, 0x195Du) & 0x0300u) == 0x0000u);
     join_tune(c, 0x2729u); /* unknown: floor, still no done bits */
     CHECK(c54x_port_read(c, 0x3A) == 0x0000);
@@ -503,24 +522,29 @@ int cobba_meas_join_contract_test(void)
     CHECK(join_serial_reg(c, 5) == COBBA_REG5_DEFAULT);
     CHECK(join_serial_reg(c, 6) == COBBA_REG6_DEFAULT);
     CHECK(c54x_port_read(c, 0x38) == 0x0040);
+    join_check_next_p0d_phase(c, 1241u);
     CHECK((dsp54_data_peek(c->dsp, 0x195Du) & 0x0300u) == 0x0000u);
 
     c->tick_svc.radio.rf = NULL;
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 
-    /* Never-valid: a fresh context that only tunes dead air never latches,
-     * so the static defaults stand exactly as before the hold change. */
+    /* Never-valid COBBA conversion: the independent programmed phase still
+     * advances, and a pinned AGC value stays separate from P0D. */
+    setenv("DSP54_COBBA_AGC", "0x02AA", 1);
     machine_init(&mach, &model_5110);
     m = &mach.mad2;
     mad2_dsp_c54x_ensure_init(m);
     c = (Dsp54BridgeCtx *)m->dsp_backend;
     CHECK(c != NULL);
     join_attach_serving_rf(c, "1:-60,2:-80");
+    join_program_p0d_phase(c);
     join_tune(c, 0x2729u); /* LEGACY N = 5030 + 3: unknown channel */
     CHECK(join_rf.handset.synth_arfcn == 3);
     CHECK(c54x_port_read(c, 0x3A) == 0x0000);
     CHECK(c54x_port_read(c, 0x3B) == 0x0000);
-    CHECK(c54x_port_read(c, 0x0D) == 0x0160);
+    join_check_next_p0d_phase(c, 1235u);
+    CHECK(c->cobba_par.agc == 0x02AAu);
+    CHECK(c->cobba_par.pin_agc == 1u);
     CHECK(c54x_port_read(c, 0x38) == 0x0040);
     CHECK(join_serial_reg(c, 5) == COBBA_REG5_DEFAULT);
     CHECK(join_serial_reg(c, 6) == COBBA_REG6_DEFAULT);
@@ -529,6 +553,7 @@ int cobba_meas_join_contract_test(void)
 
     /* Explicit overrides pin their field: an unlocked serving tune joins
      * around the pinned MEASA value instead of overwriting it. */
+    unsetenv("DSP54_COBBA_AGC");
     setenv("DSP54_COBBA_MEASA", "0x123", 1);
     machine_init(&mach, &model_5110);
     m = &mach.mad2;

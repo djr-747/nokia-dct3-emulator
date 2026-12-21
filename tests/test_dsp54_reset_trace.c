@@ -82,8 +82,6 @@ int main(void)
         "-> reset vec 0xFF80 @dsp_steps=45k\n"
         "[dsp54] DSPRST: DSP HELD in reset (0x20002 bit0=0) "
         "@dsp_steps=46k\n"
-        "[dsp54] RING-DOORBELL(legacy) [0x20008] bit1 -> vec 18 "
-        "@dsp_steps=47k\n"
         "[dsp54] MDISND-INJECT invalid or over-capacity spec; disarmed\n"
         "[dsp54] MDISND-INJECT #3 rejected tail=4 head=5 ring_words=64 "
         "record_words=12 (requires empty ring + one spare word)\n"
@@ -154,12 +152,6 @@ int main(void)
     memset(&event, 0, sizeof event);
     event.kind = DSP54_RESET_TRACE_HELD;
     event.dsp_steps = 46000u;
-    dsp54_reset_trace_emit(&event);
-
-    memset(&event, 0, sizeof event);
-    event.kind = DSP54_RESET_TRACE_RING_DOORBELL;
-    event.dsp_steps = 47000u;
-    event.intvec = 18;
     dsp54_reset_trace_emit(&event);
 
     memset(&event, 0, sizeof event);

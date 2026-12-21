@@ -6,17 +6,11 @@ import re
 import subprocess
 
 
-# Stock NSE-1 v5.30 uplink references for this exact key and peer replay.
-# Firmware CLKMD, W64, BLS-2. With air-driven release the first 17 frames
-# still hash to 3562B5BC / 96786252. One final speech block spans FN
-# 8922..8929, after which the phone sends DISC at 8931.
-REFERENCES = (
-    (None, 18, "54754D39"),
-    ("handsfree", 18, "769AEBD3"),
-)
-
-
-def check_replay(root, directory, binary, accessory, frames, codec_hash):
+# Stock NSE-1 v5.30, BLS-2, clear mode. No microphone samples are
+# supplied. The firmware selects MIC2/EAR or MIC1/HF, but the encoded
+# uplink is identical. non_silence counts frames differing from the
+# canonical GSM-FR silence frame, not audible speech.
+def check_replay(root, directory, binary, accessory):
     name = "guard_5110_four_leg"
     if accessory:
         name += f"_{accessory}"
@@ -28,6 +22,7 @@ def check_replay(root, directory, binary, accessory, frames, codec_hash):
                GUI="0", DSP54_PRIVATE_OBS="1", MDILOG="2", GSM_MIXED_CHAIN="1",
                GSM_LIVE_PEER="0", GSM_BTS_CIPHER="A5/0", GSM_CALL_MO_NETWORK_CLEAR="1",
                REPLAY="tests/fixtures/mixed-chain-4leg-replay-relative.json",
+               TMPDIR=str(directory), SIM_OUT=str(directory / f"{name}.swiccfs"),
                LCDOUT=str(directory / f"{name}.pgm"))
     if accessory:
         env["AUDIO_ACCESSORY"] = accessory
@@ -41,10 +36,10 @@ def check_replay(root, directory, binary, accessory, frames, codec_hash):
     result = subprocess.run([root / "tools/cap.sh", "-m", "64", log, "--", "stdbuf", "-oL",
                              *cmd], env=env, cwd=root)
     checks = (r"^\[gsm-mixed\] FINAL VERDICT=PASS transitions=4 replay=37/37$",
-              r"^REG-RESULT final verdict=REGISTERED .*reset_count=0 ",
-              rf"^\[a1-tch\] decoded={frames} .*non_silence={frames} "
-              rf"codec_hash={codec_hash} source_gen=1189\.\.2060 "
-              r"burst_fn=5148\.\.8929 .*errors=0/0/0$")
+              r"^REG-RESULT final verdict=REGISTERED .*reset_count=0 .*handset_stable=1 ",
+              r"^\[a1-tch\] decoded=21 .*return_failed=0 non_silence=21 "
+              r"codec_hash=EE7472DE source_gen=1351\.\.2222 "
+              r"burst_fn=5850\.\.9631 .*errors=0/0/0$")
     found = set()
     with log.open(errors="replace") as stream:
         for line in stream:
@@ -63,8 +58,8 @@ def main():
     root = Path(__file__).resolve().parents[2]
     directory = args.out.resolve()
     directory.mkdir(parents=True, exist_ok=True)
-    for reference in REFERENCES:
-        check_replay(root, directory, args.binary, *reference)
+    for accessory in (None, "handsfree"):
+        check_replay(root, directory, args.binary, accessory)
 
 
 if __name__ == "__main__":

@@ -75,12 +75,12 @@ static inline uint32_t dsp_hpi_join_read32(uint32_t address, uint16_t high, uint
     return rotate ? (word >> rotate) | (word << (32u - rotate)) : word;
 }
 
-/* DSPINT is bit 2 of the big-endian DSPIF halfword. A byte store can
- * strobe it only through the low byte lane. */
+/* Both byte strobes reach DSPINT. Unlike the ARM interrupt controller,
+ * DSPIF also accepts the same command in the low bits of a halfword. */
 static inline int dsp_hpi_dspint_asserted(uint32_t address, int size, uint32_t value)
 {
-    return (value & 4u) &&
-           (address == 0x30001u || (address == 0x30000u && size >= 2));
+    return (address == 0x30000u || address == 0x30001u) &&
+           size > 0 && (value & 4u);
 }
 
 typedef struct DspHpiWrite {

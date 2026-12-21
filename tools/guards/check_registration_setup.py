@@ -18,44 +18,11 @@ from pathlib import Path
 EXPECTED_LCD_MD5 = "a29602151818e644989129665d31aa73"
 EXPECTED_STATE_PC = 0x0022205A
 EXPECTED_SERVICE_PC = 0x0021FFA0
-# Historical 50M pin: 42,064,072 (then attributed to the FCCH stale-origin
-# re-anchor plus Timer0/IRQ4 doorbell fix). Three source-pinned clean-HEAD
-# captures on 2026-10-14 instead reached 42,064,653 with matching MDI/state/LCD
-# semantics and no reset; that was the prior main pin. The A0 current-tree
-# capture reached 42,063,732, 921 steps early versus clean HEAD. Preserve that
-# as a timing-gap observation, not a replacement oracle. Provenance and the
-# isolated timing experiments are in and
-#.
-# Earlier pins belong to earlier configurations: 91,079,650 at 50M/105M-era
-# (Telstra identity + 8 kHz COBBA frame clock), and 91,079,135 in the virgin-FF
-# LOCI era. The former 105M deeper-idle LCD hash was 16ead07d7fc30e81580b35bd45cf73ba.
-# RX-gated receive INT0 advanced registration by 2696 instructions;
-# its 160M control preserved registration and native reports.
-# ROM4 receive pair alignment: the supporting 50M probe matched the full
-# FN 0x0795 UA and pinned LCD. The accepted follow-up records servewatch one
-# instruction before RAMWATCH, so the current exact pin is the RAMWATCH store
-# at 42,064,099 (servewatch observes 42,064,098).
-# The ROM4 receive-window and compare changes moved this store to
-# 42,039,508. Keeping P10 running at the SCH handoff moves it to
-# 42,039,490 with the same PC, LCD and registered-idle outcome. Seeding the
-# replacement P10 counter from the same FCCH origin as the SCH deadline
-# moves it to 42,039,505 with those same registration checks.
-# The empty NSE-1 connector advances the same service store to 42,009,728.
-# The matched prior build retains 42,039,505 and the same standby LCD.
-# Elapsed DSP cycle grants move the same organic store to 43,014,572.
-# The clean FIRE result skips the nominal burst-correction path, moving the
-# first full BCCH report ten steps earlier and this store nine steps earlier.
-# The same trace binary with PA38 pinned to 0x40 reproduces 41,999,957.
-# NSE-1 v5.30 uses a different CCONT sampling sequence with the BLS-2.
-# On this same binary the old BSI alone gives 42,000,021. Restoring
-# VBATT=0x2C0 as well as BSI=0x150 reproduces 41,999,948. In every
-# case the service PC and the entire standby LCD are identical.
-# NSE-1 v5.30 reaches service 1,094 instructions earlier after restoring
-# settings. Replaying the previous chip on the same binary gives 43,048,404.
-# Both reach the same PC, register and hold the identical standby display.
-# Both MAD reset programs place the service store five steps later.
-EXPECTED_SERVICE_STEP = 43_047_315
-EXPECTED_STEPS = 50_000_000
+# NSE-1 v5.30 with factory settings, BLS-2 and the empty connector.
+# With the measured frame clock, RAMWATCH observes the same store
+# one step after servewatch. The BTS completes registration at 61,451,989.
+EXPECTED_SERVICE_STEP = 57_328_626
+EXPECTED_STEPS = 75_000_000
 EXPECTED_3310_STEPS = 100_000_000
 
 BUDGET_RE = re.compile(r"^\s*budget\s*:\s*(?P<steps>[0-9]+)\s+insns\s*$")
@@ -450,6 +417,12 @@ def main() -> int:
                 f"service latch left 0x80 at trace line {line} "
                 f"(step {step}: {old:02X} -> {new:02X})"
             )
+
+    if not any(re.match(r"^REG-BTS stage=COMPLETE .* arfcn=1 step=", line) for line in lines):
+        errors.append("missing BTS registration completion on ARFCN 1")
+    if not any(re.match(rf"^REG-RESULT final verdict=REGISTERED step={args.steps} "
+                        r"reset_count=0 .* handset_stable=1(?: |$)", line) for line in lines):
+        errors.append("registration did not hold through the requested budget")
 
     if lcd_md5 != EXPECTED_LCD_MD5:
         errors.append(

@@ -541,15 +541,15 @@ static void test_rom6_request_bridge_paths(void)
      * catalog-selected image before the post-write IO_FIQ_ACT callback. */
     CHECK(c->dsp == NULL);
     CHECK(mach.dsp_image.protocol == DSP54_RF_PROTOCOL_ROM6);
-    dsp54_bridge_requests_init(&c->requests);
+    CHECK((mach.mad2.fiq_pending & 3u) == 2u);
     dsp54_rf_edge_fault_test_termination(1, 1);
     before = dsp54_rf_edge_fault_test_termination_count();
-    mad2_write(&mach, 0u, 0x00020008u, 2, 0x0002u);
+    mad2_write(&mach, 0u, 0x00020008u, 2, 0x0200u);
     CHECK(c->dsp != NULL);
     CHECK(c->selected_image_protocol_valid == 1u);
     CHECK(c->selected_image_protocol == (uint8_t)DSP54_RF_PROTOCOL_ROM6);
-    CHECK(c->requests.pending == 0x0002u);
-    CHECK(c->requests.mask_valid == 0u);
+    CHECK(c->requests.pending == 0x040Bu);
+    CHECK(c->requests.mask_valid && c->requests.mask == 0xFFFFu);
     CHECK((mach.mad2.fiq_pending & 0x02u) == 0u);
     CHECK(c->dsp != NULL);
     if (!c->dsp) {
@@ -557,26 +557,25 @@ static void test_rom6_request_bridge_paths(void)
                                  mad2_active_dsp(&mach.mad2));
         return;
     }
-    /* The first cold strobe is retained through DSP hold. CMDLEVEL is inert
-     * while held; after release its first unknown-mask sample is possible. */
+    /* The fully masked cold request survives hold and release. */
     mad2_write(&mach, 0u, 0x00020002u, 2, 0x0000u);
-    CHECK(c->requests.pending == 0x0002u);
-    CHECK(c->requests.mask_valid == 0u);
-    cmdlevel_eval(mach.mad2.dsp_steps);
+    CHECK(c->requests.pending == 0x040Bu);
+    CHECK(c->requests.mask_valid && c->requests.mask == 0xFFFFu);
+    cmdlevel_eval();
     CHECK(dsp54_rf_edge_fault_test_termination_count() == before);
-    CHECK(c->requests.pending == 0x0002u);
+    CHECK(c->requests.pending == 0x040Bu);
     mad2_write(&mach, 0u, 0x00020002u, 2, 0x0001u);
     c->tick_svc = machine_dsp_tick_services(&mach);
     dsp54_bridge_activate_ctx(c);
     before = dsp54_rf_edge_fault_test_termination_count();
-    cmdlevel_eval(mach.mad2.dsp_steps);
+    cmdlevel_eval();
     CHECK(dsp54_rf_edge_fault_test_termination_count() == before);
-    CHECK(c->requests.pending == 0x0002u);
-    CHECK(c->requests.mask_valid == 0u);
-    CHECK(c->requests.line == DSP54_REQUEST_LINE_UNKNOWN);
+    CHECK(c->requests.pending == 0x040Bu);
+    CHECK(c->requests.mask_valid && c->requests.mask == 0xFFFFu);
+    CHECK(c->requests.line == DSP54_REQUEST_LINE_LOW);
     c54x_port_write(c, 0x02u, 0xFFFFu);
     c54x_port_write(c, 0x01u, 0x0002u);
-    CHECK(c->requests.pending == 0u);
+    CHECK(c->requests.pending == 0x0409u);
     CHECK(c->requests.mask_valid == 1u);
     dsp54_rf_edge_fault_test_termination(0, 1);
 
@@ -584,7 +583,6 @@ static void test_rom6_request_bridge_paths(void)
     c->selected_image_protocol = (uint8_t)DSP54_RF_PROTOCOL_ROM6;
     c->selected_image_protocol_valid = 1u;
     c->dsp_run = 1;
-    c->slottimer_knob = 1;
     dsp54_bridge_activate_ctx(c);
     dsp54_bridge_requests_init(&c->requests);
     dsp54_hpi_write(c->dsp, 0x000100A8u, 0x840Au);
@@ -603,9 +601,8 @@ static void test_rom6_request_bridge_paths(void)
     CHECK(dsp54_bridge_requests_assert(c, now, 0x0008u) == 0u);
     CHECK(dsp54_rf_edge_fault_test_termination_count() == before);
     before = dsp54_rf_edge_fault_test_termination_count();
-    cmdlevel_eval(now.dsp_steps);
+    cmdlevel_eval();
     CHECK(dsp54_rf_edge_fault_test_termination_count() == before);
-    CHECK(c->cmdlevel_state == 0);
     CHECK(c->requests.line == DSP54_REQUEST_LINE_UNKNOWN);
     {
         Dsp54Status status;
@@ -634,8 +631,6 @@ static void test_rom6_request_bridge_paths(void)
         CHECK(status.st1 & 0x0800u);
 
         g_hot_env.init = 1;
-        c->cmdlevel_knob = 1;
-        c->slottimer_knob = 1;
         dsp54_bridge_activate_ctx(c);
         c54x_port_write(c, 0x02u, 0xFFF7u);
         CHECK(c->requests.pending == 0x0008u);
@@ -661,13 +656,12 @@ static void test_rom6_request_bridge_paths(void)
                       DSP54_RF_COUNTER_INCLUDE_CURRENT,
                       &first_due) == DSP54_RF_COUNTER_OK);
             c->rf_frame_counter.compare_armed = 1u;
-            c->slottimer_deadline = first_due;
-            c->slottimer_qs = 5000u;
-            fires_before = c->slottimer_fires;
+            c->rf_frame_counter.fine_deadline = first_due;
+            fires_before = c->rf_frame_counter.fine_matches;
             now.mono_cycles = first_due;
             now.dsp_steps = first_due;
-            dsp54_ctsi_test_service_slottimer(now, rf);
-            CHECK(c->slottimer_fires == fires_before + 1u);
+            dsp54_bridge_slottimer_service(c, now);
+            CHECK(c->rf_frame_counter.fine_matches == fires_before + 1u);
             CHECK(c->requests.pending == 0x0008u);
             CHECK(c->requests.line == DSP54_REQUEST_LINE_HIGH);
             CHECK(c->cmdlevel_edges == edges_before);
@@ -679,11 +673,11 @@ static void test_rom6_request_bridge_paths(void)
             dsp54_status(c->dsp, &status);
             CHECK((status.ifr_known & (1u << 1)) != 0u);
             CHECK((status.ifr & (1u << 1)) == 0u);
-            fires_before = c->slottimer_fires;
-            now.mono_cycles = c->slottimer_deadline;
+            fires_before = c->rf_frame_counter.fine_matches;
+            now.mono_cycles = c->rf_frame_counter.fine_deadline;
             now.dsp_steps = now.mono_cycles;
-            dsp54_ctsi_test_service_slottimer(now, rf);
-            CHECK(c->slottimer_fires == fires_before + 1u);
+            dsp54_bridge_slottimer_service(c, now);
+            CHECK(c->rf_frame_counter.fine_matches == fires_before + 1u);
             CHECK(c->requests.pending == 0x0008u);
             CHECK(c->requests.line == DSP54_REQUEST_LINE_HIGH);
             CHECK(c->cmdlevel_edges == edges_before);
@@ -717,7 +711,7 @@ static void test_rom6_request_bridge_paths(void)
             c54x_port_write(c, 0x0Fu, 0x09C4u);
             CHECK(c->rf_frame_counter.compare_armed != 0u);
             CHECK(c->rf_frame_counter.compare == 0x09C4u);
-            CHECK(c->ctsi_port0f_active_value == 0x09C4u);
+            CHECK(c->rf_frame_counter.compare == 0x09C4u);
             c54x_port_write(c, 0x21u, 0x0A00u);
             for (unsigned i = 0u; i < 15u; ++i)
                 c54x_port_write(c, 0x27u, words[i]);
@@ -727,50 +721,50 @@ static void test_rom6_request_bridge_paths(void)
             CHECK(!memcmp(c->p27_tx.words, words, sizeof words));
 
             c54x_port_write(c, 0x0Fu, 0x0BB8u);
-            due = c->slottimer_deadline;
+            due = c->rf_frame_counter.fine_deadline;
             CHECK(due > 120000u);
-            fires_before = c->slottimer_fires;
+            fires_before = c->rf_frame_counter.fine_matches;
             now.mono_cycles = due - 1u;
             now.dsp_steps = due - 1u;
-            dsp54_ctsi_test_service_slottimer(now, rf);
-            CHECK(c->slottimer_fires == fires_before && c->p27_tx.active == 2u);
+            dsp54_bridge_slottimer_service(c, now);
+            CHECK(c->rf_frame_counter.fine_matches == fires_before && c->p27_tx.active == 2u);
             now.mono_cycles = now.dsp_steps = due;
             c->selected_image_protocol_valid = 0u;
-            dsp54_ctsi_test_service_slottimer(now, rf);
-            CHECK(c->slottimer_fires == fires_before && c->p27_tx.active == 2u);
+            dsp54_bridge_slottimer_service(c, now);
+            CHECK(c->rf_frame_counter.fine_matches == fires_before && c->p27_tx.active == 2u);
             c->selected_image_protocol_valid = 1u;
-            dsp54_ctsi_test_service_slottimer(now, rf);
-            CHECK(c->slottimer_fires == fires_before + 1u);
+            dsp54_bridge_slottimer_service(c, now);
+            CHECK(c->rf_frame_counter.fine_matches == fires_before + 1u);
             CHECK(c->p27_tx.active == 2u && c->p27_tx_request_valid == 1u);
             CHECK(c->requests.pending & 0x0008u);
 
             timed_output_test_clock(c, due + 12u);
             c54x_port_write(c, 0x0Fu, 0x09C4u);
-            due = c->slottimer_deadline;
-            fires_before = c->slottimer_fires;
+            due = c->rf_frame_counter.fine_deadline;
+            fires_before = c->rf_frame_counter.fine_matches;
             now.mono_cycles = now.dsp_steps = due;
-            dsp54_ctsi_test_service_slottimer(now, rf);
-            CHECK(c->slottimer_fires == fires_before + 1u);
+            dsp54_bridge_slottimer_service(c, now);
+            CHECK(c->rf_frame_counter.fine_matches == fires_before + 1u);
             CHECK(c->p27_tx.active == 0u && !c->p27_tx_request_valid);
             CHECK(c->p27_tx_request_cycle == 0u);
             CHECK(!memcmp(c->p27_tx.words, words, sizeof words));
             CHECK(c->rf_frame_counter.compare_armed != 0u);
-            CHECK(c->slottimer_deadline > due);
-            dsp54_ctsi_test_service_slottimer(now, rf);
-            CHECK(c->slottimer_fires == fires_before + 1u);
+            CHECK(c->rf_frame_counter.fine_deadline > due);
+            dsp54_bridge_slottimer_service(c, now);
+            CHECK(c->rf_frame_counter.fine_matches == fires_before + 1u);
             CHECK(c->p27_tx.active == 0u);
         }
     }
 
-    /* PA2 has no guessed reset value: a firmware PORTW establishes the mask.
-     * A fully masked pending timer request remains latched, with CMDLEVEL low. */
+    /* A PORTW also establishes a mask for an unbound sampler. A masked
+     * pending timer request remains latched with CMDLEVEL low. */
     c54x_port_write(c, 0x02u, 0xFFFFu);
     CHECK(c->requests.mask_valid == 1u);
     CHECK(c->requests.mask == 0xFFFFu);
     CHECK(c54x_port_read(c, 0x02u) == 0xFFFFu);
     CHECK(c54x_port_read(c, 0x01u) == 0x0008u);
-    cmdlevel_eval(now.dsp_steps);
-    CHECK(c->cmdlevel_state == 0);
+    cmdlevel_eval();
+    CHECK(c->requests.line == DSP54_REQUEST_LINE_LOW);
     CHECK(dsp54_hpi_read(c->dsp, 0x000100AAu) == 0xA55Au);
 
     /* Exercise the production MCU HPI wrapper with the timer knob enabled.
@@ -791,16 +785,14 @@ static void test_rom6_request_bridge_paths(void)
      * the arbitrary API payload (including bit 3) stays byte-for-byte. */
     CHECK(c54x_port_read(c, 0x01u) == 0x0008u);
     CHECK(dsp54_hpi_read(c->dsp, 0x000100A8u) == 0x8402u);
-    cmdlevel_eval(now.dsp_steps);
-    CHECK(c->cmdlevel_state == 1);
+    cmdlevel_eval();
+    CHECK(c->requests.line == DSP54_REQUEST_LINE_HIGH);
     c54x_port_write(c, 0x01u, 0x001Cu);
     CHECK(c->requests.pending == 0u);
-    CHECK(c->cmdlevel_state == 0);
+    CHECK(c->requests.line == DSP54_REQUEST_LINE_LOW);
     CHECK(c54x_port_read(c, 0x01u) == 0u);
 
-    /* Reciprocal-latch experiment. Even with no pending request or FIQ1 bit,
-     * a DSP PA1 bit1 write raises FIQ1 (bootstrap/strobe candidate). The MCU
-     * W1C write then posts request bit1, including when FIQ1 was already clear. */
+    /* PA1.1 returns FIQ1. A repeated ARM acknowledgement coalesces. */
     mach.mad2.fiq_pending &= (uint8_t)~0x02u;
     CHECK(c->requests.pending == 0u);
     CHECK((mach.mad2.fiq_pending & 0x02u) == 0u);
@@ -808,10 +800,10 @@ static void test_rom6_request_bridge_paths(void)
     c54x_port_write(c, 0x01u, 0x0002u);
     CHECK(c->requests.pending == 0u);
     CHECK((mach.mad2.fiq_pending & 0x02u) != 0u);
-    mad2_write(&mach, 0u, 0x00020008u, 2, 0x0002u);
+    mad2_write(&mach, 0u, 0x00020008u, 2, 0x0200u);
     CHECK(c->requests.pending == 0x0002u);
     CHECK((mach.mad2.fiq_pending & 0x02u) == 0u);
-    mad2_write(&mach, 0u, 0x00020008u, 2, 0x0002u);
+    mad2_write(&mach, 0u, 0x00020008u, 2, 0x0200u);
     CHECK(c->requests.pending == 0x0002u); /* repeated strobe coalesces */
     CHECK((mach.mad2.fiq_pending & 0x02u) == 0u);
     CHECK(dsp54_hpi_read(c->dsp, 0x000100A8u) == 0x8402u);
@@ -819,14 +811,14 @@ static void test_rom6_request_bridge_paths(void)
     CHECK(c->requests.pending == 0u);
     CHECK((mach.mad2.fiq_pending & 0x02u) != 0u);
     CHECK(dsp54_hpi_read(c->dsp, 0x000100A8u) == 0x8402u);
-    mad2_write(&mach, 0u, 0x00020008u, 2, 0x0002u);
+    mad2_write(&mach, 0u, 0x00020008u, 2, 0x0200u);
     CHECK((mach.mad2.fiq_pending & 0x02u) == 0u);
     CHECK(c->requests.pending == 0x0002u);
 
     /* An activated but non-current bridge can retain its own peripheral
      * request without driving the active context's CMDLEVEL comparator. */
     dsp54_bridge_requests_ack(c, 0x0002u);
-    cmdlevel_eval(now.dsp_steps);
+    cmdlevel_eval();
     dsp54_bridge_requests_init(&other.requests);
     other.selected_image_protocol = (uint8_t)DSP54_RF_PROTOCOL_ROM6;
     other.selected_image_protocol_valid = 1u;
@@ -836,14 +828,14 @@ static void test_rom6_request_bridge_paths(void)
     CHECK(other.requests.pending == 0u);
     dsp54_bridge_activate_ctx(c);
     dsp54_bridge_requests_ack(c, 0x0002u);
-    cmdlevel_eval(now.dsp_steps);
+    cmdlevel_eval();
 
     dsp54_mcu_hpi_write(0x000100A8u, 0x840Au);
     CHECK(dsp54_hpi_read(c->dsp, 0x000100A8u) == 0x840Au);
     CHECK(c->requests.pending == 0u);
     CHECK((mach.mad2.fiq_pending & 0x02u) == 0u);
-    cmdlevel_eval(now.dsp_steps);
-    CHECK(c->cmdlevel_state == 0);
+    cmdlevel_eval();
+    CHECK(c->requests.line == DSP54_REQUEST_LINE_LOW);
     CHECK(dsp54_hpi_read(c->dsp, 0x000100A8u) == 0x840Au);
     CHECK(dsp54_hpi_read(c->dsp, 0x000100AAu) == 0xA55Au);
 
@@ -860,21 +852,21 @@ static void test_rom6_request_bridge_paths(void)
         dsp54_hpi_write(c->dsp, 0x000100A8u, 0x8408u);
         dsp54_mcu_hpi_write(0x000100A4u, 0x0010u);
         dsp54_hpi_write(c->dsp, 0x000100A6u, 0x0010u);
-        cmdlevel_eval(mach.mad2.dsp_steps);
+        cmdlevel_eval();
         c54x_tick(c, &cursor_svc);
         CHECK((c->requests.pending & 0x0002u) == 0u);
         CHECK((mach.mad2.fiq_pending & 0x02u) == 0u);
         CHECK(dsp54_hpi_read(c->dsp, 0x000100A8u) == 0x8408u);
 
         dsp54_mcu_hpi_write(0x000100A4u, 0x0014u);
-        cmdlevel_eval(mach.mad2.dsp_steps);
+        cmdlevel_eval();
         c54x_tick(c, &cursor_svc);
         CHECK((c->requests.pending & 0x0002u) == 0u);
         CHECK((mach.mad2.fiq_pending & 0x02u) == 0u);
         CHECK(dsp54_hpi_read(c->dsp, 0x000100A8u) == 0x8408u);
 
         dsp54_hpi_write(c->dsp, 0x000100A6u, 0x0014u);
-        cmdlevel_eval(mach.mad2.dsp_steps);
+        cmdlevel_eval();
         c54x_tick(c, &cursor_svc);
         CHECK((c->requests.pending & 0x0002u) == 0u);
         CHECK((mach.mad2.fiq_pending & 0x02u) == 0u);
@@ -889,15 +881,15 @@ static void test_rom6_request_bridge_paths(void)
 /* ---- ROM6 unknown-mask concrete oracle ---------------------------------
  *
  * Keep this oracle independent of the bridge representation.  It enumerates
- * the four concrete reset masks for the two owned sources, retaining pending
- * state, the previously sampled aggregate line, and the CPU IFR2 latch.  The
+ * the four concrete reset masks for PA1.0 and PA1.1, retaining pending
+ * state, the previously sampled shared line, and the CPU IFR2 latch.  The
  * production sampler can then be checked against the join of these concrete
  * outcomes without making an unknown reset mask look like a guessed value.
  */
+#define ORACLE_ROM6_SOURCE_FIQ0 0x0001u
 #define ORACLE_ROM6_SOURCE_FIQ1 0x0002u
-#define ORACLE_ROM6_SOURCE_TIMER 0x0008u
 #define ORACLE_ROM6_SOURCE_MASK \
-    (ORACLE_ROM6_SOURCE_FIQ1 | ORACLE_ROM6_SOURCE_TIMER)
+    (ORACLE_ROM6_SOURCE_FIQ0 | ORACLE_ROM6_SOURCE_FIQ1)
 
 typedef struct Rom6RequestOracleState {
     uint16_t mask;
@@ -915,7 +907,7 @@ typedef enum Rom6RequestOracleEdge {
 
 static void oracle_make_unknown_masks(Rom6RequestOracleState state[4])
 {
-    static const uint16_t masks[4] = { 0x0000u, 0x0002u, 0x0008u, 0x000Au };
+    static const uint16_t masks[4] = { 0x0000u, 0x0001u, 0x0002u, 0x0003u };
     size_t i;
 
     for (i = 0; i < 4u; i++) {
@@ -1035,22 +1027,19 @@ static void rom6_irq_validity_expect(Rom6IrqValidityPair *pair, int value)
 
 static void rom6_irq_validity_sample(Rom6IrqValidityPair *pair)
 {
-    Dsp54BridgeRequestEdge actual;
+    Dsp54BridgeRequestEdges actual;
     Rom6RequestOracleEdge joined = oracle_join_sample(pair->concrete, 4u);
-    Dsp54BridgeRequestsResult result =
-        dsp54_bridge_requests_state_sample_line(&pair->requests,
-                                                ORACLE_ROM6_SOURCE_MASK,
-                                                &actual);
+    actual = dsp54_bridge_requests_sample(&pair->requests,
+                                          ORACLE_ROM6_SOURCE_MASK);
 
-    CHECK(result == DSP54_BRIDGE_REQUESTS_OK);
     if (joined == ORACLE_EDGE_DEFINITE)
-        CHECK(actual == DSP54_REQUEST_EDGE_DEFINITE);
-    if (actual == DSP54_REQUEST_EDGE_DEFINITE)
+        CHECK(actual.int2 == DSP54_REQUEST_EDGE_DEFINITE);
+    if (actual.int2 == DSP54_REQUEST_EDGE_DEFINITE)
         CHECK(joined == ORACLE_EDGE_DEFINITE);
-    if (actual == DSP54_REQUEST_EDGE_POSSIBLE)
+    if (actual.int2 == DSP54_REQUEST_EDGE_POSSIBLE)
         dsp54_host_interrupt_evidence(pair->dsp, 18,
                                       DSP54_REQUEST_EDGE_POSSIBLE);
-    else if (actual == DSP54_REQUEST_EDGE_DEFINITE)
+    else if (actual.int2 == DSP54_REQUEST_EDGE_DEFINITE)
         dsp54_host_interrupt_evidence(pair->dsp, 18,
                                       DSP54_REQUEST_EDGE_DEFINITE);
     rom6_irq_validity_compare(pair);
@@ -1146,41 +1135,41 @@ static void test_rom6_request_concrete_oracle(void)
      * INTM set, so evidence changes typed IFR state without vectoring. */
     rom6_irq_validity_sample(&pair);
     rom6_irq_validity_assert(&pair, ORACLE_ROM6_SOURCE_FIQ1);
-    rom6_irq_validity_sample(&pair); /* post 2 */
+    rom6_irq_validity_sample(&pair); /* post FIQ1 */
     rom6_irq_validity_sample(&pair); /* repeated signature */
     rom6_irq_validity_w1c(&pair);    /* real facade W1C */
     rom6_irq_validity_expect(&pair, 0);
     rom6_irq_validity_sample(&pair);
 
-    rom6_irq_validity_assert(&pair, ORACLE_ROM6_SOURCE_TIMER);
-    rom6_irq_validity_sample(&pair); /* post 8 while 2 is still pending */
+    rom6_irq_validity_assert(&pair, ORACLE_ROM6_SOURCE_FIQ0);
+    rom6_irq_validity_sample(&pair); /* FIQ0 asserts the shared .int2 input */
     rom6_irq_validity_ack(&pair, ORACLE_ROM6_SOURCE_FIQ1);
-    rom6_irq_validity_sample(&pair); /* source 8 retains the asserted line */
+    rom6_irq_validity_sample(&pair); /* FIQ0 retains the asserted line */
 
     rom6_irq_validity_mask(&pair, 0xFFFFu);
     rom6_irq_validity_sample(&pair); /* known-low convergence */
-    rom6_irq_validity_mask(&pair, 0xFFF7u);
-    rom6_irq_validity_sample(&pair); /* known source-8 rising edge */
+    rom6_irq_validity_mask(&pair, 0xFFFEu);
+    rom6_irq_validity_sample(&pair); /* known FIQ0 rising edge */
     rom6_irq_validity_expect(&pair, 1);
     rom6_irq_validity_w1c(&pair);
     rom6_irq_validity_expect(&pair, 0);
     rom6_irq_validity_sample(&pair); /* W1C does not re-edge held-high line */
-    rom6_irq_validity_ack(&pair, ORACLE_ROM6_SOURCE_TIMER);
+    rom6_irq_validity_ack(&pair, ORACLE_ROM6_SOURCE_FIQ0);
     rom6_irq_validity_sample(&pair);
 
-    rom6_irq_validity_mask(&pair, 0xFFF5u);
+    rom6_irq_validity_mask(&pair, 0xFFFCu);
     rom6_irq_validity_assert(&pair, ORACLE_ROM6_SOURCE_FIQ1 |
-                                    ORACLE_ROM6_SOURCE_TIMER);
-    rom6_irq_validity_sample(&pair); /* known both-source edge */
+                                    ORACLE_ROM6_SOURCE_FIQ0);
+    rom6_irq_validity_sample(&pair); /* known shared-input edge */
     rom6_irq_validity_expect(&pair, 1);
     rom6_irq_validity_ack(&pair, ORACLE_ROM6_SOURCE_FIQ1);
-    rom6_irq_validity_sample(&pair); /* 8 remains high; no synthetic edge */
-    CHECK(pair.requests.pending == ORACLE_ROM6_SOURCE_TIMER);
+    rom6_irq_validity_sample(&pair); /* FIQ0 remains high; no synthetic edge */
+    CHECK(pair.requests.pending == ORACLE_ROM6_SOURCE_FIQ0);
 
     rom6_irq_validity_cpu_reset(&pair);
     rom6_irq_validity_expect(&pair, 0);
     rom6_irq_validity_sample(&pair); /* CPU reset preserved peripheral history */
-    rom6_irq_validity_ack(&pair, ORACLE_ROM6_SOURCE_TIMER);
+    rom6_irq_validity_ack(&pair, ORACLE_ROM6_SOURCE_FIQ0);
     rom6_irq_validity_sample(&pair);
     dsp54_destroy(pair.dsp);
 }
@@ -1259,107 +1248,116 @@ done:
     dsp54_destroy(nmi_dsp);
 }
 
-/* Exercise the production request sampler against the concrete mask cases
- * above.  The first empty sample establishes a LOW baseline; a later source
- * assertion is therefore definite only when the corresponding PA2 bit is
- * known to be unmasked.  Unknown mask history remains possible and repeated
- * identical signatures are idempotent. */
+/* Exercise the shared PA1.0/PA1.1 input through production .int2 sampling. */
+static Dsp54BridgeRequestEdge rom6_sample_int2(Dsp54BridgeRequests *state,
+                                               uint16_t dispatch)
+{
+    Dsp54BridgeRequestEdges edges =
+        dsp54_bridge_requests_sample(state, dispatch);
+    return edges.int2;
+}
+
 static void test_rom6_request_sampler_contract(void)
 {
-    static const uint16_t masks[] = { 0x0000u, 0x0002u, 0x0008u, 0x000Au };
-    const uint16_t dispatch = 0x000Au;
+    static const uint16_t masks[] = { 0x0000u, 0x0001u, 0x0002u, 0x0003u };
+    const uint16_t dispatch = 0x0003u;
     Dsp54BridgeRequests state;
     Dsp54BridgeRequestEdge edge;
-    Dsp54BridgeRequestsResult result;
     uint16_t previous;
     size_t i;
-
-    CHECK(dsp54_bridge_requests_state_sample_line(NULL, dispatch, &edge) ==
-          DSP54_BRIDGE_REQUESTS_INVALID_ARGUMENT);
-    CHECK(dsp54_bridge_requests_state_sample_line(&state, dispatch, NULL) ==
-          DSP54_BRIDGE_REQUESTS_INVALID_ARGUMENT);
 
     for (i = 0u; i < sizeof masks / sizeof masks[0]; i++) {
         dsp54_bridge_requests_init(&state);
         dsp54_bridge_requests_state_write_pa2(&state, masks[i]);
-        result = dsp54_bridge_requests_state_sample_line(
-            &state, dispatch, &edge);
-        CHECK(result == DSP54_BRIDGE_REQUESTS_OK);
+        edge = rom6_sample_int2(&state, dispatch);
         CHECK(edge == DSP54_REQUEST_EDGE_NONE);
         CHECK(state.line_sample_valid == 1u &&
               state.line == DSP54_REQUEST_LINE_LOW);
         CHECK(dsp54_bridge_requests_state_assert(
-                  &state, 0x0002u, &previous) ==
+                  &state, ORACLE_ROM6_SOURCE_FIQ1, &previous) ==
               DSP54_BRIDGE_REQUESTS_OK);
         CHECK(previous == 0u);
-        CHECK(dsp54_bridge_requests_state_sample_line(
-                  &state, dispatch, &edge) == DSP54_BRIDGE_REQUESTS_OK);
-        if ((masks[i] & 0x0002u) == 0u) {
+        edge = rom6_sample_int2(&state, dispatch);
+        if ((masks[i] & ORACLE_ROM6_SOURCE_FIQ1) == 0u) {
             CHECK(edge == DSP54_REQUEST_EDGE_DEFINITE);
             CHECK(state.line == DSP54_REQUEST_LINE_HIGH);
         } else {
             CHECK(edge == DSP54_REQUEST_EDGE_NONE);
             CHECK(state.line == DSP54_REQUEST_LINE_LOW);
         }
-        CHECK(dsp54_bridge_requests_state_sample_line(
-                  &state, dispatch, &edge) == DSP54_BRIDGE_REQUESTS_OK);
+        edge = rom6_sample_int2(&state, dispatch);
         CHECK(edge == DSP54_REQUEST_EDGE_NONE);
     }
 
     /* No PA2 write means the pending edge is possible, then idempotent. */
     dsp54_bridge_requests_init(&state);
-    CHECK(dsp54_bridge_requests_state_sample_line(
-              &state, dispatch, &edge) == DSP54_BRIDGE_REQUESTS_OK);
+    edge = rom6_sample_int2(&state, dispatch);
     CHECK(edge == DSP54_REQUEST_EDGE_NONE &&
           state.line == DSP54_REQUEST_LINE_LOW);
     CHECK(dsp54_bridge_requests_state_assert(
-              &state, 0x0002u, &previous) == DSP54_BRIDGE_REQUESTS_OK);
-    CHECK(dsp54_bridge_requests_state_sample_line(
-              &state, dispatch, &edge) == DSP54_BRIDGE_REQUESTS_OK);
+              &state, ORACLE_ROM6_SOURCE_FIQ1, &previous) ==
+          DSP54_BRIDGE_REQUESTS_OK);
+    edge = rom6_sample_int2(&state, dispatch);
     CHECK(edge == DSP54_REQUEST_EDGE_POSSIBLE &&
           state.line == DSP54_REQUEST_LINE_UNKNOWN);
-    CHECK(dsp54_bridge_requests_state_sample_line(
-              &state, dispatch, &edge) == DSP54_BRIDGE_REQUESTS_OK);
+    edge = rom6_sample_int2(&state, dispatch);
     CHECK(edge == DSP54_REQUEST_EDGE_NONE);
 
-    /* A changed mask is still only possible while the prior line was
-     * UNKNOWN; after a known-low sample, the same source is definite. */
+    /* Changed mask history is possible; after convergence, a fresh rise is
+     * definite. ACK only changes pending state, not the sampled input. */
     dsp54_bridge_requests_state_write_pa2(&state, 0xFFFDu);
-    CHECK(dsp54_bridge_requests_state_sample_line(
-              &state, dispatch, &edge) == DSP54_BRIDGE_REQUESTS_OK);
+    edge = rom6_sample_int2(&state, dispatch);
     CHECK(edge == DSP54_REQUEST_EDGE_POSSIBLE &&
           state.line == DSP54_REQUEST_LINE_HIGH);
-    CHECK(dsp54_bridge_requests_state_ack(&state, 0x0002u) == 0x0002u);
-    CHECK(dsp54_bridge_requests_state_sample_line(
-              &state, dispatch, &edge) == DSP54_BRIDGE_REQUESTS_OK);
+    CHECK(dsp54_bridge_requests_state_ack(
+              &state, ORACLE_ROM6_SOURCE_FIQ1) == ORACLE_ROM6_SOURCE_FIQ1);
+    edge = rom6_sample_int2(&state, dispatch);
     CHECK(edge == DSP54_REQUEST_EDGE_NONE &&
           state.line == DSP54_REQUEST_LINE_LOW);
     CHECK(dsp54_bridge_requests_state_assert(
-              &state, 0x0002u, &previous) == DSP54_BRIDGE_REQUESTS_OK);
-    CHECK(dsp54_bridge_requests_state_sample_line(
-              &state, dispatch, &edge) == DSP54_BRIDGE_REQUESTS_OK);
+              &state, ORACLE_ROM6_SOURCE_FIQ1, &previous) ==
+          DSP54_BRIDGE_REQUESTS_OK);
+    edge = rom6_sample_int2(&state, dispatch);
     CHECK(edge == DSP54_REQUEST_EDGE_DEFINITE &&
           state.line == DSP54_REQUEST_LINE_HIGH);
 
-    /* Source ACK changes only pending state; an unrelated source keeps the
-     * line high until it too is acknowledged. */
-    dsp54_bridge_requests_state_write_pa2(&state, 0xFFF5u);
+    /* The other shared bit keeps .int2 high after FIQ1 is acknowledged. */
+    dsp54_bridge_requests_state_write_pa2(&state, 0xFFFCu);
     CHECK(dsp54_bridge_requests_state_assert(
-              &state, 0x0008u, &previous) == DSP54_BRIDGE_REQUESTS_OK);
-    CHECK(dsp54_bridge_requests_state_sample_line(
-              &state, dispatch, &edge) == DSP54_BRIDGE_REQUESTS_OK);
+              &state, ORACLE_ROM6_SOURCE_FIQ0, &previous) ==
+          DSP54_BRIDGE_REQUESTS_OK);
+    edge = rom6_sample_int2(&state, dispatch);
     CHECK(edge == DSP54_REQUEST_EDGE_NONE &&
           state.line == DSP54_REQUEST_LINE_HIGH);
-    CHECK(dsp54_bridge_requests_state_ack(&state, 0x0002u) == 0x000Au);
-    CHECK(dsp54_bridge_requests_state_sample_line(
-              &state, dispatch, &edge) == DSP54_BRIDGE_REQUESTS_OK);
+    CHECK(dsp54_bridge_requests_state_ack(
+              &state, ORACLE_ROM6_SOURCE_FIQ1) ==
+          (ORACLE_ROM6_SOURCE_FIQ0 | ORACLE_ROM6_SOURCE_FIQ1));
+    edge = rom6_sample_int2(&state, dispatch);
     CHECK(edge == DSP54_REQUEST_EDGE_NONE &&
           state.line == DSP54_REQUEST_LINE_HIGH);
-    CHECK(dsp54_bridge_requests_state_ack(&state, 0x0008u) == 0x0008u);
-    CHECK(dsp54_bridge_requests_state_sample_line(
-              &state, dispatch, &edge) == DSP54_BRIDGE_REQUESTS_OK);
+    CHECK(dsp54_bridge_requests_state_ack(
+              &state, ORACLE_ROM6_SOURCE_FIQ0) == ORACLE_ROM6_SOURCE_FIQ0);
+    edge = rom6_sample_int2(&state, dispatch);
     CHECK(edge == DSP54_REQUEST_EDGE_NONE &&
           state.line == DSP54_REQUEST_LINE_LOW);
+
+    /* A held message must not hide either of the other rising edges. */
+    const uint16_t all = DSP54_REQUEST_TIMER | DSP54_REQUEST_BIT10 |
+                         DSP54_REQUEST_MESSAGES;
+    dsp54_bridge_requests_state_write_pa2(&state, 0u);
+    CHECK(dsp54_bridge_requests_state_assert(
+              &state, ORACLE_ROM6_SOURCE_FIQ1, &previous) == DSP54_BRIDGE_REQUESTS_OK);
+    Dsp54BridgeRequestEdges edges = dsp54_bridge_requests_sample(&state, all);
+    CHECK(edges.int1 == DSP54_REQUEST_EDGE_NONE);
+    CHECK(edges.int2 == DSP54_REQUEST_EDGE_DEFINITE);
+    CHECK(edges.vec24 == DSP54_REQUEST_EDGE_NONE);
+    CHECK(dsp54_bridge_requests_state_assert(
+              &state, DSP54_REQUEST_TIMER | DSP54_REQUEST_BIT10,
+              &previous) == DSP54_BRIDGE_REQUESTS_OK);
+    edges = dsp54_bridge_requests_sample(&state, all);
+    CHECK(edges.int1 == DSP54_REQUEST_EDGE_DEFINITE);
+    CHECK(edges.int2 == DSP54_REQUEST_EDGE_NONE);
+    CHECK(edges.vec24 == DSP54_REQUEST_EDGE_DEFINITE);
 }
 
 /* Clock one 32-word block through the production RX source and report the
@@ -1369,10 +1367,10 @@ static void test_rom6_request_sampler_contract(void)
 static void mailbox_history_sample(Dsp54BridgeCtx *ctx)
 {
     dsp54_bridge_activate_ctx(ctx);
-    cmdlevel_eval(ctx->tick_svc.clock.dsp_steps);
+    cmdlevel_eval();
 }
 
-static void test_legacy_mailbox_notification_lifecycle(const ModelProfile *model)
+static void test_mailbox_notification_lifecycle(const ModelProfile *model)
 {
     Dct3Machine first, second;
     Dsp54BridgeCtx *a, *b;
@@ -1391,12 +1389,12 @@ static void test_legacy_mailbox_notification_lifecycle(const ModelProfile *model
     if (!a || !a->dsp || !b || !b->dsp)
         goto done;
     a->dsp_run = b->dsp_run = 1;
-    a->cmdlevel_knob = b->cmdlevel_knob = 1;
     a->tick_svc = machine_dsp_tick_services(&first);
     b->tick_svc = machine_dsp_tick_services(&second);
 
-    /* Distinct initial ring contents establish each machine's baseline. */
+    /* The two machines keep independent latches and queue contents. */
     dsp54_bridge_activate_ctx(a);
+    c54x_port_write(a, 0x01u, 0x0409u);
     dsp54_hpi_write(a->dsp, 0x000100A4u, 0x0010u);
     c54x_port_write(a, 0x01u, 0x0002u);
     mailbox_history_sample(a);
@@ -1412,6 +1410,8 @@ static void test_legacy_mailbox_notification_lifecycle(const ModelProfile *model
 
     dsp54_hpi_write(a->dsp, 0x000100A4u, 0x0014u);
     mailbox_history_sample(a);
+    CHECK(!(c54x_port_read(a, 0x01u) & 0x0002u));
+    mad2_write(&first, 0u, 0x20008u, 1, 2u);
     CHECK(c54x_port_read(a, 0x01u) & 0x0002u);
     c54x_port_write(a, 0x01u, 0x0002u);
     mailbox_history_sample(a);
@@ -1432,6 +1432,8 @@ static void test_legacy_mailbox_notification_lifecycle(const ModelProfile *model
     /* Work after the save cannot manufacture a post after loading it. */
     dsp54_hpi_write(a->dsp, 0x000100A4u, 0x0018u);
     mailbox_history_sample(a);
+    CHECK(!(c54x_port_read(a, 0x01u) & 0x0002u));
+    mad2_write(&first, 0u, 0x20008u, 1, 2u);
     CHECK(c54x_port_read(a, 0x01u) & 0x0002u);
     uint32_t current_version, old_version = 47u;
     memcpy(&current_version, snapshot + 8, sizeof current_version);
@@ -1448,16 +1450,24 @@ static void test_legacy_mailbox_notification_lifecycle(const ModelProfile *model
     CHECK(!(c54x_port_read(a, 0x01u) & 0x0002u));
     dsp54_hpi_write(a->dsp, 0x000100A4u, 0x0018u);
     mailbox_history_sample(a);
+    CHECK(!(c54x_port_read(a, 0x01u) & 0x0002u));
+    mad2_write(&first, 0u, 0x20008u, 1, 2u);
     CHECK(c54x_port_read(a, 0x01u) & 0x0002u);
 
-    /* Reset retains API RAM but starts a new notification baseline. */
-    c54x_port_write(a, 0x01u, 0x0002u);
+    /* A DSP reset leaves the external handshake in its current polarity. */
+    uint16_t retained = c54x_port_read(a, 0x01u);
+    CHECK(retained == 0x000au);
     DspTickServices ticks = machine_dsp_tick_services(&first);
     c54x_backend_warm_reset(a, &ticks, (Dsp54MachineStamp){0}, 0xFF80u);
     a->dsp_run = 1;
     mailbox_history_sample(b);
+    CHECK(!(c54x_port_read(b, 0x01u) & 0x0002u));
     mailbox_history_sample(a);
-    CHECK(!(c54x_port_read(a, 0x01u) & 0x0002u));
+    CHECK(c54x_port_read(a, 0x01u) == retained);
+    CHECK(c54x_port_read(a, 0x02u) == 0x3fffu);
+    c54x_port_write(a, 1u, 2u);
+    CHECK(c54x_port_read(a, 1u) == 8u);
+    CHECK((first.mad2.fiq_pending & 3u) == 3u);
 
 done:
     free(snapshot);
@@ -1474,7 +1484,7 @@ int dsp54_bridge_rom6_request_contract_tests(void)
     test_mu4_fbus_serial_ack();
     test_mu4_fbus_powerup();
     test_mu4_fbus_registration();
-    test_legacy_mailbox_notification_lifecycle(&model_5110);
+    test_mailbox_notification_lifecycle(&model_5110);
     test_rom6_request_source_rejection();
     test_rom6_request_bridge_paths();
     test_rom6_request_concrete_oracle();

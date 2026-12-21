@@ -128,8 +128,17 @@ static void configure_once(void)
 
 static int site_known(Dsp54RfScheduleReason reason)
 {
-    return reason >= DSP54_RF_SCHEDULE_REASON_FCCH_SEED &&
+    return (unsigned)reason != 4u &&
+           reason >= DSP54_RF_SCHEDULE_REASON_FCCH_SEED &&
            reason <= DSP54_RF_SCHEDULE_REASON_P04_DEFERRED_ARM;
+}
+
+static int timing_profile_known(Dsp54RfTimingProfile profile)
+{
+    return profile == DSP54_RF_TIMING_PROFILE_UNKNOWN ||
+           profile == DSP54_RF_TIMING_PROFILE_TIMED ||
+           profile == DSP54_RF_TIMING_PROFILE_IMMEDIATE ||
+           profile == DSP54_RF_TIMING_PROFILE_DEFERRED;
 }
 
 static int event_well_formed(const Dsp54RfScheduleEvent *event)
@@ -138,12 +147,7 @@ static int event_well_formed(const Dsp54RfScheduleEvent *event)
         event->fifo_generation_valid > 1u || event->fifo_valid > 1u ||
         event->timestamp_valid > 1u || event->consumed_valid > 1u ||
         event->producer_valid > 1u || event->producer_gates_valid > 1u ||
-        event->timing_profile < DSP54_RF_TIMING_PROFILE_UNKNOWN ||
-        event->timing_profile > DSP54_RF_TIMING_PROFILE_DEFERRED)
-        return 0;
-    if (event->state_valid &&
-        (event->before.retained_valid > 1u ||
-         event->after.retained_valid > 1u))
+        !timing_profile_known(event->timing_profile))
         return 0;
     if (event->kind < DSP54_RF_SCHEDULE_EVENT_EDGE ||
         event->kind > DSP54_RF_SCHEDULE_EVENT_RESTORE)
@@ -166,8 +170,6 @@ static int event_well_formed(const Dsp54RfScheduleEvent *event)
     if (event->producer_gates_valid &&
         (event->reason != DSP54_RF_SCHEDULE_REASON_FIFO_PRODUCER ||
          !event->producer_valid ||
-         event->producer_gates.clock_enabled > 1u ||
-         event->producer_gates.async_force > 1u ||
          event->producer_gates.rx_enabled > 1u ||
          event->producer_gates.rf_enabled > 1u ||
          event->producer_gates.short_profile > 1u ||
@@ -180,13 +182,9 @@ static int event_well_formed(const Dsp54RfScheduleEvent *event)
         return 0;
     if (event->producer_gates_valid) {
         const Dsp54RfRxBlockGateVector *g = &event->producer_gates;
-        int expected_active = g->clock_enabled && g->rx_enabled &&
-            g->rf_enabled && g->deadline_armed &&
-            (g->local_epoch_valid || g->async_force);
 
-        /* short_profile/P04/P29 are descriptive profile inputs. Keep active
-         * identical to ctsi_rx_block_async_contract's existing gate. */
-        if (g->active != (uint8_t)!!expected_active ||
+        /* Profile fields are descriptive, not part of the shared gate. */
+        if (g->active != (uint8_t)!!dsp54_rf_rx_block_active(g) ||
             (g->due && (!g->active || !g->deadline_armed)))
             return 0;
     }
@@ -233,11 +231,8 @@ static const char *schedule_reason_name(Dsp54RfScheduleReason reason)
     case DSP54_RF_SCHEDULE_REASON_FCCH_SEED: return "fcch-seed";
     case DSP54_RF_SCHEDULE_REASON_ASYNC_CATCHUP: return "async-catchup";
     case DSP54_RF_SCHEDULE_REASON_P03_RESET: return "p03-reset";
-    case DSP54_RF_SCHEDULE_REASON_P03_RETAINED_RESTORE:
-        return "p03-retained-restore";
     case DSP54_RF_SCHEDULE_REASON_P03_DEFAULT_ARM:
         return "p03-default-arm";
-    case DSP54_RF_SCHEDULE_REASON_P03_ALIGN: return "p03-align";
     case DSP54_RF_SCHEDULE_REASON_P03_DISARM: return "p03-disarm";
     case DSP54_RF_SCHEDULE_REASON_BLOCK_ADVANCE: return "block-advance";
     case DSP54_RF_SCHEDULE_REASON_SHARED_FRAME_HANDOFF:
@@ -373,14 +368,10 @@ static void trace_format(
         }
         if (event->state_valid) {
             fprintf(stderr,
-                    " active=%llu->%llu retained=%llu/%u->%llu/%u "
+                    " active=%llu->%llu "
                     "rf_block_gen=%u->%u",
                     (unsigned long long)event->before.active_deadline,
                     (unsigned long long)event->after.active_deadline,
-                    (unsigned long long)event->before.retained_deadline,
-                    (unsigned)!!event->before.retained_valid,
-                    (unsigned long long)event->after.retained_deadline,
-                    (unsigned)!!event->after.retained_valid,
                     (unsigned)event->before.rf_block_generation,
                     (unsigned)event->after.rf_block_generation);
         } else {
@@ -422,11 +413,9 @@ static void trace_format(
                 const Dsp54RfRxBlockGateVector *g =
                     &event->producer_gates;
                 fprintf(stderr,
-                        " rx_gate=clock:%u async_force:%u rx:%u rf:%u "
+                        " rx_gate=rx:%u rf:%u "
                         "short_profile:%u p04_scan:%u p29_pending:%u "
                         "local_epoch:%u deadline_armed:%u active:%u due:%u",
-                        (unsigned)g->clock_enabled,
-                        (unsigned)g->async_force,
                         (unsigned)g->rx_enabled,
                         (unsigned)g->rf_enabled,
                         (unsigned)g->short_profile,

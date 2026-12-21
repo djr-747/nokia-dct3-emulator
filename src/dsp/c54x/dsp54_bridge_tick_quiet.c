@@ -1,5 +1,6 @@
 /* Native clock-only projection and the normal RF tail share the same
  * locally owned timing, assignment and empty-transport admission. */
+#include "gsm/radio/clocks.h"
 #include "dsp54_bridge_tick.h"
 #include "dsp54_bridge_tick_empty_rf.h"
 #include "dsp54_bridge_prelude.h"
@@ -35,8 +36,7 @@ static bool c54x_tail_rf_provider(Dsp54BridgeCtx *bridge, CobbaRfOwner *owner)
 {
     Dsp54RfRuntime *runtime = bridge->sem.rf_runtime;
     return owner && owner->radio && owner->observer && owner->bts &&
-        owner->bts_on && runtime && !(g_hot_env.ctsi_freeframe && bridge->tx_frame_epoch_valid) &&
-        !(bridge->counter.valid && bridge->counter.frame_anchored);
+        owner->bts_on && runtime && !bridge->sch_frame_origin;
 }
 
 static bool c54x_tail_transport_quiet(const CobbaRfOwner *owner, uint64_t rtc,
@@ -63,12 +63,9 @@ static bool c54x_tail_empty_at(Dsp54BridgeCtx *bridge, CobbaRfOwner *owner,
     Dsp54BridgeRfCounter *fc = &bridge->rf_frame_counter;
     bool lease_current = runtime->tail_until > rtc &&
         rtc >= runtime->tail_since &&
-        fc->cache_valid && fc->compare_armed &&
+        fc->compare_valid && fc->compare_armed &&
         fc->timing_generation == runtime->tail_timing_generation &&
-        dsp54_bridge_rf_anchor_epoch(fc) == bridge->epoch.rf_anchor_epoch_seen &&
-        bridge->slottimer_scale > 0 &&
-        fc->epoch_scale == (uint32_t)bridge->slottimer_scale &&
-        bridge->epoch.unified_anchor_generation == runtime->tail_anchor_generation;
+        dsp54_bridge_rf_anchor_epoch(fc) == runtime->tail_anchor_generation;
     return lease_current && c54x_tail_transport_quiet(
         owner, rtc, master_rtc, allow_future,
         runtime->tail_timing_generation, runtime->tail_anchor_generation);
@@ -104,7 +101,7 @@ int c54x_native_tx_timing_or_service_empty(Dsp54BridgeCtx *bridge, Dsp54MachineS
     /* A valid local projection under these mutually exclusive provider
      * conditions can only originate from the live RF counter. No grant or
      * RF side effect is deferred, including on this first slow-path grant. */
-    if (ready && rf_only && fc->cache_valid && fc->compare_valid &&
+    if (ready && rf_only && fc->compare_valid &&
         fc->compare_armed && c54x_rf_frame_period(fc) &&
         fc->counter.configured && fc->counter.valid &&
         timing->frame_wrap_cycle > now.mono_cycles &&
@@ -130,17 +127,14 @@ static uint64_t quiet_codec_deadline(const Dsp54BridgeCtx *bridge)
 static bool c54x_legacy_tail_ready(const Dsp54BridgeCtx *bridge, const CobbaRfOwner *owner,
                                    uint64_t rtc, uint64_t before)
 {
+    const uint64_t next = ctsi_sch_frame_next(bridge, before);
     if (!owner->radio || !owner->observer || !owner->bts_on ||
-        !g_hot_env.ctsi_freeframe || !bridge->tx_frame_epoch_valid ||
-        bridge->tx_frame_epoch_next <= rtc || bridge->tx_frame_epoch_phase_qs >= GSM_QS_PER_FRAME ||
-        bridge->slottimer_scale <= 0 ||
-        bridge->tx_frame_epoch_next < (uint64_t)bridge->tx_frame_epoch_phase_qs * bridge->slottimer_scale ||
+        next <= rtc ||
         (bridge->rf_block_next && bridge->rf_block_next <= rtc) ||
-        (bridge->slottimer_deadline && bridge->slottimer_deadline <= rtc))
+        dsp54_bridge_slot_deadline(bridge) <= rtc)
         return false;
-    const uint64_t anchor = g_ctsi_trace_epoch_generation ? g_ctsi_trace_epoch_generation : 1u;
-    const uint64_t generation = bridge->tx_frame_epoch_generation ?
-        bridge->tx_frame_epoch_generation : 1u;
+    const uint64_t anchor = bridge->sem.rf_sync_generation;
+    const uint64_t generation = ctsi_sch_frame_generation(bridge, next);
     return owner->radio->scheduler.last_service_cycle == before &&
            c54x_tail_transport_quiet(owner, rtc, before, true, generation, anchor);
 }
@@ -158,7 +152,7 @@ static unsigned dsp54_quiet_debit(Dsp54BridgeCtx *bridge, const DspTickServices 
 
     Dsp54 *dsp = bridge->dsp;
     unsigned debit = dsp54_quiet_clocks(dsp, rtc - bridge->sem.dsp_advanced_cycle);
-    const bool legacy = dsp54_bridge_rf_counter_legacy_selected(
+    const bool legacy = dsp54_bridge_rom4_selected(
         bridge->selected_image_protocol, bridge->selected_image_protocol_valid);
     if (!debit)
         return 0;
@@ -180,11 +174,9 @@ static unsigned dsp54_quiet_debit(Dsp54BridgeCtx *bridge, const DspTickServices 
         return 0;
 
     if (!bridge->frame_tick_next || bridge->frame_tick_next <= rtc ||
-        bridge->sem.intrepeat || bridge->sem.ctsi_counter_immediate_frame_pending ||
-        dsp54_bridge_rom6_slot_deadline(bridge) <= rtc ||
+        dsp54_bridge_slot_deadline(bridge) <= rtc ||
         dsp54_accessory_deadline(&bridge->accessory) <= rtc ||
-        dsp54_bridge_timed_output_deadline(&bridge->timed_output) <= rtc ||
-        dsp54_bridge_slottimer_due(bridge, (Dsp54MachineStamp){rtc, svc->clock.dsp_steps}))
+        dsp54_bridge_timed_output_deadline(&bridge->timed_output) <= rtc)
         return 0;
 
     const Dsp54Pa09CompareState *pa09 = &bridge->pa09_compare;
@@ -208,17 +200,15 @@ static unsigned dsp54_quiet_debit(Dsp54BridgeCtx *bridge, const DspTickServices 
                  : c54x_tail_empty_at(bridge, owner, rtc, before, true)) ||
         (owner->radio->rx_assignment.valid && !c54x_tail_receive_clock_only(owner, rtc)) ||
         !rf_can_advance_quiet_frame(owner->bts, owner->radio, *owner->bts_locked, *owner->bts_phase_qs, rtc) ||
-        bridge->frame_tick_last_cur != (int64_t)(bridge->slottimer_framelen ?
-            (unsigned)bridge->slottimer_framelen + 1u : 5000u) * bridge->slottimer_scale)
+        bridge->frame_period_cycles != GSM_QS_PER_MCU_CYCLE *
+            dsp54_bridge_frame_period_qs(&bridge->rf_frame_counter))
         return 0;
 
 #if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
     if (g_hot_env.collect_grant_stats || g_hot_env.ctsi_58e0_trace)
         return 0;
 #endif
-    if (g_hot_env.ctsi_pre_dsp_expiry || g_hot_env.ctsi_hold_serving3800 ||
-        g_hot_env.ctsi_hold_terminal_service ||
-        dsp54_descriptor_oracle_active(bridge) || dsp54_diag_hwtrace_active() ||
+    if (dsp54_descriptor_oracle_active(bridge) || dsp54_diag_hwtrace_active() ||
         dsp54_diag_host_observation_enabled() || dsp54_diag_private_observation_enabled() ||
         dsp54_sync_probe_enabled() || mdi_trace_level() || g_log)
         return 0;
@@ -241,9 +231,6 @@ static uint64_t dsp54_early_quiet_until(Dsp54BridgeCtx *bc, const DspTickService
     if (!clocks || bc != g_bc || !bc->owner || !bc->owner->dsp_hle_quiet ||
         !bc->dsp_run || !bc->cosim_active ||
         bc->sem.ratio_den != 2 ||
-        bc->sem.intrepeat ||
-        bc->sem.ctsi_counter_immediate_frame_pending || g_hot_env.ctsi_pre_dsp_expiry ||
-        g_hot_env.ctsi_hold_serving3800 || g_hot_env.ctsi_hold_terminal_service ||
         (!bc->cmdlevel_sample_current) ||
         !dsp54_bridge_requests_selected(bc) || !dsp54_bridge_timed_output_selected(bc) ||
         !dsp54_rf_topology_has_pa09(svc->radio.rf_topology) ||
@@ -259,7 +246,7 @@ static uint64_t dsp54_early_quiet_until(Dsp54BridgeCtx *bc, const DspTickService
     uint64_t until = rtc + 192u;
     quiet_min(&until, rtc + clocks / clock.pll_rate + 1u);
     quiet_min(&until, bc->frame_tick_next);
-    quiet_min(&until, dsp54_bridge_rom6_slot_deadline(bc));
+    quiet_min(&until, dsp54_bridge_slot_deadline(bc));
     quiet_min(&until, dsp54_accessory_deadline(&bc->accessory));
     quiet_min(&until, dsp54_bridge_timed_output_deadline(&bc->timed_output));
     quiet_min(&until, quiet_codec_deadline(bc));
@@ -285,14 +272,8 @@ static uint64_t c54x_native_early_quiet_until(void *ctx, const DspTickServices *
         return 0;
     const Dsp54BridgeRfCounter *fc = &bridge->rf_frame_counter;
     const bool scan = c54x_scan_period(fc);
-    if ((!scan && fc->compare_armed) || (fc->cache_valid && !fc->cache_compare_armed) ||
-        (bridge->counter.valid && bridge->counter.frame_anchored) ||
-        (g_hot_env.ctsi_freeframe && bridge->tx_frame_epoch_valid) ||
-        bridge->slottimer_scale <= 0 ||
-        fc->epoch_scale != (uint32_t)bridge->slottimer_scale ||
-        (!scan && fc->counter.epoch_generation &&
-         (dsp54_bridge_rf_anchor_epoch(fc) != bridge->epoch.rf_anchor_epoch_seen ||
-          !bridge->epoch.unified_anchor_generation)))
+    if ((!scan && fc->compare_armed) ||
+        bridge->sch_frame_origin)
         return 0;
     CobbaRfOwner *owner = &bridge->dsp->tick_rf_owner;
     const CobbaRadio *radio = owner->radio;
@@ -304,8 +285,8 @@ static uint64_t c54x_native_early_quiet_until(void *ctx, const DspTickServices *
         radio->rx_assignment.valid || radio->scheduler.have_timing ||
         radio->scheduler.count || radio->target.scheduler.count ||
         radio->air_count || radio->lanes.published_count || radio->target.lanes.published_count ||
-        bridge->frame_tick_last_cur != (int64_t)(bridge->slottimer_framelen ?
-            (unsigned)bridge->slottimer_framelen + 1u : 5000u) * bridge->slottimer_scale)
+        bridge->frame_period_cycles != GSM_QS_PER_MCU_CYCLE *
+            dsp54_bridge_frame_period_qs(&bridge->rf_frame_counter))
         return 0;
     uint64_t until = dsp54_early_quiet_until(ctx, svc);
     if (until <= bridge->sem.dsp_advanced_cycle ||
@@ -325,7 +306,7 @@ uint64_t c54x_native_quiet_until(void *ctx, const DspTickServices *svc,
     Dsp54BridgeCtx *bridge = ctx;
     if (!bridge || !svc || now > UINT64_MAX - 192u)
         return 0;
-    const bool legacy = dsp54_bridge_rf_counter_legacy_selected(
+    const bool legacy = dsp54_bridge_rom4_selected(
         bridge->selected_image_protocol, bridge->selected_image_protocol_valid);
     if (!legacy && (!bridge->rf_frame_counter.compare_armed || c54x_scan_period(&bridge->rf_frame_counter)))
         return c54x_native_early_quiet_until(ctx, svc);
@@ -335,17 +316,15 @@ uint64_t c54x_native_quiet_until(void *ctx, const DspTickServices *svc,
         return 0;
     uint64_t until = now + 192u;
     if (legacy) {
-        quiet_min(&until, bridge->tx_frame_epoch_next);
+        quiet_min(&until, ctsi_sch_frame_next(bridge, now));
         if (bridge->rf_block_next)
             quiet_min(&until, bridge->rf_block_next);
-        if (bridge->slottimer_deadline)
-            quiet_min(&until, bridge->slottimer_deadline);
     } else {
         quiet_min(&until, runtime->tail_until);
     }
     quiet_min(&until, bridge->frame_tick_next);
     quiet_min(&until, quiet_codec_deadline(bridge));
-    quiet_min(&until, dsp54_bridge_rom6_slot_deadline(bridge));
+    quiet_min(&until, dsp54_bridge_slot_deadline(bridge));
     quiet_min(&until, dsp54_accessory_deadline(&bridge->accessory));
     quiet_min(&until, dsp54_bridge_timed_output_deadline(&bridge->timed_output));
     if (bridge->pa09_compare.pending)
@@ -383,7 +362,6 @@ bool c54x_native_quiet_apply(void *ctx, const DspTickServices *svc)
     dsp54_install_tick_services(bridge, svc);
     bridge->tick_svc.clock.dsp_steps = svc->clock.dsp_steps + 1u;
     bridge->sem.host_cycle = rtc;
-    bridge->sem.ctsi_tick_rtc = rtc;
     bridge->sem.dsp_advanced_cycle = rtc;
     dsp54_step_cycles(bridge->dsp, (int)debit);
 

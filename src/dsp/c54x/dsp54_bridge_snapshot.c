@@ -16,9 +16,9 @@
 #include <unistd.h>
 
 
-/* Version 63 removes the staging cache and obsolete observer slots. */
+/* Version 74 retains the shared timer and a single receive deadline. */
 #define DSP54_SNAP_MAGIC "D54SNAP\0"
-#define DSP54_SNAP_VERSION 63u
+#define DSP54_SNAP_VERSION 74u
 #define DSP54_SNAP_HDR 16u
 
 static int dsp54_snapshot_protocol_matches_machine(
@@ -159,10 +159,6 @@ int c54x_snapshot_load_impl(Dsp54BridgeCtx* c, const void* buf, size_t len,
                            const struct Dct3Machine* mach,
                            const DspRadioPort* live_radio)
 {
-    /* A restore replaces the CMDLEVEL sampler history wholesale; no
-     * pre-restore input signature may authorize skipping the first
-     * post-restore evaluation. */
-    dsp54_cmdlevel_cache_invalidate();
     struct Mad2* live_owner;
     uint8_t saved_protocol = 0u, saved_protocol_valid = 0u;
     uint8_t live_image_protocol = 0u, live_image_error = 0u;

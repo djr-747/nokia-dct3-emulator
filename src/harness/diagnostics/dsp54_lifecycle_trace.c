@@ -60,12 +60,11 @@ void dsp54_lifecycle_trace_emit(const Dsp54LifecycleTraceEvent *event)
         case DSP54_LIFECYCLE_TRACE_IMAGE_LOADED:
             fprintf(stderr,
                     "[dsp54] loaded %s (%llu bytes) image=%s protocol=%u "
-                    "cosim=%d ratio=%d intvec=%d\n",
+                    "cosim=%d ratio=%d\n",
                     text_or_empty(event->path),
                     (unsigned long long)event->bytes,
                     text_or_empty(event->image),
-                    (unsigned)event->protocol, event->cosim, event->ratio,
-                    event->intvec);
+                    (unsigned)event->protocol, event->cosim, event->ratio);
             break;
         case DSP54_LIFECYCLE_TRACE_WARMUP:
             fprintf(stderr,

@@ -21,6 +21,7 @@
 #define GSM_MCU_HZ            13000000ull  // rtc_mono domain (DCT3 13 MHz)
 #define GSM_QS_PER_MCU_CYCLE  12u          // 13 MHz / 12 = one quarter-symbol
 #define GSM_QS_PER_FRAME      5000u        // 1250 symbols x 4
+#define GSM_MCU_CYCLES_PER_FRAME (GSM_QS_PER_FRAME * GSM_QS_PER_MCU_CYCLE)
 #define GSM_QS_PER_SLOT       625u         // 8 timeslots per frame
 #define GSM_SLOTS_PER_FRAME   8u
 #define GSM_UL_OFFSET_QS      (3u * GSM_QS_PER_SLOT) // TS 45.002 §4.3.1

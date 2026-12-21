@@ -45,7 +45,6 @@ typedef struct Dsp54LifecycleTraceEvent {
     uint32_t drom_expected_words;
     int32_t cosim;
     int32_t ratio;
-    int32_t intvec;
     int64_t warmup;
     uint16_t status_pc;
     uint8_t status_intm;

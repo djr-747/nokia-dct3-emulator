@@ -51,8 +51,6 @@ static void sch_window_child(int pa09_first, int close_at_offset960,
 
     memset(&g_hot_env, 0, sizeof g_hot_env);
     g_hot_env.init = 1;
-    g_hot_env.ctsi_rx_block_clock = 1;
-    g_hot_env.ctsi_rx_block_async = 1;
     machine_init(&mach, &model_3310);
     c = (Dsp54BridgeCtx *)mach.mad2.dsp_backend;
     CHECK(c != NULL);
@@ -67,6 +65,7 @@ static void sch_window_child(int pa09_first, int close_at_offset960,
     CHECK(rf != NULL && cobba_rf_enabled(&owner));
     if (!rf) return;
     CHECK(test_deliver_rom6_receiver(c));
+    c->sem.rf_sync_generation = 1u;
     rf->radio.on = 1u;
     rf->bts_on = 1;
     rf->radio.acquisition.rpf = 50000;
@@ -112,7 +111,7 @@ static void sch_window_child(int pa09_first, int close_at_offset960,
             dsp54_bridge_rf_block_deadline_set(c, now.mono_cycles + 384u);
             now.mono_cycles += 384u;
             now.dsp_steps += 384u;
-            ctsi_rx_block_async_service(now, rf);
+            ctsi_rx_block_service(now, rf, DSP54_RF_BLOCK_SERVICE_ASYNC);
         }
         dsp54_status(c->dsp, &irq);
         if (block < 30u) {
@@ -247,22 +246,22 @@ static void test_rom6_counter_rewrite_at_equality(Dct3Machine *mach,
         c54x_port_write(bridge, 0x0du, 0u);
         c54x_port_write(bridge, 0x0fu, 4u);
         CHECK(bridge->rf_frame_counter.compare_armed);
-        CHECK(bridge->slottimer_deadline == rtc + 48u);
+        CHECK(bridge->rf_frame_counter.fine_deadline == rtc + 48u);
         c54x_port_write(bridge, 0x01u, 0x0008u);
         CHECK((c54x_port_read(bridge, 0x01u) & 0x0008u) == 0u);
-        uint64_t fires = bridge->slottimer_fires;
+        uint64_t fires = bridge->rf_frame_counter.fine_matches;
 
         timed_output_test_clock(bridge, rtc + 48u);
         Dsp54MachineStamp now = {rtc + 48u, rtc + 48u};
         if (rewrites[i].service_first) {
-            dsp54_bridge_slottimer_service(bridge, now, &bridge->tick_svc);
+            dsp54_bridge_slottimer_service(bridge, now);
             size_t size = mad2_dsp_c54x.snapshot_size(bridge);
             uint8_t *snapshot = malloc(size);
             CHECK(size && snapshot);
             if (size && snapshot) {
                 DspHostServices services = machine_dsp_services(mach);
                 CHECK(mad2_dsp_c54x.snapshot_save(bridge, snapshot, size) == 0);
-                bridge->slottimer_last_match_plus_one = 0;
+                bridge->rf_frame_counter.last_match_plus_one = 0;
                 CHECK(mad2_dsp_c54x.snapshot_load(bridge, snapshot, size,
                                                  &services) == 0);
                 timed_output_test_clock(bridge, now.mono_cycles);
@@ -270,12 +269,12 @@ static void test_rom6_counter_rewrite_at_equality(Dct3Machine *mach,
             free(snapshot);
         }
         c54x_port_write(bridge, rewrites[i].port, rewrites[i].value);
-        CHECK(bridge->slottimer_fires == fires + 1u);
+        CHECK(bridge->rf_frame_counter.fine_matches == fires + 1u);
         CHECK((c54x_port_read(bridge, 0x01u) & 0x0008u) != 0u);
         CHECK(!bridge->rf_frame_counter.compare_armed ||
-              bridge->slottimer_deadline > rtc + 48u);
-        dsp54_bridge_slottimer_service(bridge, now, &bridge->tick_svc);
-        CHECK(bridge->slottimer_fires == fires + 1u);
+              bridge->rf_frame_counter.fine_deadline > rtc + 48u);
+        dsp54_bridge_slottimer_service(bridge, now);
+        CHECK(bridge->rf_frame_counter.fine_matches == fires + 1u);
     }
 }
 
@@ -428,8 +427,8 @@ static void rf_compare_edge_child(unsigned grant_mcu_clocks,
         if (pa04)
             CHECK(!bridge->timed_output.pending);
         if (pa0f) {
-            CHECK(bridge->slottimer_fires == 1u);
-            CHECK(bridge->slottimer_deadline == now + 5000u * GSM_QS_PER_MCU_CYCLE);
+            CHECK(bridge->rf_frame_counter.fine_matches == 1u);
+            CHECK(bridge->rf_frame_counter.fine_deadline == now + 5000u * GSM_QS_PER_MCU_CYCLE);
         }
         goto cleanup;
     }
@@ -485,7 +484,6 @@ static void pa09_probe_cadence_child(void)
     setenv("DSP54_COSIM", "1", 1);
     memset(&g_hot_env, 0, sizeof g_hot_env);
     g_hot_env.init = 1;
-    g_hot_env.ctsi_rx_block_clock = 1;
     machine_init(&mach, &model_3310);
     c = (Dsp54BridgeCtx *)mach.mad2.dsp_backend;
     CHECK(c != NULL);
@@ -822,11 +820,8 @@ static void pa09_probe_cadence_child(void)
         CHECK(c->rf_block_generation == rf_block_generation_before);
         CHECK(c->sem.host_cycle == host_cycle_before);
         CHECK(schedule_after.active_deadline == schedule_before.active_deadline);
-        CHECK(schedule_after.retained_deadline ==
-              schedule_before.retained_deadline);
         CHECK(schedule_after.rf_block_generation ==
               schedule_before.rf_block_generation);
-        CHECK(schedule_after.retained_valid == schedule_before.retained_valid);
         if (join_expected) {
             CobbaRfSampleObserverContext *join = owner.producer_observer;
             CHECK(join != NULL);

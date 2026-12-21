@@ -98,10 +98,12 @@ int dsp54_ring_snapshot_contract_test(int replacement)
             dsp54_hpi_write(c->dsp, 0x101C8u, (uint16_t)(0x94u + tick));
         svc.clock.rtc_mono = tick + 1u;
         c54x_native_tick_fast(c, &svc);
-        RING_CHECK(edges[0] == (tick == 2u ? 2u : 1u));
-        RING_CHECK(edges[1] == 0u); /* selected ROM6 suppresses legacy FIQ1 */
+        RING_CHECK(edges[0] == 0u && edges[1] == 0u);
     }
-    RING_CHECK(c->sem.ring_fiq_rcv == 0x96u);
+    c54x_port_write(c, 1u, 1u);
+    RING_CHECK(edges[0] == 1u && edges[1] == 0u);
+    c54x_port_write(c, 1u, 3u);
+    RING_CHECK(edges[0] == 2u && edges[1] == 1u);
 
     /* Feed the diagnostic observer one matching response followed by a
      * different subcommand. Neither the producer nor its cursor moves. */

@@ -20,11 +20,9 @@ uint32_t dsp54_hpi_norm(struct Mad2* m, uint32_t addr);
 struct Dsp54BridgeCtx;
 /* DSPIF control-space decode ([0x30000] APIMODE/DSPINT doorbell).  Always a
  * side-effect-only consumer: the ordinary MAD2 MMIO write still proceeds
- * afterwards.  `gate_run` carries the bridge's held-DSP gating
- * (g_dsp_run, set only by the 0x20002 release edge); `hpivec` is the configured HPINT vector. */
+ * afterwards. The DSP must be running to accept HPINT. */
 void dsp54_hpi_dspif_doorbell(struct Dsp54BridgeCtx* c,
-                              uint32_t addr, int size, uint32_t value,
-                              int hpivec, int gate_run);
+                              uint32_t addr, int size, uint32_t value);
 
 enum {
     COLD_UPLOAD_HEADER_FIRST = 0x100f6u,

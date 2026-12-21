@@ -204,8 +204,10 @@ void dsp54_bridge_pa09_acquisition_trace(
 
 int dsp54_bridge_timed_output_selected(const Dsp54BridgeCtx *ctx)
 {
-    return ctx && dsp54_bridge_rf_counter_selected(
-        ctx->selected_image_protocol, ctx->selected_image_protocol_valid);
+    /* Timed synth outputs are distinct from the shared frame timer. */
+    return ctx && ctx->selected_image_protocol_valid &&
+        (ctx->selected_image_protocol == DSP54_RF_PROTOCOL_ROM5 ||
+         ctx->selected_image_protocol == DSP54_RF_PROTOCOL_ROM6);
 }
 
 static void timed_output_fault(Dsp54BridgeCtx *ctx,
@@ -429,13 +431,11 @@ void dsp54_bridge_timed_output_counter_reprogrammed(Dsp54BridgeCtx *ctx,
 Dsp54RfScheduleSnapshot dsp54_bridge_rf_schedule_snapshot(
     const Dsp54BridgeCtx *bc)
 {
-    Dsp54RfScheduleSnapshot snapshot = { 0u, 0u, 0u, 0u };
+    Dsp54RfScheduleSnapshot snapshot = { 0 };
     if (!bc)
         return snapshot;
     snapshot.active_deadline = bc->rf_block_next;
-    snapshot.retained_deadline = bc->rf_block_retained_next;
     snapshot.rf_block_generation = bc->rf_block_generation;
-    snapshot.retained_valid = bc->rf_block_retained_valid ? 1u : 0u;
     return snapshot;
 }
 
@@ -475,8 +475,7 @@ int dsp54_bridge_rf_block_deadline_advance_due(
      * publish the same before -> generation -> trace ordering as before. */
     advance->before = dsp54_bridge_rf_schedule_snapshot(bc);
 
-    period = 32u * (uint64_t)
-        (bc->slottimer_scale > 0 ? bc->slottimer_scale : 12);
+    period = 32u * GSM_QS_PER_MCU_CYCLE;
     events = 1u + (rtc_now - deadline) / period;
     advance->reason = reason;
     advance->deadline = deadline;
@@ -508,11 +507,8 @@ void dsp54_bridge_rf_schedule_emit(Dsp54BridgeCtx *bc,
         return;
     if (event.state_valid)
         event.after = dsp54_bridge_rf_schedule_snapshot(bc);
-    else {
-        event.state_valid = 0u;
-        event.before = (Dsp54RfScheduleSnapshot){ 0u, 0u, 0u, 0u };
-        event.after = (Dsp54RfScheduleSnapshot){ 0u, 0u, 0u, 0u };
-    }
+    else
+        event.before = event.after = (Dsp54RfScheduleSnapshot){ 0 };
     dsp54_rf_schedule_trace_emit(&event);
 }
 
@@ -793,13 +789,15 @@ void dsp54_bridge_rf_edge_p03_transition(
     if (dsp54_bridge_timed_output_selected(bc))
         return;
     Dsp54RfScheduleSnapshot rf_before;
-    uint64_t block_period = 32u * (uint64_t)
-        (g_slottimer_scale > 0 ? g_slottimer_scale : 12);
-    bc->rf_early_common_slot = 0u;
+    uint64_t block_period = 32u * GSM_QS_PER_MCU_CYCLE;
     if (!old_rxstream && g_rxstream_on) {
         uint64_t arm_now = bc ? svc_clk.rtc_mono : 0u;
-        int immediate_profile =
-            ctsi_rx_immediate_block_profile_active();
+        /* A parked frame compare cannot start the hunt. The P03 edge
+         * enables the sample clock even while both targets are parked. */
+        int hunt = ctsi_rx_deferred_block_profile_active();
+        int immediate_profile = hunt || ctsi_rx_immediate_block_profile_active();
+        if (hunt)
+            bc->fcch_epoch_stage = FCCH_EPOCH_REFINEMENT;
         bc->rf_block_irq_owner = immediate_profile && g_port4_latch == 0x0834u;
         if (!immediate_profile) {
             /* P04=0032 measurement windows stay on the shared
@@ -810,76 +808,12 @@ void dsp54_bridge_rf_edge_p03_transition(
             dsp54_bridge_rf_schedule_edge(bc,
                 DSP54_RF_SCHEDULE_REASON_P03_RESET, rf_before, g_host_cycle,
                 arm_now, now.dsp_steps, 0u, 0u, 0);
-        } else if (g_hot_env.ctsi_rx_block_retain_phase && g_dsp &&
-            dsp54_diag_data_peek(g_dsp, 0x194Cu) == 0x0050u &&
-            g_rf_block_retained_valid) {
-            uint64_t retained = g_rf_block_retained_next;
-            if (retained <= arm_now) {
-                uint64_t elapsed = arm_now - retained;
-                uint64_t steps = 1u + elapsed / block_period;
-                retained += steps * block_period;
-            }
-            rf_before = dsp54_bridge_rf_schedule_snapshot(bc);
-            dsp54_bridge_rf_block_deadline_set(bc, retained);
-            g_rf_block_retained_valid = 0;
-            dsp54_bridge_rf_schedule_edge(bc,
-                DSP54_RF_SCHEDULE_REASON_P03_RETAINED_RESTORE, rf_before,
-                g_host_cycle, arm_now, now.dsp_steps, 0u, 0u, 0);
-            fprintf(stderr,
-                    "[dsp54] RF-BLOCK-RETAIN-ARM host=%llu "
-                    "rtc=%llu deadline=%llu period_qs=32\n",
-                    (unsigned long long)g_host_cycle,
-                    (unsigned long long)arm_now,
-                    (unsigned long long)g_rf_block_next);
         } else {
             rf_before = dsp54_bridge_rf_schedule_snapshot(bc);
             dsp54_bridge_rf_block_deadline_set(bc, arm_now + block_period);
             dsp54_bridge_rf_schedule_edge(bc,
                 DSP54_RF_SCHEDULE_REASON_P03_DEFAULT_ARM, rf_before,
                 g_host_cycle, arm_now, now.dsp_steps, 0u, 0u, 0);
-        }
-        if (immediate_profile &&
-            (g_hot_env.ctsi_rx_block_align32 ||
-             g_hot_env.ctsi_rx_block_counter_align32) && bc && g_dsp &&
-            dsp54_diag_data_peek(g_dsp, 0x194Cu) == 0x0050u) {
-            uint64_t scale = g_slottimer_scale > 0
-                           ? (uint64_t)g_slottimer_scale : 12u;
-            int64_t local_qs;
-            if (g_hot_env.ctsi_rx_block_counter_align32 &&
-                g_hot_env.ctsi_counter_block &&
-                g_ctsi_counter_block.valid) {
-                local_qs = (int64_t)dsp54_ctsi_counter_value(
-                    g_bc, now);
-            } else {
-                local_qs = ctsi_shared_counter_enabled()
-                         ? ctsi_shared_local_qs(now)
-                         : (int64_t)(arm_now / scale) +
-                           g_ctsi_epoch.phase_bias_qs;
-            }
-            int64_t phase = local_qs % 32;
-            uint32_t to_boundary;
-            if (phase < 0)
-                phase += 32;
-            to_boundary = 32u - (uint32_t)phase;
-            if (!to_boundary)
-                to_boundary = 32u;
-            /* A hardware 32-qs compare is on the local CTSI
-             * tick grid.  The normal p03+32 arm above is kept
-             * as the default; this opt-in instead enables the
-             * next grid edge without consulting BTS time. */
-            rf_before = dsp54_bridge_rf_schedule_snapshot(bc);
-            dsp54_bridge_rf_block_deadline_set(
-                bc, (arm_now / scale + to_boundary) * scale);
-            dsp54_bridge_rf_schedule_edge(bc,
-                DSP54_RF_SCHEDULE_REASON_P03_ALIGN, rf_before, g_host_cycle,
-                arm_now, now.dsp_steps, 0u, 0u, 0);
-            fprintf(stderr,
-                    "[dsp54] RF-BLOCK-ALIGN32 host=%llu local_qs=%lld "
-                    "phase=%u to_boundary=%u deadline=%llu\n",
-                    (unsigned long long)g_host_cycle,
-                    (long long)local_qs, (unsigned)phase,
-                    (unsigned)to_boundary,
-                    (unsigned long long)g_rf_block_next);
         }
         rf_before = dsp54_bridge_rf_schedule_snapshot(bc);
         /* Align an early arm with the selected receive window. */
@@ -890,14 +824,10 @@ void dsp54_bridge_rf_edge_p03_transition(
                 (Dsp54RfProtocol)svc_radio.dsp_image_protocol, g_port4_latch,
                 (Dsp54RfTopology)svc_radio.rf_topology);
             uint64_t begin = 0u;
-            uint64_t streaming_slot = 0u;
             uint64_t ready = cobba_rf_capture_ready_cycle(&owner,
-                profile.capture_geometry, g_slottimer_deadline, &begin, &streaming_slot);
-            if (arm_now < begin && ready > g_rf_block_next) {
+                profile.capture_geometry, bc->rf_frame_counter.fine_deadline, &begin, NULL);
+            if (arm_now < begin && ready > g_rf_block_next)
                 dsp54_bridge_rf_block_deadline_set(bc, ready);
-                if (!owner.radio->rx_assignment.valid)
-                    bc->rf_early_common_slot = streaming_slot;
-            }
         }
         ++g_rf_block_generation;
         dsp54_bridge_rf_schedule_edge(bc,
@@ -916,12 +846,12 @@ void dsp54_bridge_rf_edge_p03_transition(
                     (unsigned long long)g_rf_block_next,
                     g_dsp ? dsp54_diag_data_peek(g_dsp, 0x00ACu) : 0u,
                     g_dsp ? dsp54_diag_data_peek(g_dsp, 0x194Cu) : 0u,
-                    g_bc->ctsi_port0f_active_value,
-                    (unsigned)g_bc->ctsi_port0f_active_phasebank,
+                    g_bc->rf_frame_counter.compare,
+                    (unsigned)g_bc->ctsi_rx_compare_selected,
                     g_port4_latch,
                     (unsigned long long)g_frame_tick_next,
-                    (unsigned long long)g_slottimer_deadline,
-                    g_slottimer_framelen,
+                    (unsigned long long)g_bc->rf_frame_counter.fine_deadline,
+                    g_bc->rf_frame_counter.counter.top,
                     (unsigned)g_bc->fcch_epoch_stage);
     } else if (old_rxstream && !g_rxstream_on) {
         if (g_log || rx_admission_trace_late())
@@ -934,22 +864,6 @@ void dsp54_bridge_rf_edge_p03_transition(
                     (unsigned long long)g_rf_block_next,
                     g_dsp ? dsp54_diag_data_peek(g_dsp, 0x00ACu) : 0u,
                     g_dsp ? dsp54_diag_data_peek(g_dsp, 0x194Cu) : 0u);
-        if (g_hot_env.ctsi_rx_block_retain_phase && g_dsp &&
-            dsp54_diag_data_peek(g_dsp, 0x194Cu) == 0x0050u &&
-            g_rf_block_next) {
-            rf_before = dsp54_bridge_rf_schedule_snapshot(bc);
-            g_rf_block_retained_next = g_rf_block_next;
-            g_rf_block_retained_valid = 1;
-            dsp54_bridge_rf_schedule_edge(bc,
-                DSP54_RF_SCHEDULE_REASON_P03_DISARM, rf_before, g_host_cycle,
-                svc_clk.rtc_mono, now.dsp_steps, 0u, 0u, 0);
-            fprintf(stderr,
-                    "[dsp54] RF-BLOCK-RETAIN-DISARM host=%llu "
-                    "rtc=%llu retained=%llu\n",
-                    (unsigned long long)g_host_cycle,
-                    (unsigned long long)svc_clk.rtc_mono,
-                    (unsigned long long)g_rf_block_retained_next);
-        }
         rf_before = dsp54_bridge_rf_schedule_snapshot(bc);
         dsp54_bridge_rf_block_deadline_set(bc, 0u);
         dsp54_bridge_rf_schedule_edge(bc,

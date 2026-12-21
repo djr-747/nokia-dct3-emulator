@@ -694,11 +694,5 @@ int mach_mad2_comp_unpack(Dct3Machine* pod, const uint8_t* buf, size_t len) {
         if (memcmp(dst, pay[i], MAD2_COMPS[i].len) != 0) return -1;  // ... verified
         memcpy(dst, pay[i], MAD2_COMPS[i].len);
     }
-    // Older diagnostic snapshots stored a synthetic count in this slot.
-    if (pod->mad2.retired_fiq4_period) {
-        pod->mad2.retired_fiq4_period = 0;
-        pod->mad2.timer0_matches = 0;
-        pod->mad2.reserved_fiq4_deadline = 0;
-    }
     return 0;
 }

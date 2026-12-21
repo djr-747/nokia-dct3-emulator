@@ -400,6 +400,10 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
     // Active backend (override else model default): the resolution
     // mad2_active_dsp() would compute — init consumers take this (10A-11).
     const DspOps *dsp_active = dsp_sel ? dsp_sel : (prof ? prof->dsp : 0);
+    /* The ARM owns the initial FIQ1 pending bit. The paired DSP port
+     * starts with PA1.0 set, even before the DSP is released. */
+    if (dsp_active && dsp_active->fiq_ack)
+        mad2_raise_fiq(m, 1);
     rom6_reset(m);      // explicit per-boot build of the rom6 engine state (memset already zeroed it)
     // The embedded ROM-4 reset uses only its own state. The legacy entry
     // point can initialize a bare Mad2 without machine-owned DSP services.
@@ -465,23 +469,9 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
     // reached before a kick (the memset-0 would otherwise make a 0-cycle window trip instantly).
     m->wdt.window_cyc = 49ull * DCT3_ARM_HZ;
     m->wdt.deadline_cyc = 0;  // armed by the first real CCONT/CTSI watchdog load
-    // Two DISTINCT timer interrupts, de-conflated (Blacksphere §8: FIQ5 = Timer1/sleep-
-    // counter 0x04 overflow; FIQ8 = ct_timer, ctrl reg 0x20016):
-    //
-    //  - FIQ5 (Timer1 overflow -> handler 0x2E4418 -> 0x298F68): drives the soft-timer
-    //    LIST walk that ages the timeout timers and turns the backlight LEDs off after
-    //    the inactivity window. Nothing else drives that walk, so FIQ5 must fire. Enable
-    //    it here (t1_ovf_en=1); it is still gated by the 0x2000A FIQ mask, which the
-    //    firmware controls. (Proven required: WATCH=0x298F68 -> 0 hits with FIQ5 off, 11
-    //    with it on.) This was previously (wrongly) tied to the 0x20016 EN bit.
-    m->t1_ovf_en = 1;
-    //  - FIQ8 (ct_timer, 0x20016 -> handler 0x2E6DD4): a 100 Hz periodic the firmware
-    //    enables ON DEMAND (timer_enable 0x2E6D8C: 0x20016 EN=1, MSK=0) to drive the
-    //    centisecond soft-timers — the stopwatch up-counter 0x11139C and the countdown
-    //    0x111398. The ct_timer powers up DISABLED (MSK set); the firmware enables it
-    //    when a soft-timer is armed and disables it (0x20016=4) when the last one stops.
-    //    mad2 fires it in mad2_timers_tick while enabled (see the FIQ8 ct_timer block).
-    m->fiq8_ctrl = 0x04;  // ct_timer (FIQ8) MASKED/disabled at reset; firmware enables on demand
+    ctsi_t0_init(&m->t0);
+    m->sleep_next = MAD2_SLEEP_PERIOD + MAD2_SLEEP_STEP;
+    m->fiq8_ctrl = 4u;
     // Clean power-off: surface state only by default. POWEROFF=1 lets a genuine
     // WDT=0/reg05=0 power-off latch a stop+NVRAM-flush (off so boot can't self-halt).
     m->power_off_armed = getenv("POWEROFF") ? 1 : 0;
@@ -543,17 +533,6 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
     // RTC-MIN (INT5) is the seconds-counter carry. Host initialization may start
     // mid-minute, so phase the first edge to the next :00 rather than power-on +60s.
     m->rtc.min_next = (uint64_t)(60u - (m->rtc.base_sec % 60u)) * DCT3_ARM_HZ;
-    // Timer1 shares the nominal 33055 Hz clock. The 16-bit counter raises FIQ5 on wrap.
-    m->t1_hz = (uint32_t)DCT3_T0_HZ;
-    // Timer1 first 16-bit-wrap target (ceil(65536 counts -> rtc_mono cycles)). The per-
-    // instruction tick compares rtc_mono against this; recomputed at each wrap (see scheduler.c).
-    m->t1_wrap_next = (65536ull * DCT3_ARM_HZ + m->t1_hz - 1u) / m->t1_hz;
-    // FIQ8 ct_timer (centisecond) rate. The stopwatch is a SINGLE centisecond up-counter
-    // [0x11139C] incremented +1 per FIQ8 (handler 0x2E6DD4); seconds/minutes/hours are DERIVED
-    // in the display formatter 0x2DEFC4 by dividing by 100/6000/360000 — there is NO independent
-    // time base. So FIQ8's rate sets BOTH the displayed speed AND how often the centisecond
-    // soft-timer handler (per-tick redraw + EEPROM churn) runs at 100 Hz.
-    m->fiq8_hz = 100;
     // FAITHFUL DEFAULT (on): honor the 0x2000C master interrupt-disable in FIQ delivery. The
     // firmware's DISABLE_IRQ (0x2E4116) + inline heap-free guard (0x299A36) write 0x2000C=0x0A
     // (bit1=FIQ-off, bit3=IRQ-off) to enter a critical section — purely via this register, NOT

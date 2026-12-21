@@ -87,107 +87,6 @@ enum {
     FCCH_EPOCH_LOCKED
 };
 
-typedef struct {     int64_t phase_bias_qs;
-    uint16_t p0e_last;
-    uint16_t p0f_last;
-    uint64_t p0f_generation;
-    uint64_t ft_next_snapshot;
-    /* Persistent event-target discriminator state.  `p0f_target_qs` is in the
-     * private SCH-rebased local quarter-symbol epoch, not host RTC time. */
-    uint64_t p0f_target_qs;
-    uint32_t p0f_target_period_qs;
-    uint16_t p0f_target_phase_qs;
-    int p0f_target_valid;
-    int64_t shared_air_offset_qs;
-    int shared_epoch_valid;
-    /* Unified opt-in state.  The frame compare is kept in host-cycle units
-     * because the bridge pump is host-cycle driven; the epoch and p0F target
-     * remain quarter-symbol quantities. */
-    int unified_valid;
-    uint64_t unified_frame_next;
-    uint64_t unified_frame_period_cycles;
-    uint64_t unified_generation;
-    uint64_t unified_anchor_generation;
-    uint32_t rf_anchor_epoch_seen;
-    uint32_t unified_phase_qs;
-    int unified_phase_valid;
-    int unified_rephase_pending;
-    int unified_terminal_edge;
-    int unified_suppress_stale;
-    unsigned log_n;
-    int p0f_armed;
-} Dsp54CtsiEpoch;
-
-typedef struct {     int valid;
-    int frame_anchored;
-    uint32_t count;
-    uint32_t period;
-    uint64_t tick_cycle;
-    uint32_t shadow_period;
-    unsigned shadow_edges;
-    int shadow_valid;
-    unsigned generation;
-    unsigned log_n;
-} Dsp54CounterBlock;
-
-/* The serving CTSI counter keeps running while another logical channel owns
- * the live programming surface.  Save that hardware bank on the first
- * dedicated descriptor and restore it when the resident commits back to a
- * serving descriptor. */
-typedef struct {
-    Dsp54CounterBlock saved_counter;
-    int dedicated;
-    int traffic_dedicated;
-    int saved_valid;
-    int restore_pending;
-    int save_eligible;
-    unsigned generation;
-    /* Stable local phase left by the cold 4944->5000 shadow transition,
-     * measured against the repeating handset-local SCH frame deadline. */
-    uint32_t phase_trim_qs;
-    int phase_trim_valid;
-} Dsp54CtsiServingBank;
-
-/* A same-tick P10 sample followed by P0E=0x249E installs a replacement frame
- * bank.  A pre-traffic seed may arrive with no finite P04 image; the cold
- * serving bootstrap instead exposes P04=0x0834 and uses the explicit initial
- * installation state below.  Later transactions may reuse the already-valid
- * retained bank while that same serving receive profile is visible.  The
- * following ordinary 0x0ED8 compare advances to the next 5000-qs terminal
- * once.  `pending` is a tiny transaction state machine:
-     * 0=idle, 1=await first later 0x0ED8, 2=await the exact next 0x1387 restore,
-     * 3=await the initial generic 0x1387 serving-bank installation.
- * Keep only bus-visible counter/compare provenance here; no resident PC,
- * private DARAM, logical descriptor, call state, or BTS cursor participates. */
-typedef struct {
-    uint64_t arm_rtc;
-    uint64_t arm_tick_cycle;
-    uint64_t arm_p0f_generation;
-    uint32_t period_qs;
-    uint32_t arm_count;
-    uint32_t arm_counter_generation;
-    uint16_t sampled_p10;
-    uint16_t pending;
-} Dsp54CtsiInstallBoundary;
-
-/* Persistent 5000-quarter-symbol phase bank used by the external P0F event
- * comparator.  The live P10 counter may be reprogrammed by a transient P0E
- * terminal (for example 0x15F8/5625 qs), but the P0F GSM event bank keeps its
- * own whole-qstep phase lattice. */
-typedef struct {
-    int      valid;
-    uint32_t phase_qs;
-    uint64_t tick_cycle;
-} Dsp54CtsiP0fPhaseBank;
-
-
-/* P0F compare selection is independent of retained phase validity.
- * On serving return, PRE_TRAFFIC stays selected and uses the visible P10
- * counter while the bank is invalid, until a new seed arrives. */
-#define DSP54_CTSI_P0F_SELECTED_OFF             0u
-#define DSP54_CTSI_P0F_SELECTED_PRE_TRAFFIC     1u
-#define DSP54_CTSI_P0F_SELECTED_TRAFFIC_OBSERVED 2u
-
 /* FCCH-inject arm transitions shared by the tick and the focused unit test:
  * due() is the exact arm predicate, fired() advances one-shot/EVERY. */
 int dsp54_fcch_inject_due(const Dsp54HotEnv *env, uint64_t dsp_steps);
@@ -213,29 +112,11 @@ typedef struct {
     uint32_t daramtrace_lo;
     uint32_t daramtrace_hi;
     int ratio_num;
-    int intvec;
     int log;
-    int intrepeat;
-    /* Assignment last observed by the P0F bank. */
-    uint32_t ctsi_p0f_assignment_generation;
-    uint16_t ctsi_p0f_assignment_arfcn;
-    uint8_t ctsi_p0f_assignment_bsic;
-    uint8_t ctsi_p0f_assignment_reserved;
     int p27_init;
     int p27_on;
-    unsigned long long dspint_edges;
     uint64_t host_cycle;
     uint64_t dsp_advanced_cycle;
-    uint64_t intrepeat_next_cycle;
-    int ctsi_port0e_shadow_pending;
-    uint16_t ctsi_port0e_shadow_value;
-    unsigned ctsi_port0e_shadow_edges;
-    unsigned ctsi_port0e_shadow_generation;
-    int ctsi_counter_immediate_frame_pending;
-    uint64_t ctsi_counter_immediate_frame_deadline;
-    int ctsi_port10_latch_valid;
-    uint16_t ctsi_port10_latched_value;
-    uint64_t ctsi_port10_latched_rtc;
     int hwtrace;
     unsigned hwtrace_max;
     unsigned hwtrace_arm_n;
@@ -261,19 +142,6 @@ typedef struct {
     int fcchpairtrace;
     int rf_nobcchalign;
     int schtimer_diag_armed;
-    unsigned ctsi_int2_window_log_n;
-    uint64_t ctsi_tick_rtc;
-    uint64_t ctsi_mode4_terminal_target;
-    uint64_t ctsi_mode4_terminal_last_write;
-    unsigned ctsi_mode4_terminal_anchor_n;
-    int ctsi_presch_compare_held;
-    int ctsi_presch_compare_released;
-    uint32_t ctsi_presch_compare_qs;
-    uint64_t ctsi_presch_compare_deadline;
-    int ctsi_terminal_deferred;
-    uint64_t ctsi_terminal_deferred_host;
-    unsigned ctsi_terminal_defer_n;
-    unsigned ctsi_terminal_replace_n;
     unsigned ctsi_port10_trace_n;
     unsigned ctsi_port1315_trace_n;
     unsigned ctsi_port1315_prelock_n;
@@ -287,29 +155,12 @@ typedef struct {
     uint16_t rxstream_on;
     unsigned ctsi_port0f_prelock_n;
     unsigned ctsi_port12_trace_n;
-    uint16_t ctsi_port0e_last_write;
-    uint64_t ctsi_port0e_anchor_host;
-    uint16_t ctsi_port0e_anchor_value;
-    uint16_t ctsi_port0f_last_write;
     uint64_t ctsi_port0f_generation;
-    int ctsi_shadow_pending;
-    uint16_t ctsi_shadow_value;
-    uint64_t ctsi_shadow_program_generation;
-    uint64_t ctsi_shadow_program_epoch;
-    uint64_t ctsi_shadow_program_host;
-    uint64_t ctsi_shadow_bank_generation;
-    uint64_t ctsi_shadow_active_generation;
-    unsigned ctsi_shadow_program_n;
-    unsigned ctsi_shadow_commit_n;
-    uint16_t ctsi_port0f_script_prev;
-    int ctsi_port0f_script_valid;
-    unsigned ctsi_port0f_script_seq;
-    uint64_t ctsi_trace_epoch_generation;
+    uint64_t rf_sync_generation;
     unsigned ctsi_arm_ledger_n;
     unsigned ctsi_frame_ledger_n;
     unsigned ctsi_frame_xcch_ledger_n;
     unsigned ctsi_frame_sequence_n;
-    int ctsi_persist_frame_valid;
     /* Execution-affecting state formerly hidden in c54x_tick() function
      * statics.  These must travel with the D54SNAP context so a cross-process
      * resume observes the same edge baselines and lifecycle phase as a cold
@@ -366,55 +217,24 @@ typedef struct Dsp54BridgeCtx {
     uint8_t cold_upload_payload, cold_upload_mcu_banks; /* joined MCU-side cache */
     Dsp54HpiResident resident_hpi; /* MCU view from joined HPI transactions */
 
-    /* Mailbox / host-command domain (Unit 6): CMDLEVEL comparator line state
-     * and the CTSI ownership-probe latches that gate its bit-3 edge. */
-    int  cmdlevel_knob;                /* -1 unparsed; DSP54_CMDLEVEL */
-    int  cmdlevel_state;               /* current comparator level */
+    /* Mailbox command line. */
     unsigned long long cmdlevel_edges;
-    int  serving3800_held, serving3800_released;
-    uint64_t serving3800_hold_host;
-    unsigned serving3800_hold_n;
-    int  terminal_held, terminal_released;
-    uint64_t terminal_hold_host;
-    unsigned terminal_hold_n;
 
-    int  hpivec;                       /* host-cmd doorbell vector (-1 unparsed) */
     int  commlog;                      /* DSP54_COMMLOG knob cache (-1 unread) */
 
-    /* CTSI domain state (Unit 7 slice 1) */
-    Dsp54CtsiEpoch     epoch;
-    Dsp54CounterBlock  counter;
-
-    /* Slot timer (slice 2).  scale defaults to 12 host cycles per qs. */
-    int      slottimer_knob;      /* -1 unparsed */
-    long     slottimer_scale;
-    uint64_t slottimer_deadline;  /* 0 = disarmed */
-    uint16_t slottimer_framelen;
-    uint32_t slottimer_qs;
-    unsigned long long slottimer_fires;
-    /* P0E periodic frame cadence.  A port-0x0E write arms the shared compare
-     * when idle; the expiry re-arms iff no port-0x0F write intervened
-     * (generation-guarded: every P0F write bumps ctsi_port0f_generation at
-     * the write boundary, retiring the P0E cadence with zero P0F-path diff).
-     * Zero-init is the correct initial state (disarmed). */
-    int      slottimer_p0e_armed;     /* 1 = pending deadline is P0E-sourced */
-    union {
-        uint64_t slottimer_p0e_armed_gen; /* ROM4 generation sampled at P0E arm */
-        uint64_t slottimer_last_match_plus_one; /* Frame counter RTC deadline, zero before a match */
-    };
     /* Frame-sync executor state.  These values used to be function-static
      * locals in c54x_tick(), so a fresh-process machine snapshot restored the
      * C54x core and bridge context but restarted the live frame deadline from
      * host time.  Keep only the execution-affecting deadline and cadence
      * baselines here; diagnostic counters remain process-local. */
     uint64_t frame_tick_next;
-    int64_t  frame_tick_last_cur;
-    uint16_t frame_tick_last_mode;
+    uint32_t frame_period_cycles;
 
-    /* Free-running local frame compare (slice 2) */
-    int      free_frame_valid;
-    uint64_t free_frame_next;
-    unsigned free_frame_generation;
+    /* The validated SCH origin is immutable until reacquisition. RX
+     * can retune independently and needs its long compare on return
+     * from the shared 32-qs FIFO clock. Both are absolute MCU cycles. */
+    uint64_t sch_frame_origin;
+    uint64_t rx_frame_next;
 
     /* Read-only FCCH->SCH timer-phase join (Unit 11): carries one correction
      * generation through the first serviced frame edge and the subsequent
@@ -437,11 +257,6 @@ typedef struct Dsp54BridgeCtx {
     /* RF block producer (slice 2) */
     uint64_t rf_block_next;
     unsigned rf_block_generation;
-    uint64_t rf_block_retained_next;
-    int      rf_block_retained_valid;
-    int      rf_block_retune_seeded;
-
-    Dsp54CtsiServingBank ctsi_serving_bank;
 
     /* Appended in D54SNAP v8. The resident ROM reads P03 before modifying its
      * setup and enable bits, so the complete external port latch is hardware
@@ -466,17 +281,12 @@ typedef struct Dsp54BridgeCtx {
      * transfers ownership of that image to the subsequent P27 readout. */
     uint16_t capture_p29_stage;
 
-    /* Appended in D54SNAP v12. Keep the raw P0F word and its hardware timer
-     * bank with the active compare.  The live delay is phase transformed and
-     * later P0F writes may target an inactive shadow bank, so neither is a
-     * faithful substitute for the compare that actually expires. */
-    uint16_t ctsi_port0f_active_value;
-    uint16_t ctsi_port0f_active_phasebank;
+    /* The receive profile captured on a P0F write remains in force until
+     * the next write, including across P29 selection changes. */
+    uint16_t ctsi_rx_compare_selected;
 
-    /* Appended in D54SNAP v13.  Hardware-visible retained-P0F ownership:
-     * 0=off, 1=retained pre-traffic, 2=traffic observed awaiting the exact
-     * serving-return P03 edge. */
-    uint16_t ctsi_port0f_phasebank_selected;
+    /* P29 capture selected, cleared by a completed sweep at P03 close. */
+    uint16_t ctsi_rx_capture_selected;
     uint16_t ctsi_p29_sweep_state;
 
     /* Appended in D54SNAP v14. External ordinary-P29 image classifier state;
@@ -499,16 +309,6 @@ typedef struct Dsp54BridgeCtx {
         uint16_t overflow;
     } p27_tx;
 
-    /* Investigation-only TX frame epoch.  This state is deliberately
-     * separate from the legacy free_frame_* scaffold (RX/frame-executor
-     * ownership) and from the live P10/P0E counter.  It is seeded only by a
-     * validated local SCH/P29 commit and then advanced on the 5000-qs lattice.
-     * Keep it at the context tail so older snapshot prefixes remain stable. */
-    int      tx_frame_epoch_valid;
-    uint64_t tx_frame_epoch_next;
-    unsigned tx_frame_epoch_generation;
-    uint32_t tx_frame_epoch_phase_qs;
-
     /* Appended in D54SNAP v17.  A finite external P0F event sequence owns
      * the GSM frame identity of the following P21/P27 RACH transaction.  The
      * 01F4 write starts the sequence; 03E8, 0612 and 09C4 advance it.  P21
@@ -518,15 +318,6 @@ typedef struct Dsp54BridgeCtx {
     uint64_t p27_tx_request_cycle;
     uint16_t rach_tx_script_stage;
     uint16_t p27_tx_request_valid;
-
-    /* Appended in D54SNAP v18. One-shot external P10/P0E frame-bank
-     * handover, consumed by the later P0F=0x0ED8 compare. */
-    Dsp54CtsiInstallBoundary ctsi_install_boundary;
-
-    /* Appended in D54SNAP v19.  The selected P0F event bank advances on a
-     * persistent 5000-qs lattice, independent of transient P0E terminal
-     * programming in the visible P10 counter. */
-    Dsp54CtsiP0fPhaseBank ctsi_p0f_phasebank;
 
     /* Appended in D54SNAP v25.  pa4-strobed measurement-engine completion:
      * strobe-prefix progress, arm deadline (elapsed DSP clocks)
@@ -617,20 +408,21 @@ typedef struct Dsp54BridgeCtx {
     /* Immediate FIFO IRQ ownership survives P0F expiry and P03 close.
      * The next receive arm or a different P04 profile replaces it. */
     uint8_t rf_block_irq_owner;
-    uint64_t rf_early_common_slot;
 
     Dsp54AccessoryPort accessory;
 } Dsp54BridgeCtx;
 
 /* Request adapters own protocol selection, diagnostics and fault policy. */
 int dsp54_bridge_requests_selected(const Dsp54BridgeCtx *ctx); /* ROM5/6 policy. */
+uint16_t dsp54_bridge_pa2_mask(const Dsp54BridgeCtx *ctx);
 int dsp54_bridge_request_ports_independent(const Dsp54BridgeCtx *ctx);
 bool dsp54_legacy_requests_quiet(const Dsp54BridgeCtx *bridge,
                                  const MdiCursorSnapshot *sample);
 void dsp54_bridge_interrupt(Dsp54BridgeCtx *ctx, int vec);
 uint16_t dsp54_bridge_requests_read_pa1(const Dsp54BridgeCtx *ctx);
-uint16_t dsp54_bridge_requests_peek_pa2(const Dsp54BridgeCtx *ctx,
-                                       uint8_t *valid);
+void dsp54_bridge_trace_pa1(
+    Dsp54BridgeCtx *bc, Dsp54MachineStamp now, Dsp54RfCounterP01Cause cause,
+    uint16_t previous, uint16_t input, const DspFiqAckEvent *ack);
 int dsp54_bridge_requests_read_pa2(Dsp54BridgeCtx *ctx,
                                   Dsp54MachineStamp now, uint16_t *mask);
 void dsp54_bridge_requests_write_pa2(Dsp54BridgeCtx *ctx, uint16_t mask);
@@ -664,26 +456,7 @@ void dsp54_bridge_timed_output_service(Dsp54BridgeCtx *ctx,
                                       Dsp54MachineStamp now,
                                       uint64_t host_cycle);
 
-void dsp54_ctsi_counter_advance(Dsp54BridgeCtx* c, Dsp54MachineStamp now);
-void dsp54_ctsi_counter_sync(Dsp54BridgeCtx* c, Dsp54MachineStamp now);
-void dsp54_ctsi_counter_program_p0e(Dsp54BridgeCtx* c, Dsp54MachineStamp now,
-                                    uint16_t value,
-                                    int frame_anchor_commit);
-int dsp54_ctsi_install_boundary_p0e(Dsp54BridgeCtx *c, Dsp54MachineStamp now,
-                                    uint16_t value,
-                                    int frame_anchor_commit,
-                                    uint16_t port4_latch,
-                                    uint16_t sampled_p10,
-                                    uint64_t p0f_generation);
-uint64_t dsp54_ctsi_install_boundary_adjust_p0f(
-    Dsp54BridgeCtx *c, Dsp54MachineStamp now, uint16_t value,
-    uint64_t p0f_generation, uint64_t ticks);
-uint32_t dsp54_ctsi_counter_value(Dsp54BridgeCtx* c, Dsp54MachineStamp now);
 uint16_t dsp54_diag_pc(void);
-
-
-
-#endif /* DSP54_BRIDGE_INTERNAL_H */
 
 /* ---- CTSI adapter exports (Unit 11: bodies live in dsp54_bridge_ctsi.c) ---- */
 struct Dsp54Status;
@@ -693,13 +466,17 @@ struct CobbaRfContractState;
 void hot_env_lazy(void);
 void dsp54_portledger_env_lazy(void);
 void port_lazy(void);
-void slottimer_lazy(void);
+void dsp54_bridge_counter_power_on(Dsp54BridgeCtx *ctx, uint64_t rtc_mono);
+Dsp54BridgeRfCounterStamp dsp54_bridge_counter_stamp(
+    const Dsp54BridgeCtx *ctx, Dsp54MachineStamp now);
+void dsp54_bridge_coarse_write(Dsp54BridgeCtx *bridge, Dsp54MachineStamp now,
+                                uint16_t port, uint16_t value);
+void dsp54_bridge_counter_schedule(
+    Dsp54BridgeCtx *ctx, Dsp54MachineStamp now,
+    Dsp54RfCounterEqualityPolicy policy, Dsp54RfCounterOp operation,
+    uint16_t value);
 void dsp54_mcu_hpi_write(uint32_t a, uint16_t value);
-void cmdlevel_eval(uint64_t dsp_steps);
-void dsp54_cmdlevel_cache_invalidate(void);
-uint16_t dsp54_cmdlevel_request_word(uint16_t raw_port1,
-                                     uint16_t mdisnd_tail,
-                                     uint16_t mdisnd_head);
+void cmdlevel_eval(void);
 uint16_t mcu_word(DspMem mem, uint32_t a);
 void mcu_set_word(DspMem mem, uint32_t a, uint16_t v);
 int  p03schedtrace_pc(uint16_t pc);
@@ -711,12 +488,6 @@ void pcm_capture_codec_frame(struct Mad2 *m, uint16_t pa, uint16_t val,
                              uint64_t cycle, uint32_t rate);
 void c54x_lazy_init(struct Mad2 *m);
 void c54x_tick(void *ctx, const DspTickServices *svc);
-#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
-/* Bridge-harness seam: service one due slottimer compare without running a
- * full tick (no DSP stepping, no FRAMETICK).  Test-only.  The RF aggregate
- * travels as void* so this seam adds no debt-counted reference to it. */
-void dsp54_ctsi_test_service_slottimer(Dsp54MachineStamp now, void *rf);
-#endif
 /* HPI ring-byte reader for the shared MDI tracer (body in tick TU). The CTSI
  * seam above is live (test_ctsi_slottimer). */
 uint8_t c54x_mdi_peek(const struct Mad2 *m, void *ctx, uint32_t mcu_addr);
@@ -743,8 +514,7 @@ struct CobbaRfContractState;
 Dsp54RfCounterEqualityPolicy dsp54_bridge_counter_write_policy(
     Dsp54BridgeCtx *bridge, Dsp54MachineStamp now);
 void dsp54_bridge_slottimer_service(Dsp54BridgeCtx *bridge,
-                                    Dsp54MachineStamp now,
-                                    const DspTickServices *services);
+                                    Dsp54MachineStamp now);
 int host_obs_admit(void);
 /* Instance-routed gated contract peek for bridge behavioral sites (refactor
  * Phase 6 flip): fail-closed like dsp54_diag_rf_contract_state. Slice 3.4
@@ -821,14 +591,24 @@ uint64_t dsp54_tick_mcu_issue_offset(uint64_t used, uint64_t num,
 #include "dsp54_bridge_ctsi_registers.h"
 
 void ctsi_port1315_trace(Dsp54MachineStamp now, int is_write, uint16_t pa, uint16_t value);
-void ctsi_epoch_log(const char *event, Dsp54MachineStamp now, uint64_t old_ft_next, uint64_t new_ft_next, uint64_t old_deadline, uint64_t new_deadline, int64_t delta_qs);
+void ctsi_set_frame_deadline(Dsp54MachineStamp now, uint64_t deadline,
+                             const char *event);
 void ctsi_epoch_reset(void);
 uint64_t ctsi_frame_roll_strict(uint64_t deadline, uint64_t now, uint64_t period);
-uint64_t ctsi_free_frame_period_cycles(void);
-/* Investigation-only TX frame epoch.  It is seeded by the validated local
- * SCH/P29 commit and then rolled on the nominal 5000-qs lattice; it never
- * reloads or rephases the live P10/P0E counter. */
-int ctsi_tx_frame_epoch_advance(Dsp54MachineStamp now);
+/* Project the SCH phase without making the number of service calls
+ * part of the radio clock. Zero denotes no validated acquisition. */
+static inline uint64_t ctsi_sch_frame_next(const Dsp54BridgeCtx *bridge, uint64_t now)
+{
+    return bridge->sch_frame_origin
+        ? ctsi_frame_roll_strict(bridge->sch_frame_origin, now, GSM_MCU_CYCLES_PER_FRAME)
+        : 0u;
+}
+
+static inline uint64_t ctsi_sch_frame_generation(const Dsp54BridgeCtx *bridge,
+                                                  uint64_t next)
+{
+    return 1u + (next - bridge->sch_frame_origin) / GSM_MCU_CYCLES_PER_FRAME;
+}
 int ctsi_frame_clock_domain_changed(uint64_t old_period,
                                     uint64_t new_period,
                                     uint64_t cycles_per_qs);
@@ -837,17 +617,19 @@ int ctsi_frame_terminal_deliverable(uint64_t period,
                                     uint64_t cycles_per_qs);
 int ctsi_rx_frame_hold_begin(uint16_t port4_latch,
                              uint16_t active_port0f_value,
-                             int active_phasebank);
+                             int rx_selected);
 uint16_t ctsi_p03_compare_completion(uint16_t port3_latch,
                                      uint16_t active_port0f_value,
-                                     int active_phasebank);
+                                     int rx_selected);
 void ctsi_int0_deliver(Dsp54MachineStamp now, const char *source, uint64_t events);
+#if defined(DSP54_TEST_HOOKS)
 Dsp54RfProducerOwnership dsp54_bridge_rf_produce_window(struct CobbaRfState *rf,
-                                    uint16_t channel, uint64_t elapsed_qs,
-                                    Dsp54RfProducerTrigger trigger);
+    uint16_t channel, uint64_t elapsed_qs, Dsp54RfProducerTrigger trigger);
+#endif
 void dsp54_bridge_descriptor_oracle_service(Dsp54BridgeCtx *bridge,
     Dsp54MachineStamp now, struct CobbaRfOwner *owner, uint64_t cycles_per_qs);
-void ctsi_rx_block_async_service(Dsp54MachineStamp now, struct CobbaRfState *rf);
+uint64_t ctsi_rx_block_service(Dsp54MachineStamp now, struct CobbaRfState *rf,
+                               Dsp54RfBlockService service);
 void p0000_window_p03(Dsp54MachineStamp now, struct CobbaRfState *rf,
                       uint16_t old_p03, uint16_t new_p03, uint16_t p04_latch,
                       uint16_t p0f_active, uint64_t arm_now,
@@ -896,16 +678,9 @@ int ctsi_sch_epoch_commit(Dsp54MachineStamp now, struct CobbaRfState *rf,
                           uint64_t origin_qs);
 int ctsi_fcch_sweep_origin(uint64_t close_qs, int sweep_complete,
                            uint64_t *origin_qs);
-int ctsi_fcch_origin_stale(uint64_t origin_qs, uint64_t now_qs);
 int ctsi_fcch_refinement_complete(uint16_t epoch_stage, uint16_t p04,
-                                   uint16_t active_p0f, int phasebank);
+                                   uint16_t active_p0f, int rx_selected);
 uint16_t ctsi_fcch_close_stage(uint16_t current_stage,
                                int detector_terminal);
-int ctsi_unified_active_word(uint16_t val, uint32_t *phase_qs);
-void ctsi_candidate_log(const char *event, uint64_t old_frame, uint64_t new_frame);
-void ctsi_candidate_frame_set(Dsp54MachineStamp now, unsigned long long *frame, unsigned long long value, const char *event);
-void ctsi_candidate_frame_add(struct Mad2 *m, unsigned long long *frame, unsigned long long delta, const char *event);
-void ctsi_candidate_frame_rephase(Dsp54MachineStamp now, unsigned long long *frame, uint64_t delta_qs);
-void ctsi_candidate_reset_on_dsp_hold(Dsp54MachineStamp now);
-void ctsi_candidate_p0f_program(Dsp54MachineStamp now, uint16_t value, uint64_t old_deadline, uint64_t deadline);
-void ctsi_candidate_p0f_expiry(Dsp54MachineStamp now, uint64_t deadline);
+
+#endif /* DSP54_BRIDGE_INTERNAL_H */

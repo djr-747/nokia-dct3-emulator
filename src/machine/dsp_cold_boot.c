@@ -882,10 +882,6 @@ static void process_event(void *context, const DspTransportMsg *message)
                 state->shared[index] = write.words[i];
                 if (boot->voice.phase == DSP_ROM6_VOICE_PLAYBACK)
                     dsp_rom6_voice_replay_write(&boot->voice_transport.replay, index);
-                /* Match the co-sim ROM4 tail-driven command notification. */
-                if (boot->version == 4 && state->phase >= RUN_SETUP &&
-                    index == BOOT_MDI_SEND_TAIL)
-                    state->mdi_posted = 1;
                 if (state->phase == RUN_MDI_REPLY &&
                     index == BOOT_MDI_RECV_HEAD && state->deadline == UINT64_MAX)
                     state->deadline = message->rtc_mono;
@@ -1096,9 +1092,9 @@ static void cold_fiq_ack(void *context, const DspHostServices *svc,
                          const DspFiqAckEvent *event)
 {
     ColdBoot *boot = context;
-    /* ROM6 receives the modeled FIQ1 write strobe even when the MCU
-     * controller's pending bit was already clear. */
-    if (boot->version == 6 && (event->written_mask & 2u))
+    /* Both resident profiles receive a send request through FIQ1.
+     * A queue update alone only publishes the data. */
+    if (event->written_mask & 2u)
         dsp_cold_submit(boot, svc, COLD_POST_MDI, svc->clock.rtc_mono, (ColdEvent){0});
 }
 
@@ -1241,6 +1237,7 @@ int machine_attach_dsp_cold_boot(Dct3Machine *mach, unsigned version,
     mach->dsp_composition = DSP_COMPOSITION_EVENT;
     mach->dsp_selected = &cold_boot_ops;
     mach->mad2.dsp_override = &cold_boot_ops;
+    mad2_raise_fiq(&mach->mad2, 1);
     mach->dsp_svc_valid = 0;
     return 0;
 }

@@ -64,70 +64,14 @@ PROFILE_DEFAULTS = {
         "firmware": "firmware/6150/NSM-1/v5.23/Nokia 6150 NSM-1 v5.23 A.fls",
         "step": 60000000,
         "physical": True,
-        # Serial-hold (3210 wedge fix, landed 2026-10-08) supersedes the F1
-        # one-liner revert: ctsi_frame_serial_hold() keeps RX-closed long
-        # ticks (L1 timekeeping the fw scheduler is calibrated on; withholding
-        # them drifts RX phase 656 qs by 60M steps) and holds only the wedge
-        # conjunction (long period + RX closed + McBSP0 codec transfer in
-        # flight). The physical LU/ACK pair returns to its pre-F1 steps
-        # (lu 51223461 -> 51226003, ack 51410279 -> 51412830; same LU fns
-        # 2346/2349, same consume cursors 169->170/170->187 at steps
-        # 51226004/51226301, same ACK payload). Off/on state remains
-        # canonical-identical under the monitor A/B.
-        # Retain the prior exact LU observation as the lower boundary for the
-        # scheduler-side cursor-consume rows; MDILOG=2 does not expose payload.
-        # The retained report pins 51413004. A newer off capture reached the
-        # same payload at 51413615 (+611), as it passed this exact ACK check
-        # before failing its consume-window check; paired on confirmation is
-        # not retained, so keep the observed off step explicit pending rerun.
-        # The synth-discriminator default-on (honest incoherent noise on
-        # off-carrier dwells instead of exact zeros) moves the same payload
-        # to 51412876 (-739, same LU fns/cursors): the DSP scan schedule
-        # tightens by a fraction of a frame on honest input. The consume
-        # pair moves with it (169->170/170->187 at 51225883/51226180,
-        # both -121), so the lower edge keeps its historical consume-minus-
-        # one position.
-        # The FCCH-origin phase snap (hunt-completion origin resolves back
-        # to the most recent FCCH frame so the +52-frame SCH schedule lands
-        # on an SCH burst) moves the same payload to 51413615 (+739, same
-        # LU fns/cursors, same ACK payload, off/on identical): the capture
-        # schedule re-anchors to the previously observed off step. The
-        # consume pair moves with it (169->170/170->187 at
-        # 51226578/51226875, both +695), so the lower edge keeps its
-        # historical consume-minus-one position.
-        # Assigned SDCCH idle bursts now protect their TN1 leading samples
-        # from overlapping TS0 receiver padding. This changes the exact ACK
-        # by +17 instructions, with unchanged LU frames/payload. Narrow
-        # counterfactuals restore the old pin only when that priority repair
-        # is reverted; the diagnostic getter has no effect. Current off/on
-        # canonical state and all protocol outcomes match. Consume starts
-        # at51226595, so retain the consume-minus-one lower boundary.
-        # The native receive-window changes advance the same ACK and both
-        # consume rows. The matched monitor-off/on runs preserve frames,
-        # payload and canonical state.
-        # Preserving P10 at SCH handoff moves the first consume to
-        # 51201570 and the ACK to 51385078. The common FCCH origin moves
-        # those events to 51201658 and 51385178. Both monitor settings
-        # agree on the physical LU frames, cursors, ACK and snapshot state.
-        # With the NSM-1 HookDet pull-up the two monitor modes still
-        # deliver the same physical frames and ACK payload. Consumption
-        # now starts at 51181140 and the ACK is published at 51364782.
-        # Elapsed DSP grants and guest CLKMD shift the MCU steps and
-        # ring cursors. Monitor-off/on still agree on frames 2346/2349,
-        # the ACK payload and all canonical snapshot sections.
-        # Assigned SACCH sampling and the clean FIRE result advance the
-        # consume pair to 51160293/51160590 and the ACK to 51343539.
-        # Restoring the previous SACCH sampler and PA38 status reproduces
-        # the prior exact pins with the same air frames and ACK payload.
-        # NSM-1 v5.23 with the BLS-2 reads both records 10,136 steps
-        # later. On the same executable VBATT=0x2C0 and BSI=0x150 restore
-        # the previous pair and ACK. Air frames and payload stay identical.
-        # NSM-1 v5.23, native C54x and SIM. Both MAD reset programs
-        # keep frames 2346/2349, the 297-step gap and the same ACK.
-        "lu_consumes": [(183, 184, 51066566), (184, 201, 51066863)],
-        "lu_block_fn": 2346,
-        "lu_delivery_fn": 2349,
-        "ack_step": 51249497,
+        # NSM-1 v5.23, native C54x. With the shared MAD2 frame timer
+        # the signal-strength scan completes later. Monitor off and on
+        # both deliver the same LU payload and the same two reads,
+        # still 297 steps apart. Pin the actual frame and cursor values.
+        "lu_consumes": [(169, 170, 59217362), (170, 187, 59217659)],
+        "lu_block_fn": 2754,
+        "lu_delivery_fn": 2757,
+        "ack_step": 59400097,
         "ack_data": "00800321012B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B",
     },
 }
@@ -220,22 +164,24 @@ LIVE_PEER_SCRIPT = OUTDIR / "live-peer-status.script"
 # moves the later MCORE fields by 424 bytes on this ABI.
 # The pre-mix codec callback follows the buzzer callback. The snapshot
 # writer leaves both host bindings zero in the machine pod.
-MCORE_LEN = 515288
-MCORE_COBBA_RF = (254688, 506304)       # reserved; authoritative COBBA follows
+# MAD2 v7 replaces the old Timer0 mirrors. The compiled layout moves
+# every range below eight bytes earlier. The separate RF image is unchanged.
+MCORE_LEN = 515280
+MCORE_COBBA_RF = (254680, 506296)       # reserved; authoritative COBBA follows
 # Exact host-only Mad2 audio fields that differ when the SDL sink is attached.
 # Keep the surrounding mixer/RF/audio state in the comparison.
 MCORE_AUDIO_HOST_FIELDS = [
-    (248680, 248688),                    # pcm_rate (double)
-    (248688, 248696),                    # audio_last_cyc
-    (248696, 248704),                    # audio_last_codec_cyc (stale-carrier cursor)
-    (248704, 248712),                    # audio_rf_last_cyc
-    (248748, 248749),                    # pcm_codec_seen
+    (248672, 248680),                    # pcm_rate (double)
+    (248680, 248688),                    # audio_last_cyc
+    (248688, 248696),                    # audio_last_codec_cyc (stale-carrier cursor)
+    (248696, 248704),                    # audio_rf_last_cyc
+    (248740, 248741),                    # pcm_codec_seen
 ]
-MCORE_PCM_SOURCE = (250640, 250656)    # Mad2 host input callback/latch
-MCORE_DSP_SELECT = (250656, 250664)    # DspOps host function-table pointer
-MCORE_DSP_CACHE = (512792, 515272)      # derived DspHostServices cache/pointers
-MCORE_BUZZER_SINK = (515272, 515280)
-MCORE_CODEC_SINK = (515280, 515288)
+MCORE_PCM_SOURCE = (250632, 250648)    # Mad2 host input callback/latch
+MCORE_DSP_SELECT = (250648, 250656)    # DspOps host function-table pointer
+MCORE_DSP_CACHE = (512784, 515264)      # derived DspHostServices cache/pointers
+MCORE_BUZZER_SINK = (515264, 515272)
+MCORE_CODEC_SINK = (515272, 515280)
 COBBA_FISH_FRAMES_PTR = (112608, 112616)  # tch_audio.fish_frames host pointer
 
 DSP_HEADER = 16
@@ -254,8 +200,10 @@ DSP_HEADER = 16
 # before comparing architectural state, just as for the MU4 board.
 # v61 replaces the old nested interpreter dump with a pointer-free
 # device image. v62 includes ROM4 PRAM. v63 removes retired host slots.
-DSP_VERSION = 63
-MCORE_RUNTIME_IDENTITY = (250668, 250687)  # current typed 19-byte member
+# v74 still stores the bridge, the coded xCCH collector and device
+# image in that order. Its bridge uses the shared timer and request state.
+DSP_VERSION = 74
+MCORE_RUNTIME_IDENTITY = (250660, 250679)  # current typed 19-byte member
 
 # These host wiring fields must be zero in the image. Their offsets and
 # widths are compiler-derived from production structures, not snapshots.

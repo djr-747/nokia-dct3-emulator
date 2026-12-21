@@ -184,8 +184,6 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
     setenv("DSP54_COSIM", "1", 1);
     setenv("DSP54_PRIVATE_OBS", "1", 1);
     setenv("DSP54_CTSI_INT0_SOURCE_TRACE", "1", 1);
-    setenv("DSP54_CTSI_RX_BLOCK_CLOCK", "1", 1);
-    setenv("DSP54_CTSI_RX_BLOCK_ASYNC", "1", 1);
     setenv("DSP54_ROM6_DESCRIPTOR_ORACLE_FIXTURE", fixture_raw, 1);
     setenv("DSP54_ROM6_DESCRIPTOR_ORACLE_MANIFEST", fixture_manifest, 1);
     if (kindc_target)
@@ -243,7 +241,6 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
     c->state = 1u;
     c->selected_image_protocol = (uint8_t)DSP54_RF_PROTOCOL_ROM6;
     c->selected_image_protocol_valid = 1u;
-    c->slottimer_scale = 12;
     dsp54_warm_reset(core, 0xFF80u);
     c->tick_svc = machine_dsp_tick_services(&mach);
     dsp54_bridge_activate_ctx(c);
@@ -388,11 +385,10 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
      * and suppresses only its physical refill/INT0. */
     mach.cobba_rf.radio.on = 1u;
     c->sem.rxstream_on = 1u;
-    g_hot_env.ctsi_rx_block_clock = 1;
-    g_hot_env.ctsi_rx_block_async = 1;
+    c->sem.rf_sync_generation = 1u;
     c->rf_block_next = due;
     c->tick_svc.clock.rtc_mono = due;
-    ctsi_rx_block_async_service(now, &mach.cobba_rf);
+    ctsi_rx_block_service(now, &mach.cobba_rf, DSP54_RF_BLOCK_SERVICE_ASYNC);
     CHECK(cobba_rf_fifo_count(&owner) == 32u);
     CHECK(c->rf_block_next == due + 32u * 12u);
     CHECK(mach.cobba_rf.handset.fifo_block_generation ==
@@ -409,14 +405,14 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
         c->tick_svc.clock.rtc_mono = due;
         now.mono_cycles = due;
         dsp54_bridge_descriptor_oracle_service(c, now, &owner, 12u);
-        ctsi_rx_block_async_service(now, &mach.cobba_rf);
+        ctsi_rx_block_service(now, &mach.cobba_rf, DSP54_RF_BLOCK_SERVICE_ASYNC);
         dsp54_status(core, &status);
         CHECK((status.ifr_known & 1u) != 0u && (status.ifr & 1u) == 0u);
 
         due += 32u * 12u;
         now.mono_cycles = due;
         c->tick_svc.clock.rtc_mono = due;
-        ctsi_rx_block_async_service(now, &mach.cobba_rf);
+        ctsi_rx_block_service(now, &mach.cobba_rf, DSP54_RF_BLOCK_SERVICE_ASYNC);
         CHECK(c->rf_block_next == due + 32u * 12u);
         CHECK(mach.cobba_rf.handset.fifo_block_generation ==
               diagnostic_fifo_generation + 1u);
@@ -479,7 +475,7 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
         due += 32u * 12u;
         now.mono_cycles = due;
         c->tick_svc.clock.rtc_mono = due;
-        ctsi_rx_block_async_service(now, &mach.cobba_rf);
+        ctsi_rx_block_service(now, &mach.cobba_rf, DSP54_RF_BLOCK_SERVICE_ASYNC);
         CHECK(c->rf_block_next == due + 32u * 12u);
         CHECK(cobba_rf_fifo_count(&owner) == 32u);
         CHECK(mach.cobba_rf.handset.fifo_block_generation ==
@@ -603,7 +599,7 @@ static void test_descriptor_oracle_runtime_child(unsigned windows,
         /* The second admission did not create another IRQ/producer claim.
          * After its drain, the ordinary physical deadline runs and delivers
          * its normal refill and INT0. */
-        ctsi_rx_block_async_service(now, &mach.cobba_rf);
+        ctsi_rx_block_service(now, &mach.cobba_rf, DSP54_RF_BLOCK_SERVICE_ASYNC);
         CHECK(c->rf_block_next == due + 32u * 12u);
         CHECK(cobba_rf_fifo_count(&owner) == 32u);
         CHECK(mach.cobba_rf.handset.fifo_block_generation ==

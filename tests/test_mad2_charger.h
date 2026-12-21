@@ -534,7 +534,6 @@ static void test_charging_wait_deadline(void)
     g_tm.native_d2m.poll_enabled = 0;
     g_m.sim.present_seen = g_m.sim.present;
     (void)sim_next_wake(&g_m);
-    machine_wait_close(&g_tm);
     const uint64_t idle_deadline = machine_wait_deadline(&g_tm);
     CHECK("unplugged idle admits wait batching", idle_deadline > g_m.rtc_mono);
 
@@ -549,8 +548,7 @@ static void test_charging_wait_deadline(void)
     const uint32_t rise = 12;
     g_m.battery_deadline = rise;
     CHECK_EQ("wait batching stops before the battery update", machine_wait_deadline(&g_tm), rise);
-    machine_wait_advance(&g_tm, rise - 1);
-    machine_wait_close(&g_tm);
+    mad2_advance_clock(&g_m, rise - 1);
     CHECK_EQ("clock-only wait preserves battery before its deadline", g_m.ccont.adc[2], battery);
     CHECK_EQ("the last cycle before the update has the same boundary",
              machine_wait_deadline(&g_tm), rise);

@@ -58,7 +58,7 @@ int main(void)
         "[dsp54] DSPHALTSP armed: freeze when SP < 0x00F0\n"
         "[dsp54] UNIDARAM: OVLY window [0x800,0x2800) is a single shared store\n"
         "[dsp54] TIMER: on-chip timer armed (TINT vec 19, period (PRD+1)*(TDDR+1) insns)\n"
-        "[dsp54] loaded /fw.bin (456 bytes) image=rom4 protocol=4 cosim=1 ratio=2 intvec=25\n"
+        "[dsp54] loaded /fw.bin (456 bytes) image=rom4 protocol=4 cosim=1 ratio=2\n"
         "[dsp54] warmup 1000 insns -> pc=0xABCD INTM=1 idle=0x3 INT2en=1\n";
     Dsp54LifecycleTraceEvent event = {0};
     FILE *capture = lifecycle_tmpfile();
@@ -138,7 +138,6 @@ int main(void)
     event.protocol = 4u;
     event.cosim = 1;
     event.ratio = 2;
-    event.intvec = 25;
     event.path = "/fw.bin";
     event.image = "rom4";
     dsp54_lifecycle_trace_emit(&event);

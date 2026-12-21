@@ -11,7 +11,6 @@
 #
 # Extra env knobs pass straight through, so this is the oracle for A/B work:
 #   tools/guards/cosim_boot.sh                       # base faithful config
-#   DSP54_CMDPOLL=1 tools/guards/cosim_boot.sh       # + experimental knob
 #   STEPS=12000000 tools/guards/cosim_boot.sh        # shorter budget
 #
 # Exit code: 0 = PASS, 1 = FAIL, 2 = harness error.

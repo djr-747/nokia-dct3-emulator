@@ -240,14 +240,14 @@ static __attribute__((noinline)) WaitBatchOutcome boot_trace_step_idle_wait(
                 /* LDRB, CMP, untaken BEQ, B return to this same PC.
                  * Preserve the serving probe at its first original stamp. */
                 batch_mad2->mcu_steps = (uint64_t)run->steps;
-                machine_wait_advance(batch_mach, (uint32_t)batch_cpu->cycles + 3u);
+                mad2_advance_clock(batch_mad2, (uint32_t)batch_cpu->cycles + 3u);
                 boot_trace_servewatch(run);
                 batch_cpu->gprs[wait->value_register] = gate;
                 batch_cpu->cpsr.flags = 0;
                 batch_cpu->cpsr.c = 1;
                 batch_cpu->prefetch[1] = wait->ops[1];
                 batch_cpu->cycles += repeats * 12u;
-                machine_wait_advance(batch_mach, (uint32_t)batch_cpu->cycles);
+                mad2_advance_clock(batch_mad2, (uint32_t)batch_cpu->cycles);
                 batch_mad2->mcu_steps += steps - 1u;
                 run->steps += steps;
                 applied += steps - 1u;
@@ -272,11 +272,10 @@ static __attribute__((noinline)) WaitBatchOutcome boot_trace_step_idle_wait(
             batch_cpu->cpsr.v = ARM_V_SUBTRACTION(value, 0, value);
         }
         batch_cpu->cycles += clocks;
-        machine_wait_advance(batch_mach, (uint32_t)batch_cpu->cycles);
+        mad2_advance_clock(batch_mad2, (uint32_t)batch_cpu->cycles);
         const bool direct = dsp_domain_wait_issue(batch_mach, !batch_cpu->cpsr.f);
         if (batch_mad2->reset_request || batch_mach->dsp_event_halted ||
             native_d2m_observer_pending(batch_mach)) {
-            machine_wait_close(batch_mach);
             continue_after_tick = true;
             ++applied;
             break;
@@ -292,13 +291,11 @@ static __attribute__((noinline)) WaitBatchOutcome boot_trace_step_idle_wait(
                                     &fiq, &irq);
         }
         if (!batch_cpu->cpsr.f && fiq >= 0) {
-            machine_wait_close(batch_mach);
             ARMRaiseFIQ(batch_cpu);
             batch_mad2->fiqs_raised++;
             telemetry_event_irq(batch_mad2, fiq, 1, run->steps);
             interrupted = true;
         } else if (!batch_cpu->cpsr.i && irq >= 0) {
-            machine_wait_close(batch_mach);
             ARMRaiseIRQ(batch_cpu);
             batch_mad2->irqs_raised++;
             telemetry_event_irq(batch_mad2, irq, 0, run->steps);
@@ -405,10 +402,7 @@ static __attribute__((noinline)) WaitBatchOutcome boot_trace_idle_wait(
         step_limit = 4096u - quit_phase;
     if (step_limit > BOOT_TRACE_IDLE_BATCH_MAX)
         step_limit = BOOT_TRACE_IDLE_BATCH_MAX;
-    WaitBatchOutcome outcome = boot_trace_step_idle_wait(run, &wait, (unsigned)step_limit,
-                                                        (uint32_t)raw_stop, tail_word);
-    if (outcome.steps && !outcome.continue_after_tick)
-        machine_wait_close(mach);
-    return outcome;
+    return boot_trace_step_idle_wait(run, &wait, (unsigned)step_limit,
+                                     (uint32_t)raw_stop, tail_word);
 }
 #endif

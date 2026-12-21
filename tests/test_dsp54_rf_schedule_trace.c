@@ -396,8 +396,7 @@ static void p04_deferred_arm_scenario(void)
 static void selected_profile_scenario(void)
 {
     static const Dsp54RfScheduleReason reasons[] = {
-        DSP54_RF_SCHEDULE_REASON_P03_RETAINED_RESTORE,
-        DSP54_RF_SCHEDULE_REASON_P03_ALIGN,
+        DSP54_RF_SCHEDULE_REASON_P03_DEFAULT_ARM,
         DSP54_RF_SCHEDULE_REASON_P03_GENERATION_COMMIT,
         DSP54_RF_SCHEDULE_REASON_P04_DEFERRED_ARM,
     };
@@ -420,26 +419,19 @@ static void selected_profile_scenario(void)
 static void check_selected_timing_profile(void)
 {
     char output[8192];
-    const char *retained;
-    const char *aligned;
+    const char *immediate;
     const char *commit;
     const char *deferred;
 
-    /* These labels classify actual scheduler branch reasons. Retained is the
-     * earlier P03 arm branch; ALIGN is the later override, while generation
-     * commit is bookkeeping and carries no selected profile. */
+    /* Generation commit is bookkeeping and carries no selected profile. */
     assert(dsp54_rf_timing_profile_for_reason(
                DSP54_RF_SCHEDULE_REASON_P03_RESET) ==
            DSP54_RF_TIMING_PROFILE_UNKNOWN);
-    assert(dsp54_rf_timing_profile_for_reason(
-               DSP54_RF_SCHEDULE_REASON_P03_RETAINED_RESTORE) ==
-           DSP54_RF_TIMING_PROFILE_RETAINED);
+    assert(DSP54_RF_SCHEDULE_REASON_P03_DEFAULT_ARM == 5);
+    assert(DSP54_RF_TIMING_PROFILE_DEFERRED == 5);
     assert(dsp54_rf_timing_profile_for_reason(
                DSP54_RF_SCHEDULE_REASON_P03_DEFAULT_ARM) ==
            DSP54_RF_TIMING_PROFILE_IMMEDIATE);
-    assert(dsp54_rf_timing_profile_for_reason(
-               DSP54_RF_SCHEDULE_REASON_P03_ALIGN) ==
-           DSP54_RF_TIMING_PROFILE_SHORT);
     assert(dsp54_rf_timing_profile_for_reason(
                DSP54_RF_SCHEDULE_REASON_P04_DEFERRED_ARM) ==
            DSP54_RF_TIMING_PROFILE_DEFERRED);
@@ -449,16 +441,14 @@ static void check_selected_timing_profile(void)
 
     run_capture(selected_profile_scenario, "10", "20", "8", output,
                 sizeof output);
-    retained = strstr(output, "site=p03-retained-restore");
-    aligned = strstr(output, "site=p03-align");
+    immediate = strstr(output, "site=p03-default-arm");
     commit = strstr(output, "site=p03-generation-commit");
     deferred = strstr(output, "site=p04-deferred-arm");
-    assert(retained && aligned && commit && deferred);
-    assert(retained < aligned && aligned < commit && commit < deferred);
-    assert(strstr(output, "timing_profile=retained") != NULL);
-    assert(strstr(output, "timing_profile=short") != NULL);
-    assert(strstr(output, "timing_profile=unknown") != NULL);
+    assert(immediate && commit && deferred);
+    assert(immediate < commit && commit < deferred);
+    assert(strstr(output, "timing_profile=immediate") != NULL);
     assert(strstr(output, "timing_profile=deferred") != NULL);
+    assert(strstr(output, "timing_profile=unknown") != NULL);
 }
 
 static void check_p04_deferred_arm_reason(void)
@@ -515,8 +505,6 @@ static Dsp54RfScheduleEvent valid_producer_event(void)
     event.producer_window_reason = DSP54_RF_WINDOW_P03_BLOCK;
     event.producer_gates_valid = 1u;
     event.producer_gates = (Dsp54RfRxBlockGateVector){
-        .clock_enabled = 1u,
-        .async_force = 1u,
         .rx_enabled = 1u,
         .rf_enabled = 1u,
         .short_profile = 1u,
@@ -845,7 +833,7 @@ static void check_valid_producer(void)
                          "producer_mode=timed-air "
                          "window_reason=p03-block") != NULL);
     assert(strstr(output,
-                  "rx_gate=clock:1 async_force:1 rx:1 rf:1 "
+                  "rx_gate=rx:1 rf:1 "
                   "short_profile:1 p04_scan:1 p29_pending:1 "
                   "local_epoch:1 deadline_armed:1 active:1 due:1") != NULL);
     /* Overlapping descriptive gate predicates do not select a producer's
@@ -981,11 +969,11 @@ static void check_inconsistent_producer_gates(void)
     assert(strstr(output, "RF-SCHEDULE edge seq=2 epoch=1 "
                          "site=fifo-producer") != NULL);
     assert(strstr(output,
-                  "rx_gate=clock:1 async_force:1 rx:1 rf:1 "
+                  "rx_gate=rx:1 rf:1 "
                   "short_profile:1 p04_scan:1 p29_pending:1 "
                   "local_epoch:1 deadline_armed:1 active:0 due:1") != NULL);
     assert(strstr(output,
-                  "rx_gate=clock:1 async_force:1 rx:1 rf:1 "
+                  "rx_gate=rx:1 rf:1 "
                   "short_profile:1 p04_scan:1 p29_pending:1 "
                   "local_epoch:1 deadline_armed:0 active:0 due:1") != NULL);
     assert(strstr(output, "RF-SCHEDULE edge seq=3 epoch=1 "
@@ -1047,7 +1035,7 @@ static void p01_after_quota_scenario(void)
     event.dsp_steps = 100u;
     dsp54_diag_rf_counter_trace_observe(&event);
 
-    event.p01_cause = DSP54_RF_COUNTER_P01_CAUSE_DSP_ACK;
+    event.p01_cause = DSP54_RF_COUNTER_P01_CAUSE_DSP_PA1_ACK;
     event.p01_old = 0x8008u;
     event.p01_input = 0x001Cu;
     event.p01_effective = 0x8000u;
@@ -1108,7 +1096,7 @@ static void request_ack_scenario(void)
     event.rtc_mono = 1200u;
     event.dsp_steps = 100u;
     event.p01_valid = 1u;
-    event.p01_cause = DSP54_RF_COUNTER_P01_CAUSE_DSP_ACK;
+    event.p01_cause = DSP54_RF_COUNTER_P01_CAUSE_DSP_PA1_ACK;
     event.p01_old = 0x0008u;
     event.p01_input = 0x001Cu;
     event.p01_effective = 0u;
@@ -1168,7 +1156,7 @@ static void check_request_ack_label(void)
     run_capture(request_ack_scenario, NULL, NULL, "2", output,
                 sizeof output);
     assert(strstr(output,
-                  "CTSI-PA1-REQUEST #1 cause=dsp-ack owner=peripheral proto=4/1 rtc=1200 host=500 dsp=100") != NULL);
+                  "CTSI-PA1-REQUEST #1 cause=dsp-pa1-ack owner=peripheral proto=4/1 rtc=1200 host=500 dsp=100") != NULL);
     assert(strstr(output,
                   "request_old=0008 request_input=001c request_effective=0000") != NULL);
     assert(strstr(output, "p1_cell=") == NULL);

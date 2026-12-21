@@ -32,11 +32,13 @@ typedef struct Dsp54Pa09AcquisitionWord {
     char lane;
 } Dsp54Pa09AcquisitionWord;
 
+struct Dsp54RfBlockAdvance;
 Dsp54RfRxBlockGateVector ctsi_rx_block_gate_vector(int rf_enabled);
 Dsp54RfProducerOwnership dsp54_bridge_rf_produce_window_with_gates(
     struct CobbaRfOwner *owner, uint16_t channel, uint64_t elapsed_qs,
     Dsp54RfProducerTrigger trigger,
-    Dsp54RfRxBlockGateVector producer_gates);
+    Dsp54RfRxBlockGateVector producer_gates, Dsp54MachineStamp now,
+    const struct Dsp54RfBlockAdvance *advance);
 
 /* HAGAR PA09 compare cadence is available only after the handset RF counter
  * has been loaded. PLUSSA retains its separate legacy timer ownership. */

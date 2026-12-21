@@ -21,7 +21,6 @@
 #include "models/model.h"
 #include "dsp54_test_device.h"
 #include "dsp54_bridge_internal.h"
-#include "dsp54_ctsi_p0f.h"
 #include "dsp54_bridge_hpi.h"
 #include "dsp/c54x/dsp54_bridge_tick.h"
 #include "dsp/c54x/dsp54_descriptor_oracle.h"
@@ -155,15 +154,12 @@ extern int dsp54_rf_edge_faults_test(void);
 extern int cobba_serial_contract_test(void);
 extern int cobba_meas_join_contract_test(void);
 extern int cobba_meas_engine_contract_test(void);
-extern uint64_t mad2_dsp_c54x_test_frame_roll_strict(uint64_t deadline,
-                                                      uint64_t now,
-                                                      uint64_t period);
 extern int ctsi_frame_terminal_deliverable(uint64_t period,
                                             int rx_enabled,
                                             uint64_t cycles_per_qs);
 extern int ctsi_rx_frame_hold_begin(uint16_t port4_latch,
                                     uint16_t active_port0f_value,
-                                    int active_phasebank);
+                                    int rx_selected);
 extern int mad2_dsp_c54x_test_synth_pair_channel(uint16_t lo, uint16_t hi,
                                                  uint16_t *channel);
 extern uint16_t mad2_dsp_c54x_test_codec_adc_word(int16_t sample);
@@ -178,44 +174,14 @@ extern int mad2_dsp_c54x_test_native_tx_timing(Dsp54BridgeCtx *bridge,
 extern uint64_t mad2_dsp_c54x_test_next_due_mono(Dsp54BridgeCtx *bridge,
                                                  uint64_t mono_cycles,
                                                  uint64_t dsp_steps);
-extern int dsp54_ctsi_install_boundary_p0e(Dsp54BridgeCtx* c, Dsp54MachineStamp now,
-                                            uint16_t value,
-                                            int frame_anchor_commit,
-                                            uint16_t port4_latch,
-                                            uint16_t sampled_p10,
-                                            uint64_t p0f_generation);
-extern uint64_t dsp54_ctsi_install_boundary_adjust_p0f(
-    Dsp54BridgeCtx* c, Dsp54MachineStamp now, uint16_t value,
-    uint64_t p0f_generation, uint64_t ticks);
-extern int dsp54_ctsi_p0f_traffic_mark_guard(
-    const Dsp54BridgeCtx *c, uint16_t p03_old, uint16_t p03_new,
-    uint16_t p04_old);
-extern int dsp54_ctsi_p0f_traffic_mark(
-    Dsp54BridgeCtx *c, uint16_t p03_old, uint16_t p03_new,
-    uint16_t p04_old);
-extern int dsp54_ctsi_p0f_serving_return_guard(
-    const Dsp54BridgeCtx *c, uint16_t p03_old, uint16_t p03_new,
-    uint16_t p04_old);
-extern int dsp54_ctsi_p0f_serving_return(
-    Dsp54BridgeCtx *c, uint16_t p03_old, uint16_t p03_new,
-    uint16_t p04_old);
-extern int dsp54_ctsi_p0f_new_assignment(Dsp54BridgeCtx *c);
 extern uint16_t mad2_dsp_c54x_test_p03_compare_completion(
     uint16_t port3_latch, uint16_t active_port0f_value,
-    int active_phasebank);
-extern int mad2_dsp_c54x_test_rx_block_async_contract(int clock_enabled,
-                                                      int diagnostic_force,
-                                                      int rx_enabled,
-                                                      int rf_enabled,
-                                                      int local_epoch_valid,
-                                                      int short_block_profile);
+    int rx_selected);
 extern int mad2_dsp_c54x_test_rx_short_block_profile(uint16_t port4_latch,
                                                      int p29_transaction_pending);
 extern int mad2_dsp_c54x_test_rx_immediate_block_profile(
     uint16_t port4_latch, int p29_transaction_pending,
-    uint16_t active_port0f_value, int active_phasebank);
-extern int mad2_dsp_c54x_test_fcch_origin_stale(uint64_t origin_qs,
-                                                uint64_t now_qs);
+    uint16_t active_port0f_value, int rx_selected);
 extern int mad2_dsp_c54x_test_fcch_sweep_origin(uint64_t close_qs,
                                                 int sweep_complete,
                                                 uint64_t *origin_qs);

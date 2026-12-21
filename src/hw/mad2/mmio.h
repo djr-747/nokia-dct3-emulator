@@ -1,41 +1,35 @@
-/* MAD2 MMIO window + clock rates (refactor Phase 10: src/hw/mad2/mmio.h).
- *
- * The 0x20000 I/O page offsets shared by the bus dispatcher, the machine step
- * driver, and the GENSIO peripherals, plus the derived-timer counter formulas
- * (evaluated on READ so the per-instruction hot path carries only cached-target
- * compares). Absorbed from mad2_internal.h on its retire (10.13); this is the
- * "hw/mad2 bus/MMIO public header" the layering policy names. */
+/* MAD2 clock and peripheral registers. */
 #ifndef HW_MAD2_MMIO_H
 #define HW_MAD2_MMIO_H
 
 #include <stdint.h>
-
 #include "hw/mad2/mad2.h"
+#include "gsm/radio/clocks.h"
 
-/* Clock rates for the derived timer counters: Timer0/Timer1 tick at
- * 33055/(div+1) Hz, the MAD ARM core at ~13 MHz. */
-#define DCT3_ARM_HZ   13000000ULL
-#define DCT3_T0_HZ    33055ULL
+#define DCT3_ARM_HZ GSM_MCU_HZ
+#define MAD2_ACTIVITY_PERIOD (DCT3_ARM_HZ / 100u)
+#define MAD2_PULSE (32ull * GSM_QS_PER_MCU_CYCLE)
+#define MAD2_SLEEP_STEP (32u * MAD2_PULSE)
+#define MAD2_SLEEP_PERIOD (32768u * MAD2_SLEEP_STEP)
 
-/* Lazily-computed timer counters (derived from the monotonic cycle clock).
- * Exact formulas the tick used to evaluate per step (byte-identical: rtc_mono
- * is constant within an instruction). */
-static inline uint16_t mad2_t1_value(const Mad2 *m) {
-    return (uint16_t)((m->rtc_mono * (uint64_t)m->t1_hz) / DCT3_ARM_HZ);
+static inline uint16_t mad2_sleep_value(uint64_t now) {
+    return (uint16_t)((now / MAD2_SLEEP_STEP) & 0x7fffu);
 }
-static inline uint16_t mad2_t0_value(const Mad2 *m) {
-    uint64_t clocks = m->rtc_mono * DCT3_T0_HZ;
-    uint64_t count;
-    /* Stock firmware uses both the reset divider and the 8-bit maximum.
-     * Constant divisors avoid a hardware divide on every scheduler tick. */
-    if (m->t0_div == UINT8_MAX)
-        count = clocks / (DCT3_ARM_HZ * 256u);
-    else if (m->t0_div == 0)
-        count = clocks / DCT3_ARM_HZ;
-    else
-        count = clocks / (DCT3_ARM_HZ * ((uint64_t)m->t0_div + 1u));
-    return (uint16_t)(count + m->t0_offset);
+
+static inline uint64_t mad2_sleep_events(uint64_t now) {
+    return now < MAD2_SLEEP_STEP ? 0 : (now - MAD2_SLEEP_STEP) / MAD2_SLEEP_PERIOD;
 }
+
+static inline uint64_t ctsi_t0_deadline(const CtsiTimer0 *t) {
+    return t->sample < t->reload ? t->sample : t->reload;
+}
+
+void ctsi_t0_init(CtsiTimer0 *t);
+uint16_t ctsi_t0_value(const CtsiTimer0 *t, uint64_t now);
+uint8_t ctsi_t0_countdown(const CtsiTimer0 *t, uint64_t now);
+void ctsi_t0_write_div(CtsiTimer0 *t, uint64_t now, uint8_t value);
+void ctsi_t0_rearm(CtsiTimer0 *t, uint64_t now, bool cleared);
+bool ctsi_t0_service(CtsiTimer0 *t, uint64_t now);
 
 /* MAD2 I/O window (the 0x20000 MMIO page) + register offsets within it. The
  * DSP shared-RAM mailbox addresses are per-model and live in m->fw. */
@@ -44,8 +38,8 @@ static inline uint16_t mad2_t0_value(const Mad2 *m) {
 
 /* CTSI interrupt controller + Timer0 (offsets within the 0x20000 window). */
 #define IO_CTSI_WDT  0x03   /* CTSI watchdog shadow (kick value; 0x00 = power-off) */
-#define IO_SLEEP_CTR 0x04   /* 16-bit sleep/Timer1 counter (0x04/0x05) */
-#define IO_PUP_FIQ8  0x16   /* FIQ8 + Timer1 enable: bit0 EN, bit1 ACT, bit2 MSK */
+#define IO_SLEEP_CTR 0x04   /* 15-bit sleep counter (0x04/0x05) */
+#define IO_PUP_FIQ8  0x16   /* Activity timer: bit0 EN, bit1 ACT, bit2 MSK */
 #define IO_FIQ_ACT   0x08
 #define IO_IRQ_ACT   0x09
 #define IO_FIQ_MASK  0x0A

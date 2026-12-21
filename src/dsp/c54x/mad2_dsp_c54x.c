@@ -13,11 +13,8 @@
 //     mailbox model (dsp_rom4_*). 5110 behaviour is byte-identical to before — the
 //     safe baseline while the co-sim is brought up.
 //
-//   DSP54_COSIM=1: CO-SIM. The DSP is stepped each MCU tick and the HPI window
-//     (MCU 0x10000..0x10FFF <-> DSP data words) is synced both directions; MCU mailbox
-//     writes that strobe DSPINT pulse the DSP's host-command interrupt. This is the
-//     path under active development (the exact port<->0x100xx alias + host-cmd vector
-//     are still being pinned empirically — see the README / handoff).
+//   DSP54_COSIM=1: The MCU and DSP share HPI data. ARM FIQ and DSP PA1
+//     strobes signal messages. The independent DSPIF strobe drives HPINT.
 //
 // Env knobs (all native-only, default OFF):
 //   DSP54_COSIM=1        enable the real co-sim HPI bridge (else pass-through)
@@ -28,8 +25,6 @@
 //   DSP54_IMAGE=<path>   override the typed catalog-selected DSP image
 //   DSP54_RATIO=<n>      fixed integer DSP/ARM clock override
 //   DSP54_RATIO_NUM/DEN  fixed rational override (ROM4 and ROM6 use CLKMD by default)
-//   DSP54_INTVEC=<n>     C54x interrupt vector pulsed on DSPINT (default 18 = INT2 ->
-//                        vector 0xFFC8 -> host-cmd ISR 0x3598/0x35B9; full.s54 vector table)
 //   DSP54_LOG=1          trace lazy-init + first port/HPI activity
 //   DSP54_RF_CAPTURE_SETUP32_TRACE=1  trace assigned-channel setup arm/rearm/discard
 //   DSP54_RF_CAPTURE_SETUP32_TRACE_AFTER=<dsp-step> lower-bound for the
@@ -42,37 +37,10 @@
 //   DSP54_RF_CAPTURE_P03_PIPELINE=1 investigation-only: retain a two-deep
 //                        P04 image history and hand the generation-1 image
 //                        to P27 at the assigned P03 edge (default OFF)
-//   DSP54_CTSI_UNIFIED=1 use the opt-in shared local epoch discriminator
-//   DSP54_CTSI_UNIFIED_RAW_EVENTS=1 keep terminal/adjacent event-script words
-//                        on the ordinary compare path for the bounded A/B
-//   DSP54_CTSI_SHARED_COUNTER=1 opt-in shared local counter/epoch discriminator
-//   DSP54_CTSI_SHARED_COUNTER_TERMINAL=1 treat 0x3A98 as an explicit idle-edge
-//                        probe (requires SHARED_COUNTER; never a default model)
-//   DSP54_CTSI_HOLD_SERVING_3800=1 hold only the first serving 3800 INT2 edge
-//                        until the 0x9D37 limit-restoration service (diagnostic)
-//   DSP54_CTSI_SHADOW_COMMIT=1 hold post-SCH 0x994F compares in an opt-in
-//                        shadow bank until the next long local-frame edge
-//   Immutable-BTS co-sim promotes one CTSI/COBBA contract automatically:
-//                        integer SCH rebase, cyclic p0F compare positions,
-//                        wrapped negative preloads, stateful p0E/p10 counter,
-//                        two-edge shadow reload, and an independent p03-owned
-//                        32-qs producer for serving descriptors 0x50/0x60.
-//   DSP54_CTSI_RX_BLOCK_RETAIN_PHASE=1 keep the 32-qs producer's local compare
-//                        phase across port-3 RX gate transitions (diagnostic)
-//   DSP54_CTSI_RX_BLOCK_COUNTER_ALIGN32=1 align the RX-block producer to the
-//                        modeled CTSI counter's 32-qs phase (diagnostic only)
-//   DSP54_CTSI_RX_BLOCK_ACQ=1 extend that producer/independent-frame policy to
-//                        the native acquisition descriptor 0x0040 (diagnostic)
-//   DSP54_CTSI_RX_BLOCK_MEASURE=1 arm a descriptor-neutral p03-owned 32-qs
-//                        producer for native measurement mode 0x0C (diagnostic)
+//   P0D and P10 share a counter. P0F and P12 compare the fine and coarse
+//   phase. P03 gates a separate 32-quarter-symbol receive producer.
 //   DSP54_CTSI_INT0_SOURCE_TRACE=1 tag bounded INT0 delivery as ctsi-frame,
 //                        rf-block, or coalesced
-//   DSP54_CTSI_QUANTIZE_PHASE=1 snap the post-SCH local frame deadline to a
-//                        whole quarter-symbol boundary (diagnostic only)
-//   DSP54_CTSI_0F_PHASEBANK_EVENTONLY=1 apply the cyclic p0F phase-bank
-//                        interpretation only to the ROM event-walker writes
-//                        at 0x25F7, leaving the 0x994F frame-wait helper's
-//                        p0D-selected preload on its historical path.
 //   DSP54_CTSI_58E0TRACE=1 bounded read-only before/after observer for the
 //                        ROM channel-install commit at PC 0x58E0.
 #include "hw/mad2/mad2.h"
@@ -637,7 +605,8 @@ static int c54x_crossing(void* ctx, uint32_t addr, int is_write) {
         if (addr == m->fw.mdisnd_tail) return 1;
         return 0;
     }
-    if (g_state == 1 && g_cosim && dsp_hpi_host_contains(addr))
+    if (g_cosim && (dsp_hpi_host_contains(addr) ||
+                    addr == 0x00030000u || addr == 0x00030001u))
         return 1;
     if (addr == m->fw.dsp_mbox0 || addr == m->fw.dsp_mbox1) return 1;
     if (addr == 0x00010002u) return 1;
@@ -664,6 +633,13 @@ static int c54x_read(void* ctx, const DspHostServices* svc, uint32_t addr, int s
                            "RD", addr, size, ram_value);
     dsp54_diag_commlog_read_cell(g_dsp, svc->clock.dsp_steps,
                                  svc->observer.mcu_pc, addr);
+    if (g_state == 1 && g_cosim &&
+        ((addr == 0x00030000u && size == 2) || (addr == 0x00030001u && size == 1))) {
+        /* DSPINT is a strobe. IRQ4 is latched independently, so clearing
+         * IRQ4 or writing bit 3 here cannot change the HINT readback. */
+        *out = (ram_value & ~0x0Cu) | (dsp54_hint_asserted(g_dsp) ? 8u : 0u);
+        return 1;
+    }
     if (g_state == 1 && g_cosim && dsp_hpi_host_contains(addr)) {
         /* Observed MCU traffic addresses these correlated cells throughout
          * reset and upload. Visibility in the model therefore cannot depend
@@ -694,8 +670,7 @@ static int c54x_read(void* ctx, const DspHostServices* svc, uint32_t addr, int s
 static void bridge_input_replay(void *opaque, uint32_t addr, int size,
                                 uint32_t value) {
     Dsp54BridgeCtx *bridge = opaque;
-    dsp54_hpi_dspif_doorbell(bridge, addr, size, value,
-                             bridge->hpivec, bridge->dsp_run);
+    dsp54_hpi_dspif_doorbell(bridge, addr, size, value);
 }
 
 // DSP-region WRITE. Pass-through delegates to the legacy model. In co-sim we mirror the
@@ -749,8 +724,6 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
                     &coded_tx->collector);
             }
             ctsi_epoch_reset();
-            ctsi_candidate_reset_on_dsp_hold(dsp54_machine_stamp(m));
-            g_ctsi_persist_frame_valid = 0;
             cobba_rf_latched_capture_setup_invalidate(rf);
             /* A DSP HOLD is the existing warm-reset boundary for private
              * peripheral transaction state too.  Do not let a completed
@@ -906,12 +879,6 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
         }
     }
     if (g_state == 1 && g_cosim) {
-        /* HPINT vector for the doorbell: TI HPIC DSPINT semantic -> vec 25
-         * (0x3772).  DSP54_HPIVEC overrides; lazily parsed on first strobe. */
-        if (g_hpivec < 0) { const char *hv = getenv("DSP54_HPIVEC");
-            g_hpivec = (hv && *hv) ? (int)strtol(hv, 0, 0) : 25; }
-    }
-    if (g_state == 1 && g_cosim) {
         /* T5d-1: the DSPIF doorbell strobe is a pure publication edge
          * (its register write proceeds below regardless). In threaded
          * mode, defer the pulse to the worker's next tick start. */
@@ -922,39 +889,9 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
             deferred = dsp_domain_defer_input(mach, addr, size, value);
         }
         if (!deferred)
-            dsp54_hpi_dspif_doorbell(g_bc,
-                                     addr, size, value,
-                                     g_hpivec, g_dsp_run);
+            dsp54_hpi_dspif_doorbell(g_bc, addr, size, value);
     }
     if (g_state == 1 && g_cosim) {
-        // UNFAITHFULL legacy A/B hook: DSP54_RINGDOORBELL can synthesize a C54x interrupt from
-        // this MCU FIQ-ACK write. It remains default OFF and is excluded for selected ROM6, whose
-        // typed IO_FIQ_ACT callback owns the separate write-strobe request hypothesis. This does
-        // not establish physical notification or reset coupling. The modeled HPINT path is DSPIF
-        // [0x30000] bit2 -> vec25; CMDLEVEL/INT2 remains its separate request path.
-        { static int rd_on = -1; if (rd_on < 0) rd_on = getenv("DSP54_RINGDOORBELL") ? 1 : 0;
-          if (rd_on && addr == 0x00020008u && g_dsp_run &&
-              !dsp54_bridge_requests_selected(g_bc)) {
-            uint8_t b8 = (size == 1) ? (uint8_t)value
-                       : (size == 2) ? (uint8_t)(value >> 8) : (uint8_t)(value >> 24);
-            if (b8 & 0x02) {
-                if (g_log) {
-                    static unsigned n;
-                    if (++n <= 16) {
-                        Dsp54ResetTraceEvent event = {0};
-                        event.kind = DSP54_RESET_TRACE_RING_DOORBELL;
-                        event.dsp_steps = svc->clock.dsp_steps;
-                        event.intvec = g_intvec;
-                        dsp54_reset_trace_emit(&event);
-                    }
-                }
-                dsp54_host_interrupt(g_dsp, g_intvec);
-                { static int ud = -1; if (ud < 0) ud = getenv("DSP54_UNIDOORBELL") ? 1 : 0;
-                  if (ud && g_intvec != 18) dsp54_host_interrupt(g_dsp, 18); }
-                g_dspint_edges++;
-            }
-          }
-        }
         if (dsp_hpi_host_contains(addr)) {
 #if C54X_DIAGNOSTIC_BUILD
             dsp54_mdisnd_inject_hpi_write(g_dsp, g_host_cycle, g_dsp_run,
@@ -1117,13 +1054,6 @@ static int c54x_write(void* ctx, const DspHostServices* svc, uint32_t addr, int 
                         }
                     }
                     dsp54_mcu_hpi_write(a, hv);
-                    // CMDLEVEL uses only the HPI tail/head and command/mask registers.
-                    // TEST-ONLY DSPEDGE: skip the MCU-synchronous eval (the sync vec18
-                    // edge under test); DSP-side eval points still observe this post.
-                    { uint32_t k = dsp_hpi_host_index(a);
-                      if (k >= 0x52u && k <= 0x55u)
-                          cmdlevel_eval(m ? m->dsp_steps : 0u);
-                    }
                 }
             }
             dsp54_hpi_resident_write(bc, addr, size);
@@ -1236,7 +1166,7 @@ static inline uint64_t c54x_port_compare_deadline(const Dsp54BridgeCtx *bc)
     uint64_t due = dsp54_bridge_timed_output_deadline(&bc->timed_output);
     if (bc->pa09_compare.pending && bc->pa09_compare.deadline_rtc_mono < due)
         due = bc->pa09_compare.deadline_rtc_mono;
-    uint64_t slot = dsp54_bridge_rom6_slot_deadline(bc);
+    uint64_t slot = dsp54_bridge_slot_deadline(bc);
     if (slot < due)
         due = slot;
     uint64_t serial = dsp54_accessory_deadline(&bc->accessory);
@@ -1427,11 +1357,8 @@ static int c54x_init_ctx(void** ctx_out) {
     if (!c) return -1;
     c->state = 0;                       /* untried */
     c->release_count = 0;
-    c->cmdlevel_knob = -1;              /* knob caches start UNPARSED */
-    c->hpivec = -1;
     c->sem.ratio_num = 7;
     c->sem.ratio_den = 2;
-    c->sem.intvec = 18;
     c->sem.hwtrace = -1;
     c->sem.hwtrace_max = 512u;
     c->sem.hwtrace_report_max = 64u;
@@ -1448,11 +1375,8 @@ static int c54x_init_ctx(void** ctx_out) {
     c->sem.rf_capture_setup_last_mode = 0xffffu;
     c->sem.rf_capture_setup_last_desc = 0xffffu;
     c->sem.rf_xcch_last_mode = 0xffffu;
-    c->slottimer_knob = -1;
-    c->slottimer_scale = 12;            /* nominal qs tick */
     c->frame_tick_next = 0;
-    c->frame_tick_last_cur = 0;
-    c->frame_tick_last_mode = 0;
+    c->frame_period_cycles = 0;
     c->sem.hint_irq_seen = 0;
     c->sem.rf_aligned_stream = 0;
     c->sem.ts0_seen0080 = 0;

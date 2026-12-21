@@ -113,7 +113,7 @@ static void test_pa09_consumed_window_replay_admission(void)
     !defined(__EMSCRIPTEN__)
 /* Exercise the actual frame executor in a fresh process: topology-owned PA09
  * cadence owns sample INT0, and frame time alone cannot invent a block edge. */
-static void pa09_frame_int0_owner_child(void)
+static void pa09_frame_int0_owner_child(int block_owner)
 {
     Dct3Machine mach;
     Dsp54BridgeCtx *c;
@@ -124,8 +124,6 @@ static void pa09_frame_int0_owner_child(void)
     uint32_t fifo_generation;
 
     setenv("DSP54_COSIM", "1", 1);
-    setenv("DSP54_FRAMETICK", "1", 1);
-    setenv("DSP54_FRAMEPER", "1200", 1);
     unsetenv("DSP54_ROM6_PA09_COMPARE_PROBE");
     unsetenv("DSP54_ROM6_PA09_CADENCE_PROBE");
     unsetenv("DSP54_ROM6_DESCRIPTOR_ORACLE_FIXTURE");
@@ -141,27 +139,62 @@ static void pa09_frame_int0_owner_child(void)
     if (!c->dsp)
         return;
     c->tick_svc = machine_dsp_tick_services(&mach);
-    searchdwell_attach_rf(c, 600u);
+    if (block_owner) {
+        searchdwell_attach_rf(c, 600u);
+        CHECK(test_deliver_rom6_receiver(c));
+    }
     rf = c->tick_svc.radio.rf;
-    CHECK(test_deliver_rom6_receiver(c));
     c->dsp_run = 1;
     c->sem.host_cycle = 0u;
     c->sem.dsp_advanced_cycle = 0u;
     timed_output_test_clock(c, 0u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    c54x_port_write(c, 0x0Eu, 4999u);
+    tick = c->tick_svc;
+    if (block_owner) {
+        c54x_port_write(c, 0x03u, 0x0105u);
+    } else {
+        /* Zero is an inclusive top. The frame cadence must observe the
+         * same one-tick period as the counter, even with no receiver. */
+        c54x_port_write(c, 0x0Eu, 0u);
+        c54x_port_write(c, 0x0Du, 0u);
+        c54x_tick(c, &tick);
+        CHECK(c->frame_tick_next == 12u);
+    }
+    c54x_port_write(c, 0x0Eu, 99u);
     c54x_port_write(c, 0x0Du, 0u);
+    dsp54_interrupt_clear(c->dsp, 16);
+    c54x_tick(c, &tick);
+    CHECK(c->frame_tick_next == 1200u);
+    if (!block_owner) {
+        /* Neither radio port is configured. The counter still runs.
+         * Program P04 alone for the positive control on the next frame. */
+        CHECK(!c->port3_latch && !c->port4_latch);
+        for (unsigned configured = 0; configured <= 1; ++configured) {
+            if (configured)
+                c54x_port_write(c, 0x04u, 0x0834u);
+            frame_deadline = c->frame_tick_next;
+            c->sem.host_cycle = c->sem.dsp_advanced_cycle = frame_deadline;
+            tick.clock.rtc_mono = tick.clock.dsp_steps = frame_deadline;
+            c54x_tick(c, &tick);
+            CHECK(c->frame_tick_next == frame_deadline + 1200u);
+            dsp54_status(c->dsp, &irq);
+            CHECK((irq.ifr_known & 1u) && (irq.ifr & 1u) == configured);
+        }
+        mad2_dsp_backend_destroy(&mach.mad2, mad2_active_dsp(&mach.mad2));
+        return;
+    }
+    /* Both reloads select the long clock. The first deadline stays put,
+     * then the new period applies. PA09 is between those two edges. */
+    c54x_port_write(c, 0x0Eu, 4999u);
     c54x_port_write(c, 0x09u, 1000u);
     CHECK(c->pa09_compare.mode == DSP54_PA09_PROBE_CADENCE);
     CHECK(c->pa09_compare.pending != 0u);
-    CHECK(g_hot_env.ctsi_rx_block_suppress_frame_int0 == 0);
     compare_deadline = c->pa09_compare.deadline_rtc_mono;
     tick = c->tick_svc;
     dsp54_interrupt_clear(c->dsp, 16);
     c54x_tick(c, &tick); /* Arm the real frame executor, without CPU time. */
     frame_deadline = c->frame_tick_next;
     CHECK(frame_deadline == 1200u);
-    CHECK(compare_deadline > frame_deadline + 1200u);
+    CHECK(compare_deadline == 12000u);
     fifo_generation = rf->handset.fifo_block_generation;
 
     /* No sample opportunity is due. Frame time still rolls forward, but
@@ -171,7 +204,7 @@ static void pa09_frame_int0_owner_child(void)
     tick.clock.rtc_mono = frame_deadline;
     tick.clock.dsp_steps = frame_deadline;
     c54x_tick(c, &tick);
-    CHECK(c->frame_tick_next == frame_deadline + 1200u);
+    CHECK(c->frame_tick_next == frame_deadline + 60000u);
     CHECK(rf->handset.fifo_count == 0u);
     CHECK(rf->handset.fifo_block_generation == fifo_generation);
     CHECK(c->pa09_compare.deadline_rtc_mono == compare_deadline);
@@ -191,14 +224,13 @@ static void pa09_frame_int0_owner_child(void)
     tick.clock.rtc_mono = frame_deadline;
     tick.clock.dsp_steps = frame_deadline;
     c54x_tick(c, &tick);
-    CHECK(c->frame_tick_next == frame_deadline + 1200u);
+    CHECK(c->frame_tick_next == frame_deadline + 60000u);
     CHECK(rf->handset.fifo_count == 0u);
     CHECK(rf->handset.fifo_block_generation == fifo_generation);
     dsp54_status(c->dsp, &irq);
     CHECK((irq.ifr_known & 1u) != 0u && (irq.ifr & 1u) == 0u);
     mad2_dsp_backend_destroy(&mach.mad2, mad2_active_dsp(&mach.mad2));
 }
-
 #endif
 
 static void test_pa09_phase_defer_fixture(void)
@@ -1410,7 +1442,7 @@ static void test_pa09_compare_probe(void)
         CHECK(waitpid(pid, &status, 0) == pid);
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
     }
-    {
+    for (int owner = 0; owner <= 1; ++owner) {
         pid_t pid = fork();
         int status = 0;
         CHECK(pid >= 0);
@@ -1418,7 +1450,7 @@ static void test_pa09_compare_probe(void)
             return;
         if (pid == 0) {
             int before = failures;
-            pa09_frame_int0_owner_child();
+            pa09_frame_int0_owner_child(owner);
             _exit(failures == before ? EXIT_SUCCESS : EXIT_FAILURE);
         }
         CHECK(waitpid(pid, &status, 0) == pid);

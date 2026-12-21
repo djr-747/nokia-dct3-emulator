@@ -79,7 +79,7 @@ static void *local_sync_release(void *opaque)
  * 4 HPI read, 5 only IRQ blocked, 6 master-gate policy disabled;
  * 7 blocked control read, 8/9 redundant disable writes, 10 partial unmask,
  * 11 first disable from enabled, 12 blocked latch read with unrelated bits;
- * 13 divider change, 14/15/16 half/low/high destination writes,
+ * 13 divider change, 14/15/16 half/high/low destination writes,
  * 17 destination->ACK, 18 divider write with only IRQ blocked. */
 static void test_parallel_local_window(int mode)
 {
@@ -113,8 +113,7 @@ static void test_parallel_local_window(int mode)
     mach.mad2.intctrl_gate = mode != 6;
     mach.mad2.int_ctrl = mode == 12 ? 0x2Au : mode == 11 ? 0u :
                          mode == 5 || mode == 18 ? 0x08u : 0x0Au;
-    mach.mad2.t0_counter = 0x3210u;
-    mach.mad2.t0_dest = 0xABCDu;
+    mad2_write(&mach, 0u, MMIO_BASE + IO_T0_DEST, 2, 0xABCDu);
     mach.mad2.fiq_mask = mach.mad2.fiq_pending = 0u;
     probe.block = 1u;
     probe.local_returned = !local;
@@ -152,19 +151,17 @@ static void test_parallel_local_window(int mode)
             mad2_write(&mach, 0u, MMIO_BASE + IO_INT_CTRL, 1, control);
             CHECK(mach.mad2.int_ctrl == control);
         } else if (mode == 13) {
-            uint16_t raw = (uint16_t)((mach.mad2.rtc_mono * DCT3_T0_HZ) /
-                                      (DCT3_ARM_HZ * 4u));
             mad2_write(&mach, 0u, MMIO_BASE + IO_T0_DIV, 1, 3u);
-            CHECK(mach.mad2.t0_div == 3u);
-            CHECK(mach.mad2.t0_counter == 0x3210u);
-            CHECK(mach.mad2.t0_offset == (uint16_t)(0x3210u - raw));
+            CHECK(mach.mad2.t0.next_divider == 3u);
+            CHECK(ctsi_t0_countdown(&mach.mad2.t0, mach.mad2.rtc_mono) == 31u);
+            CHECK(ctsi_t0_value(&mach.mad2.t0, mach.mad2.rtc_mono) == 0u);
         } else if (mode >= 14 && mode <= 17) {
-            unsigned high = mode == 16;
-            mad2_write(&mach, 0u, MMIO_BASE + IO_T0_DEST + high,
+            unsigned low = mode == 16;
+            mad2_write(&mach, 0u, MMIO_BASE + IO_T0_DEST + low,
                         mode == 14 ? 2 : 1,
-                        mode == 14 ? 0x1234u : high ? 0x78u : 0x56u);
-            CHECK(mach.mad2.t0_dest ==
-                  (mode == 14 ? 0x1234u : high ? 0x78CDu : 0xAB56u));
+                        mode == 14 ? 0x1234u : low ? 0x78u : 0x56u);
+            CHECK(mach.mad2.t0.dest ==
+                  (mode == 14 ? 0x1234u : low ? 0xAB78u : 0x56CDu));
         } else
             (void)mad2_read(&mach, 0u, MMIO_BASE + IO_T0_VAL, 2, 0u);
         CHECK(!__atomic_load_n(&probe.release, __ATOMIC_ACQUIRE));
@@ -176,7 +173,7 @@ static void test_parallel_local_window(int mode)
                     ack ? 0x02u : 0u);
     } else if (mode == 18) {
         mad2_write(&mach, 0u, MMIO_BASE + IO_T0_DIV, 1, 3u);
-        CHECK(mach.mad2.t0_div == 3u);
+        CHECK(mach.mad2.t0.next_divider == 3u);
     } else if (mode == 10 || mode == 11) {
         unsigned control = mode == 10 ? 0x08u : 0x0Au;
         mad2_write(&mach, 0u, MMIO_BASE + IO_INT_CTRL, 1, control);

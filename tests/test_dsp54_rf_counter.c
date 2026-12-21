@@ -14,7 +14,7 @@ static unsigned failures;
 
 static int same_state(const Dsp54RfCounter *a, const Dsp54RfCounter *b)
 {
-    return a->top == b->top &&
+    return a->top == b->top && a->coarse_top == b->coarse_top &&
            a->loaded_count == b->loaded_count &&
            a->loaded_rollovers == b->loaded_rollovers &&
            a->anchor_tick == b->anchor_tick &&
@@ -310,6 +310,18 @@ static void test_rollover_readback(void)
     CHECK(dsp54_rf_counter_load(&counter, 0u, 0u) == DSP54_RF_COUNTER_OK);
     CHECK(dsp54_rf_counter_read_rollovers(&counter, 1368u, &value) ==
           DSP54_RF_COUNTER_OK && value == 172u);
+    /* Adding a nonzero phase to UINT64_MAX before division would lose a
+     * P10 carry. Reprogramming must see the same pair as separate reads. */
+    dsp54_rf_counter_init(&counter);
+    CHECK(dsp54_rf_counter_configure(&counter, 511u, 0u) == DSP54_RF_COUNTER_OK);
+    CHECK(dsp54_rf_counter_load(&counter, 7u, 0u) == DSP54_RF_COUNTER_OK);
+    CHECK(dsp54_rf_counter_read(&counter, UINT64_MAX, &value) ==
+          DSP54_RF_COUNTER_OK && value == 6u);
+    CHECK(dsp54_rf_counter_read_rollovers(&counter, UINT64_MAX, &value) ==
+          DSP54_RF_COUNTER_OK && value == 0u);
+    CHECK(dsp54_rf_counter_configure(&counter, 5u, UINT64_MAX) ==
+          DSP54_RF_COUNTER_OK);
+    CHECK(counter.loaded_count == 0u && counter.loaded_rollovers == 1u);
     /* A period-one counter exercises quotient overflow without advancing
      * any external timer or wrapping the monotonic input timestamp. */
     dsp54_rf_counter_init(&counter);
@@ -321,6 +333,53 @@ static void test_rollover_readback(void)
           DSP54_RF_COUNTER_INVALID_ARGUMENT);
 }
 
+/* Reference each predicted equality against a tick-by-tick walk. Include
+ * loads outside either terminal, parked targets and period one. */
+static void test_cascade(void)
+{
+    for (unsigned ft = 0; ft < 5; ++ft)
+    for (unsigned ct = 0; ct < 6; ++ct)
+    for (unsigned start = 0; start <= ft + 1; ++start)
+    for (unsigned load = 0; load <= ct + 1; ++load)
+    for (unsigned cmp = 0; cmp <= ct + 1; ++cmp) {
+        Dsp54RfCounter c;
+        uint64_t tick = 0;
+        uint16_t fine = start, coarse = load;
+        dsp54_rf_counter_init(&c);
+        CHECK(c.coarse_top == 511u);
+        CHECK(!dsp54_rf_counter_configure(&c, ft, 0));
+        CHECK(!dsp54_rf_counter_load(&c, start, 9u));
+        CHECK(!dsp54_rf_counter_write_coarse(&c, 9u, 1, ct));
+        CHECK(!dsp54_rf_counter_write_coarse(&c, 9u, 0, load));
+        Dsp54RfCounterStatus result = dsp54_rf_counter_next_coarse(
+            &c, 9u, cmp, &tick);
+        uint64_t first = 0;
+        for (uint64_t t = 9u; t < 90u; ++t) {
+            uint16_t v = 0;
+            CHECK(!dsp54_rf_counter_read(&c, t, &v) && v == fine);
+            CHECK(!dsp54_rf_counter_read_rollovers(&c, t, &v) && v == coarse);
+            uint16_t previous = coarse;
+            if (fine == ft)
+                coarse = coarse >= ct ? 0 : coarse + 1;
+            fine = fine >= ft ? 0 : fine + 1;
+            if (!first && previous != coarse && coarse == cmp)
+                first = t + 1u;
+        }
+        CHECK(result == (first ? DSP54_RF_COUNTER_OK : DSP54_RF_COUNTER_NO_MATCH));
+        CHECK(tick == first);
+    }
+    Dsp54RfCounter c;
+    uint64_t tick;
+    dsp54_rf_counter_init(&c);
+    CHECK(!dsp54_rf_counter_configure(&c, 4999, 0));
+    CHECK(!dsp54_rf_counter_load(&c, 500, UINT64_MAX - 10));
+    CHECK(dsp54_rf_counter_next_coarse(&c, UINT64_MAX, 1, &tick) ==
+          DSP54_RF_COUNTER_TIME_OVERFLOW);
+    CHECK(dsp54_rf_counter_write_coarse(&c, 0u, 1, 3) ==
+          DSP54_RF_COUNTER_TIME_REWOUND);
+    CHECK(c.coarse_top == 511u);
+}
+
 int main(void)
 {
     test_top4999_wrap_and_load_zero();
@@ -330,6 +389,7 @@ int main(void)
     test_epoch_generation();
     test_boundary_period_and_overflow();
     test_rollover_readback();
+    test_cascade();
     if (failures == 0u)
         fprintf(stderr, "dsp54_rf_counter PASS\n");
     return failures != 0u;

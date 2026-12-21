@@ -85,7 +85,7 @@ C54X_SYNC_PROBE_HOST_SRC := src/harness/diagnostics/dsp54_sync_probe.c
 C54X_DIAG_SUPPORT_SRCS := $(C54X_AUX_SRCS) $(C54X_SYNC_PROBE_SRC) $(C54X_SYNC_PROBE_HOST_SRC)
 C54_BASEBAND_SRCS := $(DSP_C54X_DIR)/chips/baseband/mad2_dsp.c $(DSP_C54X_DIR)/chips/timer_port.c \
     $(DSP_C54X_DIR)/dsp54_device.c $(DSP_C54X_DIR)/dsp54_device_state.c $(DSP_C54X_DIR)/dsp54_drom_loader.c
-C54X_SRCS := $(C54_BASEBAND_SRCS) $(C54X_BRIDGE_SUPPORT_SRCS) $(C54X_AUX_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_ctsi.c $(DSP_C54X_DIR)/dsp54_ctsi_p0f.c $(DSP_C54X_DIR)/dsp54_bridge_tick.c $(DSP_C54X_DIR)/dsp54_bridge_tick_quiet.c $(C54X_SYNC_PROBE_SRC) $(DSP_C54X_DIR)/dsp54_bridge_cobba.c $(DSP_C54X_DIR)/dsp54_bridge_ports.c $(C54X_RF_MONITOR_SRCS) $(C54X_TX_MONITOR_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_image.c $(DSP_C54X_DIR)/dsp54_bridge_lifecycle.c $(DSP_C54X_DIR)/dsp54_bridge_hpi.c $(DSP_C54X_DIR)/dsp54_rf_synth.c $(DSP_C54X_DIR)/dsp54_bridge_synth.c $(DSP_C54X_DIR)/dsp54_bridge_timed_output.c $(DSP_C54X_DIR)/dsp54_bridge_txlanes.c $(DSP_C54X_DIR)/mad2_dsp_c54x.c $(DSP_C54X_DIR)/tick_pump.c
+C54X_SRCS := $(C54_BASEBAND_SRCS) $(C54X_BRIDGE_SUPPORT_SRCS) $(C54X_AUX_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_ctsi.c $(DSP_C54X_DIR)/dsp54_bridge_tick.c $(DSP_C54X_DIR)/dsp54_bridge_tick_quiet.c $(C54X_SYNC_PROBE_SRC) $(DSP_C54X_DIR)/dsp54_bridge_cobba.c $(DSP_C54X_DIR)/dsp54_bridge_ports.c $(C54X_RF_MONITOR_SRCS) $(C54X_TX_MONITOR_SRCS) $(DSP_C54X_DIR)/dsp54_bridge_image.c $(DSP_C54X_DIR)/dsp54_bridge_lifecycle.c $(DSP_C54X_DIR)/dsp54_bridge_hpi.c $(DSP_C54X_DIR)/dsp54_rf_synth.c $(DSP_C54X_DIR)/dsp54_bridge_synth.c $(DSP_C54X_DIR)/dsp54_bridge_timed_output.c $(DSP_C54X_DIR)/dsp54_bridge_txlanes.c $(DSP_C54X_DIR)/mad2_dsp_c54x.c $(DSP_C54X_DIR)/tick_pump.c
 C54X_SRCS += $(C54X_RF_EDGE_SRCS)
 C54X_SRCS += $(C54X_A5_P0F_CONTRACT_SRC)
 C54X_RF_COUNTER_SRCS := $(DSP_C54X_DIR)/dsp54_rf_counter.c $(DSP_C54X_DIR)/dsp54_bridge_rf_counter.c
@@ -147,7 +147,6 @@ NATIVE_ONLY_SRCS := src/harness/snapshot.c \
     src/dsp/c54x/dsp54_bridge_snapshot.c \
     src/dsp/c54x/dsp54_bridge_cobba.c \
     src/dsp/c54x/dsp54_bridge_ctsi.c \
-    src/dsp/c54x/dsp54_ctsi_p0f.c \
     src/dsp/c54x/dsp54_rf_refill_trace.c \
     src/dsp/c54x/dsp54_bridge_port_trace.c \
     src/dsp/c54x/dsp54_rf_signal_join_bridge.c \
@@ -937,7 +936,6 @@ test: $(TEST_DSP54_RF_COUNTER_BIN) $(TEST_DSP54_TX_RAM_ORACLE_BIN) $(TEST_DSP54_
 	@./$(TEST_MO_TCH_DIAG_BIN)
 	@./$(TEST_DSP54_RF_SYNTH_ROUTE_BIN)
 	@./$(TEST_CTSI_SLOTTIMER_BIN)
-	@CTSI_SLOTTIMER_KNOBOFF=1 DSP54_CTSI_P0E_PERIODIC=0 ./$(TEST_CTSI_SLOTTIMER_BIN)
 	@./$(TEST_RACH_RETRIGGER_BIN)
 	@./$(TEST_DSP54_RF_COUNTER_BIN)
 	@./$(TEST_DSP54_TX_RAM_ORACLE_BIN)
@@ -1034,7 +1032,7 @@ test: $(TEST_DSP54_RF_COUNTER_BIN) $(TEST_DSP54_TX_RAM_ORACLE_BIN) $(TEST_DSP54_
 	@./$(TEST_BTS_OWNERSHIP_BIN)
 	@./$(TEST_C54X_RF_BIN)
 	@./$(TEST_BRIDGE_CONTRACTS_BIN)
-	@DSP54_COSIM=1 DSP54_BIT1LATCH=1 DSP54_P1CLRBIT1=1 DSP54_DRAIN_CLEAR_TEST=1 ./$(TEST_BRIDGE_CONTRACTS_BIN)
+	@DSP54_COSIM=1 ./$(TEST_BRIDGE_CONTRACTS_BIN) --message-ports
 	@./$(TEST_ROM4_ALLRSSI_BIN)
 	@./$(TEST_PCM_LOOPBACK_BIN)
 	@./$(TEST_PCM_INPUT_BIN)
@@ -1593,7 +1591,7 @@ $(TEST_MDI_GSM_STATE_BIN): $(TEST_MDI_GSM_STATE_SRCS) $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_MDI_GSM_STATE_SRCS) $(NAT_MAD2_LIBS) -o $@
 
-$(TEST_MAD2_BIN): $(TEST_MAD2_SRCS) $(APP_HDRS) tests/test_mad2_accessory.h tests/test_mad2_charger.h tests/test_mad2_factory.h
+$(TEST_MAD2_BIN): $(TEST_MAD2_SRCS) $(APP_HDRS) tests/test_mad2_accessory.h tests/test_mad2_charger.h tests/test_mad2_factory.h tests/test_mad2_timer0.h
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_MAD2_SRCS) $(NAT_MAD2_LIBS) -o $@
 

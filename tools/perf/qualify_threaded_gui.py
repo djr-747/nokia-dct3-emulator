@@ -25,9 +25,10 @@ def check_boot(work, binary):
     env = dict(CLEAN_ENV, GUI="0", DSP54_COSIM="1", MDILOG="1", LCDOUT=str(lcd),
                RAMWATCH="0x109B7D", RAMWATCHLEN="11", DSP54_PRIVATE_OBS_AUDIT="1",
                DSP54_PRIVATE_MUTATION_AUDIT="1", DSP54_HOST_OBS_AUDIT="1")
-    logged(rom4, [binary, ROM4, "50000000"], env=env)
+    steps = "75000000"
+    logged(rom4, [binary, ROM4, steps], env=env)
     logged(work / "rom4-check.log", ["python3", ROOT / "tools/guards/check_registration_setup.py",
-                                    rom4, "--lcd", lcd, "--steps", "50000000"])
+                                    rom4, "--lcd", lcd, "--steps", steps])
     # Stock NHM-5 v5.79 reads the calibrated BMC-3 (BSI 0x044, 904 mAh)
     # without the service-battery EEPROM writes. At 10M instructions
     # inline and exact threaded execution agree. Keep the ADC reads and

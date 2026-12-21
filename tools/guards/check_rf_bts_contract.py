@@ -18,8 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE_PATH = ROOT / "src/hw/cobba/cobba.c"
 HEADER_PATH = ROOT / "src/mad2/cobba.h"
-BRIDGE_PATH = ROOT / "src/dsp/c54x/mad2_dsp_c54x.c"
-TICK_PATH = ROOT / "src/dsp/c54x/dsp54_bridge_tick.c"
+BRIDGE_DIR = ROOT / "src/dsp/c54x"
 EDGE_CONTRACT_PATH = ROOT / "src/dsp/c54x/dsp54_rf_edge_contract.h"
 
 
@@ -88,12 +87,10 @@ def main() -> int:
         state += source
         edge_contract = EDGE_CONTRACT_PATH.read_text(
             encoding="utf-8", errors="replace")
-        import glob as _glob
-        bridge = "".join(
-            open(f, encoding="utf-8", errors="replace").read()
-            for f in sorted(_glob.glob(
-                str(ROOT / "src/dsp/c54x/*.c"))))
-        tick = ""
+        bridge = "\n".join(path.read_text(encoding="utf-8")
+                           for path in sorted(BRIDGE_DIR.glob("*.c")))
+        definitions = bridge + "\n".join(path.read_text(encoding="utf-8")
+                                         for path in sorted(BRIDGE_DIR.glob("*.h")))
     except OSError as exc:
         print(f"FAIL: cannot read {SOURCE_PATH}: {exc}", file=sys.stderr)
         return 2
@@ -127,6 +124,7 @@ def main() -> int:
             source, "int cobba_rf_activate_latched_capture_offset"
         )
         contract_copy = function_body(source, "static void rf_contract_state_copy")
+        service = function_body(bridge, "uint64_t ctsi_rx_block_service(")
         contract = function_body(source, "void cobba_rf_contract_state")
         contract_peek = function_body(
             source, "void cobba_rf_contract_peek_state"
@@ -293,30 +291,49 @@ def main() -> int:
         "DSP54_CTSI_RX_BLOCK_CLOCK",
         "DSP54_CTSI_RX_BLOCK_BCCH",
         "DSP54_CTSI_RX_BLOCK_SUPPRESS_FRAME_INT0",
+        "DSP54_CTSI_RX_BLOCK_RETAIN_PHASE",
+        "DSP54_CTSI_RX_BLOCK_ASYNC",
+        "DSP54_CTSI_RX_BLOCK_MEASURE",
+        "DSP54_CTSI_RX_BLOCK_ACQ",
         "DSP54_CTSI_OP02_UPCOMING_GENERATION",
     )
     for knob in promoted_knobs:
-        if knob in bridge:
+        if knob in definitions:
             errors.append(f"promoted native timing contract still exposes knob {knob}")
-    promoted_assignments = (
-        "g_hot_env.ctsi_port0f_phasebank = 1",
-        "g_hot_env.ctsi_port0f_negative_preload = 1",
-        "g_hot_env.ctsi_counter_block = 1",
-        "g_hot_env.ctsi_counter_shadow_reload = 1",
-        "g_hot_env.ctsi_rx_block_clock = 1",
-        "g_hot_env.ctsi_rx_block_suppress_frame_int0 = 1",
+    # The former one-way feature switches are now hardware behavior.
+    # A hardwired true shadow is as unnecessary as a selectable one.
+    retired = (
+        "ctsi_port0f_phasebank", "ctsi_port0f_negative_preload",
+        "ctsi_counter_block", "ctsi_counter_shadow_reload",
+        "ctsi_rx_block_clock", "ctsi_rx_block_suppress_frame_int0",
+        "ctsi_rx_block_retain_phase",
+        "ctsi_rx_block_async", "ctsi_rx_block_measure", "ctsi_rx_block_acq",
+        "rf_block_retained_next", "rf_block_retained_valid",
+        "rf_block_retune_seeded", "rf_early_common_slot",
     )
-    for assignment in promoted_assignments:
-        if assignment not in bridge:
-            errors.append(f"missing consolidated native timing state: {assignment}")
+    for name in retired:
+        if re.search(rf"\b{name}\b", definitions):
+            errors.append(f"duplicate CTSI timing state: {name}")
+    # Sample P03 on each side of a grant. Only the shared service can
+    # advance the producer. Runtime tests exercise INT0 after a clear.
+    for boundary in ("ASYNC", "TICK"):
+        call = rf"ctsi_rx_block_service\s*\([^;]*?DSP54_RF_BLOCK_SERVICE_{boundary}\s*\)"
+        if len(re.findall(call, bridge)) != 1:
+            errors.append(f"expected one P03 service at {boundary} boundary")
+    advance_call = r"\bdsp54_bridge_rf_block_deadline_advance_due\s*\("
+    if (len(re.findall(advance_call, service)) != 1 or
+            len(re.findall(advance_call, bridge)) != 2):  # definition and sole call
+        errors.append("P03 producer no longer has one deadline owner")
+    if "dsp54_rf_rx_block_active(&gates)" not in bridge:
+        errors.append("P03 producer no longer uses the observed hardware gate")
     if ("radio->acquisition.detector_now_block = now_block" not in source and
             "rf->radio.acquisition.detector_now_block = now_block" not in source):
         errors.append("FCCH detector block result is still discarded")
     if "void cobba_rf_reset_acquisition" not in source:
         errors.append("acquisition lifecycle reset is missing")
-    if ("cobba_rf_next_sch_capture_qs" in bridge + tick or
-            "cobba_rf_fcch_relative_sch_capture_qs" in bridge + tick or
-            "cobba_rf_ctsi_oracle_enabled" in bridge + tick):
+    if ("cobba_rf_next_sch_capture_qs" in bridge or
+            "cobba_rf_fcch_relative_sch_capture_qs" in bridge or
+            "cobba_rf_ctsi_oracle_enabled" in bridge):
         errors.append("bridge behavior still reaches a host RF/SCH timing oracle")
     if "DSP54_RF_WINDOWTRACE" not in bridge or "WINDOW-MODE2" not in bridge:
         errors.append("port-3-scoped transport ledger is missing")

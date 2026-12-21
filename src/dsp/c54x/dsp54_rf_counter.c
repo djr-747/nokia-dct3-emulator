@@ -1,4 +1,5 @@
 #include "dsp54_rf_counter.h"
+#include <stddef.h>
 
 static uint64_t counter_period(const Dsp54RfCounter *counter)
 {
@@ -30,14 +31,22 @@ static int counter_same_phase(const Dsp54RfCounter *counter,
     return forward <= 1u || backward <= 1u;
 }
 
-static Dsp54RfCounterStatus counter_derived_count(
-    const Dsp54RfCounter *counter, uint64_t now, uint16_t *count)
+static uint16_t advance_coarse(uint16_t count, uint16_t top, uint64_t carries)
 {
-    uint64_t elapsed;
-    uint64_t phase;
-    uint64_t period;
+    if (!carries)
+        return count;
+    /* An above-top P10 load survives until the next P0D carry. */
+    uint32_t period = (uint32_t)top + 1u;
+    return (uint16_t)(((count > top ? top : count) + carries % period) % period);
+}
 
-    if (!counter || !count)
+/* One projection of the phase and its carries, including the correction
+ * of an above-top load on the first tick. The correction does not carry. */
+static Dsp54RfCounterStatus counter_project(
+    const Dsp54RfCounter *counter, uint64_t now,
+    uint16_t *count, uint16_t *rollovers)
+{
+    if (!counter || (!count && !rollovers))
         return DSP54_RF_COUNTER_INVALID_ARGUMENT;
     if (!counter->configured)
         return DSP54_RF_COUNTER_DISABLED;
@@ -46,20 +55,22 @@ static Dsp54RfCounterStatus counter_derived_count(
     if (now < counter->anchor_tick)
         return DSP54_RF_COUNTER_TIME_REWOUND;
 
-    elapsed = now - counter->anchor_tick;
-    phase = counter->loaded_count;
-    if (phase > counter->top) {
-        /* Board probe B08 observed the raw PA0D load before correction. */
-        if (!elapsed) {
-            *count = (uint16_t)phase;
-            return DSP54_RF_COUNTER_OK;
-        }
+    uint64_t elapsed = now - counter->anchor_tick;
+    const uint64_t period = counter_period(counter);
+    uint64_t phase = counter->loaded_count;
+    if (phase >= period && elapsed) {
         --elapsed;
         phase = 0u;
     }
-    period = counter_period(counter);
+    /* Divide before adding the loaded phase so elapsed may be UINT64_MAX.
+     * At the load tick the raw value is still visible (board probe B08). */
     phase += elapsed % period;
-    *count = (uint16_t)(phase >= period ? phase - period : phase);
+    const unsigned carry = phase >= period && now != counter->anchor_tick;
+    if (count)
+        *count = (uint16_t)(carry ? phase - period : phase);
+    if (rollovers)
+        *rollovers = advance_coarse(counter->loaded_rollovers,
+                                     counter->coarse_top, elapsed / period + carry);
     return DSP54_RF_COUNTER_OK;
 }
 
@@ -67,6 +78,7 @@ void dsp54_rf_counter_init(Dsp54RfCounter *counter)
 {
     if (!counter)
         return;
+    counter->coarse_top = 0x01ffu;
     counter->top = 0u;
     counter->loaded_count = 0u;
     counter->loaded_rollovers = 0u;
@@ -97,10 +109,7 @@ Dsp54RfCounterStatus dsp54_rf_counter_configure(Dsp54RfCounter *counter,
 
     /* Validate a live reprogram completely before changing any field. */
     if (counter->configured && counter->valid) {
-        status = counter_derived_count(counter, now, &current);
-        if (status != DSP54_RF_COUNTER_OK)
-            return status;
-        status = dsp54_rf_counter_read_rollovers(counter, now, &rollovers);
+        status = counter_project(counter, now, &current, &rollovers);
         if (status != DSP54_RF_COUNTER_OK)
             return status;
         /* ROM6 silicon accepts a reduced top below the live count. Its
@@ -108,7 +117,7 @@ Dsp54RfCounterStatus dsp54_rf_counter_configure(Dsp54RfCounter *counter,
          * a rejected write or a modulo fold of the old count. */
         if ((uint32_t)current > top && top != old_top) {
             current = 0u;
-            rollovers = (uint16_t)((rollovers + 1u) & 0x1ffu);
+            rollovers = advance_coarse(rollovers, counter->coarse_top, 1u);
         }
 
         counter->top = (uint16_t)top;
@@ -122,6 +131,9 @@ Dsp54RfCounterStatus dsp54_rf_counter_configure(Dsp54RfCounter *counter,
         return DSP54_RF_COUNTER_OK;
     }
 
+    /* A zero-initialized first binding has the same terminal as reset. */
+    if (!counter->configured)
+        counter->coarse_top = 0x01ffu;
     /* Programming an unconfigured or unloaded counter never invents phase. */
     counter->top = (uint16_t)top;
     counter->loaded_count = 0u;
@@ -140,6 +152,7 @@ Dsp54RfCounterStatus dsp54_rf_counter_disable(Dsp54RfCounter *counter)
     if (!counter)
         return DSP54_RF_COUNTER_INVALID_ARGUMENT;
 
+    counter->coarse_top = 0x01ffu;
     counter->top = 0u;
     counter->loaded_count = 0u;
     counter->loaded_rollovers = 0u;
@@ -169,10 +182,7 @@ Dsp54RfCounterStatus dsp54_rf_counter_load(Dsp54RfCounter *counter,
         return DSP54_RF_COUNTER_TIME_REWOUND;
     rollovers = counter->loaded_rollovers;
     if (counter->valid) {
-        status = counter_derived_count(counter, now, &current);
-        if (status != DSP54_RF_COUNTER_OK)
-            return status;
-        status = dsp54_rf_counter_read_rollovers(counter, now, &rollovers);
+        status = counter_project(counter, now, &current, &rollovers);
         if (status != DSP54_RF_COUNTER_OK)
             return status;
         if (current > counter->top || count > counter->top ||
@@ -192,34 +202,52 @@ Dsp54RfCounterStatus dsp54_rf_counter_read(const Dsp54RfCounter *counter,
                                            uint64_t now,
                                            uint16_t *count)
 {
-    return counter_derived_count(counter, now, count);
+    return counter_project(counter, now, count, NULL);
 }
 
 Dsp54RfCounterStatus dsp54_rf_counter_read_rollovers(
     const Dsp54RfCounter *counter, uint64_t now, uint16_t *rollovers)
 {
-    uint16_t fine;
-    uint64_t elapsed, period, carries;
-    uint16_t start;
-    Dsp54RfCounterStatus status;
+    return counter_project(counter, now, NULL, rollovers);
+}
 
-    if (!rollovers)
-        return DSP54_RF_COUNTER_INVALID_ARGUMENT;
-    status = counter_derived_count(counter, now, &fine);
+Dsp54RfCounterStatus dsp54_rf_counter_write_coarse(
+    Dsp54RfCounter *counter, uint64_t now, int top, uint16_t value)
+{
+    uint16_t fine, coarse;
+    Dsp54RfCounterStatus status = counter_project(counter, now, &fine, &coarse);
     if (status != DSP54_RF_COUNTER_OK)
         return status;
-    elapsed = now - counter->anchor_tick;
-    period = counter_period(counter);
-    start = counter->loaded_count;
-    if (start > counter->top) {
-        /* The correction edge is separate from an ordinary fine wrap. */
-        elapsed -= elapsed != 0u;
-        start = 0u;
-    }
-    /* Reduce before adding so even UINT64_MAX elapsed cannot overflow. */
-    carries = (elapsed / period) & 0x1ffu;
-    carries += ((uint64_t)start + elapsed % period) / period;
-    *rollovers = (uint16_t)((counter->loaded_rollovers + carries) & 0x1ffu);
+    if (top)
+        counter->coarse_top = value;
+    counter->loaded_count = fine;
+    counter->loaded_rollovers = top ? coarse : value;
+    counter->anchor_tick = now;
+    return DSP54_RF_COUNTER_OK;
+}
+
+Dsp54RfCounterStatus dsp54_rf_counter_next_coarse(
+    const Dsp54RfCounter *counter, uint64_t now, uint16_t target, uint64_t *tick)
+{
+    uint16_t fine, coarse;
+    if (!tick)
+        return DSP54_RF_COUNTER_INVALID_ARGUMENT;
+    Dsp54RfCounterStatus status = counter_project(counter, now, &fine, &coarse);
+    if (status != DSP54_RF_COUNTER_OK)
+        return status;
+    const uint32_t top = counter->coarse_top;
+    if (target > top || (!top && !coarse))
+        return DSP54_RF_COUNTER_NO_MATCH;
+    /* The carry after an above-top load is exactly one transition
+     * to zero. A P0D above-top correction itself contributes no carry. */
+    uint32_t carries = coarse > top ? target + 1u :
+                       coarse < target ? target - coarse :
+                       (top + 1u - coarse) + target;
+    uint64_t delta = carries * counter_period(counter);
+    delta = fine > counter->top ? delta + 1u : delta - fine;
+    if (delta > UINT64_MAX - now)
+        return DSP54_RF_COUNTER_TIME_OVERFLOW;
+    *tick = now + delta;
     return DSP54_RF_COUNTER_OK;
 }
 
@@ -243,7 +271,7 @@ static Dsp54RfCounterStatus counter_next_equality_tick(
         policy != DSP54_RF_COUNTER_STRICTLY_FUTURE)
         return DSP54_RF_COUNTER_INVALID_ARGUMENT;
 
-    status = counter_derived_count(counter, now, &current);
+    status = dsp54_rf_counter_read(counter, now, &current);
     if (status != DSP54_RF_COUNTER_OK)
         return status;
     period = counter_period(counter);

@@ -18,6 +18,7 @@
 #include "harness/arm_boot_image.h"
 #include "hw/extui/extui.h"   // 5510 daughterboard key bridge (extui_key_event)
 #include "hw/mad2/mad2.h"
+#include "hw/mad2/mmio.h"
 #include "machine/machine.h"   // g_mach owns the whole handset (Phase 10.5c)
 #include "dsp/mdi/mdi_trace.h" // run-origin ROM tag for [mdi] lines
 #include "host/audio.h"   // EmuHost — the shared HAL observation/input contract
@@ -1866,20 +1867,17 @@ EMSCRIPTEN_KEEPALIVE int      dct3_web_pcring_n(void)       { return PCRING_N; }
 EMSCRIPTEN_KEEPALIVE uint32_t dct3_web_pcring_at(int i)     { return g_pcring[((i % PCRING_N) + PCRING_N) % PCRING_N]; }
 EMSCRIPTEN_KEEPALIVE uint32_t dct3_web_pcring_cpsr(int i)   { return g_pcring_cpsr[((i % PCRING_N) + PCRING_N) % PCRING_N]; }
 
-// Timer ticks + edges (for tracing the soft-timer / handler-reset machinery).
-// t0_ticks = Timer0 destination matches (FIQ4); t1_edges = Timer1
-// overflow count = the FIQ5 soft-timer-walk driver (the inactivity/LED/menu-close
-// timers are serviced off these). t0/t1_counter = the live 16-bit timer values.
+// Keep the web ABI. T0 and the 15-bit sleep counter are live MMIO projections.
 EMSCRIPTEN_KEEPALIVE
 double dct3_web_t0_ticks(void)  { return (double)g_mach.mad2.timer0_matches; }
 EMSCRIPTEN_KEEPALIVE
-double dct3_web_t1_edges(void)  { return (double)g_mach.mad2.t1_overflows; }
+double dct3_web_t1_edges(void)  { return (double)mad2_sleep_events(g_mach.mad2.rtc_mono); }
 EMSCRIPTEN_KEEPALIVE
 double dct3_web_fiq8_ticks(void){ return (double)g_mach.mad2.fiq8_ticks; }   // FIQ8 ct_timer (centisecond) ticks
 EMSCRIPTEN_KEEPALIVE
-int    dct3_web_t0_counter(void){ return g_mach.mad2.t0_counter; }
+int    dct3_web_t0_counter(void){ return ctsi_t0_value(&g_mach.mad2.t0, g_mach.mad2.rtc_mono); }
 EMSCRIPTEN_KEEPALIVE
-int    dct3_web_t1_counter(void){ return g_mach.mad2.t1_counter; }
+int    dct3_web_t1_counter(void){ return mad2_sleep_value(g_mach.mad2.rtc_mono); }
 EMSCRIPTEN_KEEPALIVE
 double dct3_web_fiqs(void)      { return (double)g_mach.mad2.fiqs_raised; }
 EMSCRIPTEN_KEEPALIVE

@@ -102,10 +102,10 @@ void mach_machine_pod(const Dct3Machine* m, Dct3Machine* pod);
 void mach_machine_rebind(Dct3Machine* m, const Dct3Machine* pod,
                          const Dct3Machine* live);
 
-// MAD2 component sections (section ver 6): owned structs plus selected image
+// MAD2 component sections (section ver 7): owned structs plus selected image
 // travel as tagged components (tag[8] ver u32 len u32 payload, LE) plus MCORE
 // (the pod excluding the separately encoded card and host reader).
-#define MACHSNAP_MAD2_VER 6u
+#define MACHSNAP_MAD2_VER 7u
 #define MACHSNAP_MAD2_NCOMP 11u   // 10 owned structs + MCORE
 
 // Live-layout packed length of the payload (MCORE + components).
