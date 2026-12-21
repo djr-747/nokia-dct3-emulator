@@ -106,7 +106,7 @@ bool fbus_bridge_attach(FbusBridge **slot, Dct3Machine *machine,
     if (!port && !enabled(pty) && !enabled(automatic))
         return true;
     const DspOps *dsp = machine_active_dsp(machine);
-    if (!dsp || !dsp->fbus_attach || machine->mad2.model->dsp != &mad2_dsp_rom6 ||
+    if (!dsp || !dsp->fbus_attach || !model_defaults_to_rom6(machine->mad2.model) ||
         dsp_domain_sync(machine) != 0) {
         fprintf(stderr, "[fbus-bridge] requires ROM6 co-simulation or HLE v2\n");
         return false;

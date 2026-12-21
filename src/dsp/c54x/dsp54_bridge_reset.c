@@ -121,10 +121,9 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
 #undef KEEP_SEM
     if (rf_runtime) {
         memset(rf_runtime, 0, sizeof *rf_runtime);
-        rf_runtime->tx_lane_base =
-            c->selected_image_protocol_valid &&
-            c->selected_image_protocol == (uint8_t)DSP54_RF_PROTOCOL_ROM6
-                ? 0x2A84u : 0x0284u;
+        rf_runtime->tx_lane_base = dsp54_bridge_tx_lane_base(
+            c->selected_image_protocol_valid ? c->selected_image_protocol
+                                             : DSP54_RF_PROTOCOL_UNKNOWN);
         dsp54_coded_xcch_tx_enable(&rf_runtime->coded_xcch_tx.collector);
         c->sem.rf_runtime = rf_runtime;
         mad2_dsp_data_write_observers_init(dsp, rf_runtime);

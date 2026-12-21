@@ -167,6 +167,29 @@ static void gui_draw_diagnostics(const GuiHandsetFrame *frame, long long step,
     double secs = (double)frame->rtc_mono / 13.0e6;
     double heap_used = frame->heap_used;
 
+#ifndef DCT3_RELEASE
+    if (halt_reason && (!strncmp(halt_reason, "D3FP idle ", 10) ||
+                        !strncmp(halt_reason, "D3FP busy ", 10))) {
+        int busy = !strncmp(halt_reason + 5, "busy ", 5);
+        g_charger_btn = g_dump_btn = g_keydump_btn = (SDL_Rect){0, 0, 0, 0};
+        SDL_SetRenderDrawColor(g_ren, 210, 220, 230, 255);
+        draw_text(g_ren, px0, py, "DCT3 FLASHER", fs); py += lh + 4;
+        SDL_SetRenderDrawColor(g_ren, 120, 220, 120, 255);
+        draw_text(g_ren, px0, py, halt_reason + 10, fs); py += 2 * lh;
+        draw_text(g_ren, px0, py, busy ? "Connected" : "Parked", fs); py += lh;
+        SDL_SetRenderDrawColor(g_ren, 160, 170, 180, 255);
+        draw_text(g_ren, px0, py, "ARM boot ROM", fs); py += lh;
+        snprintf(line, sizeof line, "LCD %s", hnum((double)frame->display.data_writes, hb, sizeof hb));
+        draw_text(g_ren, px0, py, line, fs); py += 2 * lh;
+        draw_text(g_ren, px0, py, busy ? "Keep flasher" : "Run from", fs); py += lh;
+        draw_text(g_ren, px0, py, busy ? "connected" : "host or use", fs); py += lh;
+        if (!busy) draw_text(g_ren, px0, py, frame->qwerty ? "F12 reboot" : "R reboot", fs);
+        py += 2 * lh;
+        draw_text(g_ren, px0, py, "F9 dump flash", fs); py += lh;
+        draw_text(g_ren, px0, py, "ESC quit", fs);
+        return;
+    }
+#endif
     SDL_SetRenderDrawColor(g_ren, 210, 220, 230, 255);
     draw_text(g_ren, px0, py, "DCT3 MONITOR", fs); py += lh + 4;
 

@@ -126,6 +126,25 @@ int main(void) {
     command(&f, geo.base, 0x90);
     dct3_core_force_pc_cpsr(f.core, geo.base, 0x1f, 0);
     assert(f.core->cpu.prefetch[0] == 0x00898890);
+    {
+        /* The low page can remain mapped while a secondary loader
+         * reads the external device. Neither view shadows the other. */
+        dct3_map_arm_boot_rom(f.core, true);
+        callbacks = f.fetch_callbacks;
+        dct3_core_force_pc_cpsr(f.core, 0xFF04, 0x1f, 0);
+        assert(f.core->cpu.prefetch[0] == dct3_read32(f.core, 4));
+        dct3_core_force_pc_cpsr(f.core, geo.base, 0x1f, 0);
+        assert(f.core->cpu.prefetch[0] == 0x00898890);
+        assert(f.fetch_callbacks == callbacks);
+        command(&f, geo.base, 0x70);
+        dct3_core_force_pc_cpsr(f.core, arm, 0x1f, 0);
+        assert(f.core->cpu.prefetch[0] == 0x00800080);
+        dct3_core_force_pc_cpsr(f.core, thumb | 1, 0x3f, 0);
+        assert(f.core->cpu.prefetch[0] == 0x0080);
+        dct3_map_arm_boot_rom(f.core, false);
+        dct3_core_force_pc_cpsr(f.core, arm, 0x1f, 0);
+        assert(f.core->cpu.prefetch[0] == 0x00800080);
+    }
     command(&f, geo.base, 0xff);
 
     /* Physical pin/lifecycle changes refresh the binding explicitly. */

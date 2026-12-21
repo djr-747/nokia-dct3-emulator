@@ -484,11 +484,15 @@ static void test_p04_outcome_matrix(void)
     CHECK(dsp54_rf_p04_outcome(DSP54_RF_PROTOCOL_ROM3, 0x00EBu) ==
           DSP54_RF_P04_UNSUPPORTED);
     CHECK(dsp54_rf_p04_outcome(DSP54_RF_PROTOCOL_ROM5, 0x0252u) ==
-          DSP54_RF_P04_UNSUPPORTED);
+          DSP54_RF_P04_MODELED_PASS_THROUGH);
+    CHECK(dsp54_rf_p04_outcome(DSP54_RF_PROTOCOL_ROM5, 0x3A98u) ==
+          DSP54_RF_P04_MODELED_PASS_THROUGH);
+    CHECK(dsp54_rf_p04_outcome(DSP54_RF_PROTOCOL_ROM5, 0x03E8u) ==
+          DSP54_RF_P04_MODELED_PASS_THROUGH);
     CHECK(dsp54_rf_p04_outcome(DSP54_RF_PROTOCOL_ROM5, 0x00EEu) ==
-          DSP54_RF_P04_UNSUPPORTED);
+          DSP54_RF_P04_UNKNOWN);
     CHECK(dsp54_rf_p04_outcome(DSP54_RF_PROTOCOL_ROM5, 0x00EBu) ==
-          DSP54_RF_P04_UNSUPPORTED);
+          DSP54_RF_P04_UNKNOWN);
     CHECK(dsp54_rf_p04_outcome(DSP54_RF_PROTOCOL_ROM4, 0x08D4u) ==
           DSP54_RF_P04_MODELED_PASS_THROUGH);
     CHECK(dsp54_rf_p04_outcome(DSP54_RF_PROTOCOL_ROM6, 0x08D4u) ==
@@ -508,7 +512,7 @@ static void test_p04_outcome_matrix(void)
     CHECK(dsp54_rf_p04_outcome(DSP54_RF_PROTOCOL_ROM3, 0x0032u) ==
           DSP54_RF_P04_UNSUPPORTED);
     CHECK(dsp54_rf_p04_outcome(DSP54_RF_PROTOCOL_ROM5, 0x0000u) ==
-          DSP54_RF_P04_UNSUPPORTED);
+          DSP54_RF_P04_MODELED_PASS_THROUGH);
     CHECK(dsp54_rf_p04_outcome(DSP54_RF_PROTOCOL_UNKNOWN, 0x0000u) ==
           DSP54_RF_P04_UNKNOWN);
 
@@ -556,6 +560,12 @@ static void test_p04_outcome_matrix(void)
 
         CHECK(model_5110.rf_topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU);
         CHECK(model_3310.rf_topology == DSP54_RF_TOPOLOGY_HAGAR);
+        CHECK(dsp54_rf_rach_tx_origin(DSP54_RF_PROTOCOL_ROM6, 1,
+            DSP54_RF_TOPOLOGY_SUMMA_CRFU3, 10, 12).report_edge == DSP54_RF_RACH_REPORT_AIR_EDGE);
+        CHECK(dsp54_rf_rach_tx_origin(DSP54_RF_PROTOCOL_ROM5, 1,
+            DSP54_RF_TOPOLOGY_SUMMA_CRFU3, 10, 12).kind == DSP54_RF_RACH_TX_ORIGIN_UNMODELED);
+        CHECK(dsp54_rf_rach_tx_origin(DSP54_RF_PROTOCOL_ROM4, 1,
+            DSP54_RF_TOPOLOGY_SUMMA_CRFU3, 10, 12).kind == DSP54_RF_RACH_TX_ORIGIN_UNMODELED);
         CHECK(rom4_plussa.capture_geometry.ordinary_lead_qs == 8u);
         CHECK(rom4_plussa.capture_geometry.assigned_lead_qs == 8u);
         CHECK(rom4_plussa.capture_geometry.start_alignment_qs == 0u);
@@ -632,7 +642,7 @@ static void test_p04_edge_faults_are_early(void)
                        "unsupported", "rf-edge-p04-0032-unsupported");
     run_unknown_p04_observation_case(c, DSP54_RF_PROTOCOL_UNKNOWN,
                                      0x0834u, 0x0032u);
-    run_p04_fault_case(c, DSP54_RF_PROTOCOL_ROM5, 0x0032u, 1, 0x0032u,
+    run_p04_fault_case(c, DSP54_RF_PROTOCOL_ROM3, 0x0032u, 1, 0x0032u,
                        "unsupported", "rf-edge-p04-0032-tick");
     run_unknown_p04_observation_case(c, DSP54_RF_PROTOCOL_UNKNOWN,
                                      0x0032u, 0x0032u);
@@ -646,8 +656,8 @@ static void test_p04_edge_faults_are_early(void)
                                      0x0834u, 0x00ACu);
     run_p04_fault_case(c, DSP54_RF_PROTOCOL_ROM3, 0x0834u, 0, 0x012Cu,
                        "unsupported", "rf-edge-p04-unsupported");
-    run_p04_fault_case(c, DSP54_RF_PROTOCOL_ROM5, 0x0032u, 0, 0x0000u,
-                       "unsupported", "rf-edge-p04-unsupported");
+    run_unknown_p04_observation_case(c, DSP54_RF_PROTOCOL_ROM5,
+                                     0x0032u, 0x00ACu);
 
     /* HLE/pass-through mode leaves an unknown P04 word to the real port
      * dispatcher, whose modeled latch is the observable contract here. */
@@ -741,7 +751,7 @@ static void test_rach_tx_origin_contract(void)
     const uint64_t request_cycle = frame_boundary - UINT64_C(1);
     const uint64_t release_cycle = frame_boundary + UINT64_C(123);
     Dsp54RfRachTxOrigin origin;
-    static const Dsp54RfProtocol unsupported[] = {
+    static const Dsp54RfProtocol unsupported_plussa[] = {
         DSP54_RF_PROTOCOL_ROM3,
         DSP54_RF_PROTOCOL_ROM5,
         DSP54_RF_PROTOCOL_UNKNOWN,
@@ -765,6 +775,13 @@ static void test_rach_tx_origin_contract(void)
     CHECK(origin.report_edge == DSP54_RF_RACH_REPORT_AIR_EDGE);
     CHECK(origin.air_start_cycle == release_cycle);
 
+    origin = dsp54_rf_rach_tx_origin(
+        DSP54_RF_PROTOCOL_ROM5, 1, DSP54_RF_TOPOLOGY_HAGAR,
+        request_cycle, release_cycle);
+    CHECK(origin.kind == DSP54_RF_RACH_TX_ORIGIN_RELEASE_EDGE);
+    CHECK(origin.report_edge == DSP54_RF_RACH_REPORT_AIR_EDGE);
+    CHECK(origin.air_start_cycle == release_cycle);
+
     /* Zero is a valid release timestamp, not an unset sentinel. */
     origin = dsp54_rf_rach_tx_origin(
         DSP54_RF_PROTOCOL_ROM4, 1, DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
@@ -778,9 +795,9 @@ static void test_rach_tx_origin_contract(void)
     CHECK(origin.report_edge == DSP54_RF_RACH_REPORT_AIR_EDGE);
     CHECK(origin.air_start_cycle == 0u);
 
-    for (i = 0u; i < sizeof unsupported / sizeof unsupported[0]; ++i) {
+    for (i = 0u; i < sizeof unsupported_plussa / sizeof unsupported_plussa[0]; ++i) {
         origin = dsp54_rf_rach_tx_origin(
-            unsupported[i], 1, DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
+            unsupported_plussa[i], 1, DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
             request_cycle, release_cycle);
         CHECK(origin.kind == DSP54_RF_RACH_TX_ORIGIN_UNMODELED);
         CHECK(origin.report_edge == DSP54_RF_RACH_REPORT_UNMODELED);

@@ -149,6 +149,10 @@ extern const SigResolve MAD2_SIGS_MMI8890[];
 extern const SigResolve MAD2_SIGS_MMCAMP[];
 #define MAD2_N_SIGS_MMCAMP 1
 
+// NPB-1 uses a different value record for the same camp publisher.
+extern const SigResolve MAD2_SIGS_3390[];
+#define MAD2_N_SIGS_3390 2
+
 // 3330/3350 camp-publisher overlays (wired via ModelProfile.sigs3). Same
 // MMCAMP block shape, per-model addends — the CALL_STATUS struct drifts by one
 // per model while the record SET is shared (same burst values, shifted):

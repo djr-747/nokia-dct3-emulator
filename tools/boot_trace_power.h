@@ -8,6 +8,9 @@ typedef struct {
     uint64_t at[POWER_ACTIONS];
     uint64_t next;
     bool charger_wake;
+#if defined(DCT3_SDL) && !defined(DCT3_RELEASE)
+    FlasherPort *flasher;
+#endif
 } BootPowerEvents;
 
 static bool boot_power_charger_requested(const BootTraceConfig *cfg)
@@ -24,6 +27,25 @@ static void boot_power_charger_start(Dct3Machine *mach)
 }
 
 #ifdef DCT3_SDL
+#ifndef DCT3_RELEASE
+/* Called only with the emulation workers joined. Never let an instruction
+ * slip through while the cable owns NOR, including from a paused GUI or a
+ * power-off wait loop. The frontend's halt label is independent of the LCD. */
+static enum FlasherAction boot_cable_poll(BootPowerEvents *events, Dct3Machine *mach,
+    struct ARMCore *cpu, uint8_t *phase, long long step)
+{
+    FlasherPort *port = events->flasher;
+    if (!port) return FLASHER_CONTINUE;
+    for (;;) {
+        enum FlasherAction action = flasher_port_step(port, &mach->mad2.flash,
+            mach->mad2.mem, mach->mad2.rtc_mono, &mach->mad2.display);
+        if (action != FLASHER_HOLD) return action;
+        GuiInput input = gui_frame(mach, cpu, phase, step, flasher_port_status(port));
+        if (input.quit || gui_stop_requested()) return FLASHER_QUIT;
+        if (input.reboot && flasher_port_release_idle(port)) return FLASHER_REBOOT;
+    }
+}
+#endif
 // A fresh VCHAR edge can power a switched-off phone. A cable already
 // present at shutdown must not continually restart it. A debugger halt
 // is still a powered handset, so only the explicit restart keys work.
@@ -36,6 +58,10 @@ static bool boot_power_wait(BootPowerEvents *events, Dct3Machine *mach,
     bool connected = halt_reason && cc->charger_present;
     events->charger_wake = false;
     while (!gui_stop_requested()) {
+#ifndef DCT3_RELEASE
+        enum FlasherAction a = boot_cable_poll(events, mach, cpu, phase, step);
+        if (a != FLASHER_CONTINUE) return a == FLASHER_REBOOT;
+#endif
         if (off && !connected && cc->charger_present && !cc->battery_removed) {
             events->charger_wake = true;
             return true;

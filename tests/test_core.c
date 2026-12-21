@@ -8,6 +8,11 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "harness/arm_boot_image.h"
 
 #include "core/dct3_core.h"
 #include <mgba/internal/arm/decoder.h>
@@ -412,8 +417,324 @@ static void test_software_exception(int thumb, int illegal) {
     dct3_core_destroy(c);
 }
 
-int main(void) {
+// Stop on the first fetch from API RAM. The 956-byte case uses synthetic
+// input the size of a service loader. No peripheral driver or loader binary
+// is needed to exercise the clock, length, receive and timeout paths.
+enum { LOADER_SIZE = 956 };
+enum BootInput {
+    IDLE, ERASED, RECEIVED, NO_LENGTH, EMPTY_LENGTH, SHORT_TRANSFER,
+    NO_FIRST_HIGH, NO_LOW, NO_LAST_HIGH, HALF_LENGTH, HALF_WORD, ODD_LENGTH, LOADER
+};
+static const char *bench_page;
+static DCT3Core *boot_core(void) {
+    DCT3Core *c = dct3_core_create();
+    if (bench_page) CHECK("bench page selected", dct3_load_arm_boot_rom(c, bench_page));
+    return c;
+}
+
+typedef struct BootPort {
+    enum BootInput input;
+    DCT3Core *core;
+    unsigned step;
+    unsigned samples, bytes, control, acknowledgements, levels, bus, probes;
+} BootPort;
+
+static uint32_t boot_read(void *ctx, uint32_t pc, uint32_t addr, int size, uint32_t v) {
+    static const uint8_t stream[] = { 0, 4, 0x12, 0x34, 0x56, 0x78 };
+    BootPort *p = ctx;
+    CHECK_EQ("boot read width", size, 1);
+    switch (addr) {
+    case 0x20019:
+        ++p->samples;
+        if (p->samples == 1) {
+            CHECK_EQ("initial PUP step", p->step, 10);
+            CHECK_EQ("initial PUP cycle", p->core->cpu.cycles, 26);
+        }
+        if (p->input == IDLE || p->input == ERASED) return 0x40;
+        if (p->input == NO_FIRST_HIGH) return 0;
+        if (p->input == NO_LOW && p->samples >= 2) return 0x40;
+        if (p->input == NO_LAST_HIGH && p->samples >= 3) return 0;
+        if (p->input == HALF_LENGTH && p->bytes == 1) return 0;
+        if (p->input == HALF_WORD && p->bytes == 3) return 0;
+        if (p->samples <= 4) return (p->samples & 1) ? 0 : 0x40;
+        if (p->input == NO_LENGTH || (p->input == SHORT_TRANSFER && p->bytes == 4)) return 0;
+        return 0x20;
+    case 0x2001A:
+        if (p->input == LOADER) {
+            if (p->bytes >= LOADER_SIZE + 2) break;
+            unsigned n = p->bytes++;
+            if (n == 0) return LOADER_SIZE >> 8;
+            if (n == 1) return LOADER_SIZE & 255;
+            return (n - 2) & 255;
+        }
+        if (p->bytes >= sizeof stream) break;
+        ++p->bytes;
+        if (p->input == ODD_LENGTH && p->bytes == 2) return 3;
+        return p->input == EMPTY_LENGTH ? 0 : stream[p->bytes-1];
+    case 0x200001:
+        ++p->probes;
+        if (bench_page) CHECK_EQ("captured flash probe", pc, 0x7C);
+        if (p->input <= ERASED) {
+            CHECK_EQ("flash probe step", p->step, 19 * p->probes);
+            CHECK_EQ("flash probe cycle", p->core->cpu.cycles, 58 * p->probes - 1);
+        }
+        return v;
+    }
+    CHECK("unexpected boot read", 0);
+    return 0;
+}
+
+static void boot_write(void *ctx, uint32_t pc, uint32_t addr, int size, uint32_t v) {
+    BootPort *p = ctx;
+    if (addr >= 0x10000 && addr < 0x10000 + LOADER_SIZE) {
+        CHECK_EQ("API word size", size, 2);
+        CHECK_EQ("API word position", addr, 0x10000u + p->bytes - 4);
+        unsigned index = (addr - 0x10000u) / 2;
+        CHECK_EQ("API write cycle", p->core->cpu.cycles, 271 + index * 83);
+        return;
+    }
+    switch (addr) {
+    case 0x20018:
+        ++p->control;
+        CHECK_EQ("PUP control", v & 0xFF, 3);
+        CHECK_EQ("PUP control cycle", p->core->cpu.cycles, 40);
+        break;
+    case 0x20019:
+        p->levels = (p->levels << 8) | (v & 0xFF);
+        ++p->acknowledgements;
+        if (p->acknowledgements == 1) CHECK_EQ("clock ACK cycle", p->core->cpu.cycles, 113);
+        if (p->acknowledgements == 2) CHECK_EQ("length ACK cycle", p->core->cpu.cycles, 195);
+        if (p->acknowledgements == 3)
+            CHECK_EQ("finish ACK cycle", p->core->cpu.cycles, 279 + (p->bytes - 4) / 2 * 83);
+        break;
+    case 0x40002:
+        ++p->bus;
+        if (bench_page) CHECK_EQ("captured BUSC store", pc, 0x84);
+        if (p->input == IDLE) {
+            CHECK_EQ("BUSC step", p->step, 23);
+            CHECK_EQ("BUSC cycle", p->core->cpu.cycles, 66);
+        }
+        CHECK_EQ("system configuration byte", v & 0xFF, 0x65);
+        break;
+    default:
+        CHECK("unexpected boot write", 0);
+    }
+    CHECK_EQ("boot control width", size, 1);
+}
+
+static void test_boot_window(void) {
+    DCT3Core *c = boot_core();
+    struct ARMCore *cpu = &c->cpu;
+    dct3_write32(c, 0x0104, 0x11112222);
+    dct3_write32(c, 0xFFFC, 0x33334444);
+    dct3_write32(c, 0x8FFFC, 0x55556666);
+    dct3_write32(c, 0x90000, 0x778899AA);
+    dct3_map_arm_boot_rom(c, true);
+    if (bench_page) {
+        CHECK_EQ("boot page padding", cpu->memory.load16(cpu, 0x8A, NULL), 0);
+        CHECK_EQ("erased tail starts", cpu->memory.load8(cpu, 0x8C, NULL), 0xFF);
+    }
+    CHECK_EQ("end of mirrored ROM", dct3_read32(c, 0xFFFC), UINT32_MAX);
+    CHECK_EQ("first repeated instruction", dct3_read32(c, 0x104), dct3_read32(c, 4));
+    unsigned mismatches = 0;
+    for (uint32_t a = 0; a < 0x10000; a += 4) {
+        uint32_t value = dct3_read32(c, a & 255u);
+        mismatches += cpu->memory.load32(cpu, a, NULL) != value;
+        mismatches += cpu->memory.load32(cpu, a + 0x80000u, NULL) != value;
+    }
+    CHECK_EQ("all mirrored words and internal aliases", mismatches, 0);
+    cpu->memory.store32(cpu, 0x104, 0, NULL);
+    cpu->memory.store8(cpu, 0xFFFF, 0, NULL);
+    cpu->memory.store16(cpu, 0x8FFFE, 0, NULL);
+    cpu->memory.store32(cpu, 0x10000, 0x12345678, NULL);
+    CHECK_EQ("API RAM outside overlay", dct3_read32(c, 0x10000), 0x12345678);
+
+    dct3_core_force_pc_cpsr(c, 0xFF04, 0x1F, 0);
+    CHECK_EQ("ARM fetch in last page", cpu->prefetch[0], dct3_read32(c, 4));
+    dct3_core_force_pc_cpsr(c, 0xFFFC, 0x1F, 0);
+    CHECK_EQ("last ARM fetch in ROM", cpu->prefetch[0], UINT32_MAX);
+    CHECK_EQ("next ARM fetch in API RAM", cpu->prefetch[1], 0x12345678);
+    dct3_core_force_pc_cpsr(c, 0x8FFFF, 0x3F, 0);
+    CHECK_EQ("last Thumb fetch in alias", cpu->prefetch[0], 0xFFFF);
+    CHECK_EQ("next Thumb fetch outside alias", cpu->prefetch[1], 0x7788);
+    cpu->memory.store8(cpu, 0x40001, 0, NULL);
+    CHECK("unrelated BUSC byte keeps ROM", c->boot_rom_mapped);
+    cpu->memory.store8(cpu, 0x40002, 0, NULL);
+    CHECK("BUSC unmaps every mirror", !c->boot_rom_mapped);
+    CHECK_EQ("prefetch survives remap", cpu->prefetch[0], 0xFFFF);
+    CHECK_EQ("protected RAM under first mirror", dct3_read32(c, 0x104), 0x11112222);
+    CHECK_EQ("protected RAM under final mirror", dct3_read32(c, 0xFFFC), 0x33334444);
+    CHECK_EQ("protected RAM under alias", dct3_read32(c, 0x8FFFC), 0x55556666);
+    dct3_core_force_pc_cpsr(c, 0xFFFC, 0x1F, 0);
+    CHECK_EQ("instruction fetch after remap", cpu->prefetch[0], 0x33334444);
+    dct3_core_destroy(c);
+}
+
+static void test_boot(enum BootInput input) {
+    DCT3Core *c = boot_core();
+    BootPort port = { .input = input, .core = c };
+    const uint32_t entry = 0x200040;
+    dct3_write32(c, 0, 0x12345678);
+    dct3_write32(c, 0x200000, input == ERASED ? 0x20FF0F59 : 0x20650F59);
+    dct3_write32(c, entry, 0xE3A00042); // mov r0, #0x42
+    dct3_boot_at(c, entry);
+    CHECK("normal entry overlay", c->boot_rom_mapped);
+    CHECK_EQ("reset overlay", dct3_read32(c, 0), c->cpu.prefetch[0]);
+    CHECK("vector RAM hidden", dct3_read32(c, 0) != 0x12345678);
+    CHECK_EQ("mirrored read", dct3_read32(c, 0x80004), dct3_read32(c, 4));
+    CHECK("reset code", dct3_read32(c, 4) != 0);
+    c->cpu.memory.store32(&c->cpu, 0, 0, NULL);
+    c->cpu.memory.store16(&c->cpu, 0x80004, 0x1234, NULL);
+    c->cpu.memory.store8(&c->cpu, 1, 0, NULL);
+    CHECK_EQ("mirror backing preserved", c->ram[0x80004], 0);
+    // Watch the API, PUP, BUSC and flash through a single broad range.
+    dct3_set_io_hooks(c, &port, 0x10000, 0x200004, boot_read, boot_write);
+    unsigned pc, n;
+    for (n = 0; n < 50000; ++n) {
+        pc = dct3_reg(c, ARM_PC) - (c->cpu.cpsr.t ? 2u : 4u);
+        if (pc == entry || pc == 0x10000) break;
+        if (input == ERASED && port.samples == 4) break;
+        if (pc >= DCT3_ARM_BOOT_BYTES) break;
+        if (input == IDLE && n == 24) {
+            CHECK("RAM selected before BX", !c->boot_rom_mapped);
+            CHECK_EQ("write protected RAM", dct3_read32(c, 0), 0x12345678);
+        }
+        port.step = n;
+        dct3_step(c);
+    }
+    CHECK("bounded bootstrap", n < 50000);
+    CHECK_EQ("no traps", c->stub_count + c->illegal_count + c->swi_count, 0);
+    CHECK_EQ("PUP setup count", port.control, input >= RECEIVED);
+    bool received = input == RECEIVED || input == ODD_LENGTH || input == LOADER;
+    if (received) {
+        CHECK_EQ("secondary entry", pc, 0x10000);
+        CHECK("Thumb in API RAM", c->cpu.cpsr.t);
+        unsigned length = input == LOADER ? LOADER_SIZE : input == ODD_LENGTH ? 2 : 4;
+        CHECK_EQ("received bytes", port.bytes, length + 2);
+        CHECK_EQ("Thumb entry cycle", c->cpu.cycles, 288 + (length / 2 - 1) * 83);
+        CHECK_EQ("Thumb entry step", n, 105 + (length / 2 - 1) * 29);
+        if (input == LOADER) {
+            unsigned mismatches = 0;
+            for (unsigned i = 0; i < length; ++i)
+                mismatches += c->ram[0x10000 + i] != (uint8_t)i;
+            CHECK_EQ("complete service transfer", mismatches, 0);
+            CHECK_EQ("no extra word", c->ram[0x10000 + length], 0);
+        } else {
+            CHECK_EQ("API words", dct3_read32(c, 0x10000),
+                     input == ODD_LENGTH ? 0x12340000 : 0x12345678);
+        }
+        CHECK_EQ("acknowledgements", port.acknowledgements, 3);
+        CHECK_EQ("PUP output writes", port.levels, 0x408000);
+        CHECK_EQ("no flash probe", port.probes, 0);
+    } else if (input == ERASED) {
+        CHECK("erased header retries", pc < DCT3_ARM_BOOT_BYTES && port.samples == 4);
+        CHECK_EQ("probe count", port.probes, 3);
+        CHECK_EQ("no transfer", port.acknowledgements, 0);
+    } else {
+        CHECK_EQ("external entry", pc, entry);
+        CHECK("ARM in flash", !c->cpu.cpsr.t && !c->boot_rom_mapped);
+        CHECK_EQ("flash probe count", port.probes, 1);
+        CHECK_EQ("configuration writes", port.bus, 1);
+        CHECK_EQ("RAM survived", dct3_read32(c, 0), 0x12345678);
+        if (input == IDLE) {
+            CHECK_EQ("idle read count", port.samples, 1);
+            CHECK_EQ("idle instruction count", n, 26);
+            CHECK_EQ("idle cycle count", c->cpu.cycles, 75);
+            CHECK_EQ("flash entry address", dct3_reg(c, 0), entry);
+            CHECK_EQ("configuration register", dct3_reg(c, 1), 0x65);
+            CHECK_EQ("controller base", dct3_reg(c, 2), 0x40000);
+            CHECK_EQ("idle acknowledgements", port.acknowledgements, 0);
+        } else if (input >= NO_FIRST_HIGH && input <= NO_LAST_HIGH) {
+            CHECK_EQ("clock timeout", port.samples, 4096);
+            CHECK_EQ("no transfer on incomplete clock", port.acknowledgements, 0);
+        } else {
+            const unsigned bytes[] = { [NO_LENGTH] = 0, [EMPTY_LENGTH] = 2,
+                [HALF_LENGTH] = 1, [SHORT_TRANSFER] = 4, [HALF_WORD] = 3 };
+            CHECK_EQ("incomplete receive", port.bytes, bytes[input]);
+            CHECK_EQ("transfer stopped", port.acknowledgements, port.bytes > 2 ? 2 : 1);
+            unsigned expected = input == EMPTY_LENGTH ? 6 : port.bytes > 2 ?
+                2053 + (port.bytes == 4 ? 2 : 0) : 259;
+            CHECK_EQ("timeout sample count", port.samples, expected);
+            CHECK_EQ("only complete words stored", dct3_read32(c, 0x10000),
+                     input == SHORT_TRANSFER ? 0x12340000 : 0);
+        }
+        dct3_step(c);
+        CHECK_EQ("first flash instruction", dct3_reg(c, 0), 0x42);
+    }
+    if (input == ERASED || received) {
+        CHECK("overlay retained", c->boot_rom_mapped);
+        CHECK_EQ("no BUSC write", port.bus, 0);
+    }
+    // An explicit diagnostic entry cancels any pending boot selection.
+    dct3_boot_at(c, 0x8000);
+    CHECK("diagnostic entry", !c->boot_rom_mapped);
+    dct3_step(c);
+    CHECK_EQ("diagnostic branch", dct3_reg(c, ARM_PC), 0x8004);
+    dct3_core_destroy(c);
+}
+
+static void test_boot_selection(void) {
+    DCT3Core *a = dct3_core_create(), *b = dct3_core_create();
+    uint8_t page[DCT3_ARM_BOOT_BYTES + 1] = { 0xE3,0xA0,0x00,0x2A }; // mov r0, #42
+    CHECK("reject wrong size", !dct3_set_arm_boot_rom(a, page, sizeof page));
+    CHECK("reject null page", !dct3_set_arm_boot_rom(a, NULL, 1));
+    CHECK("custom page", dct3_set_arm_boot_rom(a, page, sizeof page - 1));
+    page[3] = 0x55;
+    dct3_boot_at(a, 0x200040);
+    CHECK("cannot swap active page", !dct3_set_arm_boot_rom(a, NULL, 0));
+    CHECK_EQ("custom page copied", dct3_read32(a, 0xF000), 0xE3A0002A);
+    dct3_step(a);
+    CHECK_EQ("custom page executed", dct3_reg(a, 0), 42);
+    dct3_boot_at(a, 0x200040);
+    CHECK_EQ("subsequent reset retains page", a->cpu.prefetch[0], 0xE3A0002A);
+    dct3_map_arm_boot_rom(a, false);
+    CHECK("cores independent", memcmp(a->arm_boot.bytes, b->arm_boot.bytes, DCT3_ARM_BOOT_BYTES));
+
+    const char *tmp = getenv("TMPDIR");
+    char path[1024];
+    snprintf(path, sizeof path, "%s/dct3-reset-XXXXXX", tmp && *tmp ? tmp : ".");
+    int fd = mkstemp(path);
+    CHECK("temporary reset page", fd >= 0);
+    if (fd >= 0) {
+        CHECK("write short page", write(fd, page, 255) == 255);
+        CHECK("short page", !dct3_load_arm_boot_rom(a, path));
+        CHECK("short uses built-in", !memcmp(a->arm_boot.bytes, b->arm_boot.bytes, DCT3_ARM_BOOT_BYTES));
+        CHECK("complete page", write(fd, page + 255, 1) == 1);
+        CHECK("selected exact page", dct3_load_arm_boot_rom(a, path));
+        CHECK("file wins", !memcmp(a->arm_boot.bytes, page, DCT3_ARM_BOOT_BYTES));
+        CHECK("extend page", write(fd, page + 256, 1) == 1);
+        CHECK("long page", !dct3_load_arm_boot_rom(a, path));
+        CHECK("long uses built-in", !memcmp(a->arm_boot.bytes, b->arm_boot.bytes, DCT3_ARM_BOOT_BYTES));
+        CHECK("resize page", ftruncate(fd, DCT3_ARM_BOOT_BYTES) == 0);
+        uint8_t blank[DCT3_ARM_BOOT_BYTES] = {0};
+        CHECK("write blank page", pwrite(fd, blank, sizeof blank, 0) == sizeof blank);
+        CHECK("reject blank page", !dct3_load_arm_boot_rom(a, path));
+        memset(blank, 255, sizeof blank);
+        CHECK("write erased page", pwrite(fd, blank, sizeof blank, 0) == sizeof blank);
+        CHECK("reject erased page", !dct3_load_arm_boot_rom(a, path));
+        CHECK("replace erased page", pwrite(fd, page, sizeof blank, 0) == sizeof blank);
+        CHECK("reload page", dct3_load_arm_boot_rom(a, path));
+        close(fd);
+        unlink(path);
+        CHECK("missing page", !dct3_load_arm_boot_rom(a, path));
+        CHECK("missing uses built-in", !memcmp(a->arm_boot.bytes, b->arm_boot.bytes, DCT3_ARM_BOOT_BYTES));
+    }
+    dct3_core_destroy(a);
+    dct3_core_destroy(b);
+}
+
+int main(int argc, char **argv) {
     printf("DCT3 core — Phase 1 validation\n\n");
+    if (argc == 3 && !strcmp(argv[1], "--boot")) bench_page = argv[2];
+    else if (argc != 1 && (argc != 2 || strcmp(argv[1], "--boot"))) return 2;
+    printf("[reset] %s\n", bench_page ? bench_page : "built-in MAD reset program");
+    if (!bench_page) test_boot_selection();
+    test_boot_window();
+    for (int i = IDLE; i <= LOADER; ++i) test_boot(i);
+    if (argc > 1) {
+        printf("%d passed, %d failed\n", g_pass, g_fail);
+        return g_fail ? 1 : 0;
+    }
     test_alu();
     test_ldrstr();
     test_ldmstm();

@@ -131,9 +131,9 @@ const ModelProfile model_8210 = {
     .calib_cksum_off = 0x003E866Cu,
     .calib_cksum_val = 0x77E2u,
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
-    /* A1 image binding: the 8210 default is shared ROM6, while its verified
-     * dual-ROM compatibility keeps a future ROM5 selection explicit. The
-     * NSM-3 system-module manual locates its PLL in the HAGAR RF IC. */
+    /* The v5.31 default has uploads for both DSP revisions. Earlier
+     * firmware through v5.26 has only the ROM5 upload. Select that board
+     * explicitly with DSP54_IMAGE. The PLL is in the HAGAR RF IC. */
     .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM5) |
                             DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
@@ -141,8 +141,7 @@ const ModelProfile model_8210 = {
     // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
     // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
     .dsp_ovly_end = 0x2000u,
-    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
-    // PC-only — see model.h).
+    // C542-class call stack. The catalog supplies the captured program pages.
     .dsp_c542 = 1,
     // 8210 DSP bulk-upload window is aliased +0x1000 like the 3210 (bisect-proven
     // load-bearing): the launcher computes loader1 dst as 0x10000+word*2, i.e. DSP

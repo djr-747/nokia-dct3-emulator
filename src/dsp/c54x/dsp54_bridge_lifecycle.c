@@ -774,6 +774,7 @@ void c54x_lazy_init(Mad2 *m) {
         rf_runtime_bind(g_bc, &loaded);
         image = loaded.image;
         if (image && (image->protocol == DSP54_RF_PROTOCOL_ROM4 ||
+                      image->protocol == DSP54_RF_PROTOCOL_ROM5 ||
                       image->protocol == DSP54_RF_PROTOCOL_ROM6) &&
             !fixed_clock)
             dsp54_enable_mad2_clock(g_dsp);

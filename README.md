@@ -1,11 +1,11 @@
 # Nokia DCT3 Emulator
 
-This emulator runs original Nokia DCT3 firmware and has profiles for 28
+This emulator runs original Nokia DCT3 firmware and has profiles for 29
 handsets. It emulates the ARM MCU, DSP, display, keypad, SIM and radio, so
 the phone's own firmware runs the menus and handles calls and texts. Run it
 in the native SDL app or in your browser.
 
-Start with `make gui`, supply your [handset firmware and saved data](#firmware-and-dsp-images), then run `./run 3310 gui`. HLE v2 runs the ROM4 and ROM6 profiles without a separate GSM DSP dump. With matching DSP images, `./run 3310 gui cosim=1` executes the original TMS320C54x code.
+Start in a Git checkout with `make gui`, supply your [handset firmware and saved data](#firmware-and-dsp-images), then run `./run 3310 gui`. HLE v2 runs the ROM4 and ROM6 profiles without a separate GSM DSP dump. With matching DSP images, `./run 3310 gui cosim=1` executes the original TMS320C54x code.
 
 ## What’s changed since 29 November 2026
 
@@ -27,11 +27,17 @@ Create a test card with **Shift+F9** in SDL. Save it as a `.d3sim` file and impo
 
 ### Handsets, music and service tools
 
-The [previous release](https://github.com/djr-747/nokia-dct3-emulator/tree/027552dde0af8132c6e8594938e8ab66545f9a98) registered 26 of the 28 handset profiles. **All 28 now register** on the emulated network, including the 8250 and 8290. Every reference handset completed a cold start with A5/1 enabled and zero resets in native DSP co-simulation. Call audio and other features have their own [per-model results](docs/MODELS.md).
+**All 29 handset profiles now register on the emulated network.** The [previous release](https://github.com/djr-747/nokia-dct3-emulator/tree/027552dde0af8132c6e8594938e8ab66545f9a98) registered 26 of its 28 profiles. The 8250 and 8290 now register, and this release adds the 3390. See the [per-model results](docs/MODELS.md) for the firmware tested and coverage of calls, speech and SMS.
 
+- **Nokia 5510 keyboard.** On the QWERTY layout, use the right-hand `+` key for `+` and Shift with that key for `#`. The left-hand `*` key gives `/` with Shift. Tap or hold Shift. The firmware handles both keys in SDL and the browser. [Issue #17](https://github.com/djr-747/nokia-dct3-emulator/issues/17)
+- **Browser startup.** [Run the emulator locally](#browser-build) with `make serve`. The server now listens on localhost only.
+- **Nokia 3390.** The 3390 shares the 3310 shell in SDL and the browser. It has its own NPB-1 firmware, saved settings and PCS 1900 radio profile. Versions 7.13, 7.14 and 7.16 registered on channel 586 with HLE v2 and with ROM5 and ROM6 co-simulation.
+- **DSP selection.** With ROM5 the 8210 NSM-3 v5.21 registered, made and received calls with speech, and sent and received texts on the local network. This firmware needs ROM5. The 3210 NSE-8 can now use ROM6 with its external EEPROM and still defaults to ROM4.
+- **ARM reset.** All profiles run the included ARM reset program unless you supply your own 256-byte boot ROM.
+- **Virtual flash cable.** Connect the separate ESP32 service tool to the native emulator over `FLASHPORT`. [Start a session with a full backup](#firmware-and-dsp-images).
 - **Nokia 5510 music.** The phone, GSM DSP and MU4 music DSP can run together. Supply your own MU4 service files and the first launch builds a persistent library with four included Creative Commons tracks. Existing saves are preserved. Plug in stereo headphones with **Ctrl+F10**. Play a track, take a call and listen as playback resumes. [Set up the 5510](docs/5510-music.md)
 - **FBUS alongside MBUS.** Attach a service tool to a serial port or PTY. Run `./run 5510 fbus` or `./run 3310 fbus` to read the firmware version, date, product type and IMEI directly from the running phone. Gammu and the independent client identified both phones in HLE v2 and co-simulation. [Connect a client](docs/fbus-uart.md)
-- **Handsets and accessories.** All 28 models have vector shells for SDL and the web. Press **Shift+F8** in SDL to change the battery, power or radio settings. Host battery, power and Wi-Fi mirroring are off by default. The 8250 answers through the HDC-5 hook, and the 8890 receives paging and SMS.
+- **Handsets and accessories.** SDL and the browser use 28 vector shells for the 29 handset profiles. Press **Shift+F8** in SDL to change the battery, power or radio settings. Host battery, power and Wi-Fi mirroring are off by default. The 8250 answers through the HDC-5 hook, and the 8890 receives paging and SMS.
 - **5110i firmware import.** The WinTesla reader now preserves all three length bytes. Earlier imports could lose the last 20 bytes of v5.53 or 104 bytes of v5.51. Affected v5.53 phones could register and still miss a charger insertion. Reassemble affected flash images from the original packages.
 
 
@@ -43,7 +49,9 @@ emulated time passes, including while the handset is still searching for
 a cell. The handset DSP has to find the frequency correction burst
 (FCCH), decode the synchronization burst (SCH) and align its own timing.
 Acquisition updates the handset's clock estimate. The BTS schedule stays
-fixed, so a missed burst means waiting for the next one.
+fixed, so a missed burst means waiting for the next one. On the 3310
+and 3315, vacant channels now carry receiver noise. This prevents a
+silent channel from being ranked as a strong signal after a missed burst.
 
 Two native emulators running ROM4 or ROM6 co-sim can call and text each other
 through a [DCT3 Internet relay](#internet-calls-and-sms).
@@ -64,7 +72,7 @@ Coming from the July 2026 version? See the [upgrade notes](docs/upgrading-from-j
 - Verified a Link call between two stock 3310 v5.79 handsets with
   independent A5/1 radio legs, reciprocal audio and normal release.
 - Added native GSM Cell Broadcast for the 3310's **Cell info** display.
-  With Cell info enabled, stock v5.79 shows `retro-phone` below Telstra.
+  With Cell info enabled, stock v5.79 shows the broadcast text below Telstra.
 - Bundled the local WAP content gateway with the native emulator. A
   stock 7110 followed a link and rendered the origin page over A5/1 CSD.
 - Enabled local voice-tag recording, saving, and playback on the
@@ -92,14 +100,16 @@ These groups show the default DSP ROM family for each handset profile.
 
 ### ROM6
 
-2100, 3310, 3315, 3330, 3350, 3410, 3610, 5210, 5510, 6210, 6250, 8210,
-8250, 8290, 8850, 8855, 8890.
+2100, 3310, 3315, 3330, 3350, 3390, 3410, 3610, 5210, 5510, 6210, 6250,
+8210, 8250, 8290, 8850, 8855, 8890.
 
-The DSP ROM family can vary with the handset firmware. The 5110 has early
-ROM3 and later ROM4 firmware. The 6110 can also use either family. The 8210
-has ROM5 and ROM6 variants. ROM3 and ROM5 are outside this project's test
-coverage and compatibility claims. The model profiles and DSP image catalog
-already distinguish them for future support.
+The DSP ROM family can vary with the firmware. The 5110 and 6110 also
+have early ROM3 variants, which remain untested. On the 8210 NSM-3,
+v5.21 supports ROM5 only. The first dual upload in the versions tested
+was v5.27. Native registration worked with both ROM5 and ROM6 on the
+8210 NSM-3 v5.31, 8290 NSB-7 v5.22, 8850 NSM-2 v5.31, 8890 NSB-6
+v12.16 and the three 3390 versions above. The 3210 NSE-8 also registered
+with ROM6 on v5.36 and v6.00.
 
 The [model notes](docs/MODELS.md) cover model-specific firmware, features and
 test results.
@@ -113,6 +123,7 @@ connects native emulators.
 | DSP backend | GSM registration | Local calls | Local speech audio | Local SMS | Internet relay | WAP |
 | --- | --- | --- | --- | --- | --- | --- |
 | ROM4 co-sim | Yes | Incoming and outgoing | GSM speech with local audio fill or echo | Send, receive and local echo | Calls and SMS | CSD, verified on the 7110 |
+| ROM5 co-sim | Yes | Incoming and outgoing on 8210 v5.21 | Speech in both call tests | Send and receive on 8210 v5.21 | Untested | Untested |
 | ROM6 co-sim | Yes | Incoming and outgoing | GSM speech with local audio fill or echo | Send, receive and local echo | Calls and SMS | CSD, verified on the 3330 |
 | ROM4 HLE v2 | Yes | Incoming and outgoing on 5110 and 6150 | Verified on selected profiles | Send and receive | Use native co-sim for relay tests | Coverage varies by firmware |
 | ROM6 HLE v2 | Yes | Incoming and outgoing on 3310 and 5510 | Verified on selected profiles | Send and receive | Use native co-sim for relay tests | Coverage varies by firmware |
@@ -153,14 +164,20 @@ GUI and audio support. The Android build is untested for this release.
 
 ## Firmware and DSP images
 
+The ARM starts at address zero on power-up and warm reset. To use
+your own MAD reset page, place a 256-byte file at
+`firmware/bootrom/bootrom.bin`. Otherwise the emulator runs the
+[included ARM program](src/core/mad_reset.S). The same selection
+applies to all profiles. See [Reset and execution](docs/architecture-3310.md#reset-and-execution).
+
 Supply your own handset flash and keep it out of Git. Only co-simulation
 requires GSM DSP images. The 5510 also needs its separate MU4 files for music.
 The ten phones with I²C EEPROMs have built-in factory settings. For the
-other 18, the launcher can pair a local settings partition with its
+other 19, the launcher can pair a local settings partition with its
 matching flash. See [Handset factory settings](docs/factory-eeprom.md)
 for the model list, image checks and how to keep a personal save.
 
-The checkout has empty firmware folders for all 28 models and both DSP ROM
+The checkout has empty folders for all 29 models and three DSP ROM
 families. Put handset images under
 `firmware/<model>/<product-code>/v<version>/`. Here are some of the
 launcher's default paths.
@@ -171,8 +188,12 @@ firmware/
 ├── 3410/NHM-2/v5.46/Nokia 3410 NHM-2 v5.46 (assembled).fls
 ├── 5110/NSE-1/v5.30/Nokia 5110 NSE-1 v5.30 A.fls
 ├── 6110/NSE-3/v5.48/Nokia 6110 NSE-3 v5.48 A.fls
+├── bootrom/bootrom.bin  (optional)
 └── dsp/
     ├── rom4/
+    │   ├── program.be16
+    │   └── drom.txt
+    ├── rom5/
     │   ├── program.be16
     │   └── drom.txt
     └── rom6/
@@ -194,9 +215,9 @@ words. `drom.txt` holds the matching DSP data ROM.
 
 - **ROM4.** The program image contains page 0 only. The recovered ROM4
   program dump can be found online.
-- **ROM6.** Extract program pages 0 and 1 from a handset in your
+- **ROM5 and ROM6.** Extract program pages 0 and 1 from a handset in your
   possession. The emulator expects both pages in one `program.be16`,
-  with page 0 first, and the matching ROM6 `drom.txt`.
+  with page 0 first, and the matching `drom.txt` from the same ROM family.
 
 For a standard firmware path, start with `./run 3310 gui`. To select HLE v2
 explicitly with a custom handset image, use `HLE_COLD_BOOT=1` and `FW=`.
@@ -207,6 +228,15 @@ image overrides still undergo validation. These examples use co-simulation.
 DSP54_COSIM=1 ./run 3310 gui
 DSP54_COSIM=1 ./run 3310 gui 'FW=/path/to/your/3310 image.fls'
 DSP54_COSIM=1 EEPROM=/path/to/3310-nvram.bin ./run 3310 gui
+```
+
+To override the default DSP, select the program image explicitly. These
+two native tests used a cell on channel 1 at −84 dBm. Both can stay in
+search at −60 dBm.
+
+```sh
+./run 8210 gui COSIM=1 DSP54_IMAGE=firmware/dsp/rom5/program.be16 DSP54_RF_CELLS=1:-84
+./run 3210 gui COSIM=1 DSP54_IMAGE=firmware/dsp/rom6/program.be16 DSP54_RF_CELLS=1:-84
 ```
 
 The 5110 starts with the supplied I²C EEPROM defaults. Use `EE5110=` to
@@ -230,6 +260,56 @@ execution. To try the parallel scheduler on a 3310, run
 DSP54_COSIM=1 DSP54_EXEC=threaded DSP54_THREAD_SCHED=parallel \
 DSP54_THREAD_WINDOW=64 ./run 3310 gui
 ```
+
+**Connect the ESP32 service tool to a virtual phone.** Use the native
+development build on a trusted machine. The cable listens on IPv4 loopback
+without authentication only when you set `FLASHPORT`. Start with a flat,
+full-size flash backup including the phone’s settings. For example, for
+an 8210 NSM-3 v5.31 on Linux, run
+
+```sh
+make gui
+./run fubu gui FW="/path/to/full-backup.fls" FLASHPORT=8210 FLASHWAIT=1
+```
+
+In a second terminal, from the separate [ESP32 service tool](https://github.com/djr-747/nokia-dct3-esp32-service-tool/blob/main/docs/native.md)
+checkout, run
+
+```sh
+dist/linux/dct3 gui --port emu:8210
+```
+
+Select **Emulator** and **Detect**. Click **Run emulator** to boot the
+backup.
+
+**For the 4 MiB 3330 and 5510, clear LCD + lights before reading or
+writing.** On the command line use `--no-lcd`. With the display enabled,
+the tested client read the first 2 MiB twice on the 3330 NHM-6 v4.16
+and 5510 NPM-5 v3.50, then stopped before writing. Discard those reads.
+With the display off, both passed a full write, readback and restore.
+
+To try a different firmware image, click **Open** and leave
+**MCU + PPM** selected to preserve the settings. Click **Write**, check
+the target and changed sectors, then confirm with **Write flash**.
+
+The [tested client](https://github.com/djr-747/nokia-dct3-esp32-service-tool/blob/90f6c0b972aaf25737071fd969881847e4959b91/README.md#flash-catalogue)
+writes Intel B3 and C3 top-boot parts over the virtual cable. The 8210
+defaults to B3. With `FLASHASIC=A1 FLASHCHIP=00B00048`, the tool could
+read and verify the 8210 v5.21 Sharp backup but could not write it.
+Writing a 3210 requires an external programming voltage the cable cannot supply.
+
+For a command-line check, use `dist/linux/dct3 status --port emu:8210`
+and `dist/linux/dct3 emu-run --port emu:8210`. Use the same port in both
+programs. The `emu:` connection needs no USB hardware.
+
+`FLASHWAIT=1` holds the phone before boot. Reading the flash also leaves
+it paused until you resume it. Writes change the emulated flash in memory.
+Save a readback to keep changes. The original backup stays untouched.
+
+`fubu` skips provisioning and preserves the phone’s saved security settings.
+Use `./run 8210 gui` for normal HLE v2 startup. In a v5.31 test the named
+profile registered, while forcing `HLE_COLD_BOOT=1` on the raw backup
+stopped at DSP request `0x11` with or without the cable.
 
 ### Co-simulation console
 
@@ -308,17 +388,22 @@ a custom home page. With `WAPGW` unset, the built-in demo deck works offline.
 
 ## Browser build
 
-Install Emscripten and Node.js, then run these commands.
+Install Emscripten, Node.js and Python 3. Run these commands in a Git
+checkout so the build can check its list of source files.
 
 ```sh
 make WEB_FW= all
 make serve
 ```
 
-Open the served URL and load your flash image in the browser. The default
-build uses HLE v2 with a local GSM cell. The browser module contains no
-phone firmware or DSP images. Use native co-simulation for Internet calls
-and SMS.
+Open [localhost:8000](http://localhost:8000/) and load your flash image.
+The server listens on `127.0.0.1` and makes any `.fls` files under
+`firmware/` and `flash/` available to local users. Keep backups outside
+those folders to load them through the file picker alone.
+
+The default build uses HLE v2 with a local GSM cell. The browser module
+contains no phone firmware or DSP images. Use native co-simulation for
+Internet calls and SMS.
 
 The main browser page can load EEPROM images, download NVRAM, merge it into
 a new `.fls` and provision handset identity on supported models.
@@ -349,8 +434,18 @@ SMS and audio tests.
 
 Run `python3 tools/check_native_release.py` to build the GUI and both client
 peers and run the firmware-free checks. The script selects `gmake` on macOS.
-Full `make test` needs the DSP images. Run `make archcheck-public` to check
-component boundaries without firmware.
+Run `make archcheck-public` to check component boundaries without firmware.
+
+For `make test`, install Node.js and supply the three GSM DSP image pairs,
+3310 NHM-5 v5.79 and 6150 NSM-1 v5.23. Add 5510 NPM-5 v3.50 to exercise
+the printed keys and Shift in the Linux SDL app.
+
+`make guard` includes `make test`. The Linux run also uses 5110 NSE-1
+v5.30, 5130 NSK-1 v5.30, 6110 NSE-3 v5.48 and 6130 NSK-3 v5.61.
+
+With the matching handset images, run `make guard-rom5` for the 8210
+upload and ROM5 registration tests, or `make guard-3210-rom6` for the
+3210 with external EEPROM.
 
 - The [FBUS guide](docs/fbus-uart.md) covers startup checks, Gammu over
   a PTY and serial port setup at 115200 8N1. Use `./run 3310 gammu`
@@ -408,12 +503,71 @@ and the separate `gui-pgo` scenario.
 
 ## Acknowledgements
 
-- **Jumar Macato** — direct contributor. His phone-side DSP reference
-  and event-driven DSP work informed the emulator's HLE implementation,
-  including GSM registration, SMS and incoming calls. [jmacato](https://github.com/jmacato)
-- **bbaranoff and the QEMU Calypso project** — earlier versions used their
-  DSP interpreter. The current baseband and music DSPs share an independently
-  implemented [C54x core](src/lib/c54/).
+**Contributors**
+
+**[Henri Lavikainen](https://github.com/djr-747/nokia-dct3-emulator/pull/8)**
+contributed the [Android front end](android/README.md) for the Nokia 3410,
+including the LCD view and HMD Terra M keypad mapping.
+
+**Source code used**
+
+*Currently used*
+
+- **Vicki Pfau and the mGBA team** wrote the [ARM7TDMI core](third_party/mgba-arm/)
+  we adapted for big-endian operation.
+- [libgsm](third_party/gsm610/) by **Jutta Degener** and **Carsten Bormann**
+  encodes and decodes GSM full-rate speech.
+- The native GUI loads images with **Sean Barrett’s** [stb_image](third_party/stb/).
+- The handset link uses [quicly](third_party/quicly/) by **Fastly and Kazuho Oku**
+  and [picotls](third_party/picotls/) by **DeNA and Kazuho Oku**.
+  quicly uses [khash](third_party/klib/) by **Attractive Chaos**.
+- The link reads JSON messages with [jsmn](third_party/jsmn/) by **Serge A. Zaitsev**.
+
+*Previously used*
+
+- Earlier versions ran DSP code with the [QEMU Calypso interpreter](https://github.com/bbaranoff/qemu/blob/main/hw/arm/calypso/calypso_c54x.c)
+  by **bbaranoff and the QEMU Calypso team**. Our [C54x interpreter](src/lib/c54/)
+  replaced it.
+- Our [native SIM library](docs/native-sim.md) replaced
+  [swSIM](https://github.com/tomasz-lisowski/swsim) and
+  [swICC](https://github.com/tomasz-lisowski/swicc) by **Tomasz Lisowski**.
+
+**References and acknowledgements**
+
+- **[Project Blacksphere](https://web.archive.org/web/20160119id_/http://nokix.sourceforge.net/help/blacksphere/sub_400credits.htm)**
+  published **AlexD’s** [MAD ARM boot ROM disassembly](https://web.archive.org/web/20160119id_/http://nokix.sourceforge.net/help/blacksphere/sub_100hardware/sub_arm/sub_bootrom.htm) with
+  annotations by **wumpus**. The listing explains how the boot ROM sets up
+  the bus and loads the secondary bootloader into shared RAM.
+  Blacksphere credits **AlexD** and **TechTron** for DSP research,
+  **Tomas** for FBUS, MBUS and EEPROM documentation, and **Peter Hanzel**
+  for sharing reverse engineering details and decompiled code for the 5510.
+- **[g3gg0](https://www.g3gg0.de/projects/) (Georg Hofstetter)** and the
+  **[MADos team](https://github.com/g3gg0/mados)** wrote the
+  flash, power and MBUS drivers we used as references. g3gg0 brought
+  [wumpus’s DSP block definitions](https://github.com/g3gg0/mados/blob/master/hw/dspblocks.c#L24-L29)
+  into MADos.
+- The **[NokiX](https://sourceforge.net/projects/nokix/)** project credits
+  Arkadiusz Wahlig (`[Yak]`), Kamil Klimek (Naresh), cieszak and druidbartek.
+  Our [REXX runner](tools/nokix/README.md) executes the community’s
+  `LOCATE` macros to [find firmware symbols](tools/symbols/README.md).
+  The macros credit **mestrini** for extending phone support and
+  **g3gg0** for search patterns from G3n0lite 2.0.
+- **[OsmocomBB](https://github.com/osmocom/osmocom-bb/blob/master/src/target/firmware/include/calypso/dsp_api.h)**
+  showed how the ARM and DSP exchange commands through shared memory
+  on TI Calypso.
+- **[gnokii](https://www.gnokii.org/)** documented Nokia’s FBUS messages.
+  We tested handset identification with **Gammu** and used its
+  [dct3trac dictionary](https://github.com/gammu/gammu/blob/master/gammu/depend/nokia/dct3trac/nhm5_587.txt)
+  to name events in 3310 firmware traces.
+- **[Gareth Davidson (bitplane)](https://github.com/bitplane/nokia-dct3-re)**
+  documented the 3210’s DSP messages and network registration in MAME.
+  His research guided the original ROM4 HLE. His findings on the
+  3210’s external EEPROM also informed our provisioning code.
+- **[Jumar Macato](https://github.com/jmacato)** documented registration,
+  incoming calls and SMS. We used his work as a reference for the original
+  ROM6 HLE.
+
+The native launcher and browser now use HLE v2.
 
 ## Licensing
 

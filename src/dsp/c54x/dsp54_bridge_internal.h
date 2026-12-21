@@ -52,7 +52,7 @@ typedef struct Dsp54CodedXcchTxRuntime {
 typedef struct Dsp54RfRuntime {
     Dsp54CodedXcchTxRuntime coded_xcch_tx;
     /* Image-family-specific native TX mailbox. ROM4 exposes the eight-word
-     * lane ritual at 0x0284; ROM6 executes the identical ritual at 0x2A84.
+     * lane ritual at 0x0284; ROM5 and ROM6 use 0x2A84.
      * Keep the physical address in the DSP owner and normalize only at the
      * shared radio collector boundary. */
     uint16_t tx_lane_base;
@@ -67,7 +67,8 @@ typedef struct Dsp54RfRuntime {
 
 static inline uint16_t dsp54_bridge_tx_lane_base(uint8_t protocol)
 {
-    return protocol == DSP54_RF_PROTOCOL_ROM6 ? 0x2A84u : 0x0284u;
+    return protocol == DSP54_RF_PROTOCOL_ROM5 || protocol == DSP54_RF_PROTOCOL_ROM6
+        ? 0x2A84u : 0x0284u;
 }
 
 /* Install the MAD2 store callback's immutable interest bitmap before DSP
@@ -399,7 +400,7 @@ typedef struct Dsp54BridgeCtx {
     int      slottimer_p0e_armed;     /* 1 = pending deadline is P0E-sourced */
     union {
         uint64_t slottimer_p0e_armed_gen; /* ROM4 generation sampled at P0E arm */
-        uint64_t slottimer_last_match_plus_one; /* ROM6 RTC deadline, zero before a match */
+        uint64_t slottimer_last_match_plus_one; /* Frame counter RTC deadline, zero before a match */
     };
     /* Frame-sync executor state.  These values used to be function-static
      * locals in c54x_tick(), so a fresh-process machine snapshot restored the
@@ -560,7 +561,7 @@ typedef struct Dsp54BridgeCtx {
      * own additional timer adapters independently. */
     uint8_t selected_image_protocol;
     uint8_t selected_image_protocol_valid;
-    /* ROM6 PA1/PA2 sample cache in existing protocol padding. */
+    /* ROM5/6 PA1/PA2 sample cache in existing protocol padding. */
     uint8_t cmdlevel_sample_current;
     Dsp54BridgeRfCounter rf_frame_counter;
     Dsp54Pa09CompareState pa09_compare;
@@ -622,7 +623,7 @@ typedef struct Dsp54BridgeCtx {
 } Dsp54BridgeCtx;
 
 /* Request adapters own protocol selection, diagnostics and fault policy. */
-int dsp54_bridge_requests_selected(const Dsp54BridgeCtx *ctx); /* ROM6 policy. */
+int dsp54_bridge_requests_selected(const Dsp54BridgeCtx *ctx); /* ROM5/6 policy. */
 int dsp54_bridge_request_ports_independent(const Dsp54BridgeCtx *ctx);
 bool dsp54_legacy_requests_quiet(const Dsp54BridgeCtx *bridge,
                                  const MdiCursorSnapshot *sample);
@@ -644,9 +645,14 @@ void dsp54_bridge_requests_mcu_fiq_ack(Dsp54BridgeCtx *ctx,
 void dsp54_bridge_requests_timed_output_complete(Dsp54BridgeCtx *ctx,
                                            Dsp54MachineStamp now);
 
-/* ROM6 P04 timed-output adapter. The caller projects neutral handset time
+/* ROM5/6 P04 timed-output adapter. The caller projects neutral handset time
  * and the host-cycle stamp; this boundary owns neither core nor BTS state. */
 int dsp54_bridge_timed_output_selected(const Dsp54BridgeCtx *ctx);
+static inline int dsp54_bridge_summa_selected(const Dsp54BridgeCtx *ctx)
+{
+    return ctx && ctx->tick_svc.radio.dsp_image_protocol == DSP54_RF_PROTOCOL_ROM6 &&
+           ctx->tick_svc.radio.rf_topology == DSP54_RF_TOPOLOGY_SUMMA_CRFU3;
+}
 int dsp54_bridge_timed_output_port_write(Dsp54BridgeCtx *ctx,
                                          uint16_t port, uint16_t value,
                                          Dsp54MachineStamp now,

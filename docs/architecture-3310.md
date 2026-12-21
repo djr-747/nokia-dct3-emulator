@@ -32,25 +32,49 @@ We calibrated the clock (13 MHz) and the effective ~2.7 cycles/instruction empir
 firmware's *relative* timing (timers ↔ IRQs ↔ scheduler) holds. So: **instruction semantics
 = silicon-accurate; absolute cycle timing = faithful-relative, approximate-absolute.**
 
-## The boot ROM — HLE'd to a single instruction
+## Reset and execution
 
-On real silicon the ARM7 resets into a **mask ROM inside the MAD2** (clock/power/memory init,
-MBUS/FBUS flashing-mode check, then a branch to flash). That ROM is **on-chip — it is NOT in
-the `.fls` dump**, so we don't have it and can't run it. Our entire boot ROM is
-(`dct3_boot_at`, `src/core/dct3_core.c`):
+On power-up and warm reset the ARM7TDMI fetches its first instruction
+at address zero. The internal boot ROM presents one 256-byte page
+throughout the first 64 KiB. Two boards with different DSP revisions
+returned the same page. The first 138 bytes agree with **AlexD**’s
+[ARM boot ROM disassembly](https://web.archive.org/web/20160119id_/http://nokix.sourceforge.net/help/blacksphere/sub_100hardware/sub_arm/sub_bootrom.htm),
+which **wumpus** annotated for Project Blacksphere. It records two paths.
+With a programmer present, the ARM receives a secondary bootloader into
+API RAM and starts it in Thumb state. On a normal start the ARM reads
+the configuration byte at `0x00200001` and writes it to `0x00040002`.
 
-```c
-dct3_write32(core, 0, 0xEA000000u | branch_off);  // plant `B 0x200040` at the reset vector
-dct3_core_reset(core);                            // ... then reset
-```
+The external flash image starts at `0x00200000`. Its first 64 bytes
+contain configuration and identification data. The ARM program at
+`0x00200040` reverses the first four bytes and writes the resulting
+word to the bus controller at `0x00040000`. For NHM-5 v5.79 the bytes
+`20 65 0F 59` give the word `0x590F6520`.
 
-i.e. **plant one ARM branch to the flash firmware entry (`BOOT_ENTRY = 0x200040`) and reset.**
-Zeroed RAM = fresh power-on; `mad2_init` supplies the MAD2 reset-default register state. We
-emulate the boot ROM's *exit state*, not its steps (like an HLE BIOS). Everything observed —
-self-tests, DSP handshake, PMM, UI — is the **real flash firmware bootstrapping itself** from
-flash entry; it re-initialises essentially all its own hardware on the way up, which is why a
-one-instruction stub suffices. (Any state the real boot ROM leaves that the firmware *assumes*
-rather than re-inits is a candidate source for the few remaining edge pokes.)
+The byte write to `0x00040002` switches the mapping at zero from ROM
+to RAM. The last two instructions have already entered the pipeline.
+They complete the address calculation and enter external flash in ARM
+state. A snapshot preserves the mapping and both prefetched instructions.
+A snapshot taken while the page is mapped requires the same page on
+restore.
+
+### Choosing the reset program
+
+At cold start the emulator checks `firmware/bootrom/bootrom.bin` for
+one nonblank 256-byte page. Without a usable file it runs the
+[project reset program](../src/core/mad_reset.S). Each emulated CPU
+keeps its own copy across warm resets. The handset profile and the
+GSM DSP image are selected separately.
+
+A local web build with a preloaded handset image also loads the
+optional page into the virtual filesystem. `WEB_FW=` leaves both
+out of the package. On Android, the same relative path starts at
+the directory containing `firmware.fls`.
+
+In the emulator, both programs take 26 instructions and 75 cycles to
+enter flash with an idle PUP input and a programmed configuration
+byte. These counts describe the interpreter. They do not measure
+silicon timing. The offline serial test supplies a 956-byte pattern
+and checks every write to API RAM and the final Thumb entry.
 
 ## The MAD2 hardware model — a spectrum (faithful → HLE)
 
@@ -62,7 +86,7 @@ Timer0/Timer1 + FIQ/IRQ controller, flash/CFI + EEPROM/NVRAM (persisted), SIM/SI
 CHV1/PIN), buzzer/vibra, charger + battery ADC, and — as of the DSP milestone — the **DSP
 mailbox + self-test handshake** (,).
 
-**Still HLE / shortcut (shrinking):** the boot ROM (above); the SIM-manager scheduling and
+**Still HLE / shortcut (shrinking):** the SIM-manager scheduling and
 FAID checks (the `Bypass SIM` / `FAID Pass` toggles); **RF/HAGAR + the GSM stack + COBBA audio
 path are unmodeled.**
 

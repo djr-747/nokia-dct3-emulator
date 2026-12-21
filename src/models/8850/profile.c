@@ -1,9 +1,6 @@
-// Nokia 8850 model profile — STUB. Proves the multi-model abstraction loads a
-// second 2 MB candybar-class DCT3. Boot is not expected yet: the firmware-build
-// scratch addresses (verdict, dsp_uploaded, etc.) are unknown and must be located
-// by signature/RE before 8850 can boot. See docs/multi-model-architecture.md.
-//
-// Firmware on hand: firmware/FuBu8850 v5.31 (PPM C).fls (product code NSM-2).
+// Nokia 8850 NSM-2. The v5.31 A MCU has separate ROM5 and ROM6 uploads.
+// On the native C54x both reach registered standby on ARFCN 1.
+// The earlier v5.11 J and v5.26 A images have only the ROM5 upload.
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared MAD2 RTOS firmware-address signatures
@@ -13,7 +10,7 @@
 
 const ModelProfile model_8850 = {
     .name = "8850",
-    .description = "Nokia 8850 (NSM-2, MAD2, PCD8544 84x48) — STUB",
+    .description = "Nokia 8850 (NSM-2, MAD2, PCD8544 84x48)",
     .mem = {
         .flash_base  = 0x00200000u,
         .flash_size  = 0x00200000u,   // 2 MB
@@ -106,15 +103,8 @@ const ModelProfile model_8850 = {
         // set. Without it the poll times out -> minimal task startup -> CONTACT SERVICE.
         // (Flag 0x135664 still needs IRQ4)
         .dsp_boot_status = 0x00010004u, .dsp_boot_ready = 6,
-        // mmi_serving_state: NSM-family serving lattice (base 0x136A50 +29 —
-        // same writer shape as the 6250/8210). SIM dump @60M: +29=02/+27=01
-        // (unregistered). Live camp UNOBSERVED — registration is identity-
-        // blocked on this image (no PLMN-carrying MDI through 300M), so the
-        // 0x80 value rests on sibling homology (5210/6210/6250, all live-
-        // proven) + the entry gate's own cmp#128. Wiring is fail-safe: the
-        // byte reads 02, so the registration gate stays closed until a real
-        // camp flips it. MMI6250 sig re-derives per build (single-hit the
-        // FuBu v5.31 image @0x22524C).
+        // The MMI6250 signature resolves the NSM serving state at base +29.
+        // Native v5.31 A on ROM5 changes 02 -> 80 before BTS completion.
         .mmi_serving_state = 0x00136A6Du, .mmi_state = 0x00136A6Bu,
         .mmi_serving_value = 0x80u,
     },
@@ -134,14 +124,14 @@ const ModelProfile model_8850 = {
     // (Old src/models/8850/dsp.c IRQ4_PERIOD=20000 injector deleted.)
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
     .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
-    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM5) |
+                            DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
     // NSM-2 system-module evidence identifies the HAGAR RF-IC and serial bus.
     .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
     // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
     // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
     .dsp_ovly_end = 0x2000u,
     .dsp_hpi_alias_base = 0x00011000u,
-    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
-    // PC-only — see model.h).
+    // C542-class call stack. The catalog supplies the captured program pages.
     .dsp_c542 = 1,
 };

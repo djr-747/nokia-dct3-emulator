@@ -15,9 +15,17 @@ import subprocess
 from check_public_release import check_empty_firmware_layout
 
 ROOT = Path(__file__).resolve().parents[1]
+# These source checks run before every handset registration test. Exercise
+# them after the export transforms, even without user-supplied firmware.
+SOURCE_CHECKS = (
+    'check_fw_addresses.py', 'check_bridge_header_hygiene.py',
+    'guards/check_private_observations.py', 'guards/check_tx_provenance.py',
+    'check_source_size.py',
+)
 UNITS = ('dsp_domain_worker', 'gsm_link_wire', 'gsm_link_agent')
 PYTHON_CHECKS = (
     'test_link_acceptance_config.py', 'test_generated_audio.py',
+    'test_take_to_fr.py',
     'test_quic_address_format.py', 'test_gui_pgo_selection.py',
     'test_link_sms_acceptance.py', 'test_link_sms_voice_recovery.py',
 )
@@ -44,6 +52,8 @@ def main():
         check_empty_firmware_layout(ROOT)
     except ValueError as error:
         parser.error(str(error))
+    for check in SOURCE_CHECKS:
+        subprocess.run(['python3', ROOT/'tools'/check], cwd=ROOT, check=True)
     targets = ['gui', 'build/dct3_link_peer', 'build/dct3_link_sms_peer', 'build/sim_card',
                *('build/dct3_test_'+unit for unit in UNITS)]
     subprocess.run([args.make, '-j2', *targets], cwd=ROOT, check=True)

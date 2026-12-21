@@ -15,6 +15,7 @@ extern const ModelProfile model_3315;   // NHM-5 3310 variant (programmed EEPROM
 // #ifndef __EMSCRIPTEN__). The 3310 uses the HLE DSP (src/mad2/dsp/dsp_rom6.c),
 // so a 3310-only link needs no c54x at all. See Makefile `gui-release` +.
 #ifndef DCT3_MODEL_3310_ONLY
+extern const ModelProfile model_3390;   // NPB-1 (single-band PCS1900)
 extern const ModelProfile model_8850;
 extern const ModelProfile model_7110;
 extern const ModelProfile model_3410;
@@ -65,6 +66,7 @@ static const ModelProfile* const REGISTRY[] = {
     &model_3410,   // 4 MB scaffold — geometry/map only; FwAddrs unresolved (no boot yet)
     &model_5210,   // 4 MB scaffold — NSM-5 v5.40, bring-up in progress
     &model_3330,   // 4 MB scaffold — NHM-6, 3310 HW (84x48, Family B)
+    &model_3390,   // 2 MB NPB-1, 84x48 Family B
     &model_3350,   // 4 MB scaffold — NHM-9, 3410 HW (96x65, Family C)
     &model_5510,   // 4 MB scaffold — NPM-5, 3310-based (LCD/keypad TBD)
     // NSM Family-A scaffolds (shared keypad + BLB-2 battery; DSP scratch unresolved).

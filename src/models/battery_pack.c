@@ -12,6 +12,7 @@ const Dct3BatteryPack *model_battery_pack(Dct3BatteryPackId id)
         [DCT3_BATTERY_PACK_BLS2N_900] = {"BLS-2N", "Li-ion", 900, 3600},
         [DCT3_BATTERY_PACK_BLS2_900] = {"BLS-2", "Li-ion", 900, 3600},
         [DCT3_BATTERY_PACK_BLL2] = {"BLL-2", "Li-ion", 1200, 3600},
+        [DCT3_BATTERY_PACK_BLC2_850] = {"BLC-2", "Li-ion", 850, 3600},
         [DCT3_BATTERY_PACK_BLC2_950] = {"BLC-2", "Li-ion", 950, 3600},
         [DCT3_BATTERY_PACK_BLB3] = {"BLB-3", "Li-ion", 1000, 3600},
     };

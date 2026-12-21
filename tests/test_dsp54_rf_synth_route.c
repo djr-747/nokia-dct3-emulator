@@ -838,6 +838,39 @@ static void test_first_acquisition_receiver_effects(void)
     expect("3310 first gain Q15", effect.gain_q15, 4096u);
 }
 
+static void test_summa_timed_serial(void)
+{
+    Dsp54Rom6SynthState s = {0};
+    Dsp54Rom6SynthResult r = {0};
+    const uint16_t control = DSP54_SUMMA_SERIAL_23;
+    expect("SUMMA rejects HAGAR transfer width",
+           dsp54_rf_synth_summa_deliver(&s, 0x30, 0x100, 0x1c00, 0x609d, &r), 0);
+    expect("SUMMA no PLL before a delivered word", s.pll_valid, 0);
+    expect("SUMMA divider accepted",
+           dsp54_rf_synth_summa_deliver(&s, 0x30, control, 0x1c00, 0x609d, &r), 1);
+    expect_rom6_result("SUMMA missing reference", r,
+                       DSP54_ROM6_SYNTH_NO_CONFIG, DSP54_ROM6_RX_UNKNOWN, UINT16_MAX);
+    expect("SUMMA 23-bit divider", r.candidates.pll_value, 10062);
+    expect("SUMMA reference accepted",
+           dsp54_rf_synth_summa_deliver(&s, 0x30, control, 0x0400, 0x8001, &r), 1);
+    expect_rom6_result("SUMMA GSM900", r, DSP54_ROM6_SYNTH_RESOLVED,
+                       DSP54_ROM6_RX_GSM900, 1u);
+    expect("SUMMA serial reference", s.rx_config, 0x82);
+    expect("SUMMA GSM candidate", r.candidates.valid_mask, DSP54_ROM6_CANDIDATE_GSM);
+    expect_rom6_result("SUMMA reselects the delivered PLL on band change",
+                       dsp54_rf_synth_summa_resolve(&s, 0x20),
+                       DSP54_ROM6_SYNTH_RESOLVED, DSP54_ROM6_RX_DCS1800, 613u);
+    expect("SUMMA other commands preserve the divider",
+           dsp54_rf_synth_summa_deliver(&s, 0x30, control, 0x1800, 0x0cc4, &r), 0);
+    expect("SUMMA unknown word preserves receiver", s.channel, 1);
+    expect("SUMMA unmatched PLL accepted",
+           dsp54_rf_synth_summa_deliver(&s, 0x30, control, 0x0000, 0x6000, &r), 1);
+    expect_rom6_result("SUMMA 6000 is not HAGAR hold", r, DSP54_ROM6_SYNTH_NO_MATCH,
+                       DSP54_ROM6_RX_GSM900, UINT16_MAX);
+    expect("SUMMA unmatched gives no carrier", dsp54_rf_synth_pll_effect(&r).kind,
+           DSP54_ROM6_RX_EFFECT_NO_CARRIER);
+}
+
 int main(void)
 {
     Dsp54RfProtocol invalid_protocol = (Dsp54RfProtocol)99;
@@ -846,15 +879,15 @@ int main(void)
     expect("ROM4 packed",
            dsp54_rf_synth_classify(DSP54_RF_PROTOCOL_ROM4),
            DSP54_RF_SYNTH_ROUTE_ROM4_PACKED);
-    expect("ROM6 command",
+    expect("ROM6 timed serial",
            dsp54_rf_synth_classify(DSP54_RF_PROTOCOL_ROM6),
-           DSP54_RF_SYNTH_ROUTE_ROM6_COMMAND);
+           DSP54_RF_SYNTH_ROUTE_TIMED_SERIAL);
     expect("ROM3 unsupported",
            dsp54_rf_synth_classify(DSP54_RF_PROTOCOL_ROM3),
            DSP54_RF_SYNTH_ROUTE_UNSUPPORTED);
-    expect("ROM5 unsupported",
+    expect("ROM5 timed serial",
            dsp54_rf_synth_classify(DSP54_RF_PROTOCOL_ROM5),
-           DSP54_RF_SYNTH_ROUTE_UNSUPPORTED);
+           DSP54_RF_SYNTH_ROUTE_TIMED_SERIAL);
     expect("unknown protocol unsupported",
            dsp54_rf_synth_classify(DSP54_RF_PROTOCOL_UNKNOWN),
            DSP54_RF_SYNTH_ROUTE_UNSUPPORTED);
@@ -864,8 +897,8 @@ int main(void)
                       DSP54_RF_P04_HANDLED);
     expect_p04_result("ROM3 strict preflight", DSP54_RF_PROTOCOL_ROM3,
                       DSP54_RF_P04_UNSUPPORTED);
-    expect_p04_result("ROM5 strict preflight", DSP54_RF_PROTOCOL_ROM5,
-                      DSP54_RF_P04_UNSUPPORTED);
+    expect_p04_result("ROM5 separate timed output", DSP54_RF_PROTOCOL_ROM5,
+                      DSP54_RF_P04_HANDLED);
     expect_p04_result("unknown strict preflight", DSP54_RF_PROTOCOL_UNKNOWN,
                       DSP54_RF_P04_UNKNOWN);
     invalid_result = dsp54_rf_p04_result(invalid_protocol, 0x0032u);
@@ -880,6 +913,7 @@ int main(void)
     test_rom6_inverse_unique_only();
     test_rom6_actions();
     test_first_acquisition_receiver_effects();
+    test_summa_timed_serial();
     printf("dsp54 rf synth route/action: %d passed, %d failed\n",
            passes, failures);
     return failures != 0;

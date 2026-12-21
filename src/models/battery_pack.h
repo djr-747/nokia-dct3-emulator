@@ -25,6 +25,7 @@ typedef enum {
     DCT3_BATTERY_PACK_BLL2,
     DCT3_BATTERY_PACK_BLC2_950,
     DCT3_BATTERY_PACK_BLB3,
+    DCT3_BATTERY_PACK_BLC2_850,
 } Dct3BatteryPackId;
 
 typedef struct {

@@ -101,6 +101,11 @@ typedef struct BootTraceConfig {
     const char *eeprom; /* EEPROM */
     const char *flashcksum_raw; /* FLASHCKSUM_RAW */
     const char *flashlog; /* FLASHLOG */
+    const char *flashport; /* FLASHPORT */
+    const char *flashwait; /* FLASHWAIT */
+    const char *flashchip; /* FLASHCHIP */
+    const char *flashasic; /* FLASHASIC */
+    const char *fubu; /* FUBU */
     const char *getstr; /* GETSTR */
     const char *getstrn; /* GETSTRN */
     const char *gsm_call_imsi; /* GSM_CALL_IMSI */
@@ -262,7 +267,7 @@ typedef struct BootTraceConfigEntry {
     const char *dflt;      /* NULL for every knob (absent == NULL) */
 } BootTraceConfigEntry;
 
-#define BOOT_TRACE_CONFIG_KNOB_COUNT 216
+#define BOOT_TRACE_CONFIG_KNOB_COUNT 221
 
 #define BOOT_TRACE_EXEC_TOGGLE_MAX 16u
 

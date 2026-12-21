@@ -12,7 +12,7 @@
 // sweeping the registry. It also pins the virgin-slot bake inputs the flow
 // needs (14-digit imei14, valid MSID algo byte, described EEPROM base). The
 // matrix below also pins the hardware-authority-confirmed RF board topology:
-// all 15 ROM6 handsets, including 8855, are HAGAR.
+// The profiles below use HAGAR.
 //
 // Link-light on purpose: the descriptors are referenced directly (extern),
 // so the registry in model.c and the DSP engines stay out. The profiles'
@@ -52,6 +52,7 @@ extern const ModelProfile model_8210;
 extern const ModelProfile model_8850;
 extern const ModelProfile model_3330;
 extern const ModelProfile model_3350;
+extern const ModelProfile model_3390;
 extern const ModelProfile model_3410;
 extern const ModelProfile model_5210;
 extern const ModelProfile model_5510;
@@ -73,7 +74,7 @@ extern const ModelProfile model_5110i;
 static void check_opted_in(const ModelProfile* p) {
     assert(p->rom6_identity);
     assert(p->mem.eeprom_base != 0u);
-    assert(p->dsp != NULL);
+    assert(model_defaults_to_rom6(p));
     assert(p->identity.imei14 != NULL);
     assert(strlen(p->identity.imei14) == 14u);
     for (int i = 0; i < 14; ++i)
@@ -93,11 +94,11 @@ int main(void) {
     const ModelProfile* verified[] = { &model_3310, &model_8210, &model_8850,
         &model_3330, &model_3350, &model_3410, &model_5210, &model_5510,
         &model_8250, &model_8855, &model_6210, &model_6250, &model_8890,
-        &model_8290, &model_2100 };
+        &model_8290, &model_2100, &model_3390 };
     const char* names[] = { "3310", "8210", "8850",
         "3330", "3350", "3410", "5210", "5510",
         "8250", "8855", "6210", "6250", "8890",
-        "8290", "2100" };
+        "8290", "2100", "3390" };
     const uint8_t expected_cobba[][4] = {
         {0x00, 0x33, 0x10, 0x42}, {0x00, 0x82, 0x10, 0x42},
         {0x00, 0x88, 0x50, 0x42}, {0x00, 0x33, 0x30, 0x42},
@@ -106,7 +107,7 @@ int main(void) {
         {0x00, 0x82, 0x50, 0x42}, {0x00, 0x88, 0x55, 0x42},
         {0x00, 0x62, 0x10, 0x42}, {0x00, 0x62, 0x50, 0x42},
         {0x00, 0x88, 0x90, 0x42}, {0x00, 0x82, 0x90, 0x42},
-        {0x00, 0x21, 0x00, 0x42},
+        {0x00, 0x21, 0x00, 0x42}, {0x00, 0x33, 0x90, 0x42},
     };
     const Dsp54RfTopology topologies[] = {
         DSP54_RF_TOPOLOGY_HAGAR, DSP54_RF_TOPOLOGY_HAGAR,
@@ -116,9 +117,9 @@ int main(void) {
         DSP54_RF_TOPOLOGY_HAGAR, DSP54_RF_TOPOLOGY_HAGAR,
         DSP54_RF_TOPOLOGY_HAGAR, DSP54_RF_TOPOLOGY_HAGAR,
         DSP54_RF_TOPOLOGY_HAGAR, DSP54_RF_TOPOLOGY_HAGAR,
-        DSP54_RF_TOPOLOGY_HAGAR,
+        DSP54_RF_TOPOLOGY_HAGAR, DSP54_RF_TOPOLOGY_HAGAR,
     };
-    for (int i = 0; i < 15; ++i) {
+    for (size_t i = 0; i < sizeof verified / sizeof *verified; ++i) {
         assert(!strcmp(verified[i]->name, names[i]));
         check_opted_in(verified[i]);
         uint8_t decoded[4], resolved[4];

@@ -67,7 +67,7 @@ int main(void)
 {
     const Dsp54ImageSpec *rom3 = dsp54_image_spec(DSP54_IMAGE_ROM3_UNSUPPORTED);
     const Dsp54ImageSpec *rom4 = dsp54_image_spec(DSP54_IMAGE_ROM4_PROGRAM);
-    const Dsp54ImageSpec *rom5 = dsp54_image_spec(DSP54_IMAGE_ROM5_UNSUPPORTED);
+    const Dsp54ImageSpec *rom5 = dsp54_image_spec(DSP54_IMAGE_ROM5_PROGRAM);
     const Dsp54ImageSpec *legacy6 =
         dsp54_image_spec(DSP54_IMAGE_ROM6_SOURCE_LEGACY);
     const Dsp54ImageSpec *rom6 = dsp54_image_spec(DSP54_IMAGE_ROM6_PROGRAM);
@@ -96,12 +96,11 @@ int main(void)
         DSP54_IMAGE_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM3),
     };
     const Dsp54ImageProfileBinding rom5_profile = {
-        DSP54_IMAGE_ROM5_UNSUPPORTED,
+        DSP54_IMAGE_ROM5_PROGRAM,
         DSP54_IMAGE_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM5),
     };
     Dsp54ImageResolution result;
     char *absolute_rom4_alias;
-    char *absolute_rom6_source;
     char *absolute_rom6_runtime;
     char *absolute_unknown;
 
@@ -110,9 +109,6 @@ int main(void)
     CHECK("ROM3 is explicit and unsupported",
           rom3 && rom3->protocol == DSP54_RF_PROTOCOL_ROM3 &&
           rom3->status == DSP54_IMAGE_STATUS_UNSUPPORTED);
-    CHECK("ROM5 is explicit and unsupported",
-          rom5 && rom5->protocol == DSP54_RF_PROTOCOL_ROM5 &&
-          rom5->status == DSP54_IMAGE_STATUS_UNSUPPORTED);
     CHECK("legacy ROM6 source slot has no runtime path",
           legacy6 && legacy6->status == DSP54_IMAGE_STATUS_UNSUPPORTED &&
           legacy6->program_path == NULL && legacy6->drom_path == NULL);
@@ -126,6 +122,18 @@ int main(void)
           rom4->geometry.ovly_end == 0x2800u && !rom4->geometry.c542);
     CHECK("ROM4 DROM uses the neutral runtime path",
           rom4 && strcmp(rom4->drom_path, "firmware/dsp/rom4/drom.txt") == 0);
+    CHECK("ROM5 includes both program pages and a separate data space",
+          rom5 && rom5->protocol == DSP54_RF_PROTOCOL_ROM5 &&
+          rom5->status == DSP54_IMAGE_STATUS_SELECTABLE &&
+          strcmp(rom5->name, "rom5-program") == 0 &&
+          rom5->geometry.file_bytes == 262144u &&
+          rom5->geometry.loaded_words == 131072u &&
+          rom5->geometry.address_words == 131072u &&
+          rom5->geometry.word_order == DSP54_IMAGE_WORD_BE16 &&
+          rom5->geometry.ovly_end == 0x2000u && rom5->geometry.c542 &&
+          strcmp(rom5->drom_path, "firmware/dsp/rom5/drom.txt") == 0 &&
+          rom5->drom_geometry.address_base == 0xB000u &&
+          rom5->drom_geometry.address_words == 0x5000u);
     CHECK("ROM6 neutral geometry includes both acquired program pages",
           rom6 && rom6->status == DSP54_IMAGE_STATUS_SELECTABLE &&
           strcmp(rom6->name, "rom6-program") == 0 &&
@@ -139,6 +147,10 @@ int main(void)
           rom4 && rom4->sha1_hex && strcmp(rom4->sha1_hex,
               "a05a1e96a8c36ec5a47e1ea059d15afa54ca5739") == 0 &&
           dsp54_image_spec_for_sha1(rom4->sha1_hex) == rom4);
+    CHECK("ROM5 SHA-1 is pinned to content identity",
+          rom5 && rom5->sha1_hex && strcmp(rom5->sha1_hex,
+              "2b784950d9dc89705aaf7353b1d46603a5a282ad") == 0 &&
+          dsp54_image_spec_for_sha1(rom5->sha1_hex) == rom5);
     CHECK("ROM6 SHA-1 is pinned to content identity",
           rom6 && rom6->sha1_hex && strcmp(rom6->sha1_hex,
               "6e24786bb44800d72655d90b854984259eabf1c7") == 0 &&
@@ -151,6 +163,13 @@ int main(void)
         CHECK("ROM4 DROM bytes match pinned SHA-1",
               rom4 && dsp54_image_hash_file(rom4->drom_path, digest) &&
               strcmp(digest, rom4->drom_sha1_hex) == 0);
+        CHECK("ROM5 program bytes match pinned SHA-1",
+              rom5 && dsp54_image_hash_file(rom5->program_path, digest) &&
+              strcmp(digest, rom5->sha1_hex) == 0);
+        CHECK("ROM5 DROM bytes match pinned SHA-1",
+              rom5 && rom5->drom_sha1_hex &&
+              dsp54_image_hash_file(rom5->drom_path, digest) &&
+              strcmp(digest, rom5->drom_sha1_hex) == 0);
         CHECK("ROM6 program bytes match pinned SHA-1",
               rom6 && dsp54_image_hash_file(rom6->program_path, digest) &&
               strcmp(digest, rom6->sha1_hex) == 0);
@@ -177,6 +196,8 @@ int main(void)
           dsp54_image_spec_for_path("firmware/dsp/rom4/program.be16") == rom4);
     CHECK("legacy ROM4 path remains an explicit alias",
           dsp54_image_spec_for_path("re/dsp-5110/raw/dsp_full.bin") == rom4);
+    CHECK("canonical ROM5 path resolves typed image",
+          dsp54_image_spec_for_path("firmware/dsp/rom5/program.be16") == rom5);
     CHECK("canonical ROM6 path resolves typed image",
           dsp54_image_spec_for_path("firmware/dsp/rom6/program.be16") == rom6);
     CHECK("legacy build path remains an explicit alias",
@@ -207,14 +228,17 @@ int main(void)
     check_resolution("explicit ROM3 slot is rejected", result,
                      DSP54_IMAGE_RESOLVE_UNSUPPORTED, NULL);
     result = resolve_image(&rom5_profile, NULL);
-    check_resolution("explicit ROM5 slot is rejected", result,
-                     DSP54_IMAGE_RESOLVE_UNSUPPORTED, NULL);
+    check_resolution("explicit ROM5 slot is selectable", result,
+                     DSP54_IMAGE_RESOLVE_OK, rom5);
+    result = resolve_image(&rom6_compatible, rom5->program_path);
+    check_resolution("ROM6-only binding rejects ROM5", result,
+                     DSP54_IMAGE_RESOLVE_INCOMPATIBLE, NULL);
     result = resolve_image(&rom4_5110, "firmware/dsp/rom6/program.be16");
     check_resolution("incompatible selectable protocol is rejected", result,
                      DSP54_IMAGE_RESOLVE_INCOMPATIBLE, NULL);
 
-    absolute_rom4_alias = realpath("re/dsp-5110/raw/dsp_full.bin", NULL);
-    CHECK("absolute ROM4 compatibility alias exists", absolute_rom4_alias != NULL);
+    absolute_rom4_alias = realpath("firmware/dsp/rom4/program.be16", NULL);
+    CHECK("absolute ROM4 runtime image exists", absolute_rom4_alias != NULL);
     if (absolute_rom4_alias) {
         CHECK("pure catalog leaves absolute identity to host",
               dsp54_image_spec_for_path(absolute_rom4_alias) == NULL);
@@ -239,19 +263,17 @@ int main(void)
         free(absolute_rom6_runtime);
     }
 
-    absolute_rom6_source = realpath("re/dsp-8210/raw/rom6_full.bin", NULL);
-    CHECK("absolute ROM6 source alias exists for analysis", absolute_rom6_source != NULL);
-    if (absolute_rom6_source) {
-        fake_paths.absolute_path = absolute_rom6_source;
-        fake_paths.absolute_image = legacy6->id;
-        result = resolve_image(&rom6_compatible, absolute_rom6_source);
-        check_resolution("absolute source identity is rejected", result,
-                         DSP54_IMAGE_RESOLVE_UNSUPPORTED, NULL);
-        fake_paths.absolute_path = NULL;
-        free(absolute_rom6_source);
-    }
+    /* Only the host identity matters to this pure resolver. */
+    fake_paths.absolute_path = "/fixtures/rom6-source.bin";
+    fake_paths.absolute_image = legacy6->id;
+    CHECK("absolute source path does not select a runtime program",
+          dsp54_image_spec_for_path(fake_paths.absolute_path) == NULL);
+    result = resolve_image(&rom6_compatible, fake_paths.absolute_path);
+    check_resolution("absolute source identity is rejected", result,
+                     DSP54_IMAGE_RESOLVE_UNSUPPORTED, NULL);
+    fake_paths.absolute_path = NULL;
 
-    absolute_unknown = realpath("docs/dsp-image-catalog.md", NULL);
+    absolute_unknown = realpath("src/models/model.h", NULL);
     CHECK("absolute unknown test path exists", absolute_unknown != NULL);
     if (absolute_unknown) {
         result = resolve_image(&rom4_5110, absolute_unknown);

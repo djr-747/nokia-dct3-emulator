@@ -218,6 +218,7 @@ NAT_MODELS := \
     src/models/3315/profile.c \
     src/models/3330/profile.c \
     src/models/3350/profile.c \
+    src/models/3390/profile.c \
     src/models/3410/profile.c \
     src/models/3610/profile.c \
     src/models/5110i/profile.c \

@@ -20,7 +20,8 @@ def digest(data):
 class FactoryEEPROM(unittest.TestCase):
     def test_pinned_model_set_and_decoded_arrays(self):
         pins = factory.catalog()
-        self.assertEqual(len(pins), 28)
+        self.assertEqual(len(pins), 29)
+        self.assertEqual(pins["3390"]["product"], "NPB-1")
         self.assertEqual({m for m, p in pins.items() if p["storage"] == "i2c"}, set(chips.CHIPS))
         self.assertEqual(pins["3310"]["flash_sha256"], pins["3315"]["flash_sha256"])
         self.assertNotEqual(pins["3310"]["sha256"], pins["3315"]["sha256"])

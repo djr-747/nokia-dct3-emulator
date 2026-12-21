@@ -213,13 +213,13 @@ int main(void) {
         for (i = 0; i < (int)(sizeof(kv)/sizeof(kv[0])); i++)
             if (extui_5510_rawkey(kv[i].id) != kv[i].raw) all_ok = 0;
         CHECK("all 53 mapped KeyIds hit firmware raw", all_ok);
-        CHECK("HASH unmapped (no # producer)", extui_5510_rawkey(KK_HASH) < 0);
-        /* Bottom-row truth: */ CHECK("SLASH dead (no / producer)",
-              extui_5510_rawkey(KK_SLASH) < 0 &&
+        CHECK("hash and slash have no separate contacts",
+              extui_5510_rawkey(KK_HASH) < 0 && extui_5510_rawkey(KK_SLASH) < 0 &&
               extui_5510_rawkey_by_line(3, 7) < 0);
-        /* */ CHECK("*/# seat: 37 bare, 36 shift-held",
-              keymap_5510_star_raw(0) == 37 && keymap_5510_star_raw(1) == 36 &&
-              keymap_5510_star_raw(42) == 36);
+        CHECK("plus/hash and star/slash have independent contacts",
+              extui_5510_rawkey_by_line(1, 6) == 36 &&
+              extui_5510_rawkey_by_line(4, 4) == 37 &&
+              extui_5510_rawkey_by_line(0, 5) == 49);
         CHECK("SEND unmapped (no call keys)", extui_5510_rawkey(KK_SEND) < 0);
         CHECK("END unmapped (no call keys)", extui_5510_rawkey(KK_END) < 0);
         CHECK("PWR matrix-only", extui_5510_rawkey(KK_PWR) < 0);
@@ -233,7 +233,7 @@ int main(void) {
               extui_5510_rawkey(999) < 0);
         /* Shape: 55 lines, unique (row,col), by_line round-trips. */
         CHECK("line count", keylines_5510_n == KEYLINES_5510_N &&
-              KEYLINES_5510_N == 55);
+              KEYLINES_5510_N == 54);
         {
             int seen[8][8], dup = 0, rt = 1;
             memset(seen, 0, sizeof seen);
@@ -247,7 +247,7 @@ int main(void) {
             CHECK("lines unique per (row,col)", !dup);
             CHECK("by_line round-trips every line", rt);
             CHECK("spare seats unmapped",
-                  extui_5510_rawkey_by_line(4, 2) < 0 &&  /* freed by # removal */
+                  extui_5510_rawkey_by_line(4, 2) < 0 &&
                   extui_5510_rawkey_by_line(4, 6) < 0 &&
                   extui_5510_rawkey_by_line(4, 7) < 0);
             /* Column 1 (the PWR line) seats only PWR + the legacy DOWN seat:

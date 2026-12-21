@@ -51,3 +51,62 @@ matrix.advance();
 assert.equal(matrix.held(2), false);
 assert.equal(edges.length, 3);
 console.log("Web touch passed, including drift, multi-touch, cancellation, guest scans and reset.");
+
+// The NPM-5 artwork is shared by mouse, touch and the generated SDL layout.
+// Each contact has one ID. Firmware reads Shift to choose the second legend.
+const { default: macro } = await import("../web/macro-runner.js");
+let shell;
+globalThis.registerShell = (model, def) => { assert.equal(model, "5510"); shell = def; };
+await import("../web/shells/5510/shell.js");
+delete globalThis.registerShell;
+const zones = new Map(shell.zones.map(zone => [zone.key, zone]));
+assert.equal(zones.size, 54);
+assert.ok(zones.get("plus").path.every(([x]) => x > shell.w / 2));
+assert.ok(zones.get("*").path.every(([x]) => x < shell.w / 2));
+assert.ok(!zones.has("slash") && !zones.has("#"));
+const logical = (key, down) => matrix.change(macro.KEY_IDS[key], down);
+function finger(key, id) {
+  const button = new EventTarget();
+  input.bindPointer(button, zones.get(key).key, logical);
+  return type => button.dispatchEvent(Object.assign(new Event(type), {pointerType:"touch", pointerId:id}));
+}
+function scan() { cycles += 900000; matrix.advance(); }
+const plus = finger("plus", 10), shift = finger("shift", 11), star = finger("*", 12);
+edges.length = 0;
+plus("pointerdown");
+plus("pointerup");
+scan();
+assert.deepEqual(edges, [[56, 1], [56, 0]]);
+for (const [contact, id] of [[plus, 56], [star, 11]]) {
+  edges.length = 0;
+  shift("pointerdown");
+  contact("pointerdown");
+  scan();
+  shift("pointerup");
+  contact("pointercancel");
+  contact("lostpointercapture");
+  assert.deepEqual(edges, [[52, 1], [id, 1], [52, 0], [id, 0]]);
+}
+
+// Host and touchscreen can hold the same button. Blur releases both once.
+globalThis.document = new EventTarget();
+input.bindKeyboard(event => input.modelKey(4, event.key, shell), logical);
+function press(key, code) {
+  window.dispatchEvent(Object.assign(new Event("keydown"), {key, code}));
+}
+edges.length = 0;
+assert.equal(input.hostKey5510("#"), undefined);
+assert.equal(input.hostKey5510("/"), undefined);
+press("Shift", "ShiftLeft");
+assert.equal(input.hostKey5510("#"), "plus");
+assert.equal(input.hostKey5510("/"), "*");
+press("+", "NumpadAdd");
+plus("pointerdown");
+scan();
+window.dispatchEvent(new Event("blur"));
+plus("pointerup");
+assert.deepEqual(edges, [[52, 1], [56, 1], [52, 0], [56, 0]]);
+assert.equal(input.modelKey(4, "=", shell), "plus");
+assert.equal(input.modelKey(4, "PageUp", shell), "volup");
+assert.equal(input.modelKey(0, "+", shell), undefined);
+console.log("5510 plus/hash and star/slash contacts passed, including Shift release and cancellation.");

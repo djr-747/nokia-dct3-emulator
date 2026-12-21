@@ -910,7 +910,7 @@ static bool rf_grant_projects_ports(Dsp54BridgeCtx *bridge,
         return false;
     if (bridge->state != 1 || !bridge->dsp_run || !bridge->cosim_active ||
         g_hot_env.ctsi_pre_dsp_expiry ||
-        svc->radio.rf_topology != DSP54_RF_TOPOLOGY_HAGAR ||
+        !dsp54_rf_topology_has_pa09(svc->radio.rf_topology) ||
         dsp54_bridge_timed_output_deadline(&bridge->timed_output) <= end ||
         dsp54_bridge_rom6_slot_deadline(bridge) <= end ||
         dsp54_accessory_deadline(&bridge->accessory) <= end ||
@@ -1040,7 +1040,7 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
     /* HAGAR cycle grants enter the compare tick with PA0F already
      * visible. The post-slice service handles writes at this tick. */
     if ((rom6_timed_output &&
-         svc->radio.rf_topology == DSP54_RF_TOPOLOGY_HAGAR &&
+         dsp54_rf_topology_has_pa09(svc->radio.rf_topology) &&
          dsp54_bridge_rom6_slot_deadline(bridge) <= now.mono_cycles) ||
         (g_hot_env.ctsi_pre_dsp_expiry && dsp54_bridge_slottimer_due(bridge, now)))
         dsp54_bridge_slottimer_service(bridge, now, svc);
@@ -1445,7 +1445,7 @@ void c54x_tick(void *ctx, const DspTickServices *svc) {
         if (dsp_slice_completed) {
             CobbaRfTxTiming tx_timing;
             int timing_ready = c54x_native_tx_timing_or_service_empty(bridge, now,
-                rom6_timed_output && svc->radio.rf_topology == DSP54_RF_TOPOLOGY_HAGAR
+                rom6_timed_output && dsp54_rf_topology_has_pa09(svc->radio.rf_topology)
                     ? cobba_owner : NULL, &tx_timing);
             /* The next-due bound (dsp54_bridge_compute_next_due) is
              * deliberately NOT published or consumed here: it covers

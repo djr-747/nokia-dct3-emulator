@@ -12,6 +12,9 @@
  * row is copied into the P04 payload buffer at 0xA1A6-0xA1B3 and written by
  * 0xA242/0x3715.  This provenance establishes neither key causality nor word
  * meaning.  See .evidence/a3-p04/keyed-census/manifest.md for the run census.
+ * ROM5 on NSM-3 v5.11 issues 3A98 at startup and 0032, 0252 and 03E8
+ * during acquisition. Record these common edges for preflight. The bound
+ * timer accepts the full range of PA04 compare values on both ROM5 and ROM6.
  * ROM6's 50M census yielded 012C, 0174, 017C, 0180, 03E8, 10FE, 1288, 12B0,
  * and 3A98, while its 0032 is retained from the earlier 9,525-write
  * search-window evidence. Positive ROM6 traces logged P04 words 0252 and
@@ -64,9 +67,9 @@ typedef struct Dsp54RfRachTxOrigin {
 } Dsp54RfRachTxOrigin;
 
 /* The P0F compare release is the shared physical air-start edge.  PLUSSA's
- * DSP report is correlated to the request edge; HAGAR reports the air edge.
+ * DSP reports the request edge. The PA09 boards report the air edge.
  * ROM4's request-edge contract is also established for boards whose topology
- * remains unknown (6150); ROM6 still requires an explicit board contract. */
+ * remains unknown (6150). The verified ROM5 boards use HAGAR. */
 static inline Dsp54RfRachTxOrigin dsp54_rf_rach_tx_origin(
     Dsp54RfProtocol protocol, int protocol_valid,
     Dsp54RfTopology topology, uint64_t request_cycle,
@@ -88,11 +91,15 @@ static inline Dsp54RfRachTxOrigin dsp54_rf_rach_tx_origin(
         (void)request_cycle;
         return origin;
     }
-    if (topology != DSP54_RF_TOPOLOGY_PLUSSA_CRFU &&
-        topology != DSP54_RF_TOPOLOGY_HAGAR)
+    if (topology != DSP54_RF_TOPOLOGY_PLUSSA_CRFU && !dsp54_rf_topology_has_pa09(topology))
+        return origin;
+    if (topology == DSP54_RF_TOPOLOGY_SUMMA_CRFU3 && protocol != DSP54_RF_PROTOCOL_ROM6)
+        return origin;
+    if (protocol == DSP54_RF_PROTOCOL_ROM5 && topology != DSP54_RF_TOPOLOGY_HAGAR)
         return origin;
     switch (protocol) {
     case DSP54_RF_PROTOCOL_ROM4:
+    case DSP54_RF_PROTOCOL_ROM5:
     case DSP54_RF_PROTOCOL_ROM6:
         origin.kind = DSP54_RF_RACH_TX_ORIGIN_RELEASE_EDGE;
         origin.report_edge = topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU
@@ -178,6 +185,14 @@ dsp54_rf_p04_result_for_topology(Dsp54RfProtocol protocol, uint16_t value,
                        ? DSP54_RF_P04_HANDLED
                        : DSP54_RF_P04_MODELED_PASS_THROUGH;
         break;
+    case DSP54_RF_PROTOCOL_ROM5:
+        if (value != 0u && !is_0032 && value != 0x0252u &&
+            value != 0x03E8u && value != 0x3A98u)
+            break;
+        result.outcome = is_0032
+                       ? DSP54_RF_P04_HANDLED
+                       : DSP54_RF_P04_MODELED_PASS_THROUGH;
+        break;
     case DSP54_RF_PROTOCOL_ROM6:
         if (!dsp54_rf_p04_rom6_observed(value))
             break;
@@ -186,7 +201,6 @@ dsp54_rf_p04_result_for_topology(Dsp54RfProtocol protocol, uint16_t value,
                        : DSP54_RF_P04_MODELED_PASS_THROUGH;
         break;
     case DSP54_RF_PROTOCOL_ROM3:
-    case DSP54_RF_PROTOCOL_ROM5:
         result.outcome = DSP54_RF_P04_UNSUPPORTED;
         break;
     case DSP54_RF_PROTOCOL_UNKNOWN:

@@ -138,6 +138,9 @@ const ModelProfile model_3310 = {
     .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
     .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // NHM-5 reads the signed low byte of each power measurement. Silent
+    // I/Q produces FF6Ch (+108 in that byte), admitting vacant channels.
+    .rf_offchannel_noise = 1,
     // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
     // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
     .dsp_ovly_end = 0x2000u,

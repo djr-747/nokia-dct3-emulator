@@ -46,8 +46,6 @@ const KeyLine keylines_5510[] = {
     {KK_4,2,4,0}, {KK_5,2,3,0}, {KK_6,2,2,0},
     {KK_7,3,4,0}, {KK_8,3,3,0}, {KK_9,3,2,0},
     {KK_STAR,4,4,0}, {KK_0,0,2,0},
-    // NO KK_HASH line: the dead # seat was removed from both shells (KK_HASH
-    // stays unmapped, id frozen; (4,2) joins the spares below).
     {KK_SOFT1,4,3,0},   // "Menu"
     {KK_SOFT2,0,4,0},   // "Names" / C (clear)
     {KK_UP,0,3,0}, {KK_DOWN,1,1,0},
@@ -71,11 +69,8 @@ const KeyLine keylines_5510[] = {
     {KK_S,7,5,0}, {KK_T,7,6,0}, {KK_U,7,7,0},
     {KK_V,2,5,0}, {KK_W,2,6,0}, {KK_X,2,7,0},
     {KK_Y,3,5,0}, {KK_Z,3,6,0},
-    {KK_SLASH,3,7,0},   // bottom-right / seat (dead: unmapped raw, decodes 62)
     // KK_3 sits at (4,5), NOT its 3310-scaffold (4,1): column 1 is the PWR
     // line and seats only PWR + the legacy DOWN seat (see below).
-    // (4,2),(4,6),(4,7) deliberately unseated (spares; (4,2) freed by
-    // the # seat removal).
     // NO KK_SEND/KK_END lines: the 5510 has no green/red keys (no
     // PICKUP/HANGUP producer in either key dispatcher — see below).
 };
@@ -120,22 +115,13 @@ _Static_assert((int)(sizeof(keylines_5510) / sizeof(keylines_5510[0])) == KEYLIN
 // at 56, but 56 is the CHR key (dispatcher mov r4,#45 = KEY_CHR; it opens the
 // special-char table in the abc-editor — CHR behaviour, organically verified
 // @87.85M — and is ignored by the dialer). KK_CHR = 56 keeps that behavior.
-// Bottom-row truth (user HW 2026-10-02): the bottom-left narrow key (between
-// Chr and SPACE) is the */# TWO-legend seat = KK_STAR (shift-aware raw 37/36
-// via keymap_5510_star_raw: tap *, shift #); bottom-right is / , .
-// (KK_SLASH dead, KK_COMMA, KK_DOT) — the dead # seat was removed from both
-// shells (KK_HASH unmapped, id frozen). KK_PLUS stays mapped (raw 36, the
-// shift-select target) but is unseated in both shells.
-// SHIFTED abc-editor map (nav-proven, v3.50+v3.53 identical; one-shot arms at
-// SHIFT-down, tap == hold): (43,raw)+shift -> 29:: 31:- 32:" 34:? 36:# 37:/.
-// Dialer: shift+36 -> '#', shift+37 -> ignored (not dialable). So the ONLY
-// '/' producer is Shift+(*/#); the ONLY '+' is bare (43,36); the bottom-left
-// shift chord renders '#' on both firmwares — HW-CONFIRMED on the real 5510
-// (user 2026-10-02: Shift+(*/#) yields '#'; '+' production unknown on HW
-// too). Unresolved and NOT version-dependent: 0-hold in dialer+editor (0.5/2/6.7s
-// holds), the full 16-cell CHR-table walk (no '+'; Use-select verified),
-// shift+0-hold and '**' all nav-tested NEGATIVE on v3.53 (/tmp/plus1-8).
-// Bare (43,36) stays the only '+' renderer, with no faithful producer.)
+// The QWERTY shell has two punctuation contacts. The daughterboard
+// sends the same raw value on press and release regardless of Shift.
+// NPM-5 v3.50 and v3.53 process Shift (49) in firmware, either as a
+// tap or a held key. In the text editor, 37 gives * or / and 36 gives
+// + or #. The dialler accepts *, + and # and ignores the slash.
+// Other shifted punctuation in the editor: 29 colon, 31 hyphen,
+// 32 double quote, 34 question mark.
 // The table's Use-select is the plain SELECT softkey (menu inserts the
 // highlighted glyph — nav-proven; no separate table-select key exists).
 // Music keys: PLAYER = 50 (r4=48 KEY_PLAYER, the music-note key), RADIO = 53
@@ -150,19 +136,9 @@ _Static_assert((int)(sizeof(keylines_5510) / sizeof(keylines_5510[0])) == KEYLIN
 // up/down/select/back but digits AND letters fall through (digit opens the
 // dialer — the emergency bypass; letter exits to standby) — authentic, not a
 // bridge gap (the same C8 digit delivery drives the code editor + dialer).
-// HASH UNMAPPED (0): r4=11 has NO producer in either dispatcher (full UP+DOWN
-// r4 enumeration, all modes) and the exhaustive organic sweep of raws 0-65
-// in abc-editor AND dialer (H1-H9/D1-D4) found no '#' producer — NokiX
-// 0x20='#' REFUTED (32 = EKEY_QUESTION, apostrophe in the editor, ignored in
-// the dialer). (The '#' GLYPH is reachable via shift+(43,36) — a shifted-map
-// rendering, not an r4=11 producer; no # seat exists — the dead grid cell was
-// removed from both shells.) Re-map if a '#' producer (table select?
-// [9]!=1?) is ever found.
-// SLASH UNMAPPED (0): no single raw yields '/' unshifted (full 0-65 sweep);
-// the only producer is the Shift+(*/#) chord (shift+(43,37) -> '/', editor;
-// dropped in the dialer). The bottom-right / seat renders / but sends
-// nothing; / is typed at the bottom-left seat. SEND/END UNMAPPED (no lines
-// at all): r4=14/15 (PICKUP/HANGUP) have
+// HASH and SLASH have no separate raw codes. Neither dispatcher produces
+// r4=11. Raw 32 is EKEY_QUESTION and gives an apostrophe in the editor.
+// SEND/END UNMAPPED: r4=14/15 (PICKUP/HANGUP) have
 // NO producer in either dispatcher or the matrix — the 5510 has no call keys.
 // RAW 60 (r4=60 PWR menu) has no KeyId: PWR travels the matrix, never a frame
 // (PWR = -1). Raws 0/47/48/55/57-59/61-65 post unknown extended codes the
@@ -201,7 +177,4 @@ int extui_5510_rawkey_by_line(int row, int col) {
         if (keylines_5510[i].row == row && keylines_5510[i].col == col)
             return extui_5510_rawkey(keylines_5510[i].id);
     return -1;
-}
-int keymap_5510_star_raw(int shift_held) {
-    return extui_5510_rawkey(shift_held ? KK_PLUS : KK_STAR);
 }

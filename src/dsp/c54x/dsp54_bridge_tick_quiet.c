@@ -168,7 +168,7 @@ static unsigned dsp54_quiet_debit(Dsp54BridgeCtx *bridge, const DspTickServices 
             return 0;
     } else if (!dsp->quiet_ring_sample_valid || !dsp54_bridge_requests_selected(bridge) ||
                !bridge->cmdlevel_sample_current ||
-               svc->radio.rf_topology != DSP54_RF_TOPOLOGY_HAGAR ||
+               !dsp54_rf_topology_has_pa09(svc->radio.rf_topology) ||
                !dsp54_bridge_timed_output_selected(bridge)) {
         return 0;
     }
@@ -246,7 +246,7 @@ static uint64_t dsp54_early_quiet_until(Dsp54BridgeCtx *bc, const DspTickService
         g_hot_env.ctsi_hold_serving3800 || g_hot_env.ctsi_hold_terminal_service ||
         (!bc->cmdlevel_sample_current) ||
         !dsp54_bridge_requests_selected(bc) || !dsp54_bridge_timed_output_selected(bc) ||
-        svc->radio.rf_topology != DSP54_RF_TOPOLOGY_HAGAR ||
+        !dsp54_rf_topology_has_pa09(svc->radio.rf_topology) ||
         !g_cobba_loopback_done || dsp54_halted(d) ||
         dsp54_descriptor_oracle_active(bc) ||
         dsp54_diag_hwtrace_active() || dsp54_diag_host_observation_enabled() ||

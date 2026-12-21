@@ -4,20 +4,17 @@
 #include <stdint.h>
 #include "models/model.h"
 
-/* A2a route classification is pure: the selected DSP-image protocol chooses
- * the command grammar. Board topology and synth model remain downstream
- * action inputs; unknown wiring must not hide a known ROM command format. */
+/* Image protocol chooses the transport. The board determines which chip
+ * receives a timed serial word. */
 typedef enum Dsp54RfSynthRoute {
     DSP54_RF_SYNTH_ROUTE_UNSUPPORTED = 0,
     DSP54_RF_SYNTH_ROUTE_ROM4_PACKED,
-    DSP54_RF_SYNTH_ROUTE_ROM6_COMMAND,
+    DSP54_RF_SYNTH_ROUTE_TIMED_SERIAL,
 } Dsp54RfSynthRoute;
 
 Dsp54RfSynthRoute dsp54_rf_synth_classify(Dsp54RfProtocol protocol);
 
-/* Compatibility query for existing characterization tests. It uses the
- * profile's typed accepted protocol mask and does not inspect a DspOps
- * pointer or topology; live bridge dispatch uses the selected image protocol. */
+/* Default wiring only. A ROM6 upload alone does not imply HAGAR. */
 int dsp54_rf_synth_profile_is_hagar(const ModelProfile *prof);
 
 /* Value-only result of one completed protocol command.  The bridge owns the
@@ -175,6 +172,16 @@ Dsp54Rom6RxEffect dsp54_rf_synth_rom6_rx_effect(
     const Dsp54Rom6SynthState *state, uint16_t hi,
     const Dsp54Rom6SynthResult *result);
 
+/* NSE-8 SUMMA. P30 selects a left-aligned 23-bit serial command. The
+ * PLL and reference registers survive changes to the external band pin. */
+#define DSP54_SUMMA_SERIAL_23 0x00B8u
+Dsp54Rom6SynthResult dsp54_rf_synth_summa_resolve(
+    const Dsp54Rom6SynthState *state, uint16_t p0c);
+int dsp54_rf_synth_summa_deliver(Dsp54Rom6SynthState *state,
+    uint16_t p0c, uint16_t p30, uint16_t lo, uint16_t hi,
+    Dsp54Rom6SynthResult *result);
+Dsp54Rom6RxEffect dsp54_rf_synth_pll_effect(const Dsp54Rom6SynthResult *result);
+
 /* Pinned ROM6 receive-PLL candidate constants. 4400 is the observed RX
  * grammar; 6000 shares numerical packing but has unresolved register meaning.
  * Delivered 4A80 configuration is interpreted separately. The legacy
@@ -196,8 +203,7 @@ int dsp54_rf_synth_decode_hagar_rt(uint16_t lo, uint16_t hi,
 
 /* P0C interpretation follows the ROM table/IF branches captured for the
  * dual-band profiles; this function has no bridge or private-RAM state.
- * ROM4 packed control surface ONLY; ROM6 command words never reach here (the
- * bridge dispatches them to the ROM6 command path). */
+ * Accepts a right-aligned divider from ROM4 or the SUMMA serial decoder. */
 int dsp54_rf_synth_decode(RfSynthModel model, uint16_t p0c,
                           uint16_t lo, uint16_t hi, uint16_t *channel);
 
@@ -205,8 +211,7 @@ int dsp54_rf_synth_decode(RfSynthModel model, uint16_t p0c,
  * bits 5:0) without any model/offset interpretation. Lets the bridge test
  * TX-builder arithmetic (N == [0x1931] + [0x216C]) on the same N the decode
  * consumes. Returns 0 unless hi carries the 0x0030 PLL tag.
- * ROM4 packing ONLY; never applied to ROM6 command words (decoded by
- * dsp54_rf_synth_decode_hagar_rt instead). */
+ * This packing does not apply to HAGAR commands. */
 int dsp54_rf_synth_unpack(uint16_t lo, uint16_t hi, uint32_t *n);
 
 #endif

@@ -10,12 +10,14 @@
 
 #include "dct3_engine.h"
 
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "core/dct3_core.h"
+#include "harness/arm_boot_image.h"
 #include "hw/mad2/mad2.h"
 #include "machine/machine.h"   // Dct3Machine owns the whole handset (Phase 10.5)
 #include "host/audio.h"   // EmuHost — the shared HAL observation/input contract
@@ -144,6 +146,16 @@ int dct3and_boot(const char* path) {
     if (!g_core) g_core = dct3_core_create();
     else         dct3_core_reset(g_core);
     if (!g_core) { pthread_mutex_unlock(&g_lock); return -4; }
+    // The app keeps firmware.fls in its own files directory.
+    dct3_map_arm_boot_rom(g_core, false);
+    const char *slash = strrchr(path, '/');
+    char boot_path[PATH_MAX];
+    int prefix = slash ? (int)(slash + 1 - path) : 0;
+    int len = snprintf(boot_path, sizeof boot_path, "%.*s%s", prefix, path, DCT3_ARM_BOOT_PATH);
+    if (len > 0 && (size_t)len < sizeof boot_path)
+        dct3_load_arm_boot_rom(g_core, boot_path);
+    else
+        dct3_set_arm_boot_rom(g_core, NULL, 0);
     // Cold power-on: a reboot must start from the same zero RAM state as the very
     // first boot (dct3_core_create callocs to zero) — else boot-gating flags that
     // should read 0 are stale and the firmware never comes up.

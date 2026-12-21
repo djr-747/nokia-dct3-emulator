@@ -553,6 +553,24 @@ const SigResolve MAD2_SIGS_MMCAMP[] = {
 };
 typedef char mad2_n_sigs_mmcamp_check[(sizeof(MAD2_SIGS_MMCAMP) / sizeof(MAD2_SIGS_MMCAMP[0]) == MAD2_N_SIGS_MMCAMP) ? 1 : -1];
 
+// NPB-1 v7.13, v7.14 and v7.16 use a halfword field offset and the
+// fourth byte of the value record. The publisher loads the base at
+// instruction offset 0x14. The serving byte is 0x58 from that base.
+static const uint8_t MMCAMP3390_PAT[32] = {
+    0x28,0x00, 0xD0,0x00, 0x20,0x04, 0x18,0xC1,
+    0x4C,0x00, 0x22,0x00, 0x00,0x50, 0x5A,0x08,
+    0x00,0xC0, 0x18,0x20, 0x4D,0x00, 0x88,0x06,
+    0x78,0xC0, 0x06,0x80, 0x0E,0x80, 0x55,0xA8
+};
+const SigResolve MAD2_SIGS_3390[] = {
+    { "mmi_serving_state", offsetof(FwAddrs, mmi_serving_state),
+      { SIG_LITERAL, MMCAMP3390_PAT, MMCAMP_MSK, 32, 0x14, 0x58, 0, 0, 0 } },
+    { "verdict", offsetof(FwAddrs, verdict),
+      { SIG_LITERAL, VERDICT5_PAT, VERDICT5_MSK, 8, 2, 0x69, 0, 0, 0 } },
+};
+_Static_assert(sizeof MAD2_SIGS_3390 / sizeof *MAD2_SIGS_3390 == MAD2_N_SIGS_3390,
+               "NPB-1 signature count");
+
 // 3330 (+0x52) and 3350 (+0x56) camp cells: same MMCAMP block shape and literals
 // extraction, per-model addends (struct drift documented in mad2_sigs.h).
 const SigResolve MAD2_SIGS_MMCAMP33[] = {

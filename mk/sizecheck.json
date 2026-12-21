@@ -1,0 +1,294 @@
+{
+  "algorithm": "non-blank physical lines: a line counts when it contains any non-whitespace character",
+  "limits": {
+    "c_impl": [
+      600,
+      1000
+    ],
+    "header": [
+      300,
+      500
+    ],
+    "script": [
+      600,
+      1000
+    ],
+    "test": [
+      1000,
+      1500
+    ]
+  },
+  "exclusions": {
+    "third_party/mgba-arm/**": "vendored ARM core (upstream)",
+    "third_party/stb/**": "vendored stb single-header lib (upstream)",
+    "src/models/eeprom_blobs.c": "generated EEPROM blob data",
+    "src/models/eeprom_blobs.h": "generated EEPROM blob data",
+    "web/dct3.js": "emscripten build output",
+    "web/dct3.wasm": "build output (binary)",
+    "third_party/quicly/**": "vendored QUIC stack (upstream)",
+    "third_party/picotls/**": "vendored TLS for QUIC (upstream)",
+    "third_party/klib/**": "vendored klib single-header libs (upstream)"
+  },
+  "baselines": {
+    "src/harness/scenarios/gsm_live_peer.c": {
+      "max": 1530,
+      "class": "c_impl"
+    },
+    "src/dsp/c54x/dsp54_bridge_ctsi.c": {
+      "max": 3405,
+      "class": "c_impl"
+    },
+    "src/dsp/c54x/dsp54_bridge_diag.c": {
+      "max": 1545,
+      "class": "c_impl"
+    },
+    "src/dsp/c54x/dsp54_bridge_internal.h": {
+      "max": 881,
+      "class": "header"
+    },
+    "src/dsp/c54x/dsp54_bridge_lifecycle.c": {
+      "max": 1003,
+      "class": "c_impl"
+    },
+    "src/dsp/c54x/dsp54_bridge_port_trace.c": {
+      "max": 1006,
+      "class": "c_impl"
+    },
+    "src/dsp/c54x/dsp54_bridge_ports.c": {
+      "max": 3975,
+      "class": "c_impl"
+    },
+    "src/dsp/c54x/dsp54_bridge_tick.c": {
+      "max": 3405,
+      "class": "c_impl"
+    },
+    "src/dsp/c54x/dsp54_rf_refill_trace.c": {
+      "max": 34,
+      "class": "c_impl"
+    },
+    "src/dsp/c54x/dsp54_rf_refill_trace.h": {
+      "max": 59,
+      "class": "header"
+    },
+    "src/dsp/c54x/dsp54_voice_trace.h": {
+      "max": 19,
+      "class": "header"
+    },
+    "src/dsp/c54x/mad2_dsp_c54x.c": {
+      "max": 1453,
+      "class": "c_impl"
+    },
+    "src/dsp/hle/rom4.c": {
+      "max": 1311,
+      "class": "c_impl"
+    },
+    "src/dsp/hle/rom6.c": {
+      "max": 2583,
+      "class": "c_impl"
+    },
+    "src/gsm/bts/gsm_bts_page.c": {
+      "max": 1022,
+      "class": "c_impl"
+    },
+    "src/gsm/bts/gsm_bts_svc.c": {
+      "max": 835,
+      "class": "c_impl"
+    },
+    "src/gsm/bts/gsm_bts_ua.c": {
+      "max": 1020,
+      "class": "c_impl"
+    },
+    "src/gsm/l3/gsm_mo_call.c": {
+      "max": 1417,
+      "class": "c_impl"
+    },
+    "src/gsm/l3/gsm_sms.c": {
+      "max": 828,
+      "class": "c_impl"
+    },
+    "src/gsm/radio/gsm_radio_tx.c": {
+      "max": 1159,
+      "class": "c_impl"
+    },
+    "src/gsm/radio/gsm_radio_tx_receive.c": {
+      "max": 1073,
+      "class": "c_impl"
+    },
+    "src/gsm/radio/gsm_radio_tx_sched.c": {
+      "max": 964,
+      "class": "c_impl"
+    },
+    "src/gsm/radio/radio.h": {
+      "max": 436,
+      "class": "c_header"
+    },
+    "src/gsm/radio/radio_tx.h": {
+      "max": 508,
+      "class": "c_impl"
+    },
+    "src/harness/diagnostics/dsp54_rf_refill_trace_edge.c": {
+      "max": 90,
+      "class": "c_impl"
+    },
+    "src/harness/diagnostics/dsp54_rf_refill_trace_edge.h": {
+      "max": 20,
+      "class": "header"
+    },
+    "src/harness/diagnostics/dsp54_voice_trace_edge.c": {
+      "max": 157,
+      "class": "c_impl"
+    },
+    "src/harness/diagnostics/dsp54_voice_trace_edge.h": {
+      "max": 46,
+      "class": "header"
+    },
+    "src/harness/p1_stream.c": {
+      "max": 1293,
+      "class": "c_impl"
+    },
+    "src/harness/provenance/provenance.c": {
+      "max": 1092,
+      "class": "c_impl"
+    },
+    "src/harness/rf_trace.c": {
+      "max": 988,
+      "class": "c_impl"
+    },
+    "src/harness/scenarios/gsm_call_adapter.c": {
+      "max": 1873,
+      "class": "c_impl"
+    },
+    "src/harness/scenarios/gsm_mo_call_adapter.c": {
+      "max": 1921,
+      "class": "c_impl"
+    },
+    "src/net/gsm_link_agent.c": {
+      "max": 1403,
+      "class": "c_impl"
+    },
+    "src/net/gsm_link_wire.c": {
+      "max": 2142,
+      "class": "c_impl"
+    },
+    "src/harness/scenarios/gsm_mt_sms_adapter.c": {
+      "max": 983,
+      "class": "c_impl"
+    },
+    "src/hw/cobba/cobba.c": {
+      "max": 3239,
+      "class": "c_impl"
+    },
+    "src/hw/cobba/cobba_capture.c": {
+      "max": 1080,
+      "class": "c_impl"
+    },
+    "src/hw/mad2/bus.c": {
+      "max": 639,
+      "class": "c_impl"
+    },
+    "src/hw/mad2/mad2.h": {
+      "max": 723,
+      "class": "header"
+    },
+    "src/mad2/cobba.h": {
+      "max": 1762,
+      "class": "header"
+    },
+    "src/models/3310/symbols_3310_v579.h": {
+      "max": 654,
+      "class": "header"
+    },
+    "src/models/model.h": {
+      "max": 764,
+      "class": "header"
+    },
+    "src/services/rom6_identity.c": {
+      "max": 1186,
+      "class": "c_impl"
+    },
+    "src/web/main.c": {
+      "max": 1994,
+      "class": "c_impl"
+    },
+    "tests/test_c54x_rf_transport.c": {
+      "max": 4240,
+      "class": "test"
+    },
+    "tests/test_cobba_tx_bridge.c": {
+      "max": 2768,
+      "class": "test"
+    },
+    "tests/test_cobba_ua.c": {
+      "max": 2916,
+      "class": "test"
+    },
+    "tests/test_cosim_live_peer_actions.c": {
+      "max": 1914,
+      "class": "test"
+    },
+    "tests/test_gsm_mo_call_adapter.c": {
+      "max": 2018,
+      "class": "test"
+    },
+    "tests/test_dsp54_bridge_contracts.c": {
+      "max": 4303,
+      "class": "test"
+    },
+    "tests/test_gsm_call_adapter.c": {
+      "max": 2455,
+      "class": "test"
+    },
+    "tools/boot_trace.c": {
+      "max": 8440,
+      "class": "c_impl"
+    },
+    "tools/check_architecture.py": {
+      "max": 1313,
+      "class": "script"
+    },
+    "tools/disfw.c": {
+      "max": 1283,
+      "class": "c_impl"
+    },
+    "tools/gui_sdl.c": {
+      "max": 2723,
+      "class": "c_impl"
+    },
+    "tools/link_acceptance.py": {
+      "max": 1134,
+      "class": "script"
+    },
+    "tools/nav.mjs": {
+      "max": 1596,
+      "class": "script"
+    },
+    "tools/nokix/nokix.c": {
+      "max": 1613,
+      "class": "c_impl"
+    },
+    "web/main.js": {
+      "max": 3119,
+      "class": "script"
+    },
+    "web/next/main.js": {
+      "max": 2442,
+      "class": "script"
+    },
+    "src/machine/dsp_domain.c": {
+      "max": 1092,
+      "class": "c_impl"
+    },
+    "tests/test_gsm_mo_call.c": {
+      "max": 1579,
+      "class": "test"
+    },
+    "src/machine/dsp_boot_radio.c": {
+      "max": 3241,
+      "class": "c_impl"
+    },
+    "src/machine/dsp_cold_boot.c": {
+      "max": 1242,
+      "class": "c_impl"
+    }
+  }
+}

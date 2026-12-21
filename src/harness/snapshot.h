@@ -23,6 +23,9 @@
 //
 //   header: magic[8]="DCT3MACH" version=13 nsec u32 flags u32 mcu_steps u64
 //           ram_fnv u64   (36 bytes, explicit little-field order)
+//   flags:  bit 0 selects the internal ARM bootstrap over vector RAM.
+//           While mapped, bits 1..31 identify the page by FNV-1a.
+//           Reject a different image before restoring CPU or device state.
 //   section: tag[8] (NUL-padded, e.g. "ARM") ver u32 len u32 payload[len]
 //
 // Known sections and their single accepted versions: ARM(1), MAD2(6 =

@@ -31,6 +31,24 @@ static inline uint16_t dct3_flash_b3_top_device(uint32_t byte_size) {
     }
 }
 
+/* Explicit top-boot choices for a raw backup. Sharp LH28F160BVE-TTL90
+ * (00B0/0048) uses the B3-style array commands, 31 main blocks and eight
+ * small top blocks. Its bottom-boot counterpart (0049) has a different map. */
+static inline int dct3_flash_top_boot_id_matches(uint32_t byte_size, uint32_t id) {
+    if (id == 0x00b00048u)
+        return byte_size == 0x200000u;
+    if ((id >> 16) != DCT3_FLASH_MFR_INTEL)
+        return 0;
+    uint16_t c3;
+    switch (byte_size) {
+        case 0x100000u: c3 = 0x88c0u; break;
+        case 0x200000u: c3 = 0x88c2u; break;
+        case 0x400000u: c3 = 0x88c4u; break;
+        default: return 0;
+    }
+    return (uint16_t)id == dct3_flash_b3_top_device(byte_size) || (uint16_t)id == c3;
+}
+
 // Optional 18-byte x16 protection-register image, addressed at byte offsets
 // 0x100..0x111: lock word, four factory words, then four user OTP words.
 // A zero `enabled` leaves the profile on the ordinary shared-ID behavior.

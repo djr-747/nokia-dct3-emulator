@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "machine/machine.h"
+#include "hw/mad2/mmio.h"
 #include "models/dsp_image_catalog.h"
 #include "harness/dsp_image_request.h"
 #include "dsp/c54x/dsp54_image_loader.h"
@@ -438,6 +439,21 @@ int main(void)
     char *saved_drom_geometry = saved_env("DSP54_DROM_GEOMETRY");
     char *saved_nodrom = saved_env("DSP54_NODROM");
     Dsp54ImageSelection selected;
+    char rom4_copy[4096], custom_program[4096];
+
+    /* Use actual files for host content checks. The catalogue test covers
+     * legacy path spellings separately, without needing historical dumps. */
+    if (!copy_to_temp("firmware/dsp/rom4/program.be16", rom4_copy, sizeof rom4_copy)) {
+        fprintf(stderr, "cannot create ROM4 alias fixture\n");
+        return 1;
+    }
+    if (!zero_program_temp(custom_program, sizeof custom_program)) {
+        unlink(rom4_copy);
+        fprintf(stderr, "cannot create single-page program fixture\n");
+        return 1;
+    }
+    const char *acquisition = "re/dsp-8210/raw/rom6_full.bin";
+    const char *single_page = access(acquisition, F_OK) == 0 ? acquisition : custom_program;
 
     unsetenv("DSP54_PROTOCOL_OVERRIDE");
     unsetenv("DSP54_DROM");
@@ -458,14 +474,17 @@ int main(void)
     CHECK("ROM4 image identity follows content SHA-1",
           image_id_for_path("firmware/dsp/rom4/program.be16") ==
               DSP54_IMAGE_ROM4_PROGRAM);
+    CHECK("ROM5 image identity follows content SHA-1",
+          image_id_for_path("firmware/dsp/rom5/program.be16") ==
+              DSP54_IMAGE_ROM5_PROGRAM);
     CHECK("ROM6 content alias resolves independent of path",
           image_id_for_path("firmware/dsp/rom6/program.be16") ==
               DSP54_IMAGE_ROM6_PROGRAM);
-    CHECK("legacy ROM4 path is accepted by matching content digest",
-          image_id_for_path("re/dsp-5110/raw/dsp_full.bin") ==
+    CHECK("renamed ROM4 is accepted by matching content digest",
+          image_id_for_path(rom4_copy) ==
               DSP54_IMAGE_ROM4_PROGRAM);
     CHECK("unknown content has no implicit protocol identity",
-          image_id_for_path("docs/dsp-image-catalog.md") ==
+          image_id_for_path(custom_program) ==
               DSP54_IMAGE_UNKNOWN);
 
     /* Verified defaults and handset-owned topology facts. */
@@ -493,16 +512,35 @@ int main(void)
           selected.error == DSP54_IMAGE_RESOLVE_OK &&
           selected.protocol == DSP54_RF_PROTOCOL_ROM4 &&
           selected.has_override == 0u);
-    setenv("DSP54_IMAGE", "re/dsp-5110/raw/dsp_full.bin", 1);
+    setenv("DSP54_IMAGE", rom4_copy, 1);
     selected = machine_select_dsp_image(p6110);
     CHECK("composition accepts ROM4 alias",
           selected.id == DSP54_IMAGE_ROM4_PROGRAM &&
           selected.error == DSP54_IMAGE_RESOLVE_OK &&
           selected.protocol == DSP54_RF_PROTOCOL_ROM4 &&
           selected.has_override == 1u);
-    setenv("DSP54_IMAGE", "re/dsp-8210/raw/rom6_full.bin", 1);
+    setenv("DSP54_IMAGE", "firmware/dsp/rom5/program.be16", 1);
+    selected = machine_select_dsp_image(p8210);
+    CHECK("8210 ROM5 override selects its own pinned image and data space",
+          selected.id == DSP54_IMAGE_ROM5_PROGRAM &&
+          selected.protocol == DSP54_RF_PROTOCOL_ROM5 &&
+          selected.error == DSP54_IMAGE_RESOLVE_OK &&
+          selected.load_error == DSP54_IMAGE_RESOLVE_OK &&
+          selected.has_override && !selected.has_protocol_override &&
+          selected.has_program_identity && selected.has_drom_identity &&
+          selected.load_drom && selected.drom_address_base == 0xB000u &&
+          selected.drom_address_words == 0x5000u &&
+          strcmp(selected.drom_path, "firmware/dsp/rom5/drom.txt") == 0);
+    CHECK("8210 ROM5 loads without custom geometry or protocol overrides",
+          load_selected_image(&selected, "firmware/dsp/rom5/program.be16"));
     selected = machine_select_dsp_image(p3310);
-    CHECK("composition rejects analysis-only ROM6 source",
+    CHECK("3310 rejects ROM5 without losing the rejected image identity",
+          selected.id == DSP54_IMAGE_ROM5_PROGRAM &&
+          selected.protocol == DSP54_RF_PROTOCOL_ROM5 &&
+          selected.error == DSP54_IMAGE_RESOLVE_INCOMPATIBLE);
+    setenv("DSP54_IMAGE", single_page, 1);
+    selected = machine_select_dsp_image(p3310);
+    CHECK("composition rejects an unrecognised single-page ROM6 override",
           selected.id == DSP54_IMAGE_UNKNOWN &&
           selected.error == DSP54_IMAGE_RESOLVE_UNKNOWN_OVERRIDE &&
           selected.protocol == DSP54_RF_PROTOCOL_UNKNOWN &&
@@ -531,7 +569,7 @@ int main(void)
     selected = machine_select_dsp_image(p5110);
     CHECK("known digest rejects contradictory protocol override",
           selected.error == DSP54_IMAGE_RESOLVE_PROTOCOL_MISMATCH);
-    setenv("DSP54_IMAGE", "docs/dsp-image-catalog.md", 1);
+    setenv("DSP54_IMAGE", custom_program, 1);
     unsetenv("DSP54_PROTOCOL_OVERRIDE");
     selected = machine_select_dsp_image(p5110);
     CHECK("unknown digest fails closed without explicit protocol",
@@ -556,7 +594,7 @@ int main(void)
             { "rom6", DSP54_RF_PROTOCOL_ROM6 },
         };
         size_t i;
-        setenv("DSP54_IMAGE", "docs/dsp-image-catalog.md", 1);
+        setenv("DSP54_IMAGE", custom_program, 1);
         setenv("DSP54_DROM", "firmware/dsp/rom4/drom.txt", 1);
         setenv("DSP54_DROM_GEOMETRY", "0xB000,0x4000", 1);
         for (i = 0; i < sizeof custom / sizeof custom[0]; i++) {
@@ -642,9 +680,9 @@ int main(void)
               machine.dsp_composition == DSP_COMPOSITION_UNKNOWN &&
               machine.mad2.model == NULL);
 
-        setenv("DSP54_IMAGE", "re/dsp-8210/raw/rom6_full.bin", 1);
+        setenv("DSP54_IMAGE", single_page, 1);
         image_error = machine_init(&machine, p3310);
-        CHECK("machine rejects analysis-only ROM6 override before construction",
+        CHECK("machine rejects the single-page override before construction",
               image_error == DSP54_IMAGE_RESOLVE_UNKNOWN_OVERRIDE &&
               machine.dsp_image.has_override == 1u &&
               machine.dsp_selected == NULL && machine.mad2.model == NULL);
@@ -655,6 +693,58 @@ int main(void)
               image_error == DSP54_IMAGE_RESOLVE_INCOMPATIBLE &&
               machine.dsp_image.has_override == 1u &&
               machine.dsp_selected == NULL && machine.mad2.model == NULL);
+
+        setenv("DSP54_IMAGE", "firmware/dsp/rom5/program.be16", 1);
+        image_error = machine_init(&machine, p8210);
+        CHECK("ROM5 cannot silently use the 8210 ROM6 responder",
+              image_error == DSP54_IMAGE_RESOLVE_COSIM_REQUIRED &&
+              machine.dsp_image.error == image_error &&
+              machine.dsp_image.id == DSP54_IMAGE_ROM5_PROGRAM &&
+              machine.dsp_selected == NULL && machine.mad2.model == NULL);
+        setenv("DSP54_COSIM", "1", 1);
+        image_error = machine_init(&machine, p8210);
+        CHECK("native 8210 projects the ROM5 selection to the HAGAR board",
+              image_error == DSP54_IMAGE_RESOLVE_OK &&
+              machine.dsp_composition == DSP_COMPOSITION_C54X &&
+              machine_dsp_tick_services(&machine).radio.dsp_image_protocol ==
+                  DSP54_RF_PROTOCOL_ROM5 &&
+              machine_dsp_tick_services(&machine).radio.rf_topology ==
+                  DSP54_RF_TOPOLOGY_HAGAR);
+        if (image_error == DSP54_IMAGE_RESOLVE_OK)
+            machine_active_dsp(&machine)->destroy(machine.mad2.dsp_backend);
+        unsetenv("DSP54_COSIM");
+
+        const ModelProfile *nse8 = model_by_name("3210");
+        setenv("DSP54_IMAGE", "firmware/dsp/rom6/program.be16", 1);
+        image_error = machine_init(&machine, nse8);
+        CHECK("3210 ROM6 cannot use the ROM4 high-level responder",
+              image_error == DSP54_IMAGE_RESOLVE_COSIM_REQUIRED &&
+              machine.mad2.model == NULL);
+        setenv("DSP54_COSIM", "1", 1);
+        image_error = machine_init(&machine, nse8);
+        CHECK("3210 ROM6 selects the alternate 24C128 board",
+              image_error == DSP54_IMAGE_RESOLVE_OK &&
+              machine.mad2.board_protocol == DSP54_RF_PROTOCOL_ROM6 &&
+              machine.mad2.model == nse8 && nse8->i2c_eeprom_size == 16384u &&
+              model_dsp_board(nse8, machine.mad2.board_protocol).external_identity_format == 0x83u &&
+              mad2_read(&machine.mad2, 0, MMIO_BASE, 1, 0) == 0xA2u);
+        CHECK("3210 ROM6 host and tick paths project SUMMA",
+              image_error == DSP54_IMAGE_RESOLVE_OK &&
+              machine_dsp_tick_services(&machine).radio.rf_topology == DSP54_RF_TOPOLOGY_SUMMA_CRFU3 &&
+              machine_dsp_services(&machine).radio.rf_topology == DSP54_RF_TOPOLOGY_SUMMA_CRFU3);
+        if (image_error == DSP54_IMAGE_RESOLVE_OK)
+            machine_active_dsp(&machine)->destroy(machine.mad2.dsp_backend);
+        unsetenv("DSP54_IMAGE");
+        image_error = machine_init(&machine, nse8);
+        CHECK("3210 default retains original ROM4 hardware and EEPROM format",
+              image_error == DSP54_IMAGE_RESOLVE_OK &&
+              machine.mad2.board_protocol == DSP54_RF_PROTOCOL_ROM4 &&
+              model_dsp_board(nse8, machine.mad2.board_protocol).external_identity_format == 0x82u &&
+              mad2_read(&machine.mad2, 0, MMIO_BASE, 1, 0) == 0x60u &&
+              machine_dsp_tick_services(&machine).radio.rf_topology == DSP54_RF_TOPOLOGY_UNKNOWN);
+        if (image_error == DSP54_IMAGE_RESOLVE_OK)
+            machine_active_dsp(&machine)->destroy(machine.mad2.dsp_backend);
+        unsetenv("DSP54_COSIM");
 
         setenv("DSP54_IMAGE", "src/models/model.h", 1);
         image_error = machine_init(&machine, p5110);
@@ -710,9 +800,9 @@ int main(void)
     {
         Dsp54ImageProfileBinding binding = binding_for(p6110);
         Dsp54ImageResolution result = resolve_image(
-            &binding, "re/dsp-5110/raw/dsp_full.bin");
+            &binding, rom4_copy);
 
-        CHECK("6110 accepts shared ROM4 legacy alias",
+        CHECK("6110 accepts the renamed shared ROM4 image",
               result.error == DSP54_IMAGE_RESOLVE_OK && result.spec &&
               result.spec->id == DSP54_IMAGE_ROM4_PROGRAM);
     }
@@ -720,18 +810,18 @@ int main(void)
     /* Absolute paths are accepted by canonical file identity, while an
      * existing arbitrary file cannot masquerade as an image. */
     {
-        char absolute_rom4[4096];
-        char cwd[2048];
+        char *absolute_rom4 = realpath(rom4_copy, NULL);
         Dsp54ImageProfileBinding binding = binding_for(p5110);
         Dsp54ImageResolution result;
 
-        CHECK("getcwd for absolute alias", getcwd(cwd, sizeof cwd) != NULL);
-        snprintf(absolute_rom4, sizeof absolute_rom4,
-                 "%s/re/dsp-5110/raw/dsp_full.bin", cwd);
-        result = resolve_image(&binding, absolute_rom4);
-        CHECK("absolute ROM4 alias resolves by identity",
-              result.error == DSP54_IMAGE_RESOLVE_OK && result.spec &&
-              result.spec->id == DSP54_IMAGE_ROM4_PROGRAM);
+        CHECK("absolute path to ROM4 copy", absolute_rom4 != NULL);
+        if (absolute_rom4) {
+            result = resolve_image(&binding, absolute_rom4);
+            CHECK("absolute ROM4 alias resolves by identity",
+                  result.error == DSP54_IMAGE_RESOLVE_OK && result.spec &&
+                  result.spec->id == DSP54_IMAGE_ROM4_PROGRAM);
+            free(absolute_rom4);
+        }
         result = resolve_image(&binding, "src/models/model.h");
         CHECK("existing unknown override is rejected",
               result.error == DSP54_IMAGE_RESOLVE_UNKNOWN_OVERRIDE);
@@ -746,9 +836,9 @@ int main(void)
     {
         Dsp54ImageProfileBinding binding = binding_for(p8210);
         Dsp54ImageResolution result = resolve_image(
-            &binding, "re/dsp-8210/raw/rom6_full.bin");
+            &binding, single_page);
 
-        CHECK("ROM6 analysis-only acquisition is rejected",
+        CHECK("unrecognised single-page override is rejected",
               result.error == DSP54_IMAGE_RESOLVE_UNKNOWN_OVERRIDE);
 
         result = resolve_image(&binding,
@@ -761,16 +851,8 @@ int main(void)
             DSP54_IMAGE_ROM3_UNSUPPORTED,
             DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM3),
         };
-        Dsp54ImageProfileBinding rom5 = {
-            DSP54_IMAGE_ROM5_UNSUPPORTED,
-            DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM5),
-        };
-
         CHECK("explicit ROM3 slot fails visibly",
               resolve_image(&rom3, NULL).error ==
-              DSP54_IMAGE_RESOLVE_UNSUPPORTED);
-        CHECK("explicit ROM5 slot fails visibly",
-              resolve_image(&rom5, NULL).error ==
               DSP54_IMAGE_RESOLVE_UNSUPPORTED);
     }
     {
@@ -802,6 +884,7 @@ int main(void)
             { "5210",  DSP54_IMAGE_ROM6_PROGRAM, DSP54_RF_PROTOCOL_ROM6 },
             { "3330",  DSP54_IMAGE_ROM6_PROGRAM, DSP54_RF_PROTOCOL_ROM6 },
             { "3350",  DSP54_IMAGE_ROM6_PROGRAM, DSP54_RF_PROTOCOL_ROM6 },
+            { "3390",  DSP54_IMAGE_ROM6_PROGRAM, DSP54_RF_PROTOCOL_ROM6 },
             { "5510",  DSP54_IMAGE_ROM6_PROGRAM, DSP54_RF_PROTOCOL_ROM6 },
             { "8250",  DSP54_IMAGE_ROM6_PROGRAM, DSP54_RF_PROTOCOL_ROM6 },
             { "8210",  DSP54_IMAGE_ROM6_PROGRAM, DSP54_RF_PROTOCOL_ROM6 },
@@ -830,7 +913,7 @@ int main(void)
 
         unsetenv("DSP54_COSIM");
         unsetenv("DSP54_IMAGE");
-        CHECK("catalog matrix covers the 27-profile registry",
+        CHECK("catalog matrix covers the entire registry",
               model_count() == (int)(sizeof expected / sizeof expected[0]));
 
         for (i = 0; i < sizeof expected / sizeof expected[0]; ++i) {
@@ -860,6 +943,28 @@ int main(void)
                   selection.has_drom_identity && selection.drom_path[0] &&
                   strlen(selection.drom_sha1) == 40u);
         }
+
+        /* A ROM6 default or a HAGAR front end alone does not establish
+         * that the MCU provides a ROM5 upload. Test the complete registry. */
+        setenv("DSP54_IMAGE", "firmware/dsp/rom5/program.be16", 1);
+        for (i = 0; i < sizeof expected / sizeof expected[0]; ++i) {
+            const char *name = expected[i].name;
+            const ModelProfile *profile = model_by_name(name);
+            const int supported = !strcmp(name, "3390") ||
+                                  !strcmp(name, "8210") || !strcmp(name, "8290") ||
+                                  !strcmp(name, "8850") || !strcmp(name, "8890");
+            Dsp54ImageSelection selection = machine_select_dsp_image(profile);
+            snprintf(label, sizeof label, "matrix %s %s ROM5", name,
+                     supported ? "accepts" : "rejects");
+            CHECK(label, profile && selection.id == DSP54_IMAGE_ROM5_PROGRAM &&
+                  selection.protocol == DSP54_RF_PROTOCOL_ROM5 &&
+                  (supported ? (selection.error == DSP54_IMAGE_RESOLVE_OK &&
+                                selection.load_error == DSP54_IMAGE_RESOLVE_OK &&
+                                selection.has_drom_identity && selection.load_drom &&
+                                profile->rf_topology == DSP54_RF_TOPOLOGY_HAGAR)
+                             : selection.error == DSP54_IMAGE_RESOLVE_INCOMPATIBLE));
+        }
+        unsetenv("DSP54_IMAGE");
 
         /* No newly-added registry row may bypass the explicit matrix. */
         for (i = 0; i < (size_t)model_count(); ++i) {
@@ -917,6 +1022,8 @@ int main(void)
     restore_env("DSP54_DROM_GEOMETRY", saved_drom_geometry);
     restore_env("DSP54_NODROM", saved_nodrom);
 
+    unlink(rom4_copy);
+    unlink(custom_program);
     printf("dsp image selection: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

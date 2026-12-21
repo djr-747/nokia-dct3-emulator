@@ -46,8 +46,11 @@ void dsp54_bridge_rf_counter_note_scale(Dsp54BridgeRfCounter *state,
 
 int dsp54_bridge_rf_counter_selected(uint8_t protocol, uint8_t protocol_valid)
 {
+    /* ROM5 and ROM6 issue the same startup sequence: inclusive PA0E
+     * terminal 4999, inactive PA0F compare 15000 and timed PA04 outputs. */
     return protocol_valid != 0u &&
-           protocol == (uint8_t)DSP54_RF_PROTOCOL_ROM6;
+           (protocol == DSP54_RF_PROTOCOL_ROM5 ||
+            protocol == DSP54_RF_PROTOCOL_ROM6);
 }
 
 int dsp54_bridge_rf_counter_legacy_selected(uint8_t protocol,

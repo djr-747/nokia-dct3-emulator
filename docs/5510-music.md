@@ -66,12 +66,6 @@ R060 works with its own matching factory image.
 
 ### Browser music libraries
 
-The hosted Retro Phone interface provides **Add MP3s** and **Demo mix**
-under the 5510. Music is scoped to the current tab. Adding tracks restarts
-the phone, inserts the stereo headphones and presses the Music player key
-after registration. Use **Player** or F7 and the phone's own options to
-control playback. The track count opens the library and free-space view.
-
 For a custom host, call `DCT3Mu4.readTrack(file)` on each selected MP3,
 await `DCT3Mu4.setTracks(dct3.mod, tracks)`, then call `dct3.reboot()`
 and `dct3.setStereoHeadphones(true)`. Enable Sound from a user gesture.

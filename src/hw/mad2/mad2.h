@@ -37,6 +37,7 @@ typedef int (*Dct3AudioInput)(Mad2 *, int, uint64_t sample_cycle, int16_t *);
 
 struct Mad2 {
     int verbose;                // log decoded CCONT/LCD transactions
+    Dsp54RfProtocol board_protocol;  // selected at construction, including warm reset
 
     // Active model profile (geometry, ASIC config, memory map, boot knobs) and the
     // firmware addresses resolved against the loaded image (signatures + fallbacks).

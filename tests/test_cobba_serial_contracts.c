@@ -94,7 +94,7 @@ static void test_backend_lazy_config_reinit(void)
     setenv("DSP54_RATIO_NUM", "11", 1);
     setenv("DSP54_RATIO_DEN", "3", 1);
     setenv("DSP54_INTVEC", "21", 1);
-    setenv("DSP54_IMAGE", "re/dsp-5110/raw/dsp_full.bin", 1);
+    setenv("DSP54_IMAGE", "firmware/dsp/rom4/program.be16", 1);
     setenv("DSP54_NODROM", "1", 1);
     setenv("DSP54_FCCH_EPOCH_TRACE", "1", 1);
     setenv("DSP54_P03_COMPLETION_TRACE", "1", 1);

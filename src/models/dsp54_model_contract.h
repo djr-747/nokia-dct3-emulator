@@ -20,8 +20,8 @@ typedef enum RfSynthModel {
 
 /* DSP RF-port protocol belongs to the selected DSP image; board wiring belongs
  * to the handset profile. Keep them explicit instead of inferring either from
- * a DspOps pointer or backend display name. ROM3/ROM5 remain unsupported until
- * their port contracts are established. */
+ * a DspOps pointer or backend display name. Image selection does not imply
+ * support for all RF ports of a given revision. */
 typedef enum Dsp54RfProtocol {
     DSP54_RF_PROTOCOL_UNKNOWN = 0,
     DSP54_RF_PROTOCOL_ROM3,
@@ -42,7 +42,7 @@ typedef enum Dsp54ImageId {
     DSP54_IMAGE_UNKNOWN = 0,
     DSP54_IMAGE_ROM3_UNSUPPORTED,
     DSP54_IMAGE_ROM4_PROGRAM,
-    DSP54_IMAGE_ROM5_UNSUPPORTED,
+    DSP54_IMAGE_ROM5_PROGRAM,
     /* Retain the old numeric slot as a rejected source-id for snapshot/API
      * compatibility; it has no runtime path or catalog-selectable bytes. */
     DSP54_IMAGE_ROM6_SOURCE_LEGACY,
@@ -54,6 +54,23 @@ typedef enum Dsp54RfTopology {
     DSP54_RF_TOPOLOGY_UNKNOWN = 0,
     DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
     DSP54_RF_TOPOLOGY_HAGAR,
+    DSP54_RF_TOPOLOGY_SUMMA_CRFU3,
 } Dsp54RfTopology;
+
+/* Hardware on an alternate board selected by DSP image. */
+typedef struct ModelDspBoard {
+    Dsp54RfProtocol protocol;
+    Dsp54RfTopology rf_topology;
+    uint8_t asic_version;
+    uint8_t external_identity_format;
+} ModelDspBoard;
+
+/* Both late boards drive receive events through the PA09 comparator.
+ * The serial synthesizer behind their timed output is different. */
+static inline int dsp54_rf_topology_has_pa09(Dsp54RfTopology topology)
+{
+    return topology == DSP54_RF_TOPOLOGY_HAGAR ||
+           topology == DSP54_RF_TOPOLOGY_SUMMA_CRFU3;
+}
 
 #endif /* DCT3_DSP54_MODEL_CONTRACT_H */

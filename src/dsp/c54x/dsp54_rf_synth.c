@@ -4,16 +4,14 @@ Dsp54RfSynthRoute dsp54_rf_synth_classify(Dsp54RfProtocol protocol)
 {
     if (protocol == DSP54_RF_PROTOCOL_ROM4)
         return DSP54_RF_SYNTH_ROUTE_ROM4_PACKED;
-    if (protocol == DSP54_RF_PROTOCOL_ROM6)
-        return DSP54_RF_SYNTH_ROUTE_ROM6_COMMAND;
+    if (protocol == DSP54_RF_PROTOCOL_ROM5 || protocol == DSP54_RF_PROTOCOL_ROM6)
+        return DSP54_RF_SYNTH_ROUTE_TIMED_SERIAL;
     return DSP54_RF_SYNTH_ROUTE_UNSUPPORTED;
 }
 
 int dsp54_rf_synth_profile_is_hagar(const ModelProfile *prof)
 {
-    return prof &&
-        (prof->dsp_rf_protocol_mask &
-         DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6)) != 0u;
+    return prof && prof->rf_topology == DSP54_RF_TOPOLOGY_HAGAR;
 }
 
 static Dsp54RfSynthAction synth_action(Dsp54RfSynthActionKind kind,
@@ -345,6 +343,17 @@ int dsp54_rf_synth_rom6_deliver(Dsp54Rom6SynthState *state,
     return 1;
 }
 
+Dsp54Rom6RxEffect dsp54_rf_synth_pll_effect(const Dsp54Rom6SynthResult *result)
+{
+    if (result->status == DSP54_ROM6_SYNTH_RESOLVED)
+        return (Dsp54Rom6RxEffect){
+            .kind = DSP54_ROM6_RX_EFFECT_TUNE, .channel = result->channel,
+        };
+    if (result->status == DSP54_ROM6_SYNTH_NO_MATCH)
+        return (Dsp54Rom6RxEffect){ .kind = DSP54_ROM6_RX_EFFECT_NO_CARRIER };
+    return (Dsp54Rom6RxEffect){ .kind = DSP54_ROM6_RX_EFFECT_UNTUNE };
+}
+
 Dsp54Rom6RxEffect dsp54_rf_synth_rom6_rx_effect(
     const Dsp54Rom6SynthState *state, uint16_t hi,
     const Dsp54Rom6SynthResult *result)
@@ -359,13 +368,7 @@ Dsp54Rom6RxEffect dsp54_rf_synth_rom6_rx_effect(
     case 0x4400u:
     case 0x6000u:
     case 0x4a80u:
-        if (result->status == DSP54_ROM6_SYNTH_RESOLVED)
-            return (Dsp54Rom6RxEffect){
-                .kind = DSP54_ROM6_RX_EFFECT_TUNE, .channel = result->channel,
-            };
-        if (result->status == DSP54_ROM6_SYNTH_NO_MATCH)
-            return (Dsp54Rom6RxEffect){ .kind = DSP54_ROM6_RX_EFFECT_NO_CARRIER };
-        return (Dsp54Rom6RxEffect){ .kind = DSP54_ROM6_RX_EFFECT_UNTUNE };
+        return dsp54_rf_synth_pll_effect(result);
     }
     return (Dsp54Rom6RxEffect){0};
 }
@@ -430,6 +433,68 @@ int dsp54_rf_synth_decode(RfSynthModel model, uint16_t p0c,
     if (n < offset || n - offset < 512u || n - offset > 885u)
         return 0;
     *channel = (uint16_t)(n - offset);
+    return 1;
+}
+
+Dsp54Rom6SynthResult dsp54_rf_synth_summa_resolve(
+    const Dsp54Rom6SynthState *state, uint16_t p0c)
+{
+    Dsp54Rom6SynthResult r = { .channel = UINT16_MAX };
+    if (!state || !state->pll_valid)
+        return r;
+    if (!unpack_n(state->pll_lo, state->pll_hi, &r.candidates.pll_value)) {
+        r.status = DSP54_ROM6_SYNTH_INVALID_PLL;
+        return r;
+    }
+    if (!state->config_valid) {
+        r.status = DSP54_ROM6_SYNTH_NO_CONFIG;
+        return r;
+    }
+    r.rx_path = (p0c & 0x10u) ? DSP54_ROM6_RX_GSM900 : DSP54_ROM6_RX_DCS1800;
+    if (!dsp54_rf_synth_decode(RF_SYNTH_DUAL_IF71_187, p0c,
+                                state->pll_lo, state->pll_hi, &r.channel)) {
+        r.status = DSP54_ROM6_SYNTH_NO_MATCH;
+        return r;
+    }
+    r.status = DSP54_ROM6_SYNTH_RESOLVED;
+    if (r.rx_path == DSP54_ROM6_RX_GSM900) {
+        r.candidates.valid_mask = DSP54_ROM6_CANDIDATE_GSM;
+        r.candidates.gsm_channel = r.channel;
+    } else {
+        r.candidates.valid_mask = DSP54_ROM6_CANDIDATE_DCS;
+        r.candidates.dcs_channel = r.channel;
+    }
+    return r;
+}
+
+int dsp54_rf_synth_summa_deliver(Dsp54Rom6SynthState *state,
+    uint16_t p0c, uint16_t p30, uint16_t lo, uint16_t hi,
+    Dsp54Rom6SynthResult *result)
+{
+    if (!state || p30 != DSP54_SUMMA_SERIAL_23)
+        return 0;
+    /* NSE-8 v5.36/v6.00 use the same IF71/187 words as ROM4.
+     * The serial shifter clocks the most significant 23 bits first. */
+    const uint32_t word = (((uint32_t)hi << 16) | lo) >> 9;
+    switch (word >> 16) {
+    case 0x30:
+        state->pll_hi = (uint16_t)(word >> 16);
+        state->pll_lo = (uint16_t)word;
+        state->pll_valid = 1u;
+        break;
+    case 0x40:
+        state->rx_config = (uint16_t)word;
+        state->config_valid = 1u;
+        break;
+    default:
+        return 0;
+    }
+    Dsp54Rom6SynthResult r = dsp54_rf_synth_summa_resolve(state, p0c);
+    state->status = r.status;
+    state->channel = r.channel;
+    state->rx_path = r.rx_path;
+    if (result)
+        *result = r;
     return 1;
 }
 

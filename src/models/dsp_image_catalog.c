@@ -33,11 +33,17 @@ static const Dsp54ImageSpec g_images[DSP54_IMAGE_COUNT] = {
          * zero slot; changing the bytes would change the pinned ROM4 image. */
         GEOM(131070u, 65535u, 0u, 65536u, 0x2800u, 0u),
     },
-    [DSP54_IMAGE_ROM5_UNSUPPORTED] = {
-        DSP54_IMAGE_ROM5_UNSUPPORTED, DSP54_RF_PROTOCOL_ROM5,
-        DSP54_IMAGE_STATUS_UNSUPPORTED, "rom5-unsupported", NULL, NULL, NULL, NULL,
-        DROM_GEOM(0u, 0u),
-        GEOM(0u, 0u, 0u, 0u, 0u, 0u),
+    [DSP54_IMAGE_ROM5_PROGRAM] = {
+        DSP54_IMAGE_ROM5_PROGRAM, DSP54_RF_PROTOCOL_ROM5,
+        DSP54_IMAGE_STATUS_SELECTABLE, "rom5-program",
+        "firmware/dsp/rom5/program.be16",
+        "2b784950d9dc89705aaf7353b1d46603a5a282ad",
+        "firmware/dsp/rom5/drom.txt",
+        "a40e992938bc894f0272e314cb5b1015b85ed73c",
+        DROM_GEOM(0xB000u, 0x5000u),
+        /* NSM-3 capture: two complete program pages, DARAM at 0080..1FFF.
+         * The upper program slice is distinct from the data-space table. */
+        GEOM(262144u, 131072u, 0u, 131072u, 0x2000u, 1u),
     },
     [DSP54_IMAGE_ROM6_SOURCE_LEGACY] = {
         DSP54_IMAGE_ROM6_SOURCE_LEGACY, DSP54_RF_PROTOCOL_ROM6,
@@ -69,7 +75,7 @@ static const Dsp54ImageSpec g_custom[] = {
       "firmware/dsp/rom4/drom.txt", "e78c67ee23404f83c4d1b93e35f5821fbf1ed9e9",
       DROM_GEOM(0xB000u, 0x4000u),
       GEOM(131072u, 65536u, 0u, 65536u, 0x2800u, 0u) },
-    { DSP54_IMAGE_ROM5_UNSUPPORTED, DSP54_RF_PROTOCOL_ROM5,
+    { DSP54_IMAGE_ROM5_PROGRAM, DSP54_RF_PROTOCOL_ROM5,
       DSP54_IMAGE_STATUS_SELECTABLE, "custom-rom5", NULL, NULL, NULL, NULL,
       DROM_GEOM(0u, 0u), GEOM(131072u, 65536u, 0u, 65536u, 0u, 0u) },
     { DSP54_IMAGE_ROM6_PROGRAM, DSP54_RF_PROTOCOL_ROM6,
@@ -240,6 +246,7 @@ const char *dsp54_image_resolve_error_name(Dsp54ImageResolveError error)
     case DSP54_IMAGE_RESOLVE_PATH_TOO_LONG: return "path-too-long";
     case DSP54_IMAGE_RESOLVE_DROM_UNAVAILABLE: return "drom-unavailable";
     case DSP54_IMAGE_RESOLVE_INVALID_DROM_GEOMETRY: return "invalid-drom-geometry";
+    case DSP54_IMAGE_RESOLVE_COSIM_REQUIRED: return "cosim-required (set DSP54_COSIM=1)";
     default: return "invalid-error";
     }
 }

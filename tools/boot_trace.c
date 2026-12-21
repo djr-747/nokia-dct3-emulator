@@ -1,9 +1,8 @@
 // DCT3 boot-trace harness (Phase 2/3, native).
 //
-// Loads a raw 2 MB flash image at physical 0x200000, HLEs the MAD boot ROM by
-// entering ARM at 0x200040, and runs the firmware behind the src/mad2 device
-// model (GENSIO/CCONT/PCD8544). Every peripheral access is histogrammed; CCONT
-// and LCD transactions are decoded. On exit the LCD framebuffer is rendered.
+// Loads a raw flash image at physical 0x200000. dct3_boot_at selects the
+// reset path. The normal handoff is to ARM code at 0x200040. CCONT and LCD
+// transactions are decoded. On exit the LCD framebuffer is rendered.
 //
 //   make trace                 # default flash image
 //   ./build/dct3_boot_trace <flash.bin> [budget]
@@ -22,6 +21,7 @@
 #include <ctype.h>
 #include <signal.h>
 #include "core/dct3_core.h"
+#include "harness/arm_boot_image.h"
 #include "hw/mad2/mad2.h"
 #include "machine/machine.h"   // Harness owns a Dct3Machine (Phase 10.5b)
 #include "machine/dsp_cold_boot.h"
@@ -43,6 +43,9 @@
 #include "gui.h"               // optional SDL overlay (DCT3_SDL); NO-OP stubs otherwise
 #include "cosim_console.h"     // caller-owned GUI RX/TX monitor provider
 #include "mbus_bridge.h"       // optional host-serial MBUS service bridge (MBUSPORT/MBUSPTY)
+#ifndef DCT3_RELEASE
+#include "flasher_port.h"
+#endif
 #include "boot_trace_sync_stats.h"
 #include "boot_trace_config.h" // BootTraceConfig: every env knob, one table (Phase-2 J)
 #include "mu4_native.h"
@@ -1371,6 +1374,11 @@ typedef struct MixedMoSmsArmRequest {
 
 typedef struct BootTraceRun {
     Mu4Native *mu4;
+#ifndef DCT3_RELEASE
+    FlasherPort *flasher;
+    ModelProfile board;
+#endif
+    int fubu;
     const char * path;  /* main @1688 */
     long budget;  /* main @1689 */
     BootTraceRfCellDbmChange rf_cell_dbm_changes[BOOT_TRACE_RF_CELL_DBM_MAX];
@@ -3748,7 +3756,7 @@ static void boot_trace_rom6_identity(const BootTraceConfig* cfg, BootTraceRun* r
     int have_block = 0;
     uint32_t ee_file_off = 0;
     size_t ee_len = 0;
-    if (run->prof->rom6_identity && run->prof->dsp == &mad2_dsp_rom6 &&
+    if (run->prof->rom6_identity && model_defaults_to_rom6(run->prof) &&
         run->prof->mem.eeprom_base >= FLASH_BASE) {
         ee_file_off = run->prof->mem.eeprom_base - FLASH_BASE;
         if ((size_t)ee_file_off < (size_t)mcu_sz) {
@@ -3847,6 +3855,8 @@ static void boot_trace_rom6_identity(const BootTraceConfig* cfg, BootTraceRun* r
         rom6_manifest_store(mdir, mkey, rep.algo, rep.cobba);
 }
 
+#include "boot_trace_flasher.h"
+
 static Dsp54ImageResolveError boot_trace_init_machine(const BootTraceConfig *cfg,
                                                        BootTraceRun *run, int *modeled)
 {
@@ -3854,7 +3864,11 @@ static Dsp54ImageResolveError boot_trace_init_machine(const BootTraceConfig *cfg
     dsp54_image_request_from_env(run->prof, &request);
     *modeled = !cfg->dsp54_cosim && cfg->hle_cold_boot &&
         strcmp(cfg->hle_cold_boot, "1") == 0 && dsp54_image_request_profile_only(&request);
-    return machine_init_with_image_request(&run->h.mach, run->prof, *modeled ? NULL : &request);
+    const ModelProfile *board = run->prof;
+#ifndef DCT3_RELEASE
+    if (run->fubu || cfg->flashchip || cfg->flashasic || cfg->flashport) board = &run->board;
+#endif
+    return machine_init_with_image_request(&run->h.mach, board, *modeled ? NULL : &request);
 }
 
 static int boot_trace_configure_native_dsp(const BootTraceConfig *cfg, BootTraceRun *run,
@@ -3932,18 +3946,46 @@ static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run
         }
     }
     run->c = dct3_core_create();
+    if (!run->c) { *status = 1; return BT_EXIT; }
+    bool supplied_boot = dct3_load_arm_boot_rom(run->c, DCT3_ARM_BOOT_PATH);
+    provenance_out("[arm-boot] %s\n", supplied_boot ? DCT3_ARM_BOOT_PATH : "built-in MAD reset program");
     // Firmware images (FIASCO-unwrapped or raw). MCU (raw .fls or FIASCO .390),
     // then an optional separate PPM language pack, then an optional EEPROM/PMM.
     // The blank EEPROM partition in a raw .fls fails the NVRAM self-test, so a
     // virgin EEPROM is usually needed:  EEPROM=<.pmm>  PPM=<.39x>
     bool split_mcu = false;
-    long mcu_sz = fw_load(run->c, run->path, FLASH_BASE, &split_mcu);
+    long mcu_sz = 0;
+    run->fubu = cfg->fubu && !strcmp(cfg->fubu, "1");
+    if (cfg->fubu && !run->fubu) {
+        provenance_err("[fubu] use FUBU=1 for a full raw image\n");
+        *status = 2; return BT_EXIT;
+    }
+    if (run->fubu) {
+        uint8_t *image = slurp(run->path, &mcu_sz);
+        if (!image || mcu_sz < 1 || mcu_sz > DCT3_RAM_SIZE - FLASH_BASE ||
+            (cfg->ppm && *cfg->ppm) || (cfg->eeprom && *cfg->eeprom) || cfg->snapshot_in) {
+            free(image);
+            provenance_err("[fubu] expected one flat image without overlays or snapshots\n");
+            *status = 2; return BT_EXIT;
+        }
+        dct3_write_bytes(run->c, FLASH_BASE, image, (size_t)mcu_sz);
+        free(image);
+    } else mcu_sz = fw_load(run->c, run->path, FLASH_BASE, &split_mcu);
     if (!mcu_sz) { *status = 2; return BT_EXIT; }
 
     // Select the model profile from the loaded MCU image: MODEL=<name> override,
     // else autodetect by product code + real image size, else the 3310 default.
     run->prof = cfg->model ? model_by_name(cfg->model) : NULL;
+    if (run->fubu && cfg->model && !run->prof) {
+        provenance_err("[fubu] unknown MODEL override\n");
+        *status = 2; return BT_EXIT;
+    }
     if (!run->prof) run->prof = model_detect(run->c->ram + FLASH_BASE, (uint32_t)mcu_sz);
+    if (run->fubu && (!run->prof || run->prof->mem.flash_size != (uint32_t)mcu_sz ||
+        (!cfg->model && !run->prof->ident.match && !run->prof->ident.match2))) {
+        provenance_err("[fubu] no matching full-size profile. Set MODEL for unlabelled images.\n");
+        *status = 2; return BT_EXIT;
+    }
     if (!run->prof) run->prof = model_default();
     if (split_mcu && mcu_sz < run->prof->mem.flash_size)
         memset(run->c->ram + FLASH_BASE + mcu_sz, 0xff, run->prof->mem.flash_size - mcu_sz);
@@ -3964,13 +4006,13 @@ static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run
     // kill_faid_check, or any FAID/feature poke) passes the boot integrity check
     // instead of warm-rebooting (reset reason 4). No-op on an unpatched image, so
     // stock boots stay byte-identical. FLASHCKSUM_RAW=1 opts out (A/B the fault).
-    if (!cfg->flashcksum_raw && dct3_fix_mcu_checksum(run->c))
+    if (!run->fubu && !cfg->flashcksum_raw && dct3_fix_mcu_checksum(run->c))
         provenance_out("  cksum  : MCU flash-region checksum repaired (patched image @0x200022)\n");
     // Resolve the persistent identity after image overlays but before machine
     // construction. C54x register publication happens before machine_init because
     // that bridge latches its COBBA identity registers at initialization; the typed
     // machine identity is still installed after machine_init for HLE and snapshots.
-    if (run->prof->rom6_identity && run->prof->dsp == &mad2_dsp_rom6 &&
+    if (!run->fubu && run->prof->rom6_identity && model_defaults_to_rom6(run->prof) &&
         run->prof->mem.eeprom_base >= FLASH_BASE) {
         long flash_span = mcu_sz;
         if (eeprom_span > 0 && run->prof->mem.eeprom_size) {
@@ -3988,7 +4030,7 @@ static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run
     // loaded image before machine construction, headless and GUI alike.
     {
         int di;
-        for (di = 0; di < 4; ++di) {
+        for (di = 0; !run->fubu && di < 4; ++di) {
             uint32_t desc = run->prof->fw.chunk_descs[di];
             if (!desc) continue;
             {
@@ -4004,6 +4046,11 @@ static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run
             }
         }
     }
+#ifndef DCT3_RELEASE
+    /* Let the programmer see the fully assembled board. Never apply factory
+     * overlays, checksums or provisioning again after a verified download. */
+    if (!boot_trace_board(cfg, run)) { *status = 2; return BT_EXIT; }
+#endif
     provenance_out("\n");
 
     run->h = (Harness) {0};
@@ -4649,6 +4696,9 @@ if (run->gsm_mixed_chain_enabled)
     run->verbose_env = cfg->verbose;
     run->ccverbose_env = cfg->ccverbose;
     boot_power_init(&run->power_events, &run->h.mach, cfg);
+#if defined(DCT3_SDL) && !defined(DCT3_RELEASE)
+    run->power_events.flasher = run->flasher;
+#endif
     run->verbose_all = run->verbose_env ? 1 : 0;
     run->h.mach.mad2.verbose = run->ccverbose_env ? (int)atol(run->ccverbose_env) : 60;
     /* W3: the per-access I/O histogram exists only with a subscription
@@ -5824,8 +5874,25 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
 #ifdef DCT3_SDL
         // Poll controls and service audio at 60 Hz of guest time. The boundary
         // paces against wall time and joins the worker before the GUI reads it.
-        if (run->gui_on && run->h.mach.mad2.rtc_mono >= run->gui_next_frame_cyc) {
+        if (run->gui_on && (run->h.mach.mad2.rtc_mono >= run->gui_next_frame_cyc
+#ifndef DCT3_RELEASE
+            || (run->flasher && flasher_port_held(run->flasher))
+#endif
+            )) {
             if (!boot_trace_gui_boundary(run)) { *status = 2; return BT_EXIT; }
+#ifndef DCT3_RELEASE
+            if (run->flasher) {
+                enum FlasherAction action = boot_cable_poll(&run->power_events,
+                    &run->h.mach, &run->c->cpu, &run->roller_phase, run->steps);
+                if (action == FLASHER_FAILED) { *status = 2; return BT_EXIT; }
+                if (action == FLASHER_REBOOT) return BT_REBOOT;
+                if (action == FLASHER_QUIT) {
+                    run->gui_quit_requested = 1;
+                    run->reason = "GUI window closed during service";
+                    break;
+                }
+            }
+#endif
             run->gui_next_frame_cyc +=
                 (1u + (run->h.mach.mad2.rtc_mono - run->gui_next_frame_cyc) / 216667u) * 216667u;
             GuiInput gi = gui_frame(&run->h.mach, &run->c->cpu,
@@ -5856,6 +5923,15 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
                 break;
             }
             while (gi.paused && !gi.quit) {
+#ifndef DCT3_RELEASE
+                if (run->flasher) {
+                    enum FlasherAction action = boot_cable_poll(&run->power_events,
+                        &run->h.mach, &run->c->cpu, &run->roller_phase, run->steps);
+                    if (action == FLASHER_FAILED) { *status = 2; return BT_EXIT; }
+                    if (action == FLASHER_REBOOT) return BT_REBOOT;
+                    if (action == FLASHER_QUIT) { gi.quit = 1; break; }
+                }
+#endif
                 gi = gui_frame(&run->h.mach, &run->c->cpu,
                                &run->roller_phase, run->steps, NULL);
                 cosim_console_apply_actions(&g_gui_cosim);
@@ -8441,6 +8517,9 @@ static int boot_trace_main(int argc, char **argv)
         if (rc != BT_CONTINUE) goto done;
     }
 done:
+#ifndef DCT3_RELEASE
+    flasher_port_close(run.flasher);
+#endif
     if (dsp_domain_sync_reason(&run.h.mach, DSP_SYNC_SHUTDOWN) != 0) status = 2;
     cosim_console_detach(&g_gui_cosim);
     dsp_domain_detach(&run.h.mach);

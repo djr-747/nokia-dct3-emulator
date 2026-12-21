@@ -67,7 +67,7 @@ typedef struct Dsp54BridgeRfCounterSchedule {
     Dsp54RfCounterStatus match_status;
 } Dsp54BridgeRfCounterSchedule;
 
-/* ROM6 port semantics currently model P0E as an inclusive top and P0F as an
+/* ROM5/6 port semantics model P0E as an inclusive top and P0F as an
  * absolute count compare.  New writes include equality; a matching compare
  * stays armed for the next modulus, with expiry re-armed strictly in the
  * future to avoid repeating the current tick. These timer semantics remain

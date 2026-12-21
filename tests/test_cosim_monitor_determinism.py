@@ -122,17 +122,12 @@ PROFILE_DEFAULTS = {
         # NSM-1 v5.23 with the BLS-2 reads both records 10,136 steps
         # later. On the same executable VBATT=0x2C0 and BSI=0x150 restore
         # the previous pair and ACK. Air frames and payload stay identical.
-        # Native C54x and SIM, NSM-1 v5.23. Both monitor settings retain
-        # frames 2346/2349, the 297-step cursor interval and the full ACK.
-        # The reads shift by 247 MCU instructions and the ACK by 266.
-        # Factory NSM-1 has no saved-channel probe. With the P04 receive
-        # lead the first SCH decodes on frame 1214. The location update
-        # still uses 2346/2349 and the same ACK. The shorter boot changes
-        # both ring cursors and the MCU timestamps. Keep the exact reads.
-        "lu_consumes": [(169, 170, 51065923), (170, 187, 51066220)],
+        # NSM-1 v5.23, native C54x and SIM. Both MAD reset programs
+        # keep frames 2346/2349, the 297-step gap and the same ACK.
+        "lu_consumes": [(183, 184, 51066566), (184, 201, 51066863)],
         "lu_block_fn": 2346,
         "lu_delivery_fn": 2349,
-        "ack_step": 51248936,
+        "ack_step": 51249497,
         "ack_data": "00800321012B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B",
     },
 }

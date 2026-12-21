@@ -1277,7 +1277,7 @@ void c54x_native_tick_fast(void *ctx, const DspTickServices *svc)
         return;
 
     uint64_t end = svc->clock.rtc_mono;
-    if (svc->radio.rf_topology == DSP54_RF_TOPOLOGY_HAGAR &&
+    if (dsp54_rf_topology_has_pa09(svc->radio.rf_topology) &&
         c54x_port_compare_deadline(bc) <= end &&
         bc->dsp_run && bc->cosim_active) {
         c54x_native_tick_before_rf_edge(bc, svc);

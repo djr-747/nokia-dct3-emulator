@@ -30,7 +30,7 @@ cd "$(dirname "$0")"
 #      under that model's version dirs (firmware/<model>/*/v*/*.fls).
 #      (firmware/ is gitignored; the preflight prints the one-line rebuild
 #      when nothing matches.)
-PROFILED="2100 3210 3310 3315 3310v6 3330 3350 3410 3610 5110 5110i 5130 5190 5210 5510 6110 6130 6150 6190 6210 6250 7110 8210 8250 8290 8810 8850 8855 8890"
+PROFILED="2100 3210 3310 3315 3310v6 3330 3350 3390 3410 3610 5110 5110i 5130 5190 5210 5510 6110 6130 6150 6190 6210 6250 7110 8210 8250 8290 8810 8850 8855 8890"
 
 fw_curated() {
   case "$1" in
@@ -47,6 +47,7 @@ fw_curated() {
     # correct address. Runtime identity provisioning then reaches Telstra standby;
     # the former serving image depended on captured live NVRAM and did not register.
     3350)   echo "firmware/3350/NHM-9/v5.22/Nokia 3350 NHM-9 v5.22 A (virgin EEPROM).fls" ;;
+    3390)   echo "firmware/3390/NPB-1/v7.16/Nokia 3390 NPB-1 v7.16 A (EEPROM).fls" ;;
     # Stock WinTesla MCU+PPM with virgin EEPROM and the required pre-EEPROM
     # trailer seed.  The former FAID-off image erased that seed and stopped at
     # "SIM not valid" before RF identity/registration could begin.
@@ -100,6 +101,7 @@ fw_versioned() {
 }
 
 fw_for() {
+  if [ "$1" = fubu ]; then return 0; fi
   if [ -n "${FW_VER:-}" ]; then fw_versioned "$1";
   else fw_curated "$1" || fw_library "$1"; fi
 }
@@ -159,6 +161,10 @@ usage() {
   cat <<EOF
 dct3 launcher — ./run <model> <scenario> [steps] [extra passthrough args]
 
+  full backup    ./run fubu gui FW=/path/backup.fls FLASHPORT=8210
+    Optional FLASHWAIT=1 parks the phone at startup. For an unlabelled
+    full-size image add MODEL=8210 or its actual product profile.
+
   models:     $(all_models)
     profiled (known-good): $PROFILED
     others resolve to the newest firmware/<model>/*/v*/*.fls (build with
@@ -202,6 +208,10 @@ EOF
 [ $# -lt 2 ] && { usage; exit "$([ $# -eq 0 ] && echo 0 || echo 2)"; }
 
 MODEL="$1"; SCEN="$2"; shift 2
+if [ "$MODEL" = fubu ]; then
+  case "$SCEN" in gui|boot) ;; *) echo "run: use fubu gui or fubu boot" >&2; exit 2 ;; esac
+  set -- "$@" FUBU=1
+fi
 if [[ "$MODEL" == 5510 && "$SCEN" == music ]]; then
   exec python3 tools/dsp/mu4_provision.py "$@"
 fi
@@ -352,6 +362,9 @@ fi
 # Explicit image override (derived .tmp images, grafts, test variants).
 # Fails loudly on a missing file — an explicit choice must never silently
 # fall back to the curated pin.
+if [ "$MODEL" = fubu ] && { [ "$FW_EXPLICIT" = 0 ] || [ -n "$FW_VER" ]; }; then
+  echo "run: fubu expects FW=/path/to/full.fls" >&2; exit 2
+fi
 if [ "$FW_EXPLICIT" = 1 ]; then
   if [ -f "$FW_REQ" ]; then FW="$FW_REQ"; FW_NOTE="override";
   else echo "run: FW image missing: $FW_REQ" >&2; exit 2; fi
@@ -561,7 +574,11 @@ printf  "│  model     %s\n" "$MODEL"
 [ -n "${FW_VER:-}" ] && printf "│  version   %s (override of canonical pin)\n" "$FW_VER"
 case " $PROFILED " in
   *" $MODEL "*) ;;
-  *) printf "│  note      no ModelProfile yet — emulator auto-detects/falls back (experimental)\n" ;;
+  *) if [ "$MODEL" = fubu ]; then
+       printf "│  profile   from full image or explicit MODEL override\n"
+     else
+       printf "│  note      no ModelProfile yet — emulator auto-detects/falls back (experimental)\n"
+     fi ;;
 esac
 printf  "│  scenario  %s — %s\n" "$SCEN" "$DESC"
 printf  "│  firmware  %s%s\n" "$FW" "${FW_NOTE:+  ($FW_NOTE)}"

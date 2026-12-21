@@ -1357,10 +1357,13 @@ bool dsp_boot_radio_rom6_start_sweep(DspBootRadio *radio, uint64_t now, DspBootR
     }
     if (sweep->phase != ROM6_SWEEP_IDLE)
         return false;
-    const bool gsm_after_probe = request == BOOT_ROM6_SWEEP_GSM900 &&
-        radio->rom6_window == ROM6_CANDIDATE_DONE && !radio->rom6_hunt.report_pending &&
-        !radio->open && !radio->rom6_follow.started;
-    if (radio->anchored && (!radio->started || gsm_after_probe)) {
+    /* NPB-1 first probes its saved carrier (0x56), consumes the miss
+     * (0x8A), then requests a full PCS survey (0x55 mode 0x0408).
+     * Both single-band surveys can start after a completed probe. */
+    const bool single_band = request == BOOT_ROM6_SWEEP_GSM900 || request == BOOT_ROM6_SWEEP_PCS;
+    const bool after_probe = single_band && radio->rom6_window == ROM6_CANDIDATE_DONE &&
+        !radio->rom6_hunt.report_pending && !radio->open && !radio->rom6_follow.started;
+    if (radio->anchored && (!radio->started || after_probe)) {
         const uint64_t origin = now - now % GSM_QS_PER_MCU_CYCLE;
         radio->rom6_window = ROM6_BOOT_WINDOW;
         radio->command = 0;
@@ -2127,8 +2130,17 @@ bool dsp_boot_rom6_direct_sch_contract_test(void)
     // A missing SCH must leave the handset free to request a full sweep.
     radio.rx_deadline = radio.window_close;
     const DspBootRadioAction missed = dsp_boot_radio_advance(&radio, 6u, radio.window_close, NULL, false);
-    return missed.op == DSP_BOOT_RADIO_CLOSE && radio.rom6_hunt.report_pending &&
-           !radio.rom6_follow.started && radio.rom6_window == ROM6_CANDIDATE_DONE;
+    if (missed.op != DSP_BOOT_RADIO_CLOSE || !radio.rom6_hunt.report_pending ||
+        radio.rom6_follow.started || radio.rom6_window != ROM6_CANDIDATE_DONE)
+        return false;
+    const uint64_t now = radio.window_close + FRAME_RTC;
+    if (dsp_boot_radio_rom6_start_sweep(&radio, now, BOOT_ROM6_SWEEP_PCS))
+        return false;
+    radio.rom6_hunt.report_pending = 0;
+    return dsp_boot_radio_rom6_start_sweep(&radio, now, BOOT_ROM6_SWEEP_PCS) &&
+           radio.rom6_sweep.mode == BOOT_ROM6_SWEEP_PCS &&
+           radio.rom6_sweep.phase == ROM6_SWEEP_PREAMBLE &&
+           !dsp_boot_radio_rom6_start_sweep(&radio, now, BOOT_ROM6_SWEEP_PCS);
 }
 
 bool dsp_boot_paging_contract_test(void)

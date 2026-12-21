@@ -211,6 +211,9 @@ int main(void) {
     {
         Dsp54ImageSelection rom4 = selection_for("5110");
         Dsp54ImageSelection rom6 = selection_for("8210");
+        setenv("DSP54_IMAGE", "firmware/dsp/rom5/program.be16", 1);
+        Dsp54ImageSelection rom5 = selection_for("8210");
+        unsetenv("DSP54_IMAGE");
         Dsp54ImageSelection bad = rom6;
         Dsp54BridgeImageLoadResult loaded;
         Dsp54 *dsp = NULL;
@@ -223,6 +226,13 @@ int main(void) {
               dsp54_bridge_load_selected_image(&bad, 0, &dsp, &loaded) != 0 &&
               dsp && dsp == live && dsp54_data_peek(dsp, 0xB041) == 0x3986);
         CHECK("8210 installs the ROM6 table after the failed attempt",
+              !dsp54_bridge_load_selected_image(&rom6, 0, &dsp, &loaded) &&
+              dsp && dsp54_data_peek(dsp, 0xB041) == 0x2EC6);
+        CHECK("8210 ROM5 installs the acquired data table and upload dispatch",
+              !dsp54_bridge_load_selected_image(&rom5, 0, &dsp, &loaded) &&
+              dsp && dsp54_data_peek(dsp, 0xB041) == 0x10AE &&
+              dsp54_data_peek(dsp, 0xB426) == 0x987B);
+        CHECK("returning to the 8210 default restores the ROM6 table",
               !dsp54_bridge_load_selected_image(&rom6, 0, &dsp, &loaded) &&
               dsp && dsp54_data_peek(dsp, 0xB041) == 0x2EC6);
         dsp54_destroy(dsp);

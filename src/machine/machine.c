@@ -16,7 +16,7 @@ extern void c54x_backend_set_tick_resolver(DspTickServices (*fn)(const void *));
 
 /* Shared device-construction body (selection already resolved by the caller). */
 static void mad2_init_body(Mad2 *m, const ModelProfile *prof, const DspOps *dsp_sel,
-                           int warm, void *existing_backend);
+                           Dsp54RfProtocol protocol, int warm, void *existing_backend);
 
 /* machine_from_mad2() recovers the owner by container cast: Mad2 must sit
  * at offset zero in Dct3Machine. */
@@ -160,6 +160,12 @@ int machine_install_scan_cell(Dct3Machine *m, const char *carrier,
     return cobba_rf_install_scan_cell(&owner, &scan, -66);
 }
 
+static Dsp54RfProtocol default_board_protocol(const ModelProfile *prof)
+{
+    const Dsp54ImageSpec *image = prof ? dsp54_image_spec(prof->dsp_image_default) : NULL;
+    return image ? image->protocol : DSP54_RF_PROTOCOL_UNKNOWN;
+}
+
 /* DSP-ROM generation tag for the log origin (MDI unification): rom= names
  * the DSP side, never the MCU firmware. The catalog-selected protocol is the
  * source of truth for co-sim; DSPROMVER=<d> remains the explicit diagnostic
@@ -171,16 +177,12 @@ static const char *dsp_rom_tag(const ModelProfile *prof, int is_cosim,
     unsigned digit = 0;
     if (e && e[0] >= '1' && e[0] <= '9' && !e[1]) digit = (unsigned)(e[0] - '0');
     else {
-        Dsp54RfProtocol protocol = DSP54_RF_PROTOCOL_UNKNOWN;
-        if (selection)
-            protocol = selection->protocol;
-        else if (prof) {
-            const Dsp54ImageSpec *image =
-                dsp54_image_spec(prof->dsp_image_default);
-            protocol = image ? image->protocol : DSP54_RF_PROTOCOL_UNKNOWN;
-        }
+        Dsp54RfProtocol protocol = selection
+            ? selection->protocol : default_board_protocol(prof);
         if (protocol == DSP54_RF_PROTOCOL_ROM4)
                 digit = 4u;
+        else if (protocol == DSP54_RF_PROTOCOL_ROM5)
+                digit = 5u;
         else if (protocol == DSP54_RF_PROTOCOL_ROM6)
                 digit = 6u;
         else if (!is_cosim && prof &&
@@ -223,6 +225,14 @@ Dsp54ImageResolveError machine_init_with_image_request(
     if ((m->dsp_image.has_override || m->dsp_image.has_protocol_override) &&
         m->dsp_image.error != DSP54_IMAGE_RESOLVE_OK)
         return m->dsp_image.error;
+    /* The high-level responder implements only the default board. */
+    if (!is_cosim && m->dsp_image.error == DSP54_IMAGE_RESOLVE_OK &&
+        (m->dsp_image.protocol == DSP54_RF_PROTOCOL_ROM5 ||
+         (prof && prof->alternate_board.protocol != DSP54_RF_PROTOCOL_UNKNOWN &&
+          m->dsp_image.protocol == prof->alternate_board.protocol))) {
+        m->dsp_image.error = DSP54_IMAGE_RESOLVE_COSIM_REQUIRED;
+        return m->dsp_image.error;
+    }
     if (is_cosim && m->dsp_image.load_error != DSP54_IMAGE_RESOLVE_OK)
         return m->dsp_image.load_error;
     /* A native C54x composition cannot proceed with an unbound profile
@@ -246,7 +256,7 @@ Dsp54ImageResolveError machine_init_with_image_request(
                            dsp_rom_tag(prof, is_cosim, &m->dsp_image));
     }
     machine_cobba_init(m, prof);
-    mad2_init_body(&m->mad2, prof, m->dsp_selected, 0, NULL);
+    mad2_init_body(&m->mad2, prof, m->dsp_selected, m->dsp_image.protocol, 0, NULL);
     machine_cobba_install(m);
     (void)machine_dsp_services_ref(m);
     /* ... and mirror it into mad2.dsp_override TRANSITIONALLY. Mad2-field
@@ -344,9 +354,8 @@ void machine_restore_flash_after_reset(Dct3Machine *mach, const FlashState *save
 
 /* DSP backend SELECTION policy, owned by Dct3Machine (slice 3.2; remote
  * bridge deleted in Phase 9C — local backends only). The image catalog and
- * lifecycle own image validation; this composition edge only selects the
- * native C54x adapter when explicitly requested, or the verified 5110
- * fallback when it is not. */
+ * lifecycle own image validation. Explicit co-simulation has priority
+ * over the factory board's high-level engine. */
 const DspOps *machine_select_dsp(const ModelProfile *prof) {
 #if DCT3_HAS_C54X
     if (getenv("DSP54_COSIM") != NULL) {
@@ -365,7 +374,13 @@ const DspOps *machine_select_dsp(const ModelProfile *prof) {
         return &mad2_dsp_rom4;
     }
 #endif
+    if (model_defaults_to_rom6(prof) && !prof->dsp)
+        return &mad2_dsp_rom6;
     return NULL;
+}
+
+static bool embedded_dsp(const DspOps *d) {
+    return d == &mad2_dsp_rom4 || d == &mad2_dsp_rom6;
 }
 
 void mad2_init(Mad2* m, const ModelProfile* prof) {
@@ -373,23 +388,18 @@ void mad2_init(Mad2* m, const ModelProfile* prof) {
     // uses the shared policy, but this bare-Mad2 API has no image-selection
     // result channel. Production shells use machine_init() for DSP54_IMAGE
     // override rejection before constructing any HLE/backend state.
-    mad2_init_body(m, prof, machine_select_dsp(prof), 0, NULL);
+    mad2_init_body(m, prof, machine_select_dsp(prof), default_board_protocol(prof), 0, NULL);
 }
 
 static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_sel,
-                           int warm, void *existing_backend) {
+                           Dsp54RfProtocol protocol, int warm, void *existing_backend) {
     memset(m, 0, sizeof(*m));
     m->model = prof;
+    m->board_protocol = protocol;
     m->dsp_override = dsp_sel;
     // Active backend (override else model default): the resolution
     // mad2_active_dsp() would compute — init consumers take this (10A-11).
     const DspOps *dsp_active = dsp_sel ? dsp_sel : (prof ? prof->dsp : 0);
-    // No further engine *selection* beyond the bridge / ROM-4 cosim selection (see
-    // machine_select_dsp): the DSP engine is the profile's .dsp,
-    // organised by ROM revision (src/mad2/dsp/): mad2_dsp_rom6 for the ROM-6 family
-    // (3310/33xx/34xx/52xx/55xx/62xx/71xx/82xx/885x/8890/2100), mad2_dsp_rom4 for the
-    // ROM-4 set (5110/6110/3210 + variants); the native 5110 profile binds the
-    // mad2_dsp_c54x cosim directly.
     rom6_reset(m);      // explicit per-boot build of the rom6 engine state (memset already zeroed it)
     // The embedded ROM-4 reset uses only its own state. The legacy entry
     // point can initialize a bare Mad2 without machine-owned DSP services.
@@ -619,7 +629,7 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
        * and freeing it later would abort (not a malloc address). */
       if (warm) {
           m->dsp_backend = existing_backend;
-      } else if (d && d->init && d != &mad2_dsp_rom4 && d != &mad2_dsp_rom6) {
+      } else if (d && d->init && !embedded_dsp(d)) {
           // Flipped init (10C): the backend allocates its instance; store it
           // via the ownership root — embedded rom4/rom6 ctx is fixed, the
           // generic slot is m->dsp_backend.
@@ -699,7 +709,7 @@ void machine_warm_reset_rebuild(Dct3Machine *mach, void *backend,
                                 const MachineWarmResetCapsule *capsule) {
     const ModelProfile *profile = mach->mad2.model;
     const MachinePowerInputs power_inputs = machine_save_power_inputs(mach);
-    mad2_init_body(&mach->mad2, profile, mach->dsp_selected, 1, backend);
+    mad2_init_body(&mach->mad2, profile, mach->dsp_selected, mach->dsp_image.protocol, 1, backend);
     machine_restore_power_inputs(mach, power_inputs);
     machine_restore_external_eeprom(mach, &capsule->eeprom);
     machine_restore_flash_after_reset(mach, &capsule->flash);
@@ -749,7 +759,7 @@ void mad2_dsp_backend_destroy(Mad2* m, const DspOps *dsp) {
     /* Embedded contexts (rom4/rom6) live inside Mad2: nothing heap-owned to
      * free (mirrors the init guard; free()ing them aborts). c54x owns its
      * m->dsp_backend slot and destroys it here. */
-    if (d == &mad2_dsp_rom4 || d == &mad2_dsp_rom6) return;
+    if (embedded_dsp(d)) return;
     d->destroy(machine_dsp_ctx(m, d));
     m->dsp_backend = NULL;
 }
@@ -847,8 +857,7 @@ DspHostServices *machine_dsp_services_ref(Dct3Machine *mach) {
         s.radio.dsp_image_id = (uint8_t)mach->dsp_image.id;
         s.radio.dsp_image_error = (uint8_t)mach->dsp_image.error;
         s.radio.dsp_image_protocol = (uint8_t)mach->dsp_image.protocol;
-        s.radio.rf_topology = m->model
-            ? (uint8_t)m->model->rf_topology : 0u;
+        s.radio.rf_topology = (uint8_t)model_dsp_board(m->model, mach->dsp_image.protocol).rf_topology;
         s.observer.mach = mach;
         s.observer.mcu_pc = m->cur_io_pc;
         /* Publish the snapshot for the ref/fast path (machine-owned
@@ -904,7 +913,7 @@ static DspTickServices machine_dsp_tick_services_clocked(Dct3Machine *mach,
             .dsp_image_id = (uint8_t)mach->dsp_image.id,
             .dsp_image_error = (uint8_t)mach->dsp_image.error,
             .dsp_image_protocol = (uint8_t)mach->dsp_image.protocol,
-            .rf_topology = model ? (uint8_t)model->rf_topology : 0u,
+            .rf_topology = (uint8_t)model_dsp_board(model, mach->dsp_image.protocol).rf_topology,
         },
     };
 }

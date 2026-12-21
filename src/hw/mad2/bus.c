@@ -127,13 +127,12 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
         uint8_t kp_col = m->model->keypad.col_port ? m->model->keypad.col_port : 0x2A;
         if ((addr - MMIO_BASE) == kp_col) { m->keypad.reads++; return kbd_cols(&m->keypad); }
         switch (addr - MMIO_BASE) {
-            case 0x00:                                   // MAD2 ASIC version (read-only)
-                // Firmware copies this to the DSP shared-mem ASIC-ID slot 0x101E2
-                // (0x2BB6DE) + NetMonitor. 3310 v5.79 real-HW value = 0xA1 (was 0x00,
-                // which the DSP/NetMon then saw as a bogus ASIC ID). 0 = unset -> legacy
-                // RAM fallthrough (unconfirmed models).
-                if (m->model->asic.asic_version) return m->model->asic.asic_version;
+            case 0x00: {  // Read-only MAD2 revision, also copied to the DSP and NetMonitor.
+                // Measured A1 on 3310 v5.79. Zero keeps the legacy RAM fallthrough.
+                uint8_t revision = model_dsp_board(m->model, m->board_protocol).asic_version;
+                if (revision) return revision;
                 break;
+            }
             case 0x01: return m->reset_ctrl;             // MCU reset ctrl: bit0 powerup latch
             case 0x02:                                   // DSP reset control
                 // Once the firmware releases the DSP (sets bit0, RMW at 0x2BAE22), real HW

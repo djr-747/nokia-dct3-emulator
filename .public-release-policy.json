@@ -8,6 +8,7 @@
     "0b419004109ebdfe0272789be68f4796a001daf1",
     "117be1ebd587584ff785274069ab93ba3b711fc8",
     "11b153012af9552ec698b1049c67c20a6db8fbb4",
+    "2b784950d9dc89705aaf7353b1d46603a5a282ad",
     "3dcf56c5ead4e4fc19eefd9cc6aee7f09125539a",
     "43c4418f24f319740713562f749202753ec4134b",
     "52144323a41c6bca6be1f0b433c627e0ec81f8b5",
@@ -18,6 +19,7 @@
     "8dd17d9d40c0dfb7af121973459a42dc0038079c",
     "9f069d0358a442dc134e079b603dd5ea2e35e856",
     "a05a1e96a8c36ec5a47e1ea059d15afa54ca5739",
+    "a40e992938bc894f0272e314cb5b1015b85ed73c",
     "a760340bbcdf5be5acac66a6f1ba17306a236136",
     "b54f6d2c4078cb180dccb0656f0d57bda96ae5c2",
     "cd27b0059ff55471a0074b1580e572d85411d284",
@@ -802,8 +804,8 @@
       "review": "Procedural signal only; regenerated bit-for-bit; no recording, firmware or external vector input"
     },
     "web/dct3.wasm": {
-      "sha256": "179b80140c5428d17e8229355e570af93093f96818d7e2317c9661d0e432dffe",
-      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:3ecf3d9d0ee0698b58e9fb4624a685f9c3f7e7b4ceb9aefc31a0bc0a22c53db8",
+      "sha256": "244ea49825eacc142b14be82cd26505f1468a6852e8632a4e59f119f62e8ba83",
+      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:90c76fca61745f6a7110a78f7b37f88ca7eda46331b174e10fbbc3cf9d4d4ca1",
       "compiler": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 5.0.7 (263db4cffa6f9fc2ec514a70abac81362ea41849)",
       "license": "See LICENSE and retained third_party dependency notices",
       "review": "WEB_FW= WEB_COSIM=1 WEB_HLE=1; JS/WASM byte-identical rebuild; module smoke passed; complete I2C userdata verified in initialized memory",

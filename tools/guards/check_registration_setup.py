@@ -53,7 +53,8 @@ EXPECTED_SERVICE_PC = 0x0021FFA0
 # NSE-1 v5.30 reaches service 1,094 instructions earlier after restoring
 # settings. Replaying the previous chip on the same binary gives 43,048,404.
 # Both reach the same PC, register and hold the identical standby display.
-EXPECTED_SERVICE_STEP = 43_047_310
+# Both MAD reset programs place the service store five steps later.
+EXPECTED_SERVICE_STEP = 43_047_315
 EXPECTED_STEPS = 50_000_000
 EXPECTED_3310_STEPS = 100_000_000
 
@@ -138,6 +139,8 @@ def check_3310_trace(trace: Path, env_manifest: Path, steps: int) -> int:
         if not env.get(name, "").startswith("/"):
             errors.append(f"{name} must be an absolute path")
 
+    first_scan: tuple[int, int] | None = None
+    first_list: tuple[int, int] | None = None
     requests: list[tuple[int, int]] = []
     replies: list[tuple[int, int]] = []
     successes: list[tuple[int, int]] = []
@@ -177,7 +180,20 @@ def check_3310_trace(trace: Path, env_manifest: Path, steps: int) -> int:
                 direction = match["direction"].lower()
                 operation = int(match["op"], 16)
                 length = int(match["len"])
-                if direction == "d2m" and operation == 0x80 and length == 14:
+                # The stored-network search can issue 56h before any power
+                # report. Check the first ranked list after 8Bh. This clean
+                # fixture transmits on ARFCN 1 alone. A good SCH on the
+                # first try can hide a long queue of vacant carriers.
+                if direction == "d2m" and operation == 0x8B and length == 162:
+                    if first_scan is None:
+                        first_scan = event
+                elif (direction == "m2d" and operation == 0x56
+                      and first_scan is not None and first_list is None):
+                    first_list = event
+                    data = re.search(r"\bdata=([0-9A-Fa-f]+)\b", line)
+                    if length != 160 or not data or data[1].upper() != "0001" + "FFFF" * 79:
+                        errors.append(f"line {line_number}: ranked op=56 must contain only ARFCN 1")
+                elif direction == "d2m" and operation == 0x80 and length == 14:
                     requests.append(event)
                 elif direction == "m2d" and operation == 0x02:
                     replies.append(event)
@@ -212,6 +228,12 @@ def check_3310_trace(trace: Path, env_manifest: Path, steps: int) -> int:
         if success is not None:
             chain = request, reply, success
             break
+    if first_scan is None or first_list is None:
+        errors.append("missing op=8B power report followed by ranked op=56")
+    elif first_scan[1] >= first_list[1] or (
+        chain is not None and (first_list[0] >= chain[0][0] or first_list[1] >= chain[0][1])
+    ):
+        errors.append("expected op=8B, ranked op=56, then op=80/14 in step order")
     if chain is None:
         if not requests:
             errors.append("missing D2M op=80 len=14 registration request")
@@ -230,7 +252,7 @@ def check_3310_trace(trace: Path, env_manifest: Path, steps: int) -> int:
     print(f"PASS {trace}")
     assert chain is not None
     print(f"budget={steps} op80_request_step={chain[0][1]} op02_step={chain[1][1]} op80_success_step={chain[2][1]}")
-    print("invariants=ordered-MDI-registration,no-reset,no-postmortem,no-halt,budget-reached")
+    print("invariants=single-carrier-search,ordered-MDI-registration,no-reset,no-postmortem,no-halt,budget-reached")
     return 0
 
 

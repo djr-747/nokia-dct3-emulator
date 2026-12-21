@@ -54,6 +54,15 @@
       "flash_sha256": "bd7bf2572408edbd3f6c726f9223028ebf83d06f4a677c792e0e1bd5ad8b665c",
       "previous_sha256": "14274b57e2b599cccdabc986344bb86a783126e7d9a76712c87f5a642e4201e5"
     },
+    "3390": {
+      "product": "NPB-1",
+      "version": "7.16",
+      "storage": "flash",
+      "bytes": 196608,
+      "sha256": "e0327c0bd5750e571cec6a8889bb9161c4cb3829a857df8e40077500d91c49a2",
+      "flash_sha256": "5957160ce816cd217a028f5f8fb121b12cadcedacaf1585611c1a5d434b37448",
+      "previous_sha256": "e0327c0bd5750e571cec6a8889bb9161c4cb3829a857df8e40077500d91c49a2"
+    },
     "3410": {
       "product": "NHM-2",
       "version": "5.46",

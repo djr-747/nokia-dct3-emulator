@@ -32,6 +32,8 @@ static const char MACHSNAP_MAGIC[8] = { 'D','C','T','3','M','A','C','H' };
 // Image header: magic[8] version u32 nsec u32 flags u32 mcu_steps u64
 // ram_fnv u64 (36 bytes, explicit little-field order).
 #define MACHSNAP_NSEC 6u
+// Zero retains the original schema-13 header after the vector overlay is removed.
+#define MACHSNAP_ARM_BOOT_MAPPED 1u
 
 typedef struct {
     uint64_t signature;
@@ -112,6 +114,14 @@ uint64_t mach_fnv1a(const uint8_t* p, size_t n) {
     uint64_t h = 1469598103934665603ull;
     for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; }
     return h;
+}
+
+// While the overlay is live, the next instruction can come from the
+// selected page. Bind it to the snapshot without storing the ROM bytes.
+// Older snapshots taken after remapping retain the same zero flags.
+static uint32_t boot_page_flags(const DCT3Core *c) {
+    uint64_t hash = mach_fnv1a(c->arm_boot.bytes, DCT3_ARM_BOOT_BYTES);
+    return ((uint32_t)hash << 1) | MACHSNAP_ARM_BOOT_MAPPED;
 }
 
 void mach_arm_pack(MachSnapArm* a, const struct ARMCore* cpu) {
@@ -313,7 +323,7 @@ int machsnap_write_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
         if (fwrite(MACHSNAP_MAGIC, 1, 8, f) != 8) rc = -1;
         if (rc == 0) rc = snap_w32(f, MACHSNAP_VERSION);
         if (rc == 0) rc = snap_w32(f, MACHSNAP_NSEC + have_replay + (peer_size != 0));
-        if (rc == 0) rc = snap_w32(f, 0u);   // flags, reserved
+        if (rc == 0) rc = snap_w32(f, c->boot_rom_mapped ? boot_page_flags(c) : 0u);
         if (rc == 0) rc = snap_w64(f, (uint64_t)steps);
         if (rc == 0) rc = snap_w64(f, fnv);
         if (rc == 0) rc = snap_wsection(f, "ARM", 1u, &arm, (uint32_t)sizeof arm);
@@ -384,8 +394,12 @@ long machsnap_load_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
         snap_r32(f, &version) != 0 || version != MACHSNAP_VERSION ||
         snap_r32(f, &nsec) != 0 || snap_r32(f, &flags) != 0 ||
         snap_r64(f, &mcu_steps) != 0 || snap_r64(f, &ram_fnv) != 0 ||
-        flags != 0u || nsec < MACHSNAP_NSEC || nsec > MACHSNAP_NSEC + 2u) {
+        nsec < MACHSNAP_NSEC || nsec > MACHSNAP_NSEC + 2u) {
         fprintf(stderr, "[mach] %s: bad header (not a current machine snapshot)\n", path);
+        fclose(f); return -1;
+    }
+    if (flags && flags != boot_page_flags(c)) {
+        fprintf(stderr, "[mach] %s: reset page differs from the snapshot\n", path);
         fclose(f); return -1;
     }
     if (dsp_domain_sync_reason(mach, DSP_SYNC_SNAPSHOT) != 0) {
@@ -526,6 +540,7 @@ dup:
         memcpy(c->ram, ram, DCT3_RAM_SIZE);
         mach_arm_unpack(&c->cpu, &arm);
         mach_machine_rebind(mach, &pod, &reb);
+        dct3_map_arm_boot_rom(c, (flags & MACHSNAP_ARM_BOOT_MAPPED) != 0);
         dct3_refresh_io2_fetch(c);
         int rc_c = cobba_rf_snapshot_load(&mach->cobba_rf, cobba, cobba_len,
                                           have_peer);

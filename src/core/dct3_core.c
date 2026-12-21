@@ -9,11 +9,27 @@
 // is big-endian; the vendored fetch macros are set to BE accordingly).
 
 #include "core/dct3_core.h"
+#include "core/mad_arm_boot.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 #include <mgba/internal/arm/isa-inlines.h>
+
+// The internal half-megabyte repeats at +080000h (NSE-5, table 15).
+// Keep the ROM separate from the vector RAM underneath it. A bus write in
+// the bootstrap changes the mapping while two instructions are in flight.
+static inline uint32_t internal_address(uint32_t a) {
+    return a & (DCT3_RAM_MASK ^ 0x80000u);
+}
+static inline bool boot_address(const DCT3Core *c, uint32_t a) {
+    return c->boot_rom_mapped && internal_address(a) < DCT3_ARM_BOOT_WINDOW;
+}
+
+static inline const uint8_t *read_ptr(const DCT3Core *c, uint32_t a) {
+    if (boot_address(c, a)) return c->arm_boot.bytes + (a & (DCT3_ARM_BOOT_BYTES - 1u));
+    return c->ram + a;
+}
 
 // --- Raw RAM access: big-endian, bounds-masked, alignment-forced -------------
 // The DCT3/MAD2 ARM7TDMI runs big-endian (BE-32, word-invariant), so words and
@@ -23,16 +39,16 @@
 
 static inline uint32_t ram_rd32(DCT3Core* c, uint32_t a) {
     a = (a & DCT3_RAM_MASK) & ~3u;
-    const uint8_t* p = c->ram + a;
+    const uint8_t* p = read_ptr(c, a);
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 static inline uint16_t ram_rd16(DCT3Core* c, uint32_t a) {
     a = (a & DCT3_RAM_MASK) & ~1u;
-    const uint8_t* p = c->ram + a;
+    const uint8_t* p = read_ptr(c, a);
     return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
 }
 static inline uint8_t ram_rd8(DCT3Core* c, uint32_t a) {
-    return c->ram[a & DCT3_RAM_MASK];   // byte addressing is natural in BE-32
+    return *read_ptr(c, a & DCT3_RAM_MASK);
 }
 static inline void ram_wr32(DCT3Core* c, uint32_t a, uint32_t v) {
     a = (a & DCT3_RAM_MASK) & ~3u;
@@ -103,6 +119,13 @@ static inline uint32_t io_rd(DCT3Core* c, uint32_t addr, int size, uint32_t v) {
     return v;
 }
 static inline void io_wr(DCT3Core* c, uint32_t addr, int size, uint32_t v) {
+    // The observed bootstrap programs BUSC byte 2 before the BX. Model
+    // the selection change only. Individual wait-state fields are unknown.
+    if (c->boot_rom_mapped) {
+        const uint32_t first = internal_address(addr) & ~(uint32_t)(size - 1);
+        if (0x40002u - first < (uint32_t)size)
+            dct3_map_arm_boot_rom(c, false);
+    }
     if (c->io_write && in_io(c, addr)) {
         c->io_write(c->io_ctx, instr_pc(&c->cpu), addr, size, v);
         if (in_io2(c, addr) && c->io2_fetch) dct3_refresh_io2_fetch(c);
@@ -146,7 +169,7 @@ static void mem_store32(struct ARMCore* cpu, uint32_t address, int32_t value, in
     if (c->mem_trace)
         c->mem_trace(c->mem_trace_ctx, instr_pc(&c->cpu), address, 4,
                      ram_rd32(c, address), (uint32_t)value, 1);
-    if (!in_io2(c, address)) ram_wr32(c, address, (uint32_t)value);  // flash: handler owns the store
+    if (!in_io2(c, address) && !boot_address(c, address)) ram_wr32(c, address, (uint32_t)value);
     io_wr(c, address, 4, (uint32_t)value);
 }
 static void mem_store16(struct ARMCore* cpu, uint32_t address, int16_t value, int* cycles) {
@@ -155,7 +178,7 @@ static void mem_store16(struct ARMCore* cpu, uint32_t address, int16_t value, in
     if (c->mem_trace)
         c->mem_trace(c->mem_trace_ctx, instr_pc(&c->cpu), address, 2,
                      ram_rd16(c, address), (uint16_t)value, 1);
-    if (!in_io2(c, address)) ram_wr16(c, address, (uint16_t)value);
+    if (!in_io2(c, address) && !boot_address(c, address)) ram_wr16(c, address, (uint16_t)value);
     io_wr(c, address, 2, (uint16_t)value);
 }
 static void mem_store8(struct ARMCore* cpu, uint32_t address, int8_t value, int* cycles) {
@@ -164,7 +187,7 @@ static void mem_store8(struct ARMCore* cpu, uint32_t address, int8_t value, int*
     if (c->mem_trace)
         c->mem_trace(c->mem_trace_ctx, instr_pc(&c->cpu), address, 1,
                      ram_rd8(c, address), (uint8_t)value, 1);
-    if (!in_io2(c, address)) ram_wr8(c, address, (uint8_t)value);
+    if (!in_io2(c, address) && !boot_address(c, address)) ram_wr8(c, address, (uint8_t)value);
     io_wr(c, address, 1, (uint8_t)value);
 }
 
@@ -222,7 +245,7 @@ static uint32_t mem_storeMultiple(struct ARMCore* cpu, uint32_t base, int mask,
             if (c->mem_trace)
                 c->mem_trace(c->mem_trace_ctx, instr_pc(&c->cpu), addr, 4,
                              ram_rd32(c, addr), (uint32_t)cpu->gprs[i], 1);
-            if (!in_io2(c, addr)) ram_wr32(c, addr, (uint32_t)cpu->gprs[i]);
+            if (!in_io2(c, addr) && !boot_address(c, addr)) ram_wr32(c, addr, (uint32_t)cpu->gprs[i]);
             io_wr(c, addr, 4, (uint32_t)cpu->gprs[i]);
             addr += 4;
             if (cycles) *cycles += 1;
@@ -266,6 +289,21 @@ static void mem_setActiveRegion(struct ARMCore* cpu, uint32_t address) {
     cpu->memory.activeNonseqCycles32 = 1;
     cpu->memory.activeSeqCycles16 = 1;
     cpu->memory.activeNonseqCycles16 = 1;
+}
+
+bool dct3_set_arm_boot_rom(DCT3Core *core, const uint8_t *page, size_t size) {
+    if (!core || core->boot_rom_mapped || size != (page ? DCT3_ARM_BOOT_BYTES : 0u))
+        return false;
+    memcpy(core->arm_boot.bytes, page ? page : mad_arm_boot, DCT3_ARM_BOOT_BYTES);
+    return true;
+}
+
+void dct3_map_arm_boot_rom(DCT3Core *core, bool mapped) {
+    if (core->boot_rom_mapped == mapped) return;
+    core->boot_rom_mapped = mapped;
+    // Do not refill prefetch here. This may be a mid-instruction bus
+    // transition or the restoration of a snapshot at the transition.
+    dct3_refresh_io2_fetch(core);
 }
 
 // --- Interrupt-handler vtable ------------------------------------------------
@@ -341,6 +379,7 @@ DCT3Core* dct3_core_create(void) {
 
     ARMSetComponents(cpu, &g_master, 0, NULL);
     ARMInit(cpu);
+    dct3_set_arm_boot_rom(core, NULL, 0);
     return core;
 }
 
@@ -449,6 +488,27 @@ void dct3_set_io_range2(DCT3Core* core, uint32_t lo, uint32_t hi) {
     core->io2_hi = hi;
 }
 
+/* Branch refills can straddle the last ROM word and the first word of
+ * API RAM. Resolve each fetch separately until BUSC releases the window.
+ * Keep the independent flash view, including sparse ID reads, available
+ * to a secondary loader running while the boot ROM is still selected. */
+static uint32_t boot_fetch(void *opaque, uint32_t address, int size) {
+    DCT3Core *core = opaque;
+    if (core->boot_flash.words && in_io2(core, address)) {
+        if (core->boot_flash.read)
+            return core->boot_flash.read(core->io2_fetch_ctx, address, size);
+        uint32_t value;
+        uint32_t offset = address & core->boot_flash.mask;
+        if (size == 4) {
+            LOAD_32(value, offset, core->boot_flash.words);
+        } else {
+            LOAD_16(value, offset, core->boot_flash.words);
+        }
+        return value;
+    }
+    return size == 4 ? ram_rd32(core, address) : ram_rd16(core, address);
+}
+
 void dct3_refresh_io2_fetch(DCT3Core* core) {
     uint32_t mask = 0;
     dct3_io2_fetch_read_fn read = NULL;
@@ -457,6 +517,18 @@ void dct3_refresh_io2_fetch(DCT3Core* core) {
     if (words && (mask < 3u || (mask & (mask + 1u)) || ((uintptr_t)words & 3u) ||
                   ((core->io2_lo | core->io2_hi) & 3u) || core->io2_hi <= core->io2_lo))
         abort(); /* an invalid direct image cannot be exposed to CPU fetches */
+    if (core->boot_rom_mapped) {
+        core->boot_flash.words = words;
+        core->boot_flash.mask = mask;
+        core->boot_flash.read = read;
+        core->cpu.memory.fetchOverride = core->arm_boot.words;
+        core->cpu.memory.fetchOverrideMask = DCT3_ARM_BOOT_BYTES - 1u;
+        core->cpu.memory.fetchOverrideLo = 0;
+        core->cpu.memory.fetchOverrideHi = UINT32_MAX;
+        core->cpu.memory.fetchOverrideRead = boot_fetch;
+        core->cpu.memory.fetchOverrideCtx = core;
+        return;
+    }
     core->cpu.memory.fetchOverride = words;
     core->cpu.memory.fetchOverrideMask = mask;
     core->cpu.memory.fetchOverrideLo = core->io2_lo;
@@ -495,9 +567,15 @@ void dct3_core_force_pc_cpsr(DCT3Core* core, uint32_t pc, uint32_t cpsr, uint32_
     cpu->halted = 0;                                   // a halted core (WFI etc.) resumes too
 }
 
-// HLE the MAD boot ROM: drop a single ARM branch at the reset vector (0) that
-// jumps to the flash entry, then reset so the core's own pipeline priming runs.
 void dct3_boot_at(DCT3Core* core, uint32_t entry) {
+    // MAD fetches its normal program at the fixed flash base plus 40h.
+    // The flash byte at +1 and PUP serial status are sampled by ARM code.
+    if (entry == 0x200000u + 0x40u) {
+        dct3_map_arm_boot_rom(core, true);
+        dct3_core_reset(core);
+        return;
+    }
+    dct3_map_arm_boot_rom(core, false);
     uint32_t off = ((entry - 8u) >> 2) & 0x00FFFFFFu;   // 24-bit ARM branch offset
     dct3_write32(core, 0, 0xEA000000u | off);
     dct3_core_reset(core);

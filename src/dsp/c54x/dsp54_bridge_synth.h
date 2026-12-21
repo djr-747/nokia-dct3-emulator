@@ -28,7 +28,7 @@ void dsp54_rf_synth_trace_resolution(const struct Dsp54BridgeCtx *ctx,
 int dsp54_rf_synth_port_write(struct Dsp54BridgeCtx *ctx,
                               uint16_t pa, uint16_t value);
 int dsp54_rf_synth_timed_output_apply(struct Dsp54BridgeCtx *ctx,
-                                      uint16_t lo, uint16_t hi,
+                                      uint16_t p30, uint16_t lo, uint16_t hi,
                                       Dsp54Rom6SynthResult *result);
 
 #endif

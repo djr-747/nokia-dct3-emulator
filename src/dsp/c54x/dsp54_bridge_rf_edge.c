@@ -322,7 +322,7 @@ static void timed_output_deliver(Dsp54BridgeCtx *ctx,
      * Payload interpretation is separate: opaque words supply no RF effect;
      * recognized delivered PLL/configuration updates resolve the chip state. */
     synth_command = dsp54_rf_synth_timed_output_apply(
-        ctx, pending->p31, pending->p32, &resolution);
+        ctx, pending->p30, pending->p31, pending->p32, &resolution);
     if (synth_command < 0) {
         timed_output_fault(ctx, pending, DSP54_TIMED_OUTPUT_FAULT_BOARD_SINK,
                            host_cycle, now);
@@ -330,9 +330,10 @@ static void timed_output_deliver(Dsp54BridgeCtx *ctx,
     }
     event.kind = DSP54_SYNTH_TRACE_TIMED_OUTPUT_TRANSFER;
     if (synth_command > 0) {
-        if (pending->p32 == 0x6000u) {
+        const int summa = dsp54_bridge_summa_selected(ctx);
+        if (!summa && pending->p32 == 0x6000u) {
             event.value = DSP54_SYNTH_RF_EFFECT_PLL_MODE_RX_HOLD;
-        } else if (pending->p32 == 0x4680u) {
+        } else if (!summa && pending->p32 == 0x4680u) {
             Dsp54Rom6GainPhase phase =
                 dsp54_rf_synth_rom6_gain_phase(&ctx->sem.synth.rom6);
             if (phase == DSP54_ROM6_GAIN_ORDINAL)
@@ -379,24 +380,30 @@ int dsp54_bridge_timed_output_port_write(Dsp54BridgeCtx *ctx,
     /* Equal-time writes deliver the old programmed event before replacing
      * its target or any member of the retained raw command tuple. */
     dsp54_bridge_timed_output_service(ctx, now, host_cycle);
-    if (port == 0x30u || port == 0x31u || port == 0x32u)
-        (void)dsp54_bridge_timed_output_stage(&ctx->timed_output,
-                                             port, value);
-    else if (port == 0x04u) {
-        result = dsp54_bridge_timed_output_program(
-            &ctx->timed_output, &ctx->rf_frame_counter.counter,
-            now.mono_cycles, value);
-        if (!timed_output_schedule_is_expected(&ctx->timed_output, result)) {
-            uint8_t status = result == DSP54_TIMED_OUTPUT_UNMATCHABLE
-                ? ctx->timed_output.schedule_status : (uint8_t)result;
-            timed_output_schedule_fault(ctx,
-                status, host_cycle, now);
-        }
-        /* Include-current equality may make the newly programmed target
-         * due at this same timestamp. */
-        dsp54_bridge_timed_output_service(ctx, now, host_cycle);
+    if (port != 0x04u) {
+        Dsp54BridgeTimedOutput *output = &ctx->timed_output;
+        if (!dsp54_bridge_timed_output_stage(output, port, value))
+            return 0;
+        /* NSE-8 programs P04 once during a scan, then writes successive
+         * 23-bit transfers. A complete word reuses that compare. P32
+         * never tunes the receiver ahead of the programmed edge. */
+        if (port != 0x32u || !dsp54_bridge_summa_selected(ctx) ||
+            output->staged_p30 != DSP54_SUMMA_SERIAL_23 ||
+            output->staged_valid_mask != DSP54_TIMED_OUTPUT_TUPLE_VALID ||
+            !output->target_valid)
+            return 1;
+        value = output->target;
     }
-    return port == 0x30u || port == 0x31u || port == 0x32u;
+    result = dsp54_bridge_timed_output_program(
+        &ctx->timed_output, &ctx->rf_frame_counter.counter, now.mono_cycles, value);
+    if (!timed_output_schedule_is_expected(&ctx->timed_output, result)) {
+        uint8_t status = result == DSP54_TIMED_OUTPUT_UNMATCHABLE
+            ? ctx->timed_output.schedule_status : (uint8_t)result;
+        timed_output_schedule_fault(ctx, status, host_cycle, now);
+    }
+    /* Include-current equality may make the target due immediately. */
+    dsp54_bridge_timed_output_service(ctx, now, host_cycle);
+    return port != 0x04u;
 }
 
 void dsp54_bridge_timed_output_counter_reprogrammed(Dsp54BridgeCtx *ctx,

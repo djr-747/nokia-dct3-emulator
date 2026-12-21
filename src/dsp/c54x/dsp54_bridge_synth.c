@@ -239,26 +239,24 @@ static void synth_tune(struct Dsp54BridgeCtx *ctx, uint16_t channel)
     cobba_meas_join_update(ctx, channel);
 }
 
-/* ROM6/HAGAR port writes retain the raw P31/P32 command pair only. Applying
- * P32 immediately was an unverified shortcut and bypassed the observed P04
- * timing boundary. The selected ROM6 timed-output experiment decodes a copied
- * tuple at its scheduled deadline; this port handler never tunes. */
-static int synth_hagar_opaque_write(struct Dsp54BridgeCtx *ctx,
-                                    uint16_t pa, uint16_t value)
+/* Retain P31/P32 for diagnostics. Only the timed output can deliver the
+ * serial command. The SUMMA band pin acts on already delivered state. */
+static int synth_serial_write(struct Dsp54BridgeCtx *ctx,
+                              uint16_t pa, uint16_t value)
 {
     Dsp54RfSynthState *s = &ctx->sem.synth;
+    const char *chip = dsp54_bridge_summa_selected(ctx) ? "SUMMA" : "HAGAR";
 
     if (pa == 0x31u) {
         s->staged_lo = value;
         if (synth_trace())
-            fprintf(stderr, "[synth] HAGAR-OPAQUE P31<=%04X pc=%04X dsp=%llu\n",
-                    value, dsp54_diag_pc(),
+            fprintf(stderr, "[synth] %s-OPAQUE P31<=%04X pc=%04X dsp=%llu\n",
+                    chip, value, dsp54_diag_pc(),
                     (unsigned long long)ctx->tick_svc.clock.dsp_steps);
         return 1;
     }
     if (pa == 0x0Cu) {
         s->band_control = value;
-        /* Raw port state only. P0C does not select the ROM6 receive path. */
         return 0;
     }
     if (pa != 0x32u)
@@ -270,8 +268,8 @@ static int synth_hagar_opaque_write(struct Dsp54BridgeCtx *ctx,
     s->pll_valid = 2u;
     if (synth_trace())
         fprintf(stderr,
-                "[synth] HAGAR-OPAQUE pair lo=%04X hi=%04X p0c=%04X pc=%04X dsp=%llu\n",
-                s->staged_lo, value, s->band_control, dsp54_diag_pc(),
+                "[synth] %s-OPAQUE pair lo=%04X hi=%04X p0c=%04X pc=%04X dsp=%llu\n",
+                chip, s->staged_lo, value, s->band_control, dsp54_diag_pc(),
                 (unsigned long long)ctx->tick_svc.clock.dsp_steps);
     /* ROM6 P32 updates a retained command latch. The selected P04 timed
      * output path owns any later decode/apply; P32 must not tune early. */
@@ -305,6 +303,14 @@ static const char *rom6_gain_phase_label(const Dsp54Rom6SynthState *chip)
     return "unknown";
 }
 
+static Dsp54Rom6SynthResult synth_resolve(const struct Dsp54BridgeCtx *ctx)
+{
+    const Dsp54RfSynthState *s = &ctx->sem.synth;
+    return dsp54_bridge_summa_selected(ctx)
+        ? dsp54_rf_synth_summa_resolve(&s->rom6, s->band_control)
+        : dsp54_rf_synth_rom6_resolve(&s->rom6);
+}
+
 void dsp54_rf_synth_trace_resolution(const struct Dsp54BridgeCtx *ctx,
                                       Dsp54SynthTraceEvent *event)
 {
@@ -313,7 +319,7 @@ void dsp54_rf_synth_trace_resolution(const struct Dsp54BridgeCtx *ctx,
     if (!ctx || !event)
         return;
     chip = &ctx->sem.synth.rom6;
-    r = dsp54_rf_synth_rom6_resolve(chip);
+    r = synth_resolve(ctx);
     event->resolution_label = rom6_resolution_label(r.status);
     event->resolution_status = (uint8_t)r.status;
     event->rx_config = chip->rx_config;
@@ -340,7 +346,7 @@ void dsp54_rf_synth_require_receiver(struct Dsp54BridgeCtx *ctx,
     Dsp54SynthTraceEvent event = { 0 };
     if (!dsp54_bridge_timed_output_selected(ctx))
         return;
-    r = dsp54_rf_synth_rom6_resolve(&ctx->sem.synth.rom6);
+    r = synth_resolve(ctx);
     if (ctx->tick_svc.radio.rf &&
         (!ctx->sem.synth.rom6.gain_valid ||
          (ctx->tick_svc.radio.rf->handset.rx_gain_valid &&
@@ -366,21 +372,10 @@ void dsp54_rf_synth_require_receiver(struct Dsp54BridgeCtx *ctx,
     dsp54_rf_edge_fault_terminate();
 }
 
-int dsp54_rf_synth_timed_output_apply(struct Dsp54BridgeCtx *ctx,
-                                      uint16_t lo, uint16_t hi,
-                                      Dsp54Rom6SynthResult *result)
+static int synth_apply_effect(struct Dsp54BridgeCtx *ctx, Dsp54Rom6RxEffect effect)
 {
-    Dsp54Rom6SynthResult r;
-    if (!ctx)
-        return -1;
-    if (!dsp54_rf_synth_rom6_deliver(&ctx->sem.synth.rom6, lo, hi, &r))
-        return 0;
-    if (result)
-        *result = r;
     if (!ctx->tick_svc.radio.rf)
         return -1;
-    const Dsp54Rom6RxEffect effect =
-        dsp54_rf_synth_rom6_rx_effect(&ctx->sem.synth.rom6, hi, &r);
     switch (effect.kind) {
     case DSP54_ROM6_RX_EFFECT_GAIN: {
         CobbaRfOwner owner = cobba_rf_owner_from_state(ctx->tick_svc.radio.rf);
@@ -407,6 +402,26 @@ int dsp54_rf_synth_timed_output_apply(struct Dsp54BridgeCtx *ctx,
     return 1;
 }
 
+int dsp54_rf_synth_timed_output_apply(struct Dsp54BridgeCtx *ctx,
+                                      uint16_t p30, uint16_t lo, uint16_t hi,
+                                      Dsp54Rom6SynthResult *result)
+{
+    Dsp54Rom6SynthResult r;
+    if (!ctx)
+        return -1;
+    Dsp54RfSynthState *s = &ctx->sem.synth;
+    const int summa = dsp54_bridge_summa_selected(ctx);
+    const int handled = summa
+        ? dsp54_rf_synth_summa_deliver(&s->rom6, s->band_control, p30, lo, hi, &r)
+        : dsp54_rf_synth_rom6_deliver(&s->rom6, lo, hi, &r);
+    if (!handled)
+        return 0;
+    if (result)
+        *result = r;
+    return synth_apply_effect(ctx, summa ? dsp54_rf_synth_pll_effect(&r)
+        : dsp54_rf_synth_rom6_rx_effect(&s->rom6, hi, &r));
+}
+
 int dsp54_rf_synth_port_write(struct Dsp54BridgeCtx *ctx,
                               uint16_t pa, uint16_t value)
 {
@@ -419,11 +434,22 @@ int dsp54_rf_synth_port_write(struct Dsp54BridgeCtx *ctx,
         return 0;
     route = dsp54_rf_synth_classify(
         (Dsp54RfProtocol)ctx->tick_svc.radio.dsp_image_protocol);
-    if (route == DSP54_RF_SYNTH_ROUTE_ROM6_COMMAND)
-        return synth_hagar_opaque_write(ctx, pa, value);
+    s = &ctx->sem.synth;
+    if (route == DSP54_RF_SYNTH_ROUTE_TIMED_SERIAL) {
+        const uint16_t old_band = s->band_control;
+        int handled = synth_serial_write(ctx, pa, value);
+        if (pa == 0x0Cu && dsp54_bridge_summa_selected(ctx) &&
+            ((old_band ^ value) & 0x10u) && s->rom6.pll_valid) {
+            Dsp54Rom6SynthResult r = synth_resolve(ctx);
+            s->rom6.rx_path = r.rx_path;
+            s->rom6.status = r.status;
+            s->rom6.channel = r.channel;
+            synth_apply_effect(ctx, dsp54_rf_synth_pll_effect(&r));
+        }
+        return handled;
+    }
     if (route != DSP54_RF_SYNTH_ROUTE_ROM4_PACKED)
         return 0;
-    s = &ctx->sem.synth;
     model = (RfSynthModel)ctx->tick_svc.radio.rf_synth_model;
 
     if (pa == 0x31u) {

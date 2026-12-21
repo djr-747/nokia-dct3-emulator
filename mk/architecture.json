@@ -247,6 +247,11 @@
         "tools/sim_host.c",
         "tools/sim_host.h",
         "tools/boot_trace_frontend.h",
+        "tools/boot_trace_flasher.h",
+        "tools/flasher_bus.c",
+        "tools/flasher_bus.h",
+        "tools/flasher_port.c",
+        "tools/flasher_port.h",
         "tools/boot_trace_power.h",
         "tools/boot_trace_config.c",
         "tools/boot_trace_config.h",
@@ -597,6 +602,7 @@
         "src/harness/**/*.h"
       ],
       "exports": [
+        "src/harness/arm_boot_image.h",
         "src/harness/dsp_image_request.h",
         "src/harness/dsp_machine_init.h",
         "src/harness/d2m_observe.h",

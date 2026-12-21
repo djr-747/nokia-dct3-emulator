@@ -229,7 +229,7 @@ typedef struct {
 typedef struct {
     uint32_t flash_base;   // 0x200000
     uint32_t flash_size;   // 0x200000 (2 MB) / 0x400000 (4 MB)
-    uint32_t boot_entry;   // 0x200040 (HLE boot-ROM branch target)
+    uint32_t boot_entry;   // 0x200040, first ARM instruction following the flash header
     uint32_t io_lo;        // 0x010000 — start of the I/O-hook window (DSP mbox/MMIO)
     uint32_t io_hi;        // 0x100000 — RAM proper starts here (end of I/O window)
     uint32_t mmio_base;    // 0x020000 — MAD2 register window
@@ -334,10 +334,8 @@ typedef enum {
     KK_N, KK_O, KK_P, KK_Q, KK_R, KK_S, KK_T, KK_U, KK_V, KK_W, KK_X, KK_Y, KK_Z,
     KK_SPACE, KK_SHIFT, KK_CHR, KK_RADIO, KK_PLAYER,
     KK_PLUS, KK_COMMA, KK_DOT, KK_COLON, KK_QUESTION,
-    // Bottom-row truth (user HW, 2026-10-02): bottom-left narrow is the */+
-    // two-legend key (KK_STAR seat, shift-aware raw 37/36), bottom-right is
-    // # / , . — KK_SLASH is the / seat (dead: no single-raw producer; / is
-    // typed Shift+(*/+) via the firmware shifted map — see keymap.c).
+    // Retain the old public ID. NPM-5 reads slash as Shift + KK_STAR
+    // and hash as Shift + KK_PLUS, with no separate slash or hash keys.
     KK_SLASH,
     KK_COUNT
 } KeyId;
@@ -609,26 +607,17 @@ typedef struct ModelProfile {
     int            n_sigs3;
     BootConfig     boot;
     FwIdent        ident;
-    const DspOps*  dsp;           // per-model DSP behaviour (NULL = no DSP hooks)
-    uint8_t      dual_band;     // Dual-band RF (3210/6150/7110): the ROM-4 HLE
-                                // paces the initial scan slow so that firmware
-                                // holds full service; single-band models (5110/
-                                // 5130/6110/6130/8810) camp fast. 0 = fast.
+    const DspOps*  dsp;           // Legacy binding. New profiles let the machine use the image family.
+    uint8_t        dual_band;     // ROM4 HLE paces the 3210, 6150 and 7110 initial scans more slowly.
     Dsp54ImageId        dsp_image_default;
     Dsp54RfProtocolMask dsp_rf_protocol_mask;
     Dsp54RfTopology      rf_topology;
+    ModelDspBoard        alternate_board;
     uint8_t              dsp_c54x_capable; // native C54x composition edge (5110)
-    uint16_t     default_arfcn;   // lab-cell carrier this model camps on (0 = legacy
-                                // ARFCN 1): single-band 1800 handsets (5130/6130)
-                                // need a DCS1800 carrier (512..885). Loses to the
-                                // BTS_ARFCN env override, feeds the BTS install
-                                // and the HLE ROM serving-cell fields together.
+    // The BTS and HLE use this carrier unless BTS_ARFCN overrides it.
+    uint16_t     default_arfcn;   // Zero selects ARFCN 1. DCS and PCS boards specify an in-band channel.
     RfSynthModel rf_synth_model;  // P31/P32 divider decoding model
-    uint8_t      rf_offchannel_noise; // off-channel dwells hear noise, not the
-                                // exact-zero floor (3210: zeros corrupt the
-                                // ROM scan calibration — 7 SEARCH rounds +
-                                // excursion drop; other ROM4s depend on the
-                                // zero floor, so default 0, opt in per model)
+    uint8_t      rf_offchannel_noise; // Include receiver noise when measuring vacant channels.
     int8_t       rf_adc_full_scale_dbm; // input-referred ADC scale at unity gain
                                       // (0 selects the shared lab default)
     uint8_t      serve_defer;     // serving-cycle report pacing in frames (0 = legacy
@@ -752,6 +741,26 @@ typedef struct ModelProfile {
     // leave this unset), nonzero = single-page.
     uint8_t        dsp_c542;
 } ModelProfile;
+
+// Board family is independent of the selected runtime engine, including
+// a ROM5 co-simulation on a compatible ROM6-default handset.
+static inline int model_defaults_to_rom6(const ModelProfile *prof) {
+    return prof && prof->dsp_image_default == DSP54_IMAGE_ROM6_PROGRAM;
+}
+
+static inline ModelDspBoard model_dsp_board(const ModelProfile *prof,
+                                           Dsp54RfProtocol protocol) {
+    if (prof && protocol != DSP54_RF_PROTOCOL_UNKNOWN &&
+        prof->alternate_board.protocol == protocol)
+        return prof->alternate_board;
+    ModelDspBoard board = { protocol, DSP54_RF_TOPOLOGY_UNKNOWN, 0, 0 };
+    if (prof) {
+        board.rf_topology = prof->rf_topology;
+        board.asic_version = prof->asic.asic_version;
+        board.external_identity_format = prof->identity.msid[0];
+    }
+    return board;
+}
 
 // Effective C54x OVLY program-window end for a profile: the profile's bound,
 // or the legacy 0x2800 when the profile leaves it unset. NULL-safe.

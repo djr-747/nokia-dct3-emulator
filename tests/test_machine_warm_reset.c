@@ -247,6 +247,7 @@ int main(void) {
     machine.diag.reset_total = 9;
     core->ram[0x100] = 0x6C;
     core->ram[flash_base] = 0x42;
+    core->ram[flash_base + 1] = 0x65;
     core->cpu.gprs[0] = 0xABCDEF01u;
     core->last_swi = 0x1234;
     machine.mad2.reset_request = 1;
@@ -296,8 +297,7 @@ int main(void) {
         FAIL();
     if (machine_warm_reset(core, &machine, &hooks) != MACHINE_WARM_RESET_NONE ||
         counts.new_boot != 1 || counts.rebind != 1 ||
-        dct3_read32(core, 0) !=
-            (0xEA000000u | (((profile->mem.boot_entry - 8u) >> 2) & 0x00FFFFFFu)))
+        !core->boot_rom_mapped)
         FAIL();
     machine.mad2.reset_request = 1;
     if (machine_warm_reset(core, &machine, &hooks) != MACHINE_WARM_RESET_DONE ||
@@ -306,8 +306,8 @@ int main(void) {
         machine.mad2.i2c_eeprom[17] != 0xA5 || machine.diag.reset_total != 9 ||
         counts.new_boot != 2 || counts.rebind != 2)
         return 1;
-    /* This helper resets MAD2/DSP and directly reboots from flash. Its reset
-     * must release the external flash in array mode, including a busy WSM. */
+    /* MAD reset must release the external flash in array mode, including
+     * a busy WSM, before the MCU can read the system configuration. */
     uint32_t ee = profile->mem.eeprom_base;
     dct3_write32(core, profile->mem.boot_entry, 0xe3a00042);
     core->ram[ee] = core->ram[ee + 1u] = 0xff;
@@ -329,7 +329,11 @@ int main(void) {
         core->ram[ee] || core->ram[ee + 1u] || machine.mad2.flash.programs != 1 ||
         machine.mad2.flash.interrupted_operations != 1)
         FAIL();
-    dct3_step(core); /* Reset vector branches to the model's flash entry. */
+    if (!core->boot_rom_mapped) FAIL();
+    dct3_run(core, 26);
+    if (core->boot_rom_mapped || core->cpu.cpsr.t ||
+        dct3_reg(core, ARM_PC) != profile->mem.boot_entry + 4u ||
+        core->ram[0x40002] != 0x65) FAIL();
     dct3_step(core);
     if (dct3_reg(core, 0) != 0x42) FAIL();
     free(before);

@@ -49,7 +49,7 @@ window.registerShell = function (name, def) { window.DCT3_SHELLS[name] = def; };
 // Folder names, matched against the detected model. Order = substring-match priority.
 window.DCT3_SHELL_MANIFEST = ["3310", "3330", "3410", "5210", "5510", "3350", "8850", "8855", "8890", "8210", "3315", "8290", "8250", "7110", "8810", "6130", "6150", "5110", "5130", "5190", "5110i", "6110", "6190", "3210", "6210", "6250", "2100", "3610"];
 // A colour variant follows its parent in the manifest and registers its own finish.
-window.DCT3_SHELL_ALIASES = {};
+window.DCT3_SHELL_ALIASES = { "3390": "3310" };
 // Path prefix to the web root. "" when loaded from /web/; pages nested deeper (e.g.
 // /web/next/) set window.DCT3_SHELL_PREFIX = "../" before this script so the unit +
 // asset URLs resolve. Consumers (main.js) prefix def.img/def.mask with the same value.

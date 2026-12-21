@@ -98,14 +98,14 @@ static void dsp54_snapshot_clear_tx_iq_observer(Dsp54BridgeCtx *bridge)
 
 static int dsp54_snapshot_diagnostic_active(const Dsp54BridgeCtx *c)
 {
-    /* The native HAGAR cadence is part of the saved bridge context.
+    /* The native PA09 cadence is part of the saved bridge context.
      * Independent diagnostic probes and the descriptor oracle are outside it. */
     return dsp54_descriptor_oracle_active(c) ||
            (c && (c->accessory.controller.board || c->accessory.external)) ||
            dsp54_diag_pa09_probe_mode() != DSP54_PA09_PROBE_DISABLED ||
            (c && c->pa09_compare.mode != DSP54_PA09_PROBE_DISABLED &&
             (c->pa09_compare.mode != DSP54_PA09_PROBE_CADENCE ||
-             c->tick_svc.radio.rf_topology != DSP54_RF_TOPOLOGY_HAGAR));
+             !dsp54_rf_topology_has_pa09(c->tick_svc.radio.rf_topology)));
 }
 
 static size_t snapshot_size(void)

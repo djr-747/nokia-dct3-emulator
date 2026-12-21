@@ -37,7 +37,6 @@
 #include "host/rf_sideband_queue.h"
 #include "host/pcm_input.h"   // host microphone -> codec-rate adapter
 #include "models/model.h"     // struct ModelProfile: lcd.width/height/banks
-#include "models/5510/keymap.h"  // 5510 */# shift-aware raw selector
 #include "harness/harness.h"  // heap_shadow_used_d() — the clean heap-used accessor
 #include <mgba/internal/arm/arm.h>  // struct ARMCore: cycles
 #include "gui_rf_monitor.h"
@@ -1356,7 +1355,7 @@ static const unsigned char FONT8X8[96][8] = {
 #define MAX_KEYS_PER_BTN 3
 typedef struct {
     const char*  label;                  // panel/keypad glyph(s)
-    uint8_t      id;                     // logical KeyId (KK_STAR seat + SHF-hold checks)
+    uint8_t      id;                     // logical KeyId for this handset switch
     int          row, col;               // mad2 keypad matrix position (normal scan)
     SDL_Keycode  keys[MAX_KEYS_PER_BTN]; // physical-keyboard bindings (0 = unused)
     SDL_Rect     rect;                   // on-screen hitbox (init-filled)
@@ -1421,16 +1420,11 @@ static const KeyMeta KEYMETA[KK_COUNT] = {
     [KK_CHR]={"CHR",{SDLK_F5,SDLK_LCTRL,SDLK_RCTRL}},
     [KK_RADIO]={"RDO",{SDLK_F6,0,0}},
     [KK_PLAYER]={"PLY",{SDLK_F7,0,0}},
-    [KK_PLUS]={"+",{SDLK_PLUS,0,0}},
-    // KK_PLUS is unseated (bottom-right is / , . now, no # seat): the entry
-    // keeps the raw-36 shift-select target mapped, but no button carries it so
-    // the host binding is inert. The */# seat (KK_STAR) selects raw 36 while SHF is held.
+    [KK_PLUS]={"+",{SDLK_PLUS,SDLK_EQUALS,SDLK_KP_PLUS}},
     [KK_COMMA]={",",{SDLK_COMMA,0,0}},
     [KK_DOT]={".",{SDLK_PERIOD,0,0}},
     [KK_COLON]={";",{SDLK_SEMICOLON,SDLK_COLON,0}},
     [KK_QUESTION]={"?",{SDLK_SLASH,SDLK_QUESTION,0}},
-    [KK_SLASH]={"/",{0,0,0}},   // dead seat (no raw producer): click-only, no
-                                // host binding (SDLK_SLASH stays with '?').
 };
 
 // Per-family on-screen placement (matches the real phone): PWR above the LCD, the
@@ -1489,12 +1483,10 @@ static const uint8_t PAD_5510[][PAD_COLS_5510] = { // 5510 wide QWERTY board: 5 
     {KK_Z, KK_X, KK_C, KK_V, KK_B,
      KK_NONE, KK_NONE, KK_NONE,
      KK_N, KK_M, KK_QUESTION, KK_NONE, KK_NONE},
-    //  shift chr */# SPACE(wide x2) | (gap) | / , .  (bottom-row truth,
-    //  user HW 2026-10-02: bottom-left narrow = the */# two-legend key,
-    //  bottom-right = / , . with / dead; no # seat — see keymap.c)
+    // Shift, Chr, star/slash, space | plus/hash, comma, period.
     {KK_SHIFT, KK_CHR, KK_STAR, KK_SPACE, PAD_SPAN,
      KK_NONE, KK_NONE, KK_NONE,
-     KK_SLASH, KK_COMMA, KK_DOT, KK_NONE, KK_NONE},
+     KK_PLUS, KK_COMMA, KK_DOT, KK_NONE, KK_NONE},
 };
 
 static FamilyLayout family_layout(KeypadFamily fam) {
@@ -1536,7 +1528,7 @@ static const KeyLine FALLBACK_LINES_3310[] = {
 };
 
 // Runtime keypad, built per-model at gui_init() from the family layout + model lines.
-#define MAX_KEYS  64   // 5510 QWERTY: 55 lines (KEYLINES_5510_N), 54 seated (KK_PLUS unseated, no # seat)
+#define MAX_KEYS  64   // 5510 QWERTY has 54 keys including power.
 static KeyBtn KEYPAD[MAX_KEYS];
 static int    KEYPAD_N = 0;
 // LCD + diag-panel origins (computed in build_layout from the keypad geometry).
@@ -1583,6 +1575,8 @@ typedef struct {
 static const ShellDef *shell_lookup(const ShellDef *shells, size_t count, const char *model) {
     for (size_t i = 0; i < count; ++i)
         if (strcmp(shells[i].model, model) == 0) return &shells[i];
+    // NPB-1 shares the NHM-5 front layout. Keep its machine and save ID distinct.
+    if (!strcmp(model, "3390")) return shell_lookup(shells, count, "3310");
     return NULL;
 }
 
@@ -1669,8 +1663,8 @@ static const char* glyph_for(KeypadFamily fam, KeyId id) {
         // screen); C (clear) is the one marked legend.
         if (id == KK_SOFT1) return "-----";
         if (id == KK_SOFT2) return "C";
-        // Bottom-left narrow key carries BOTH legends (user HW 2026-10-02).
-        if (id == KK_STAR) return "*/#";
+        if (id == KK_STAR) return "* /";
+        if (id == KK_PLUS) return "+ #";
     }
     return KEYMETA[id].glyph;
 }
@@ -1697,6 +1691,11 @@ static int place_key(const KeyLine* lines, int n, KeypadFamily fam, KeyId id, in
     b->col = kl ? kl->col : 0;
     b->special = kl ? kl->special : 0;
     for (int j = 0; j < MAX_KEYS_PER_BTN; ++j) b->keys[j] = KEYMETA[id].keys[j];
+    // On the QWERTY handset, = and keypad + belong to the plus/hash key.
+    if (fam == KP_FAMILY_5510 && id == KK_VOLUP) {
+        b->keys[0] = SDLK_PAGEUP;
+        b->keys[1] = 0;
+    }
     b->held = 0;
     b->rect = (SDL_Rect){ x, y, KEY_W, KEY_H };
     return 1;
@@ -1830,16 +1829,6 @@ static int       g_pwr_edge_down  = 0;         // PWR went down this frame (cons
 // would decode 62 (none). -1 = no mapping: PWR (0,1) and unknown lines stay on
 // the matrix below. Bridge delivery needs no keypad IRQ (keys arrive as MBUS
 // frames, not matrix edges).
-// 5510 SHF-hold query: 1 while the SHF button is down (mouse or host shift).
-static int gui_shift_held(void) {
-    for (int i = 0; i < KEYPAD_N; ++i)
-        if (KEYPAD[i].id == KK_SHIFT && KEYPAD[i].held) return 1;
-    return 0;
-}
-// Raw delivered by the outstanding 5510 */# DOWN (-1 = none): latched so the
-// matching UP reuses it even if SHF was released mid-press (a 36-down/37-up
-// split would strand the MMI key state).
-static int g_star_down_raw = -1;
 typedef enum {
     GUI_KEY_EDGE,
     GUI_KEY_SLIDE,
@@ -1924,13 +1913,6 @@ static void key_apply(Dct3Machine *mach, GuiKeyBatch *batch, KeyBtn *b, int down
     int row = b->row & 7, col = b->col & 7;
     int bridge_raw = (m->model && m->model->bus == &extui_bus_ops && !b->special)
         ? extui_5510_rawkey_by_line(row, col) : -1;
-    // 5510 */# seat (bottom-left narrow): raw 37 unshifted, raw 36 while SHF
-    // is held (bottom-row truth). bridge_raw >= 0 implies the 5510 bus, so
-    // the 3310's own KK_STAR seat (matrix path) never enters here.
-    if (bridge_raw >= 0 && b->id == KK_STAR) {
-        if (down) bridge_raw = g_star_down_raw = keymap_5510_star_raw(gui_shift_held());
-        else if (g_star_down_raw >= 0) bridge_raw = g_star_down_raw;
-    }
     // The host power gesture applies to both special-scan and normal-matrix PWR.
     if (b->id == KK_PWR) {
         if (down) {

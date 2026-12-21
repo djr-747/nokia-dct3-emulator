@@ -13,10 +13,9 @@
 //      code: `b530 1c02…`), so model_detect falls back to a whole-image string search, like
 //      the 5110/6110. "NSE-8" is unambiguous.
 //
-// DSP: ROM-4 (NSE generation), same resident revision as the 5110/6110. The ROM-4 HLE remains
-// the default on native and web. Native `DSP54_COSIM=1` selects the shared recovered resident
-// ROM while the 3210 uploads its own product-specific code blocks through the normal demand-page
-// protocol.
+// ROM4 is the default on native and web. The native co-simulator also
+// accepts ROM6 for v5.36 and v6.00. The MCU selects its upload table
+// from the ASIC revision. Both variants use the external 24C128.
 //
 // The DCT3 RTOS/MMI core is shared with the 3310/5110/6110, so MAD2_SIGS resolves the
 // per-build firmware addresses over the 3210 flash. The build-specific .fw fallbacks below
@@ -189,12 +188,21 @@ const ModelProfile model_3210 = {
         .match = "NSE-8",
         .flash_size = 0,
     },
-    // Keep HLE as the normal backend; native DSP54_COSIM explicitly selects the
-    // shared recovered ROM-4 and retains this firmware's uploaded demand pages.
+    // HLE and the default co-simulation use the original ROM4 board.
     .dsp = &mad2_dsp_rom4,
     .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
-    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4) |
+                            DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
     .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
+    // v5.36 and v6.00 select their second upload outside ASIC family 6.
+    // A2 is a tested emulated revision, not a handset measurement.
+    // Retain the external 24C128 layout and the same board serial.
+    .alternate_board = {
+        .protocol = DSP54_RF_PROTOCOL_ROM6,
+        .rf_topology = DSP54_RF_TOPOLOGY_SUMMA_CRFU3,
+        .asic_version = 0xA2,
+        .external_identity_format = 0x83,
+    },
     .dual_band = 1,                 // NSE-8 dual-band 900/1800: slow initial scan holds service
     .rf_synth_model = RF_SYNTH_DUAL_IF71_187,
     .rf_offchannel_noise = 1,      // NSE-8 scan calibration needs off-channel noise, not the

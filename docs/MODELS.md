@@ -29,8 +29,11 @@ code can identify the regional configuration.
 
 ## Native co-simulation
 
-All 28 reference profiles cold-registered with A5/1 and zero resets in
-native ROM4 or ROM6 co-simulation at firmware-programmed DSP clocks.
+All 29 handset profiles registered from a cold start with zero resets.
+The original 28 ran with A5/1 enabled in native ROM4 or ROM6
+co-simulation at firmware-programmed DSP clocks. The 3390 registered
+with both ROM5 and ROM6 on each of the three firmware versions below.
+
 The 3310 and 5110 have the most extensive automated call, SMS and audio
 checks. Registration alone does not establish speech quality.
 
@@ -38,6 +41,7 @@ checks. Registration alone does not establish speech quality.
 | --- | --- | --- |
 | 2100 NAM-2 v5.84 | ROM6 C54x with 64 KiB flash-backed NVRAM | Built-in ROM6 identity provisioning. Verified registration and incoming speech through the car kit and handset during unplug. |
 | 3310 NHM-5 v5.79 | ROM6 C54x; flash-backed NVRAM | Native incoming and outgoing calls, deterministic speech and PCM checks, SMS delivery and recovery, and call/SMS coexistence. |
+| 3390 NPB-1 v7.13, v7.14 and v7.16 | ROM5 or ROM6 C54x with 192 KiB of flash-backed settings | Each version registered and reached standby on PCS 1900 channel 586 with both DSP ROMs and with HLE v2. All nine runs finished without a reset. |
 | 5110 NSE-1 v5.30 | ROM4 C54x; external I²C EEPROM | Native registration, incoming and outgoing calls and SMS, and earpiece reference audio in both directions. |
 | 5210 NSM-5 v5.40 | ROM6 C54x; flash-backed NVRAM | Erased audio records 0301/0302 are initialized from verified same-model defaults. Original-image downlink tone test passes; sustained speech and Internet-call qualification remain separate checks. Populated calibration is preserved. |
 | 8855 NSM-4 v5.13 | ROM6 C54x; flash-backed NVRAM | The tested image has erased audio records and unusable call audio. No matching audio-default baseline has been qualified; automatic repair is not enabled. It is not an I²C EEPROM model. |
@@ -63,11 +67,15 @@ backend also supports WAP on firmware with a WAP browser.
 
 ## Profiles present
 
-The full registry contains these 28 profiles:
+The full registry contains **29 handset profiles**.
 
-2100, 3210, 3310, 3315, 3330, 3350, 3410, 3610, 5110, 5110i, 5130, 5190,
-5210, 5510, 6110, 6130, 6150, 6190, 6210, 6250, 7110, 8210, 8250, 8290,
-8810, 8850, 8855 and 8890.
+2100, 3210, 3310, 3315, 3330, 3350, 3390, 3410, 3610, 5110, 5110i, 5130,
+5190, 5210, 5510, 6110, 6130, 6150, 6190, 6210, 6250, 7110, 8210, 8250,
+8290, 8810, 8850, 8855 and 8890.
+
+SDL and the browser use **28 vector shells**. The 3390 shares the 3310
+shell. Its NPB-1 profile selects its own firmware, keypad wiring, PCS 1900
+radio settings and save files.
 
 Some specialized builds select a smaller registry. The 3315 shares an MCU
 family with 3310 and requires its own persistent configuration; recognition

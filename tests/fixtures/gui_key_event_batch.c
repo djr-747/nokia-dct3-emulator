@@ -1,5 +1,5 @@
 /* Host-only SDL fixture. Batch one key click (keyboard or physical Navi
- * mouse hit) or focus-loss release, then quit; never touch emulator state. */
+ * mouse hit), focus-loss release or 5510 chords, then quit. */
 #define _GNU_SOURCE
 #include <SDL.h>
 #include <dlfcn.h>
@@ -17,7 +17,34 @@ int SDL_PollEvent(SDL_Event *event)
         real_poll = dlsym(RTLD_NEXT, "SDL_PollEvent");
     if (!event) return real_poll(event);
     ++polls;
-    if (polls >= 20u && phase < 2u) {
+    // QWERTY shell. Click plus, release Shift before each punctuation
+    // button, then press keypad plus. Coordinates use the 75% SDL shell.
+    enum { PLUS, STAR, SHIFT, KP_PLUS };
+    static const struct { int button, down; } npm5[] = {
+        {PLUS,1}, {PLUS,0},
+        {SHIFT,1}, {PLUS,1}, {SHIFT,0}, {PLUS,0},
+        {SHIFT,1}, {STAR,1}, {SHIFT,0}, {STAR,0},
+        {KP_PLUS,1}, {KP_PLUS,0},
+    };
+    const unsigned count = BATCH_SOURCE == 3 ? sizeof npm5 / sizeof *npm5 : 2;
+    if (BATCH_SOURCE == 3 && polls >= 20u && phase < count) {
+        const int button = npm5[phase].button, down = npm5[phase].down;
+        memset(event, 0, sizeof *event);
+        if (button == SHIFT || button == KP_PLUS) {
+            event->type = down ? SDL_KEYDOWN : SDL_KEYUP;
+            event->key.state = down ? SDL_PRESSED : SDL_RELEASED;
+            event->key.keysym.sym = button == SHIFT ? SDLK_LSHIFT : SDLK_KP_PLUS;
+            event->key.keysym.scancode = button == SHIFT ? SDL_SCANCODE_LSHIFT : SDL_SCANCODE_KP_PLUS;
+        } else {
+            event->type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+            event->button.button = SDL_BUTTON_LEFT;
+            event->button.x = button == STAR ? 101 : 384;
+            event->button.y = button == STAR ? 158 : 161;
+        }
+        ++phase;
+        return 1;
+    }
+    if (BATCH_SOURCE != 3 && polls >= 20u && phase < 2u) {
         memset(event, 0, sizeof *event);
         if (BATCH_SOURCE == 1) {
             event->type = phase ? SDL_MOUSEBUTTONUP : SDL_MOUSEBUTTONDOWN;
@@ -38,7 +65,7 @@ int SDL_PollEvent(SDL_Event *event)
         ++phase;
         return 1;
     }
-    if (phase == 2u && polls >= 24u) {
+    if (phase == count && polls >= 24u) {
         memset(event, 0, sizeof *event);
         event->type = SDL_QUIT;
         ++phase;

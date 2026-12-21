@@ -37,6 +37,8 @@ class ContentTests(unittest.TestCase):
         emulator = {'empty_firmware_layout': True}
         check = release.Inspector(emulator)
         check.inspect(marker, b'')
+        check.inspect('firmware/bootrom/.gitkeep', b'')
+        check.inspect('firmware/dsp/rom5/.gitkeep', b'')
         music = 'firmware/5510/NPM-5/dsp/mu4/.gitkeep'
         check.inspect(music, b'')
         self.assertEqual(check.errors, [])
@@ -45,6 +47,11 @@ class ContentTests(unittest.TestCase):
             (emulator, marker, b'renamed payload'),
             (emulator, music, b'payload'),
             (emulator, 'firmware/5510/NPM-5/dsp/mu4/ResidentBoot.bin', b''),
+            (emulator, 'firmware/bootrom/.gitkeep', bytes(256)),
+            (emulator, 'firmware/bootrom/bootrom.bin', bytes(256)),
+            (emulator, 'firmware/dsp/rom5/.gitkeep', b'payload'),
+            (emulator, 'firmware/dsp/rom5/drom.txt', b''),
+            (emulator, 'firmware/dsp/rom5/program.be16', b''),
             (emulator, 'firmware/dsp/rom6/program.be16', b''),
             (emulator, 'firmware/custom/.gitkeep', b''),
         ):

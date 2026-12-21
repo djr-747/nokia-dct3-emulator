@@ -1136,6 +1136,9 @@
       3: [ ["soft1", "wheelup", "soft2"], ["send", "wheelpress", "end"],
            ["", "wheeldown", ""],
            ["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["*", "0", "#"] ],
+      // The compact fallback still needs Shift to dial # on the 5510.
+      4: [ ["soft1", "up", "soft2"], ["shift", "down", "chr"],
+           ["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["*", "0", "plus"] ],
     };
     var GLYPH = { up:"▲", down:"▼", soft1:"Menu", soft2:"Names",
                   send:"", end:"", wheelup:"▲", wheelpress:"●", wheeldown:"▼",
@@ -1145,6 +1148,11 @@
                      wheeldown:"nav", volup:"vol", voldown:"vol" };
     function glyphFor(family, label) {
       if (family === 0) { if (label === "soft1") return "Menu"; if (label === "soft2") return "C"; }
+      if (family === 4) {
+        if (label === "soft2") return "C";
+        if (label === "*") return "* /";
+        if (label === "plus") return "+ #";
+      }
       if (label in GLYPH) return GLYPH[label];
       return label;
     }
@@ -1507,7 +1515,6 @@
     var keyMatrix = window.DCT3ShellInput.keyMatrix(
       () => mod._dct3_web_cycles(),
       (id, down) => tryDo("shell-key", () => C.keyLogicalRaw(id, down)));
-    var starSeat = window.DCT3ShellInput.starLatch();
     function pressLogical(label, down) {
       if (down && shellRoot && shellRoot.handsetSlide && shellRoot.handsetSlide.blocks(label)) return false;
       var zone = shellRoot && shellRoot.querySelector('.shell-zone[data-key="' + label + '"]');
@@ -1527,7 +1534,6 @@
         tryDo("shell-power", function () { C.power(down ? 1 : 0); });
         return;
       }
-      if (currentFamily === 4) label = starSeat(label, down, keyMatrix.held(KK.shift));
       var id = KK[label];
       if (id == null) return;
       var raw = C.keyLogicalRaw;

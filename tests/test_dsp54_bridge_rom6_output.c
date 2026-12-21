@@ -18,10 +18,10 @@ void timed_output_test_clock(Dsp54BridgeCtx *c, uint64_t rtc_mono)
 int test_deliver_rom6_receiver(Dsp54BridgeCtx *c)
 {
     Dsp54Rom6SynthResult result;
-    if (dsp54_rf_synth_timed_output_apply(c, 0x0C22u, 0x4A80u,
+    if (dsp54_rf_synth_timed_output_apply(c, 0x0100u, 0x0C22u, 0x4A80u,
                                          &result) != 1)
         return 0;
-    if (dsp54_rf_synth_timed_output_apply(c, 0x48C8u, 0x4400u,
+    if (dsp54_rf_synth_timed_output_apply(c, 0x0100u, 0x48C8u, 0x4400u,
                                          &result) != 1)
         return 0;
     return result.status == DSP54_ROM6_SYNTH_RESOLVED &&
@@ -986,9 +986,75 @@ cleanup:
 }
 
 
+static void test_summa_retained_compare(void)
+{
+    Dct3Machine mach;
+    ModelProfile board = *model_by_name("3210");
+    const char *old = getenv("DSP54_COSIM");
+    char *saved = old ? strdup(old) : NULL;
+    setenv("DSP54_COSIM", "1", 1);
+    board.dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM;
+    CHECK(machine_init(&mach, &board) == DSP54_IMAGE_RESOLVE_OK);
+    Dsp54BridgeCtx *c = mach.mad2.dsp_backend;
+    CHECK(c != NULL);
+    if (!c)
+        goto cleanup;
+    c->tick_svc = machine_dsp_tick_services(&mach);
+    c->selected_image_protocol = mach.dsp_image.protocol;
+    c->selected_image_protocol_valid = 1u;
+    CHECK(dsp54_bridge_summa_selected(c));
+    CobbaRfState *rf = c->tick_svc.radio.rf;
+    rf->radio.on = 1u;
+    rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
+    dsp54_bridge_rf_counter_init(&c->rf_frame_counter);
+    dsp54_bridge_timed_output_init(&c->timed_output);
+    timed_output_test_clock(c, 1200u);
+    c54x_port_write(c, 0x0Eu, 7u);
+    c54x_port_write(c, 0x0Du, 0u);
+    c54x_port_write(c, 0x0Cu, 0x30u);
+    c54x_port_write(c, 0x30u, 0x00B8u);
+    c54x_port_write(c, 0x31u, 0x0400u);
+    c54x_port_write(c, 0x32u, 0x8001u);
+    CHECK(!c->timed_output.pending && !c->sem.synth.rom6.config_valid);
+    c54x_port_write(c, 0x04u, 3u);
+    CHECK(c->timed_output.deadline_rtc_mono == 1236u);
+    timed_output_test_clock(c, 1237u);
+    /* Count 3 lasts until cycle 1248. Repeating the reference during
+     * the equality tick delivers immediately, just like a P04 write. */
+    c54x_port_write(c, 0x31u, 0x0400u);
+    c54x_port_write(c, 0x32u, 0x8001u);
+    CHECK(c->sem.synth.rom6.config_valid && !c->timed_output.pending);
+    timed_output_test_clock(c, 1248u);
+    c54x_port_write(c, 0x31u, 0x1C00u);
+    CHECK(c->sem.synth.rom6.config_valid && !c->timed_output.pending);
+    c54x_port_write(c, 0x32u, 0x609Du);
+    CHECK(c->timed_output.pending && c->timed_output.deadline_rtc_mono == 1332u);
+    timed_output_test_clock(c, 1331u);
+    c54x_port_write(c, 0x31u, 0x0800u);
+    CHECK(!c->sem.synth.rom6.pll_valid);
+    CHECK(rf->handset.synth_arfcn == COBBA_RF_ARFCN_UNTUNED);
+    timed_output_test_clock(c, 1332u);
+    c54x_port_write(c, 0x31u, 0x0800u);
+    CHECK(!c->timed_output.pending && rf->handset.synth_arfcn == 1u);
+    c54x_port_write(c, 0x0Cu, 0x20u);
+    CHECK(rf->handset.synth_arfcn == 613u);
+    c54x_port_write(c, 0x30u, 0x0100u);
+    c54x_port_write(c, 0x32u, 0x4400u);
+    CHECK(!c->timed_output.pending && rf->handset.synth_arfcn == 613u);
+    mad2_dsp_backend_destroy(&mach.mad2, mad2_active_dsp(&mach.mad2));
+cleanup:
+    if (saved) {
+        setenv("DSP54_COSIM", saved, 1);
+        free(saved);
+    } else {
+        unsetenv("DSP54_COSIM");
+    }
+}
+
 int dsp54_bridge_rom6_output_contract_tests(void)
 {
     test_rom6_unresolved_p27_is_terminal();
     test_rom6_timed_output_bridge_contracts();
+    test_summa_retained_compare();
     return failures;
 }

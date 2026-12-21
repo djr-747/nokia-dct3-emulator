@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "core/dct3_core.h"
+#include "harness/arm_boot_image.h"
 #include "hw/extui/extui.h"   // 5510 daughterboard key bridge (extui_key_event)
 #include "hw/mad2/mad2.h"
 #include "machine/machine.h"   // g_mach owns the whole handset (Phase 10.5c)
@@ -373,11 +374,13 @@ static int web_prepare_rom6_identity(int opt_out) {
     return web_identity_prepare(&g_mach, g_core, g_model, g_flash_image_size, opt_out);
 }
 
-// Boot the firmware: load flash, wire mad2, HLE the boot ROM. Returns 0 on ok.
+// Load flash, wire MAD and select the MCU reset path. Returns 0 on success.
 static int web_boot(int defer_identity) {
     if (!g_core) g_core = dct3_core_create();
     else dct3_core_reset(g_core);
     if (!g_core) return -4;
+    dct3_map_arm_boot_rom(g_core, false);
+    dct3_load_arm_boot_rom(g_core, "/" DCT3_ARM_BOOT_PATH);
 
     // Cold power-on: wipe working RAM so a reboot starts from the same zero state as
     // the very first boot (dct3_core_create callocs to zero). dct3_core_reset only
@@ -491,12 +494,9 @@ static int web_boot(int defer_identity) {
     // by dropping live flash writes. (git history has the gate if ever needed.)
     // Init the shared harness (plan 04). The web is the live-device presentation, so it
     // accepts the legacy recovery flag for compatibility; reset recovery is retired.
-    // harness_init arms the wild-PC / spin detectors with the 16-step boot
-    // warmup (the boot-ROM HLE de-pipe artifact). SPINLIMIT/wild-PC use the defaults.
     memset(&g_hc, 0, sizeof g_hc);
-    // wild_pc_after = 16: the boot-ROM HLE de-pipe leaves a transient PC=0xFFFFFFFC at
-    // step 0 (>= 0x400000) that would false-fire wild-PC on sight — the SAME 16-step
-    // warmup boot_trace uses. spin_limit 0 => the harness default (2,000,000).
+    // Match boot_trace. At step zero the de-pipelined PC can be 0xFFFFFFFC,
+    // before the first instruction at the reset vector has executed.
     harness_init(&g_hc, &g_mach, g_web_recover, 0 /*spin default*/, 16 /*wild warmup*/);
     g_harness_init = 1;
     g_fault_reported = 0;

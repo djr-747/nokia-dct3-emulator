@@ -75,8 +75,9 @@ static void test_hagar_synth_profile_separation(void)
     const ModelProfile *save_model;
     uint32_t n = 0;
 
-    /* Predicate: NULL-safe, ROM4 keeps history, ROM6 selects opaque. */
+    /* Check each accepted command protocol independently of the backend. */
     CHECK(!dsp54_rf_synth_profile_is_hagar(NULL));
+    CHECK(!dsp54_rf_synth_profile_is_hagar(model_by_name("3210")));
     memset(&rom4_prof, 0, sizeof rom4_prof);
     rom4_prof.dsp = &mad2_dsp_rom4;
     rom4_prof.dsp_rf_protocol_mask =
@@ -85,9 +86,12 @@ static void test_hagar_synth_profile_separation(void)
     CHECK(!dsp54_rf_synth_profile_is_hagar(&rom4_prof));
     memset(&hagar_prof, 0, sizeof hagar_prof);
     hagar_prof.dsp = &mad2_dsp_rom6;
+    hagar_prof.rf_topology = DSP54_RF_TOPOLOGY_HAGAR;
+    hagar_prof.dsp_rf_protocol_mask =
+        DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM5);
+    CHECK(dsp54_rf_synth_profile_is_hagar(&hagar_prof));
     hagar_prof.dsp_rf_protocol_mask =
         DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6);
-    hagar_prof.rf_topology = DSP54_RF_TOPOLOGY_HAGAR;
     CHECK(dsp54_rf_synth_profile_is_hagar(&hagar_prof));
 
     /* The legacy divider vector the dispatch must preserve. */

@@ -10,7 +10,8 @@
 # tx-provenance — always run regardless of profile):
 #   make native-four-leg-test  # paired stock C54x and HLE v2 services
 #   make guard-rom4   # cosim ROM4 holds: 5110cosim 6110cosim 5130cosim 6130cosim 6150cosim 7110cosim 8810cosim 5110icosim 3210cosim 5190cosim 6190cosim + 6150boot handshake
-#   make guard-rom6   # cosim ROM6 holds: 3310cosim
+#   make guard-rom5   # NSM-3 v5.21 upload and five ROM5 registration checks
+#   make guard-rom6   # cosim ROM6 holds and registration
 #
 # The architecture guard (archcheck + checker self-tests, firmware-free) always
 # runs first below, regardless of GATES — it is unconditional, never a subset.
@@ -144,11 +145,12 @@ rom4_cosim_gate() { # name fw steps want_md5 serving_addr win02_lo win02_hi latc
     fi
 }
 
-# ROM6 registration pin gate: ./run cosim boot, then assert the servewatch
+# Native registration gate: ./run cosim boot, then assert the servewatch
 # latch window, the BTS COMPLETE window, zero firmware resets, a REGISTERED
 # final verdict (holds to budget), and the pinned standby LCD. Range-bound,
 # never exact steps. No guest state is changed; the trace is read-only.
-rom6_registration_gate() { # name model steps latch_lo latch_hi comp_lo comp_hi want_md5 [keyseq]
+cosim_registration_gate() { # rom name model steps latch_lo latch_hi comp_lo comp_hi want_md5 [keyseq [run options...]]
+    local rom="$1"; shift
     local name="$1" model="$2" steps="$3" llo="$4" lhi="$5" clo="$6" chi="$7" want="$8" keyseq="${9:-}"
     local log="${GUARD_TMP}/guard_${name}.log"
     local keyseq_env=()
@@ -160,12 +162,15 @@ rom6_registration_gate() { # name model steps latch_lo latch_hi comp_lo comp_hi 
     # Use the firmware-programmed PLL and a fresh LCD capture for every board.
     tools/cap.sh -m 32 "$log" -- \
         env -i PATH="$PATH" HOME="$HOME" LC_ALL=C TMPDIR="$GUARD_TMP" \
-        DSP54_PRIVATE_OBS=1 DSP54_COSIM=1 LCDOUT="$lcd" \
+        DSP54_PRIVATE_OBS=1 DSP54_COSIM=1 LCDOUT="$lcd" SIM_OUT="$lcd.swiccfs" \
         MDILOG=2 DSP54_UNKNOWN_PROFILE_HALT=1 ${keyseq_env[@]+"${keyseq_env[@]}"} \
-        ./run "$model" boot "$steps"
+        ./run "$model" boot "$steps" "${@:10}"
     local rc=$?
     if [ $rc -ne 0 ]; then
         echo "GUARD $name: FAIL — emulator rc=$rc (log: $log)"; return 1
+    fi
+    if ! grep -aFq "backend=cosim model=$model rom=$rom " "$log"; then
+        echo "GUARD $name: FAIL — no $model $rom co-simulation trace (log: $log)"; return 1
     fi
     if grep -qE "^\\[reset\\] +CATCH" "$log"; then
         echo "GUARD $name: FAIL — firmware reset caught (log: $log)"; return 1
@@ -200,6 +205,68 @@ rom6_registration_gate() { # name model steps latch_lo latch_hi comp_lo comp_hi 
     return 0
 }
 
+rom6_registration_gate() {
+    cosim_registration_gate rom6 "$@"
+}
+
+nsm3_rom5_upload_gate() {
+    # The v5.21 library image has only the ROM5 upload. Exercise the real
+    # MCU and DSP exchange before user-specific EEPROM settings matter.
+    local fw="firmware/8210/NSM-3/v5.21/Nokia 8210 NSM-3 v5.21 A.fls"
+    local run_dir log
+    run_dir=$(mktemp -d "$GUARD_TMP/guard_8210upload.XXXXXXXX") || return 1
+    log="$run_dir/boot.log"
+    tools/cap.sh -m 16 "$log" -- \
+        env -i PATH="$PATH" HOME="$HOME" LC_ALL=C TMPDIR="$run_dir" \
+        SIM_OUT="$run_dir/sim.swiccfs" LCDOUT="$run_dir/lcd.pgm" \
+        GSM_LINK=0 MDILOG=1 ROM6_IDENTITY=0 \
+        stdbuf -oL -eL ./run fubu boot FW="$fw" FLASHASIC=A1 FLASHCHIP=00B00048 \
+        COSIM=1 DSP54_IMAGE=firmware/dsp/rom5/program.be16 DSP54_RF_CELLS=1:-84 4000000 || {
+        echo "GUARD 8210upload: FAIL — v5.21 launch failed (log: $log)"; return 1
+    }
+    if ! awk '
+        /^\[mdi\] cosim d2m rcv / && /backend=cosim model=8210 rom=rom5/ {
+            replies++
+            if ($5 != "op=74") bad=1
+            lengths=lengths " " $6
+        }
+        /^REG-RESULT final .*step=4000000 reset_count=0 / { finished=1 }
+        END { exit !(finished && !bad && replies == 3 && lengths == " len=16 len=52 len=2") }
+    ' "$log"; then
+        echo "GUARD 8210upload: FAIL — v5.21 ROM5 replies or resets (log: $log)"; return 1
+    fi
+    echo "GUARD 8210upload: PASS (NSM-3 v5.21, three ROM5 replies, zero resets)"
+}
+
+dual_rom_registration_gate() { # rom model name
+    local rom="$1" model="$2" name="$3" type embedded expected rc=0
+    local lo=45000000 hi=57000000 factory=9b7c617612bfc63a3f578e3e230513e5
+    local args=()
+    if [ "$rom" = rom5 ]; then
+        args+=(DSP54_IMAGE=firmware/dsp/rom5/program.be16)
+        [ "$model" != 8210 ] || args+=(DSP54_RF_CELLS=1:-84)
+    fi
+    case "$model" in
+        8210) type=NSM-3; embedded=ab558fdd8c3316f212654b8935512e0d ;; # Silent
+        8290) type=NSB-7; embedded=067bc024448ac58ef08ebc54b1c8a7d2
+              factory=842ed4b16fe04e0994c4e151aca89eeb; lo=40000000 ;;
+        8850) type=NSM-2; embedded="$factory"; lo=39000000; hi=53000000 ;;
+        8890) type=NSB-6; embedded=a1ae0f9f848da1873abfeafb922c9c12 ;; # time prompt
+        *) return 2 ;;
+    esac
+    # The embedded and factory settings can lead to different standby
+    # screens. The same settings must give the same pixels on both DSPs.
+    expected="$embedded"
+    if [ -f "firmware/$model/$type/nvram/factory-default.bin" ]; then
+        cosim_registration_gate "$rom" "$name-embedded" "$model" 60000000 0 0 "$lo" "$hi" \
+            "$embedded" "" EEPROM= "${args[@]}" || rc=1
+        expected="$factory"
+    fi
+    cosim_registration_gate "$rom" "$name" "$model" 60000000 0 0 "$lo" "$hi" \
+        "$expected" "" "${args[@]}" || rc=1
+    return "$rc"
+}
+
 python3 tools/check_fw_addresses.py > ${GUARD_TMP}/guard_fwpurity.log 2>&1 || { echo "GUARD fwpurity: FAIL ($(tail -1 ${GUARD_TMP}/guard_fwpurity.log), see ${GUARD_TMP}/guard_fwpurity.log)"; FAILED=1; }
 if [ "$FAILED" = "0" ]; then echo "GUARD fwpurity: PASS ($(tail -1 ${GUARD_TMP}/guard_fwpurity.log))"; fi
 python3 tools/check_bridge_header_hygiene.py || { echo "GUARD bridge-hygiene: FAIL"; FAILED=1; }
@@ -208,7 +275,7 @@ python3 tools/guards/check_tx_provenance.py || { echo "GUARD tx-provenance: FAIL
 
 # Architecture guard (Unit 4): UNCONDITIONAL — runs before the GATES loop and
 # is never gated by a GATES subset flag. Firmware-free, no build tree.
-if python3 tools/check_architecture.py > ${GUARD_TMP}/guard_archcheck.log 2>&1; then
+if python3 tools/check_architecture.py --public-tree > ${GUARD_TMP}/guard_archcheck.log 2>&1; then
     echo "GUARD archcheck: PASS ($(tail -1 ${GUARD_TMP}/guard_archcheck.log))"
 else
     echo "GUARD archcheck: FAIL ($(tail -1 ${GUARD_TMP}/guard_archcheck.log), see ${GUARD_TMP}/guard_archcheck.log)"
@@ -296,15 +363,47 @@ for g in $GATES; do
         # COMPLETE at 57,987,056. Sample after the date/time notice clears.
         rom6_registration_gate 3350reg 3350 75000000 14500000 20000000 46000000 61000000 \
                   71cabb4cbd670dcdba26161bdb06f077 || FAILED=1 ;;
+    3390reg|3390rom5)
+        # NPB-1 v7.16 A with virgin settings. Enter the factory code and
+        # press Navi on the actual matrix, including 1 at (1,4).
+        npb_rom=rom6
+        [ "$g" != 3390rom5 ] || npb_rom=rom5
+        cosim_registration_gate "$npb_rom" "$g" 3390 72000000 39000000 45000000 43000000 51000000 \
+                  e5b6d9130853557044c643878de9f227 \
+                  "1,4@60000000:1150000;1,3@64400000:1150000;4,1@68800000:1150000;2,4@73200000:1150000;2,3@77600000:1150000;4,3@82000000:1150000" \
+                  "DSP54_IMAGE=firmware/dsp/$npb_rom/program.be16" \
+                  "FW=firmware/3390/NPB-1/v7.16/Nokia 3390 NPB-1 v7.16 A (EEPROM).fls" || FAILED=1 ;;
     3410reg)
         # Production ROM6 PLL: serving latch at 34,641,281 and BTS COMPLETE
         # at 55,963,436. The BMC-3 inputs change only the battery pixels.
         rom6_registration_gate 3410reg 3410 60000000 26000000 36000000 40000000 58500000 \
                   f3912891795fca09c56aacc356773f2a || FAILED=1 ;;
     5510reg)
-        # The NPM-5 battery column reflects the BLC-2 profile.
+        # NPM-5 v3.50. Keep the original embedded-EEPROM timing even
+        # when the launcher can also select a local factory partition.
+        npm5_lcd=d46f013c67aa1d0499c4416ddb8dc348
         rom6_registration_gate 5510reg 5510 60000000 0 0 46000000 58000000 \
-                  d46f013c67aa1d0499c4416ddb8dc348 || FAILED=1 ;;
+                  "$npm5_lcd" "" EEPROM= || FAILED=1
+        if [ -f firmware/5510/NPM-5/nvram/factory-default.bin ]; then
+            # Factory settings delay the first survey by about 22M steps.
+            rom6_registration_gate 5510reg-factory 5510 80000000 0 0 70000000 77000000 \
+                      "$npm5_lcd" || FAILED=1
+            # With MU4 disconnected the handset later powers off. Check
+            # sustained service with its music board and a fresh RAM-only NAND.
+            mu4=firmware/5510/NPM-5/dsp/mu4/R061
+            if [ -f "$mu4/ResidentBoot.bin" ] && [ -f "$mu4/FactoryNAND.pages.bin" ]; then
+                rom6_registration_gate 5510reg-mu4 5510 104000000 0 0 70000000 77000000 \
+                          "$npm5_lcd" "" "MU4_DIR=$mu4" || FAILED=1
+                mu4_log="$GUARD_TMP/guard_5510reg-mu4.log"
+                if ! grep -aq '^\[mu4-mcbsp2\].* U301->U101 ' "$mu4_log"; then
+                    echo "GUARD 5510reg-mu4: FAIL — no music DSP reply"
+                    FAILED=1
+                elif grep -aq '^REG-RESULT .*verdict=LOST_SERVICE' "$mu4_log"; then
+                    echo "GUARD 5510reg-mu4: FAIL — lost service with the board attached"
+                    FAILED=1
+                fi
+            fi
+        fi ;;
     5210reg)
         # Net Monitor displays the measured receive level and the pack gauge.
         rom6_registration_gate 5210reg 5210 60000000 0 0 45000000 57000000 \
@@ -313,10 +412,12 @@ for g in $GATES; do
         # At the programmed PLL, BTS COMPLETE occurs around 56.4M steps.
         rom6_registration_gate 2100reg 2100 60000000 0 0 53000000 58000000 \
                   c9682f6bc17ecc8a26dbab141f5b341a || FAILED=1 ;;
-    8210reg)
-        # The calibrated pack changes only the upper battery bars.
-        rom6_registration_gate 8210reg 8210 60000000 0 0 45000000 57000000 \
-                  ab558fdd8c3316f212654b8935512e0d || FAILED=1 ;;
+    8210upload)
+        nsm3_rom5_upload_gate || FAILED=1 ;;
+    8210reg|8290reg|8850reg|8890reg)
+        dual_rom_registration_gate rom6 "${g%reg}" "$g" || FAILED=1 ;;
+    8210rom5|8290rom5|8850rom5|8890rom5)
+        dual_rom_registration_gate rom5 "${g%rom5}" "$g" || FAILED=1 ;;
     8250reg)
         # A clean boot registers at the time prompt without keys.
         # Keep the recorded nine END presses as a separate standby check.
@@ -325,18 +426,10 @@ for g in $GATES; do
         rom6_registration_gate 8250reg 8250 70000000 0 0 45000000 61000000 \
                   9b7c617612bfc63a3f578e3e230513e5 \
                   "3,0@13866688:216668;3,0@19500031:216668;3,0@30550047:216667;3,0@37700059:216669;3,0@38566726:650002;3,0@56550089:650000;3,0@57416755:1;3,0@63483431:433337;3,0@66300104:1733335" || FAILED=1 ;;
-    8850reg)
-        # Curated EEPROM variant. Standby matches the 8250 after END.
-        rom6_registration_gate 8850reg 8850 60000000 0 0 39000000 53000000 \
-                  9b7c617612bfc63a3f578e3e230513e5 || FAILED=1 ;;
     8855reg)
         # Net Monitor shares the 5210 layout and receive level.
         rom6_registration_gate 8855reg 8855 60000000 0 0 45000000 57000000 \
                   1b914d4add54d74c9acaed26789f0de5 || FAILED=1 ;;
-    8890reg)
-        # Registration at the time prompt preserves the original LCD.
-        rom6_registration_gate 8890reg 8890 60000000 0 0 45000000 57000000 \
-                  a1ae0f9f848da1873abfeafb922c9c12 || FAILED=1 ;;
     6210reg)
         # The 96x60 display omits five previously padded blank rows.
         rom6_registration_gate 6210reg 6210 60000000 0 0 39000000 53000000 \
@@ -454,6 +547,17 @@ for g in $GATES; do
         # must agree for stock co-simulation to register without lab pins.
         rom4_cosim_gate 5110icosim "firmware/5110i/NSE-2/v5.53/Nokia 5110i NSE-2 v5.53 A.fls" 120000000 \
                   a29602151818e644989129665d31aa73 0x10ABD9 12000000 18000000 35000000 52000000 || FAILED=1 ;;
+    3210rom6)
+        # Both secondary uploads use the external 24C128 and SUMMA.
+        # Exercise the normal A2 selection and the explicit A1 override.
+        for version in 6.00 5.36; do
+            board_args=()
+            if [ "$version" = 5.36 ]; then board_args+=(FLASHASIC=A1); fi
+            rom6_registration_gate "3210rom6-$version" 3210 90000000 0 0 59500000 65500000 \
+                a29602151818e644989129665d31aa73 "" "VER=$version" \
+                DSP54_IMAGE=firmware/dsp/rom6/program.be16 DSP54_RF_CELLS=1:-84 \
+                "${board_args[@]}" || FAILED=1
+        done ;;
     3210cosim)
         # NSE-8 v6.00: cosim registers + holds (staging 0D->02 @0x10FCC6
         # @16,345,325, latch 02->80 @49,943,419; COMPLETE @54.1M, held to
@@ -507,8 +611,8 @@ for g in $GATES; do
             echo "GUARD hotpath: FAIL — $(tail -1 ${GUARD_TMP}/guard_hotpath.log)"; FAILED=1
         fi ;;
     native84rom)
-        if python3 tools/guards/check_native84_rom_contract.py > ${GUARD_TMP}/guard_native84rom.log 2>&1; then
-            echo "GUARD native84rom: PASS (ROM ownership and 0x84 candidate shape)"
+        if python3 tools/guards/check_native84_program.py > ${GUARD_TMP}/guard_native84rom.log 2>&1; then
+            echo "GUARD native84rom: PASS (ROM4 matches the program verified for 0x84)"
         else
             echo "GUARD native84rom: FAIL — $(tail -1 ${GUARD_TMP}/guard_native84rom.log)"; FAILED=1
         fi ;;
@@ -526,7 +630,7 @@ for g in $GATES; do
             echo "GUARD 5110-four-leg: FAIL (see $GUARD_TMP/guard_5110_four_leg*.log)"; FAILED=1
         fi
         if python3 tools/guards/check_5110_earpiece.py "$GUARD_TMP"; then
-            echo "GUARD 5110-earpiece: PASS (reference speech in both call directions)"
+            echo "GUARD 5110-earpiece: PASS (reference audio in both call directions)"
         else
             echo "GUARD 5110-earpiece: FAIL (see $GUARD_TMP/earpiece-{mt,mo})"; FAILED=1
         fi ;;

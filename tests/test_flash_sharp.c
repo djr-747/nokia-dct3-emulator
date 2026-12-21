@@ -35,6 +35,34 @@ static void finish(FlashState *st) {
     assert(!st->busy);
 }
 
+static void test_lh28f160bve_top(void) {
+    FlashState st;
+    FlashGeometry geo = { .size = sizeof mem, .id_manufacturer = 0x00b0,
+                          .id_device = 0x0048 };
+    assert(dct3_flash_top_boot_id_matches(sizeof mem, 0x00b00048));
+    assert(!dct3_flash_top_boot_id_matches(sizeof mem, 0x00b00049));
+    assert(!dct3_flash_top_boot_id_matches(0x100000, 0x00b00048));
+    assert(!dct3_flash_top_boot_id_matches(0x400000, 0x00b00048));
+    assert(!dct3_flash_top_boot_id_matches(sizeof mem, 0x00890048));
+    assert(dct3_flash_top_boot_id_matches(sizeof mem, 0x00898890));
+    assert(dct3_flash_top_boot_id_matches(sizeof mem, 0x008988c2));
+    assert(!dct3_flash_top_boot_id_matches(sizeof mem, 0x008988c4));
+    flash_init(&st, &geo);
+    assert(identifier(&st, 0) == 0x00b0 && identifier(&st, 2) == 0x0048);
+    command(&st, 0, 0xff);
+    /* The last 64 KiB main block borders eight separate 8 KiB blocks. */
+    memset(mem, 0, sizeof mem);
+    command(&st, 0x1efffe, 0x20);
+    command(&st, 0x1efffe, 0xd0);
+    finish(&st);
+    assert(mem[0x1dffff] == 0 && mem[0x1e0000] == 0xff &&
+           mem[0x1effff] == 0xff && mem[0x1f0000] == 0);
+    command(&st, 0x1f0000, 0x20);
+    command(&st, 0x1f0000, 0xd0);
+    finish(&st);
+    assert(mem[0x1f0000] == 0xff && mem[0x1f1fff] == 0xff && mem[0x1f2000] == 0);
+}
+
 static void test_locks(void) {
     FlashState st;
     configure(&st);
@@ -200,6 +228,7 @@ static void test_early_resuspend(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 1 || !strcmp(argv[1], "top")) test_lh28f160bve_top();
     if (argc == 1 || !strcmp(argv[1], "lock")) test_locks();
     if (argc == 1 || !strcmp(argv[1], "otp")) test_otp();
     if (argc == 1 || !strcmp(argv[1], "erase")) test_chip_erase();

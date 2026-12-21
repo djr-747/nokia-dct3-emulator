@@ -1059,6 +1059,68 @@ static void test_flash_pending_machine_snapshot(void) {
     dct3_core_destroy(core);
 }
 
+// Test both sides of the bus write. The two instructions after the store
+// have already been fetched from ROM even when address zero selects RAM.
+static void test_boot_overlay_machine_snapshot(void) {
+    char path[256];
+    snapsec_tmp_path(path, sizeof path);
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    DCT3Core *core = dct3_core_create();
+    Dct3Machine *machine = calloc(1, sizeof *machine);
+    const ModelProfile *profile = model_by_name("3310");
+    assert(core && machine && profile);
+    setenv("DSP54_COSIM", "1", 1);
+    assert(machine_init(machine, profile) == DSP54_IMAGE_RESOLVE_OK);
+    unsetenv("DSP54_COSIM");
+    machine->mad2.mem = core->ram;
+    machine->mad2.mem_mask = DCT3_RAM_MASK;
+    dct3_set_io_hooks(core, machine, profile->mem.io_lo, profile->mem.io_hi,
+                      mad2_read, mad2_write);
+    dct3_set_io_range2(core, profile->mem.flash_base,
+                       profile->mem.flash_base + profile->mem.flash_size);
+    dct3_set_io2_fetch_hook(core, machine, machine_flash_fetch_words);
+    dct3_write32(core, 0, 0xCAFEBABE);
+    dct3_write32(core, profile->mem.flash_base, 0x20650F59);
+    dct3_write32(core, profile->mem.boot_entry, 0xE3A00042);
+    const int steps[] = { 2, 23, 24 };
+    for (unsigned i = 0; i < sizeof steps / sizeof steps[0]; ++i) {
+        int n = steps[i];
+        dct3_boot_at(core, profile->mem.boot_entry);
+        dct3_run(core, n);
+        bool mapped = core->boot_rom_mapped;
+        assert(mapped == (n < 24));
+        assert(machsnap_write(path, core, machine, n) == 0);
+        dct3_run(core, 27 - n);
+        assert(!core->boot_rom_mapped && dct3_reg(core, 0) == 0x42);
+        int cycles = core->cpu.cycles;
+        dct3_write32(core, 0, 0);
+        if (mapped) dct3_boot_at(core, 0x8000);
+        else dct3_boot_at(core, profile->mem.boot_entry);
+        assert(core->boot_rom_mapped != mapped);
+        if (mapped) {
+            uint8_t different[DCT3_ARM_BOOT_BYTES];
+            memcpy(different, core->arm_boot.bytes, sizeof different);
+            different[sizeof different - 1] ^= 1;
+            assert(dct3_set_arm_boot_rom(core, different, sizeof different));
+            assert(machsnap_load(path, core, machine) < 0);
+            assert(!core->boot_rom_mapped && dct3_read32(core, 0) != 0xCAFEBABE);
+            assert(dct3_set_arm_boot_rom(core, NULL, 0));
+        }
+        assert(machsnap_load(path, core, machine) == n);
+        assert(core->boot_rom_mapped == mapped);
+        dct3_run(core, 27 - n);
+        assert(!core->boot_rom_mapped && dct3_reg(core, 0) == 0x42);
+        assert(dct3_read32(core, 0) == 0xCAFEBABE && core->cpu.cycles == cycles);
+        assert(!core->cpu.cpsr.t && dct3_reg(core, ARM_PC) == profile->mem.boot_entry + 8u);
+    }
+    unlink(path);
+    mad2_dsp_backend_destroy(&machine->mad2, machine_active_dsp(machine));
+    free(machine);
+    dct3_core_destroy(core);
+}
+
 static void test_c3_lock_setup_machine_snapshot(void) {
     char path[256];
     snapsec_tmp_path(path, sizeof path);
@@ -1322,6 +1384,7 @@ int main(void) {
     test_cobba_sch_timing_map_roundtrip();
     test_cobba_capture_armed_snapshot_lifecycle();
     test_flash_pending_machine_snapshot();
+    test_boot_overlay_machine_snapshot();
     test_replay_cursor_machine_snapshot();
     puts("snapshot sections: loader/arm/rebind/components/cobba PASS");
     return 0;

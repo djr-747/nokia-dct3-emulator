@@ -2,7 +2,7 @@
 
 The reference builds include the 3210 NSE-8 v6.00, 3310 and 3315 NHM-5
 v5.79, 5510 NPM-5 v3.50 and 8250 NSM-3D v6.02. See the
-[28-model manifest](../tools/factory_eeprom.json) for each product,
+[29-model manifest](../tools/factory_eeprom.json) for each product,
 firmware version, storage type, byte count and SHA-256 digest. The 3310
 and 3315 use the same code image and separate settings.
 
@@ -20,8 +20,9 @@ emulator and the browser. No separate chip file is needed to boot them.
 | 16 KiB | 3210, 6150 |
 | 32 KiB | 8810 |
 
-The other 18 handsets use flash partitions. For curated firmware,
-`./run` looks for `firmware/<model>/<product>/nvram/factory-default.bin`
+The other 19 handsets use flash partitions, including the 3390 NPB-1.
+For curated firmware, `./run` looks for
+`firmware/<model>/<product>/nvram/factory-default.bin`
 and checks both the settings and the matching firmware before loading
 it. A bad pair stops the launch. Without an installed factory partition,
 the original firmware and model-specific startup rules still apply.

@@ -250,7 +250,7 @@ NAT_FRONTEND_HEADERS += $(DSP_C54X_DIR)/dsp54_bridge_rf_edge.h \
     $(C54X_RF_SCHEDULE_TRACE_SUPPORT)
 NAT_FRONTEND_HEADERS += src/harness/diagnostics/dsp54_a5_p0f_contract.h $(C54X_ORACLE_HEADERS)
 RF_CAPTURE_GEOMETRY_HEADERS := $(DSP_C54X_DIR)/dsp54_rf_edge_contract.h src/gsm/radio/clocks.h
-NAT_FRONTEND_HEADERS += $(RF_CAPTURE_GEOMETRY_HEADERS)
+NAT_FRONTEND_HEADERS += $(RF_CAPTURE_GEOMETRY_HEADERS) src/harness/arm_boot_image.h src/core/mad_arm_boot.h
 include mk/components/gsm_tests.mk
 _NAT_GLOB := $(sort $(shell find src/mad2 src/lib src/models src/services src/harness src/core src/gsm src/hw src/machine src/host src/dsp/hle src/dsp/mdi src/hw/mbus src/hw/keypad src/hw/flash src/hw/display src/hw/ccont -name '*.c' 2>/dev/null) $(wildcard third_party/gsm610/*.c))
 # The DSP and MU4 targets link the shared C54 engine separately.
@@ -323,6 +323,11 @@ factory-eeprom-test:
 	@node tests/test_nav_eeprom.mjs
 test: factory-eeprom-test
 
+.PHONY: web-input-test
+web-input-test:
+	@node tests/test_web_input.mjs
+test: web-input-test
+
 .PHONY: web-sim-test
 web-sim-test: build/sim_card $(OUT_JS) web/sim-cards.js tests/test_web_sim.mjs
 	@node tests/test_web_sim.mjs "$(OUT_DIR)"
@@ -392,18 +397,37 @@ LDFLAGS += $(WEB_THREAD_FLAGS) -sPTHREAD_POOL_SIZE=1 -sINITIAL_MEMORY=96MB
 endif
 endif
 
-# Bring-your-own firmware: preload it into MEMFS at /fw.fls only if present.
-# No firmware committed to this repo — without one, the module builds firmware-free
-# and the page loads a flash image the user supplies (drop it in as web/dct3.data,
-# or via the UI). See README "Firmware — bring your own".
-$(OUT_JS): $(APP_OBJS) $(CORE_OBJS) $(WEB_DSP_IMAGES) $(WEB_CALL_FIXTURE)
+# Only a local web build with a handset image may bundle the optional
+# boot page. Track changes and removal, including a switch to WEB_FW=.
+# Retire a stale data package only when it is still our generated file.
+WEB_ARM_BOOT := firmware/bootrom/bootrom.bin
+WEB_FW_STAMP := $(OBJDIR)/.preload-$(subst /,_,$(OUT_DIR))
+$(WEB_FW_STAMP): FORCE
 	@mkdir -p $(dir $@)
-	@if [ -f "$(WEB_FW)" ]; then \
+	@set -e; { if [ -f "$(WEB_FW)" ]; then \
+	  cksum "$(WEB_FW)"; \
+	  if [ -f "$(WEB_ARM_BOOT)" ]; then cksum "$(WEB_ARM_BOOT)"; fi; \
+	fi; } > "$@.tmp"; \
+	if cmp -s "$@.tmp" "$@"; then rm -f "$@.tmp"; else mv "$@.tmp" "$@"; fi
+
+$(OUT_JS): $(APP_OBJS) $(CORE_OBJS) $(WEB_DSP_IMAGES) $(WEB_CALL_FIXTURE) $(WEB_FW_STAMP)
+	@mkdir -p $(dir $@)
+	@set -e; if [ -f "$(WEB_FW)" ]; then \
 	  echo "[web] preloading firmware: $(WEB_FW)"; \
-	  $(EMCC) $(LDFLAGS) --preload-file "$(WEB_FW)@/fw.fls" $(WEB_PRELOAD) $(APP_OBJS) $(CORE_OBJS) -o $(OUT_JS); \
+	  set -- --preload-file "$(WEB_FW)@/fw.fls"; \
+	  if [ -f "$(WEB_ARM_BOOT)" ]; then \
+	    set -- "$$@" --preload-file "$(WEB_ARM_BOOT)@/firmware/bootrom/bootrom.bin"; \
+	  fi; \
+	  $(EMCC) $(LDFLAGS) "$$@" $(WEB_PRELOAD) $(APP_OBJS) $(CORE_OBJS) -o $(OUT_JS); \
+	  cksum "$(OUT_DIR)/dct3.data" > "$(WEB_FW_STAMP).data"; \
 	else \
-	  echo "[web] no firmware at '$(WEB_FW)' — building firmware-free module (supply web/dct3.data yourself)"; \
+	  echo "[web] no firmware at '$(WEB_FW)' — building without handset flash or a supplied reset page"; \
 	  $(EMCC) $(LDFLAGS) $(WEB_PRELOAD) $(APP_OBJS) $(CORE_OBJS) -o $(OUT_JS); \
+	  if [ -z "$(strip $(WEB_PRELOAD))" ] && [ -f "$(WEB_FW_STAMP).data" ] && \
+	     [ -f "$(OUT_DIR)/dct3.data" ] && \
+	     cksum "$(OUT_DIR)/dct3.data" | cmp -s - "$(WEB_FW_STAMP).data"; then \
+	    rm -f "$(OUT_DIR)/dct3.data" "$(WEB_FW_STAMP).data"; \
+	  fi; \
 	fi
 
 # Content-address the immutable web assets (hashed filenames + no-store manifest)
@@ -1511,9 +1535,14 @@ guard-full: build/dct3_boot_trace gui $(TEST_BIN) $(TEST_WR_BIN) $(TEST_MAD2_BIN
 # run unconditionally inside the script regardless of profile.
 guard-rom4: build/dct3_boot_trace	# cosim ROM4 hold pins + handshake
 	@GATES="5110cosim keyedreg 6110cosim 5130cosim 6130cosim 6150cosim 7110cosim 8810cosim 6150boot" tools/check_guardrails.sh
+ROM5_RUNTIME := firmware/dsp/rom5/program.be16 firmware/dsp/rom5/drom.txt
+guard-rom5: build/dct3_boot_trace $(ROM5_RUNTIME)	# native ROM5 upload and registration
+	@GATES="8210upload 8210rom5 8290rom5 8850rom5 8890rom5 3390rom5" tools/check_guardrails.sh
+guard-3210-rom6: build/dct3_boot_trace
+	@GATES="3210rom6" tools/check_guardrails.sh
 guard-rom6: build/dct3_boot_trace	# cosim ROM6 hold pins
-	@GATES="3310cosim 3310reg 3330reg 3350reg 3410reg 5510reg 5210reg 2100reg 8210reg 8250reg 8850reg 8855reg 8890reg 6210reg 6250reg" tools/check_guardrails.sh
-.PHONY: guard guard-3310 guard-full guard-rom4 guard-rom6 archcheck archcheck-public archcheck-test
+	@GATES="3310cosim 3210rom6 3310reg 3330reg 3350reg 3390reg 3410reg 5510reg 5210reg 2100reg 8210reg 8250reg 8290reg 8850reg 8855reg 8890reg 6210reg 6250reg" tools/check_guardrails.sh
+.PHONY: guard guard-3310 guard-full guard-rom4 guard-rom5 guard-3210-rom6 guard-rom6 archcheck archcheck-public archcheck-test
 
 # Web boot regression test: build the wasm, then boot it headlessly (cycle-paced, like
 # the browser) under node and assert the 3310 reaches a LIVE boot — catches a blank/stuck
@@ -1528,7 +1557,16 @@ webtest: $(OUT_JS)
 sizecheck:
 	@python3 tools/check_source_size.py
 
-$(TEST_BIN): $(TEST_SRCS)
+# Only rebuilding the project reset page requires GNU Arm binutils.
+.PHONY: mad-reset mad-reset-check mad-bootrom-test
+mad-reset:
+	@python3 src/core/build_mad_reset.py
+mad-reset-check:
+	@python3 src/core/build_mad_reset.py --check
+mad-bootrom-test: $(TEST_BIN)
+	@./$(TEST_BIN) --boot
+
+$(TEST_BIN): $(TEST_SRCS) src/core/dct3_core.h src/core/mad_arm_boot.h src/harness/arm_boot_image.h
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(TEST_SRCS) -o $@
 
@@ -1607,6 +1645,8 @@ ROM4_RUNTIME := firmware/dsp/rom4/program.be16
 ROM6_RUNTIME := firmware/dsp/rom6/program.be16
 ROM6_LEGACY := build/rom6_full_stitched.bin
 ROM6_RUNTIME_DEPS := $(ROM4_RUNTIME) $(ROM6_RUNTIME) $(ROM6_LEGACY)
+# The ROM5 pair is opt-in at runtime. The image tests exercise it explicitly.
+$(TEST_DSP_IMAGE_SELECT_BIN) $(TEST_DSP_IMAGE_CATALOG_BIN) $(TEST_DSP_DROM_SELECT_BIN): $(ROM5_RUNTIME)
 $(ROM6_LEGACY): $(ROM6_RUNTIME)
 	@mkdir -p $(dir $@)
 	@ln -sfn ../firmware/dsp/rom6/program.be16 $@
@@ -1890,7 +1930,7 @@ $(TEST_ROM6_IDENTITY_ORIGIMEI_BIN): $(TEST_ROM6_IDENTITY_ORIGIMEI_SRCS) $(APP_HD
 	$(CC) $(TEST_CFLAGS) $(TEST_ROM6_IDENTITY_ORIGIMEI_SRCS) -o $@
 
 # ROM6 identity profile opt-in (descriptor-only: no registry, no DSP engine).
-TEST_ROM6_IDENTITY_PROFILES_SRCS := tests/test_rom6_identity_profiles.c src/models/3310/profile.c src/models/8210/profile.c src/models/8850/profile.c src/models/3330/profile.c src/models/3350/profile.c src/models/3410/profile.c src/models/5210/profile.c src/models/5510/profile.c src/models/8250/profile.c src/models/8855/profile.c src/models/6210/profile.c src/models/6250/profile.c src/models/8890/profile.c src/models/8290/profile.c src/models/2100/profile.c src/models/5130/profile.c src/models/6130/profile.c src/models/6190/profile.c src/models/5110/profile.c src/models/5110i/profile.c src/models/eeprom_blobs.c src/models/mad2_sigs.c src/services/dct3_calcul.c src/services/cobba_serial.c
+TEST_ROM6_IDENTITY_PROFILES_SRCS := tests/test_rom6_identity_profiles.c src/models/3310/profile.c src/models/8210/profile.c src/models/8850/profile.c src/models/3330/profile.c src/models/3350/profile.c src/models/3390/profile.c src/models/3410/profile.c src/models/5210/profile.c src/models/5510/profile.c src/models/8250/profile.c src/models/8855/profile.c src/models/6210/profile.c src/models/6250/profile.c src/models/8890/profile.c src/models/8290/profile.c src/models/2100/profile.c src/models/5130/profile.c src/models/6130/profile.c src/models/6190/profile.c src/models/5110/profile.c src/models/5110i/profile.c src/models/eeprom_blobs.c src/models/mad2_sigs.c src/services/dct3_calcul.c src/services/cobba_serial.c
 $(TEST_ROM6_IDENTITY_PROFILES_BIN): $(TEST_ROM6_IDENTITY_PROFILES_SRCS) $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(TEST_ROM6_IDENTITY_PROFILES_SRCS) -o $@
@@ -1942,6 +1982,8 @@ endif
 # and diagnostic C54X configurations to share objects.  The source path is part
 # of each object name, so identical basenames in different trees cannot collide.
 TRACE_OBJDIR := build/trace/$(C54X_BUILD)/obj
+TRACE_SRCS += tools/flasher_bus.c tools/flasher_port.c
+NAT_FRONTEND_HEADERS += tools/flasher_bus.h tools/flasher_port.h tools/boot_trace_flasher.h
 TRACE_NATIVE_SRCS := $(TRACE_SRCS)
 TRACE_NATIVE_OBJS := $(patsubst %.c,$(TRACE_OBJDIR)/%.o,$(TRACE_NATIVE_SRCS))
 TRACE_NATIVE_DEPS := $(TRACE_NATIVE_OBJS:.o=.d)
@@ -2296,14 +2338,15 @@ $(SIMPROBE_BIN): tools/simprobe.c tools/sim_bridge.c tools/sim_bridge.h
 fw-manifest:
 	@node tools/gen_fw_manifest.mjs
 
-# Node server rather than python's: it also hosts /wapgw, the endpoint the page
-# calls to fetch and transcode real sites for the phone's WAP browser (a page
-# cannot fetch third-party sites itself). Falls back to python if node is gone,
-# in which case the phone gets the gateway's built-in deck.
+# The firmware inventory links local backups under web/fw/. Keep both
+# servers on loopback. The static build omits the optional WAP gateway.
 serve: all fw-manifest
 	@echo "Serving on http://localhost:8000  (Ctrl-C to stop)"
-	@command -v node >/dev/null && node tools/webserve.mjs 8000 \
-	  || (cd $(OUT_DIR) && python3 -m http.server 8000)
+ifneq ($(wildcard tools/webserve.mjs),)
+	@node tools/webserve.mjs 8000 127.0.0.1
+else
+	@python3 -m http.server 8000 --bind 127.0.0.1 --directory "$(OUT_DIR)"
+endif
 
 clean:
 	rm -f $(APP_OBJS) $(CORE_OBJS) $(OUT_JS) $(OUT_DIR)/dct3.wasm $(OUT_DIR)/dct3.wasm.map $(OUT_DIR)/dct3.data

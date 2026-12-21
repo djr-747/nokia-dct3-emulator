@@ -69,7 +69,7 @@ void dsp54_bridge_pa09_probe_configure(Dsp54BridgeCtx *ctx,
     if (!ctx)
         return;
     ctx->pa09_compare.mode =
-        topology == DSP54_RF_TOPOLOGY_HAGAR &&
+        dsp54_rf_topology_has_pa09(topology) &&
         ctx->rf_frame_counter.counter.valid
             ? DSP54_PA09_PROBE_CADENCE : DSP54_PA09_PROBE_DISABLED;
 }
@@ -77,7 +77,7 @@ void dsp54_bridge_pa09_probe_configure(Dsp54BridgeCtx *ctx,
 int dsp54_bridge_pa09_scheduler_owned(const Dsp54BridgeCtx *ctx)
 {
     return ctx && ctx->pa09_compare.mode == DSP54_PA09_PROBE_CADENCE &&
-           ctx->tick_svc.radio.rf_topology == DSP54_RF_TOPOLOGY_HAGAR &&
+           dsp54_rf_topology_has_pa09(ctx->tick_svc.radio.rf_topology) &&
            ctx->rf_frame_counter.counter.valid;
 }
 

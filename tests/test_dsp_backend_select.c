@@ -50,7 +50,34 @@ static const ModelProfile* init_profile(const char* name) {
     return prof;
 }
 
+static void check_npb1_profile(void) {
+    const ModelProfile *profile = model_by_name("3390");
+    const size_t size = 2u << 20;
+    uint8_t *flash = calloc(2, size);
+    CHECK("3390 profile and fixture", profile && flash);
+    if (!profile || !flash) { free(flash); return; }
+    char *header = (char *)flash + 0x1FC;
+    strcpy(header, "V 07.16\n15-Jan-03\nNPB-1\n");
+    CHECK("NPB-1 header selects 3390", model_detect(flash, size) == profile);
+    CHECK("3390 requires a 2 MiB image", model_detect(flash, size * 2) != profile);
+    strcpy(header, "V 05.00\n15-Jan-03\nNPB-1RB\n");
+    CHECK("3390B is a separate product", model_detect(flash, size) != profile);
+    strcpy(header, "V 04.03\n15-Jan-03\nNPB-1BB\n");
+    CHECK("3395 is a separate product", model_detect(flash, size) != profile);
+    free(flash);
+
+    CHECK("3390 uses the Navi keypad", profile->keypad.family == KP_FAMILY_3310 &&
+          profile->keypad.n_lines == 17);
+    int ones = 0;
+    for (int i = 0; i < profile->keypad.n_lines; ++i) {
+        const KeyLine *line = &profile->keypad.lines[i];
+        if (line->id == KK_1 && line->row == 1 && line->col == 4) ++ones;
+    }
+    CHECK("3390 digit 1 uses row 1 column 4", ones == 1);
+}
+
 int main(void) {
+    check_npb1_profile();
     saved_cosim = dup_env("DSP54_COSIM");
 
     // 1. ROM-6 default (3310): clean env keeps the profile engine;
@@ -72,7 +99,7 @@ int main(void) {
     // 1b. Every ROM-6 profile: clean env keeps rom6; COSIM selects c54x.
     {
         static const char* const rom6[] = {
-            "2100", "3310", "3330", "3350", "3410", "5210", "5510",
+            "2100", "3310", "3330", "3350", "3390", "3410", "5210", "5510",
             "6210", "6250", "8210", "8250", "8290", "8850", "8855", "8890",
         };
         size_t i;
@@ -83,8 +110,10 @@ int main(void) {
             p = init_profile(rom6[i]);
             snprintf(desc, sizeof desc, "ROM6 %s clean env: effective is rom6",
                      rom6[i]);
-            CHECK(desc, p && p->dsp == &mad2_dsp_rom6 &&
-                  g_m.dsp_override == NULL &&
+            const int composed = !strcmp(rom6[i], "3390");
+            CHECK(desc, model_defaults_to_rom6(p) &&
+                  p->dsp == (composed ? NULL : &mad2_dsp_rom6) &&
+                  g_m.dsp_override == (composed ? &mad2_dsp_rom6 : NULL) &&
                   mad2_active_dsp(&g_m) == &mad2_dsp_rom6);
             set_case("1");
             init_profile(rom6[i]);
@@ -148,14 +177,15 @@ int main(void) {
     CHECK("6150 dual-band", model_by_name("6150")->dual_band == 1);
     CHECK("7110 dual-band", model_by_name("7110")->dual_band == 1);
 
-    // 5. Lab-cell carrier default: 1800-only handsets camp on DCS1800,
-    // everyone else rides the legacy ARFCN-1 allocation (0 = legacy).
+    // 5. DCS and PCS handsets need an in-band carrier instead of ARFCN 1.
     CHECK("5110 legacy carrier", model_by_name("5110")->default_arfcn == 0);
     CHECK("3210 legacy carrier", model_by_name("3210")->default_arfcn == 0);
     CHECK("5130 DCS1800 carrier", model_by_name("5130")->default_arfcn == 600);
     CHECK("6130 DCS1800 carrier", model_by_name("6130")->default_arfcn == 600);
     CHECK("5190 PCS1900 carrier", model_by_name("5190")->default_arfcn == 600);
     CHECK("6190 PCS1900 carrier", model_by_name("6190")->default_arfcn == 600);
+    CHECK("3390 single-band PCS1900", model_by_name("3390")->default_arfcn == 586 &&
+          !model_by_name("3390")->dual_band);
     CHECK("8290 PCS1900 carrier", model_by_name("8290")->default_arfcn == 586);
 
     // 6. Both NSB record directories extend past the 5110's 2 KiB chip.
@@ -192,7 +222,7 @@ int main(void) {
     // with zero profile edits.
     {
         static const char* const rom6[] = {
-            "2100", "3310", "3330", "3350", "3410", "5210", "5510",
+            "2100", "3310", "3330", "3350", "3390", "3410", "5210", "5510",
             "6210", "6250", "8210", "8250", "8290", "8850", "8855", "8890",
         };
         static const char* const rom4[] = {
@@ -222,7 +252,7 @@ int main(void) {
     // loader1 at MCU 0x11E00, and the 3210 was the original measured oddball.
     {
         static const char* const rom6[] = {
-            "2100", "3310", "3330", "3350", "3410", "5210", "5510",
+            "2100", "3310", "3330", "3350", "3390", "3410", "5210", "5510",
             "6210", "6250", "8210", "8250", "8290", "8850", "8855", "8890",
         };
         size_t i;

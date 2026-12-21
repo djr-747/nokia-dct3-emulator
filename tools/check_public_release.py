@@ -37,6 +37,7 @@ FIRMWARE_MARKERS = frozenset({
     'firmware/3315/NHM-5/v5.79/.gitkeep',
     'firmware/3330/NHM-6/v4.50/.gitkeep',
     'firmware/3350/NHM-9/v5.22/.gitkeep',
+    'firmware/3390/NPB-1/v7.16/.gitkeep',
     'firmware/3410/NHM-2/v5.46/.gitkeep',
     'firmware/3610/NAM-1/nvram/.gitkeep',
     'firmware/3610/NAM-1/v5.11/.gitkeep',
@@ -62,7 +63,9 @@ FIRMWARE_MARKERS = frozenset({
     'firmware/8850/NSM-2/v5.31/.gitkeep',
     'firmware/8855/NSM-4/v5.13/.gitkeep',
     'firmware/8890/NSB-6/v12.16/.gitkeep',
+    'firmware/bootrom/.gitkeep',
     'firmware/dsp/rom4/.gitkeep',
+    'firmware/dsp/rom5/.gitkeep',
     'firmware/dsp/rom6/.gitkeep',
 })
 FIRMWARE_DIRECTORIES = frozenset(

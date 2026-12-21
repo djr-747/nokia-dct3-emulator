@@ -19,6 +19,10 @@
 #define DCT3_RAM_SIZE 0x01000000u          // 16 MiB
 #define DCT3_RAM_MASK (DCT3_RAM_SIZE - 1u)  // 0x00FFFFFF
 
+// One on-chip MAD ARM page repeats across the low 64 KiB at reset.
+#define DCT3_ARM_BOOT_BYTES 256u
+#define DCT3_ARM_BOOT_WINDOW 0x10000u
+
 // Phase 2 I/O hooks. Accesses with io_lo <= addr < io_hi are routed through
 // these while memory stays RAM-backed: io_read returns the value delivered to
 // the CPU (given the RAM-backed value, so it can override status registers);
@@ -38,6 +42,7 @@ typedef const uint32_t* (*dct3_io2_fetch_fn)(void* ctx, uint32_t* mask,
 typedef struct DCT3Core {
     struct ARMCore cpu;   // MUST be first: vtable callbacks cast ARMCore* -> DCT3Core*
     uint8_t* ram;         // DCT3_RAM_SIZE bytes, big-endian (BE-32 target)
+    bool boot_rom_mapped; // Reset overlay. Independent of the external flash mode.
 
     // Bring-up instrumentation, written by the interrupt-handler vtable.
     uint32_t last_swi;      // immediate of the most recent SWI
@@ -60,6 +65,12 @@ typedef struct DCT3Core {
     uint32_t io2_lo, io2_hi;
     void* io2_fetch_ctx;
     dct3_io2_fetch_fn io2_fetch;
+    // Cached device view while the reset overlay owns the ARM fetch hook.
+    struct {
+        const uint32_t* words;
+        uint32_t mask;
+        dct3_io2_fetch_read_fn read;
+    } boot_flash;
 
     // Memory access trace hook (harness/debug; zero-initialised = disabled). Fired on
     // every store with the pre-write value (old) and the stored value (new); also on
@@ -69,6 +80,11 @@ typedef struct DCT3Core {
     void (*mem_trace)(void* ctx, uint32_t pc, uint32_t addr, int size,
                       uint32_t oldv, uint32_t newv, int is_write);
     uint8_t mem_trace_reads;     // also fire on loads (default 0 = writes only)
+    // Each CPU owns its page. No host file or pointer survives selection.
+    union {
+        uint8_t bytes[DCT3_ARM_BOOT_BYTES];
+        uint32_t words[DCT3_ARM_BOOT_BYTES / 4u];
+    } arm_boot;
 } DCT3Core;
 
 // Lifecycle.
@@ -126,7 +142,14 @@ void dct3_refresh_io2_fetch(DCT3Core* core);
 void dct3_set_mem_trace(DCT3Core* core, void* ctx,
                         void (*cb)(void*, uint32_t, uint32_t, int, uint32_t, uint32_t, int),
                         int reads);
-void dct3_boot_at(DCT3Core* core, uint32_t entry);  // HLE boot ROM: enter ARM at `entry`
+// Install an exact page before reset. NULL, 0 restores the built-in program.
+// A live mapping cannot change underneath an executing CPU.
+bool dct3_set_arm_boot_rom(DCT3Core* core, const uint8_t* page, size_t size);
+// The standard handset entry starts in the on-chip bootstrap.
+// Other entry points retain the direct ARM branch used by diagnostics.
+void dct3_boot_at(DCT3Core* core, uint32_t entry);
+// Rebind the vector overlay without disturbing an already prefetched pipeline.
+void dct3_map_arm_boot_rom(DCT3Core* core, bool mapped);
 
 // Register / status helpers (gpr index 0..15; r15 == PC).
 static inline uint32_t dct3_reg(const DCT3Core* core, int i) { return (uint32_t)core->cpu.gprs[i]; }

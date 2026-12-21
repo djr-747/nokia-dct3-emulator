@@ -3,26 +3,18 @@
   const special = {
     " ": "space", Shift: "shift", Control: "chr", F5: "chr",
     ",": "comma", ".": "dot", ";": "colon", ":": "colon",
-    "/": "slash", "?": "question", "*": "*",
+    "*": "*", "+": "plus", "=": "plus", "?": "question",
     F6: "radio", F7: "player", PageUp: "volup", PageDown: "voldown",
     AudioVolumeUp: "volup", AudioVolumeDown: "voldown"
   };
   function hostKey(key) {
     if (/^[a-z]$/i.test(key)) return key.toUpperCase();
     if (/^[0-9]$/.test(key)) return key;
+    // Some keyboards report the second legend directly, e.g. Shift+3.
+    // Sending plus or star without the handset Shift would type the wrong glyph.
+    if (contacts.has("shift") && (key === "#" || key === "/"))
+      return key === "#" ? "plus" : "*";
     return Object.hasOwn(special, key) ? special[key] : undefined;
-  }
-  // The narrow star seat has two raw codes. Sample Shift at press time so
-  // releasing it before the seat still sends the matching release edge.
-  function starLatch() {
-    let pressed = null;
-    return function (label, down, shifted) {
-      if (label !== "*") return label;
-      if (down && pressed === null) pressed = shifted ? "plus" : "*";
-      const sent = pressed || "*";
-      if (!down) pressed = null;
-      return sent;
-    };
   }
   // A handset switch stays down until its last host key or pointer lets go.
   const contacts = new Map();
@@ -157,5 +149,5 @@
     if ((label === "volup" || label === "voldown") && shell &&
         shell.zones.some(zone => zone.key === label)) return label;
   }
-  window.DCT3ShellInput = { hostKey5510: hostKey, modelKey, starLatch, bindKeyboard, bindPointer, releaseContact, keyMatrix, resetForBoot: releaseAll };
+  window.DCT3ShellInput = { hostKey5510: hostKey, modelKey, bindKeyboard, bindPointer, releaseContact, keyMatrix, resetForBoot: releaseAll };
 })();

@@ -1266,11 +1266,9 @@
     // up-edge is re-checked so a re-press before the deferred release isn't cleared.
     // (Old wasm without the raw export falls back to the queued-tap path.)
     const keyMatrix = window.DCT3ShellInput.keyMatrix(C.cycles, (id, down) => C.keyLogicalRaw(id, down));
-    const starSeat = window.DCT3ShellInput.starLatch();
     function pressKey(label, down) {
       if (down && shellRoot && shellRoot.handsetSlide && shellRoot.handsetSlide.blocks(label)) return false;
       if (shellRoot && zoneEls[label]) zoneEls[label].classList.toggle("active", down);
-      if (currentFamily() === 4) label = starSeat(label, down, keyMatrix.held(LABEL_KK.shift));
       const id = LABEL_KK[label];
       if (id === undefined) return;
       if (window.DCT3_KEYLOG) console.log(`[key] ${down ? "DOWN" : "up  "} ${label} @${C.step().toFixed(0)}`);
@@ -1296,13 +1294,11 @@
            ["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"], ["*", "0", "#"] ],
       // 5510/NPM-5: wide QWERTY board, 5+3+5 (mirrors tools/gui_sdl.c PAD_5510
       // + BOTTOM_5510, embedded as the last row: music pair then volume pair).
-      // Bottom row is the HW truth: shift/chr/*/space | slash/,/. (no # seat).
-      // Shell artwork is a later lane.
       4: [ ["1", "2", "3", "4", "5", "soft2", "soft1", "up", "6", "7", "8", "9", "0"],
            ["Q", "W", "E", "R", "T", "", "down", "", "Y", "U", "I", "O", "P"],
            ["A", "S", "D", "F", "G", "", "", "", "H", "J", "K", "L", "colon"],
            ["Z", "X", "C", "V", "B", "", "", "", "N", "M", "question", "", ""],
-           ["shift", "chr", "*", "space", "=", "", "", "", "slash", "comma", "dot", "", ""],
+           ["shift", "chr", "*", "space", "=", "", "", "", "plus", "comma", "dot", "", ""],
            ["", "", "", "", "radio", "player", "voldown", "volup", "", "", "", "", ""] ],
       // 7110/NSE-5: Navi Roller replaces up/down — roll up/select/down in the nav column;
       // send/end flank it; no volume keys (the 7110 has none).
@@ -1323,7 +1319,8 @@
     function glyphFor(family, label) {
       if (family === 0) { if (label === "soft1") return "MENU"; if (label === "soft2") return "C"; }
       if (family === 4) { if (label === "soft1") return "-----"; if (label === "soft2") return "C";
-                          if (label === "*") return "*/#"; }   // bottom-left two-legend seat
+                          if (label === "*") return "* /";
+                          if (label === "plus") return "+ #"; }
       return GLYPH[label] || label;
     }
 

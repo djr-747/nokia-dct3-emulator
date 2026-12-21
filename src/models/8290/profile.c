@@ -1,13 +1,7 @@
-// Nokia 8290 model profile — PARTIAL (bring-up triage 2026-06-06). NSB-7, 2 MB MAD2
-// candybar — the US-band (1900 MHz) sibling of the 8210 (NSM-3); same NSM Family-A class
-// (shared keypad matrix + BLB-2 battery + 84x48 PCD8544). Autodetects, boots clean into
-// the MMI, rests at CONTACT SERVICE. verdict + dsp_uploaded RE'd and VERIFIED below.
-// REMAINING BARRIER: the DSP-code upload handshake does NOT complete under mad2 (DSP acks
-// stay ~4, dsp_uploaded never reaches 1) so the verdict gate skips the self-test and clears
-// bit6. Unlike the 8210/8850 the launcher parks [0x10004] but polls a RAM ready slot
-// [0x12DF08]==6 (a different mechanism); neither dsp_boot_status=0x10004 nor 0x12DF08 drives
-// it. The 8290's DSP-boot upload sequence needs dedicated RE. Firmware: Nokia 8290 NSB-7
-// v5.22 A.fls. Without an ident match it would fall through to the 3310 default.
+// Nokia 8290 NSB-7. The single-band PCS1900 sibling of the 8210 has
+// the NSM Family-A keypad, BLB-2 battery and 84x48 PCD8544 display.
+// Native v5.22 A registers on both ROM5 and ROM6 on ARFCN 586.
+// The earlier v5.07 A and v5.15 A images use the ROM5 upload.
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared MAD2 RTOS firmware-address signatures
@@ -16,7 +10,7 @@
 
 const ModelProfile model_8290 = {
     .name = "8290",
-    .description = "Nokia 8290 (NSB-7, MAD2, PCD8544 84x48) — SCAFFOLD",
+    .description = "Nokia 8290 (NSB-7, MAD2, PCD8544 84x48)",
     .mem = {
         .flash_base  = 0x00200000u,
         .flash_size  = 0x00200000u,   // 2 MB
@@ -70,7 +64,7 @@ const ModelProfile model_8290 = {
         .mdircv_head  = 0x000101CAu,
         .mdircv_tail  = 0x000101C8u,
         .mdisnd_q     = 0x00010000u,    // MCU->DSP request queue (HPI layout-invariant; see 3310)
-        .mdisnd_tail  = 0x000100A4u,    // layout default — UNVERIFIED (boot does not reach DSP init, 2026-07-15 sweep)
+        .mdisnd_tail  = 0x000100A4u,    // Shared NSM mailbox layout.
         // Per-build DSP scratch — RE'd from 8290 v5.22 (ported from 8850 v5.31 sigs).
         // verdict = 0x13FDE1 (MMI_READY base 0x13FD78 + 0x69; the base is stable across the
         // family). Bit2-writer 0x2488F6 (prologue r5=ldr=0x13FD78, r6=#0x69, write [r6,r5]).
@@ -80,7 +74,7 @@ const ModelProfile model_8290 = {
         // Resolved from the exact NSB-7 MMI28 serving lattice; zero address
         // fallback keeps an unrecognised image fail-closed.
         .mmi_serving_value = 0x80u,
-        .get_string = 0, .w_get_string = 0, .dsp_boot_status = 0, .dsp_boot_ready = 0,  // DSP-boot upload handshake differs from 8210/8850 — RE pending
+        .get_string = 0, .w_get_string = 0, .dsp_boot_status = 0, .dsp_boot_ready = 0,  // Native boot uses the DSP mailbox.
         .reboot_fn = 0, .reboot_reason = 0, .reboot_save = 0,
         .fatal_handler = 0, .assert_log = 0, .reason_setter = 0, .malloc_fail = 0,
         .task14_state = 0, .task14_status = 0,
@@ -97,7 +91,8 @@ const ModelProfile model_8290 = {
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
     .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
-    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
+    .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM5) |
+                            DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
     // NSB-7 service documentation identifies the HAGAR RF path and serial bus.
     .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
     .default_arfcn = 586,           // NSB-7 single-band PCS1900 lab carrier.
@@ -108,7 +103,6 @@ const ModelProfile model_8290 = {
     // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
     .dsp_ovly_end = 0x2000u,
     .dsp_hpi_alias_base = 0x00011000u,
-    // ROM6 DSP is C542-class single-page (fetch ignores XPC; far CALLs push
-    // PC-only — see model.h).
+    // C542-class call stack. The catalog supplies the captured program pages.
     .dsp_c542 = 1,
 };

@@ -37,7 +37,7 @@ extern int g_rf_captrace_on;
 
 
 
-static int ctsi_rom6_counter_selected(const Dsp54BridgeCtx *bc)
+static int ctsi_frame_counter_selected(const Dsp54BridgeCtx *bc)
 {
     return bc && dsp54_bridge_rf_counter_selected(
         bc->selected_image_protocol, bc->selected_image_protocol_valid);
@@ -67,7 +67,7 @@ static Dsp54BridgeRfCounterStamp ctsi_counter_stamp(
     return stamp;
 }
 
-static void ctsi_rom6_request_trace(
+static void ctsi_counter_request_trace(
     Dsp54BridgeCtx *bc, Dsp54MachineStamp now,
     Dsp54RfCounterP01Cause cause, uint16_t old_value,
     uint16_t input_value, uint16_t effective_value,
@@ -75,7 +75,7 @@ static void ctsi_rom6_request_trace(
 {
     Dsp54BridgeRfCounterStamp stamp;
 
-    if (!ctsi_rom6_counter_selected(bc))
+    if (!ctsi_frame_counter_selected(bc))
         return;
     hot_env_lazy();
     stamp = ctsi_counter_stamp(bc, now.mono_cycles);
@@ -87,15 +87,13 @@ static void ctsi_rom6_request_trace(
 
 int dsp54_bridge_requests_selected(const Dsp54BridgeCtx *ctx)
 {
-    return ctx && ctx->selected_image_protocol_valid &&
-           ctx->selected_image_protocol == (uint8_t)DSP54_RF_PROTOCOL_ROM6;
+    /* PA01/PA02 carry requests and their mask from the same timer block. */
+    return ctsi_frame_counter_selected(ctx);
 }
 
 int dsp54_bridge_request_ports_independent(const Dsp54BridgeCtx *ctx)
 {
-    return ctx && ctx->selected_image_protocol_valid &&
-        (ctx->selected_image_protocol == (uint8_t)DSP54_RF_PROTOCOL_ROM4 ||
-         ctx->selected_image_protocol == (uint8_t)DSP54_RF_PROTOCOL_ROM6);
+    return ctsi_rom4_profile_selected(ctx) || dsp54_bridge_requests_selected(ctx);
 }
 
 void dsp54_bridge_interrupt(Dsp54BridgeCtx *ctx, int vec)
@@ -222,7 +220,7 @@ void dsp54_bridge_requests_mcu_fiq_ack(Dsp54BridgeCtx *ctx,
     detail.fiq_ack_valid = 1u;
     detail.fiq_written_mask = event->written_mask;
     detail.fiq_cleared_mask = event->cleared_mask;
-    ctsi_rom6_request_trace(
+    ctsi_counter_request_trace(
         ctx, now, DSP54_RF_COUNTER_P01_CAUSE_MCU_FIQ_ACK_STROBE,
         previous, event->written_mask,
         dsp54_bridge_requests_read_pa1(ctx), &detail);
@@ -244,14 +242,14 @@ void dsp54_bridge_requests_timed_output_complete(Dsp54BridgeCtx *ctx,
         return;
     previous = dsp54_bridge_requests_assert(ctx, now, 0x1000u);
     detail.mask = dsp54_bridge_requests_peek_pa2(ctx, &detail.mask_valid);
-    ctsi_rom6_request_trace(
+    ctsi_counter_request_trace(
         ctx, now, DSP54_RF_COUNTER_P01_CAUSE_OUTPUT_TRANSFER_COMPLETE,
         previous, 0x1000u, dsp54_bridge_requests_read_pa1(ctx), &detail);
     if (ctx == dsp54_bridge_active_ctx())
         cmdlevel_eval(now.dsp_steps);
 }
 
-static void ctsi_rom6_counter_schedule(Dsp54BridgeCtx *bc,
+static void ctsi_frame_counter_schedule(Dsp54BridgeCtx *bc,
                                        uint64_t rtc_mono,
                                        Dsp54RfCounterEqualityPolicy policy,
                                        Dsp54RfCounterOp op,
@@ -381,7 +379,7 @@ void dsp54_rach_tx_p0f_observe(Dsp54BridgeCtx *c, uint16_t value,
      * unbound protocols cannot inherit either family's request timing. */
     if (ctsi_rom4_profile_selected(c))
         arm_word = 0x0612u;
-    else if (ctsi_rom6_counter_selected(c))
+    else if (ctsi_frame_counter_selected(c))
         arm_word = 0x0604u;
     else {
         c->rach_tx_script_start_cycle = 0u;
@@ -497,7 +495,7 @@ void port_lazy(void) {
 // restores — masking everything so the line deasserts and RE-EDGES if requests remain. That
 // idiom only makes sense if MAD2 glue asserts the pin combinationally while
 //     ((~port2) & port1) & dispatchable != 0
-// i.e. "any unmasked modeled request pending". Selected ROM6 currently tests an
+// i.e. "any unmasked modeled request pending". The ROM5/6 code tests an
 // explicit experiment hypothesis: an MCU FIQ1 W1C strobe posts request bit 0x0002
 // through the typed boundary. That reciprocal silicon coupling is not yet proven.
 // Other families retain the UNFAITHFULL tail-change compatibility detector.
@@ -517,7 +515,7 @@ void port_lazy(void) {
 // Called event-driven for DSP mask/ack writes and sampled per-tick as a backstop.
 // Deassertions update state; only a modeled 0->1 level transition pulses INT2.
 static void bit1_post_event_set(uint16_t tail);
-/* The signature covers ROM6 requests and legacy inputs, including
+/* The signature covers ROM5/6 requests and legacy inputs, including
  * holds, sampled line history, and bridge/DSP identity. A changed
  * input forces an evaluation and stores its settled signature.
  * Reset and restore invalidate the cache. Selected ROM4 instead uses
@@ -668,7 +666,7 @@ static void cmdlevel_eval_run(uint64_t dsp_steps) {
             return;
         if (edge != DSP54_REQUEST_EDGE_NONE) {
             g_cmdlevel_edges++;
-            /* ROM6 PA1/PA2 peripheral requests assert INT1. The counter
+            /* ROM5/6 PA1/PA2 peripheral requests assert INT1. The counter
              * comparator positive/nonmatch bench controls pin vector17. */
             dsp54_host_interrupt_evidence(g_dsp, 17, edge);
         }
@@ -690,7 +688,7 @@ static void cmdlevel_eval_run(uint64_t dsp_steps) {
     }
     /* Legacy ROM4 compatibility still infers its bit1 event from the
      * MCU-published tail. This detector is UNFAITHFULL as a physical
-     * notification model; selected ROM6 uses the separate FIQ1 strobe
+     * notification model; ROM5/6 use the separate FIQ1 strobe
      * hypothesis and never derives requests from ring cursors. */
     if (!dsp54_bridge_requests_selected(g_bc))
         bit1_post_event_set(tail);
@@ -1075,7 +1073,7 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
                     (unsigned)g_slottimer_qs, (unsigned)g_slottimer_framelen);
         }
     }
-    /* ROM6 reads its hardware programming latch, including the phase-wrap
+    /* ROM5/6 read the hardware programming latch, including the phase-wrap
      * period. Other profiles and explicit diagnostics keep their own rules. */
     if (pa == 0x0Eu) {
         hot_env_lazy();
@@ -1523,11 +1521,11 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
     else if (pa == 0x21 && cob) { rv = cob_in; }   // codec ADC sample (mic in)
     // COBBA parallel datapath reads (MFI; see the g_cobba_par block). All return 0 with the
     // model OFF — identical to the historical unmodelled behaviour.
-    else if (pa == 0x0Du && ctsi_rom6_counter_selected(bc)) {
+    else if (pa == 0x0Du && ctsi_frame_counter_selected(bc)) {
         uint16_t count = 0u;
         Dsp54RfCounterStatus status = dsp54_bridge_rf_counter_read(
             &bc->rf_frame_counter, svc_clk.rtc_mono, &count);
-        /* The ROM6 input is held reset at zero until both top and load have
+        /* The counter input is held reset at zero until both top and load have
          * been programmed. It never falls through to COBBA AGC. */
         rv = status == DSP54_RF_COUNTER_OK ? count : 0u;
     }
@@ -1589,7 +1587,7 @@ uint16_t c54x_port_read(void *opaque, uint16_t pa) {
         }
     }
     else if (pa == 0x0Du) {
-        /* ROM3/ROM5 and an unresolved image have no selected PA13 contract.
+        /* ROM3 and an unresolved image have no selected PA13 contract.
          * Do not silently borrow ROM4's nominal AGC value. */
         rv = 0u;
         if (bc)
@@ -1868,10 +1866,10 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
     CobbaRfContractState alignment_before;
     int alignment_before_valid = 0;
     int p27_tx_event;
-    int rom6_rf_counter = ctsi_rom6_counter_selected(bc);
-    int rom6_timed_output = dsp54_bridge_timed_output_selected(bc);
+    int frame_counter_selected = ctsi_frame_counter_selected(bc);
+    int timed_output_selected = dsp54_bridge_timed_output_selected(bc);
     int rom4_legacy_timer = ctsi_rom4_profile_selected(bc);
-    int pa09_topology = svc_radio.rf_topology == DSP54_RF_TOPOLOGY_HAGAR;
+    int pa09_topology = dsp54_rf_topology_has_pa09(svc_radio.rf_topology);
     int pa09_scheduler = dsp54_bridge_pa09_scheduler_owned(bc);
     int pa09_close_replay_irq = 0;
     if (pa == 0x03u && ((p03_old ^ val) & 1u) && svc_rf &&
@@ -1888,7 +1886,7 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
     {
         uint32_t eng_clock = (uint32_t)dsp54_elapsed_cycles(bc ? bc->dsp : NULL);
         cobba_meas_engine_drain(bc, eng_clock);
-        if (!(rom6_timed_output && pa == 0x04u))
+        if (!(timed_output_selected && pa == 0x04u))
             cobba_meas_engine_on_write(bc, pa, eng_clock);
     }
     /* PA09 arms the topology-owned compare scheduler after the ordinary
@@ -1915,13 +1913,13 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
     if (g_log) fprintf(stderr, "[dsp54] PORTW pa=0x%02X val=0x%04X\n", pa, val);
     (void)dsp54_bridge_timed_output_port_write(bc, pa, val, now, g_host_cycle);
     Dsp54RfCounterEqualityPolicy counter_policy =
-        pa >= 0x0du && pa <= 0x0fu && rom6_rf_counter
+        pa >= 0x0du && pa <= 0x0fu && frame_counter_selected
         ? dsp54_bridge_counter_write_policy(bc, now)
         : DSP54_RF_COUNTER_INCLUDE_CURRENT;
-    if (pa == 0x0Du && (rom6_rf_counter || pa09_topology)) {
+    if (pa == 0x0Du && (frame_counter_selected || pa09_topology)) {
         Dsp54RfCounterStatus status;
         /* ROM6 board probe B13 observed the PA0D/PA0E register mask. */
-        if (rom6_rf_counter)
+        if (frame_counter_selected)
             val &= 0x3fffu;
         slottimer_lazy();
         status = dsp54_bridge_rf_counter_write_load(
@@ -1931,12 +1929,12 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
                 &bc->rf_frame_counter,
                 ctsi_counter_stamp(bc, svc_clk.rtc_mono),
                 DSP54_RF_COUNTER_OP_LOAD, val, status);
-        if (rom6_rf_counter)
-            ctsi_rom6_counter_schedule(
+        if (frame_counter_selected)
+            ctsi_frame_counter_schedule(
                 bc, svc_clk.rtc_mono, counter_policy,
                 DSP54_RF_COUNTER_OP_LOAD, val, status);
         if (status == DSP54_RF_COUNTER_OK) {
-            if (rom6_rf_counter)
+            if (frame_counter_selected)
                 dsp54_bridge_timed_output_counter_reprogrammed(
                     bc, now, g_host_cycle);
             if (pa09_scheduler)
@@ -1957,7 +1955,7 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
      * drives readiness. No re-arm (single-shot). Observable through the
      * existing mapping-lock trace (RFLOG); no new logging calls
      * (DEBT-DIAG-001). */
-    if (pa == 0x0Eu && rom6_timed_output && svc_rf) {
+    if (pa == 0x0Eu && timed_output_selected && svc_rf) {
         Dsp54BridgeCtx *acq = g_bc;
         if (acq && val == 0x1387u && !acq->rom6_acq_committed) {
             uint64_t punch_rtc = svc_clk.rtc_mono;
@@ -2011,7 +2009,7 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
             g_rxstream_on && g_rf_block_next && p04_old != val &&
             ctsi_rx_deferred_block_profile_active())
             dsp54_bridge_rf_block_deadline_set(bc, 0u);
-        if (!rom6_timed_output) {
+        if (!timed_output_selected) {
             if (val != 0x0834u)
                 g_bc->rf_block_irq_owner = 0u;
             g_bc->ctsi_p29_sweep_state = 0u;
@@ -2199,7 +2197,7 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
      * latch lifecycle and does not depend on whether an RF fixture exists. */
     if (pa == 0x03u && (p03_old & 1u) && !(val & 1u)) {
         static unsigned p03_close_trace_n;
-        if (!rom6_timed_output && g_hot_env.ctsi_p03_close_trace && bc &&
+        if (!timed_output_selected && g_hot_env.ctsi_p03_close_trace && bc &&
             svc_clk.dsp_steps >= g_hot_env.ctsi_p03_close_trace_after &&
             p03_close_trace_n++ < g_hot_env.ctsi_p03_close_trace_max)
             fprintf(stderr,
@@ -2236,10 +2234,10 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
      * write boundary so semantics can be recovered without changing either
      * clock. */
     if (pa == 0x0Eu) {
-        if (rom6_rf_counter)
+        if (frame_counter_selected)
             val &= 0x3fffu;
         g_ctsi_port0e_last_write = val;
-        if (rom6_rf_counter || pa09_topology) {
+        if (frame_counter_selected || pa09_topology) {
             Dsp54RfCounterStatus status;
             uint32_t counter_epoch = bc->rf_frame_counter.counter.epoch_generation;
 
@@ -2254,12 +2252,12 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
                     ctsi_counter_stamp(bc, svc_clk.rtc_mono),
                     DSP54_RF_COUNTER_OP_TOP, val, status);
             }
-            if (rom6_rf_counter)
-                ctsi_rom6_counter_schedule(
+            if (frame_counter_selected)
+                ctsi_frame_counter_schedule(
                     bc, svc_clk.rtc_mono, counter_policy,
                     DSP54_RF_COUNTER_OP_TOP, val, status);
             if (status == DSP54_RF_COUNTER_OK) {
-                if (rom6_rf_counter)
+                if (frame_counter_selected)
                     dsp54_bridge_timed_output_counter_reprogrammed(
                         bc, now, g_host_cycle);
                 /* An unchanged TOP write preserves the PA09 block cadence. */
@@ -2425,12 +2423,12 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
             g_bc, val, (bc ? svc_clk.rtc_mono : g_host_cycle));
         g_ctsi_port0f_last_write = val;
         g_ctsi_port0f_generation++;
-        if (rom6_rf_counter) {
+        if (frame_counter_selected) {
             slottimer_lazy();
             dsp54_bridge_rf_counter_write_compare(&bc->rf_frame_counter,
                                                    val);
             bc->ctsi_port0f_active_value = val;
-            ctsi_rom6_counter_schedule(
+            ctsi_frame_counter_schedule(
                 bc, svc_clk.rtc_mono, counter_policy,
                 DSP54_RF_COUNTER_OP_COMPARE, val, DSP54_RF_COUNTER_OK);
         }
@@ -2531,7 +2529,7 @@ void dsp54_bridge_port_write_dispatch(void *opaque, Dsp54BridgeCtx *bc,
                     (unsigned long long)g_host_cycle,
                     (unsigned long long)svc_clk.dsp_steps,
                     g_dsp ? dsp54_diag_pc() : 0u, val, current,
-                    (unsigned long long)(rom6_rf_counter
+                    (unsigned long long)(frame_counter_selected
                         ? ctsi_candidate_p0f_old_deadline
                         : g_slottimer_deadline),
                     corr06d7, sample06e9, saved, timing17ad,
@@ -3551,7 +3549,7 @@ port0f_trace_done:;
          * the completed slot-0 capture in the front end.  This peripheral
          * edge is deliberately independent of DSP descriptor RAM; captures
          * which are not selected for later mode-2 readout simply expire. */
-        if (pa == 0x04 && !rom6_timed_output) {
+        if (pa == 0x04 && !timed_output_selected) {
             const Dsp54RfP04Result capture_profile =
                 dsp54_rf_p04_result_for_topology(
                     (Dsp54RfProtocol)svc_radio.dsp_image_protocol, val,
@@ -3714,7 +3712,7 @@ port0f_trace_done:;
             /* A fresh PA09 receive window owns its own FIFO blocks. Any
              * unread words from the closed window have no producer edge
              * in this window and would leave its first compare busy. */
-            if (!old && g_rxstream_on && rom6_timed_output && pa09_scheduler)
+            if (!old && g_rxstream_on && timed_output_selected && pa09_scheduler)
                 cobba_rf_discard_closed_capture(&cobba_owner9);
             cobba_rf_set_rx_enabled(&cobba_owner9, g_rxstream_on != 0);
             /* Observe the actual receiver-enable edge for both ROM families.
@@ -3862,7 +3860,7 @@ port0f_trace_done:;
                                    DSP54_HPI_ORIGIN_DSP);
         else
             mcu_set_word(svc_mem, g_port2_addr, val);
-        /* Keep ROM6 FIQ1 and timed-output completion pending across PA2
+        /* Keep ROM5/6 FIQ1 and timed-output completion pending across PA2
          * masking. Their guest acknowledgements are PA1 writes. */
         if (g_dsp && dsp54_bridge_requests_selected(g_bc)) {
             if (g_cmdlevel < 0)
@@ -3933,11 +3931,11 @@ port0f_trace_done:;
                     };
                     if (svc_irq.raise_fiq)
                         svc_irq.raise_fiq(svc_irq.ctx, 1u);
-                    ctsi_rom6_request_trace(
+                    ctsi_counter_request_trace(
                         bc, now, DSP54_RF_COUNTER_P01_CAUSE_DSP_PA1_ACK,
                         req, clr, effective, &request_detail);
                 }
-                if (rom6_rf_counter && ((req | val) & (0x0008u | 0x1000u)))
+                if (frame_counter_selected && ((req | val) & (0x0008u | 0x1000u)))
                     dsp54_bridge_rf_counter_trace_p01(
                         &bc->rf_frame_counter,
                         ctsi_counter_stamp(bc, svc_clk.rtc_mono),
@@ -3951,7 +3949,7 @@ port0f_trace_done:;
             /* ROM4 retains its INT2/notification policy. Its W1C operates
              * on the peripheral latch, never the COBBA parameter at API854. */
             uint16_t clr = (uint16_t)(val & HOSTCMD_DISPATCH_MASK);
-            if (rom6_rf_counter && ((req | val) & 0x0008u))
+            if (frame_counter_selected && ((req | val) & 0x0008u))
                 dsp54_bridge_rf_counter_trace_p01(
                     &bc->rf_frame_counter,
                     ctsi_counter_stamp(bc, svc_clk.rtc_mono),
@@ -4032,7 +4030,7 @@ port0f_trace_done:;
     /* Unknown-profile catcher (default off): a P04/P0F programming that
      * matches no known RX producer halts with a dump — mode/descriptor
      * included — instead of being silently served live air. */
-    if (!rom6_timed_output && (pa == 0x04u || pa == 0x0Fu) &&
+    if (!timed_output_selected && (pa == 0x04u || pa == 0x0Fu) &&
         ctsi_unknown_profile_halt_armed() &&
         !ctsi_rx_profile_known())
         ctsi_unknown_profile_halt(now, pa == 0x04u ? "p04" : "p0f", val);

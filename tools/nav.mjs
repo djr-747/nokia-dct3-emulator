@@ -685,6 +685,11 @@ if (msglogPc) C.msglogPc(msglogPc);
 if (msglogPc && msglogFilter.length && C.msglogFilter) msglogFilter.slice(0, 8).forEach(v => C.msglogFilter(v));
 let watchPrev = watch.map(() => 0);
 
+const resetFile = resolve(webDir, '../firmware/bootrom/bootrom.bin');
+if (statSync(resetFile, { throwIfNoEntry: false })?.size === 256) {
+  M.FS.mkdirTree('/firmware/bootrom');
+  M.FS.writeFile('/firmware/bootrom/bootrom.bin', readFileSync(resetFile));
+}
 // Load fw (and optional EEPROM overlay) like the browser.
 { const b = new Uint8Array(readFileSync(fw)); try { M.FS.unlink('/fw.fls'); } catch (e) {} M.FS.writeFile('/fw.fls', b); }
 if (mu4Dir) {

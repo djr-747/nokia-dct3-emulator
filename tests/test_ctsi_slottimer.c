@@ -1,4 +1,4 @@
-/* CTSI contracts: ROM4 relative timer and ROM6 fine counter.
+/* CTSI contracts: ROM4 relative timer and ROM5/6 fine counter.
  *
  * Port 0x0E is the frame-period surface (4999 -> 5000 qs); a write arms the
  * shared one-shot compare when idle, and the expiry re-arms from the live
@@ -100,7 +100,7 @@ static void ack_bit3(struct slot_fixture *f)
     cmdlevel_eval(f->ctx->tick_svc.clock.dsp_steps);
 }
 
-static void rom6_unmask_timer_source(struct slot_fixture *f)
+static void unmask_timer_source(struct slot_fixture *f)
 {
     /* PA2 bit 3 = 0 unmasks the timer source. Writing PA2 also establishes
      * the real low-line baseline needed for a definite later rising edge. */
@@ -312,9 +312,9 @@ static void test_knob_off_no_arm(void)
     fixture_done(&f);
 }
 
-/* Selected ROM6 binds P0D/P0E/P0F to one handset-local counter: P0E stores
+/* ROM5 and ROM6 bind P0D/P0E/P0F to one handset-local counter: P0E stores
  * the inclusive top, P0D loads/reads count, and P0F is an absolute compare. */
-static void test_rom6_local_counter(void)
+static void test_local_counter(Dsp54RfProtocol protocol)
 {
     struct slot_fixture f;
     const uint64_t rtc0 = 1200000u; /* exact quarter-symbol boundary */
@@ -324,9 +324,13 @@ static void test_rom6_local_counter(void)
     unsigned long long edges;
 
     fixture_init(&f, rtc0, 1000000u);
-    fixture_select_protocol(&f, DSP54_RF_PROTOCOL_ROM6);
+    fixture_select_protocol(&f, protocol);
+    CHECK(dsp54_bridge_requests_selected(f.ctx));
+    CHECK(dsp54_bridge_request_ports_independent(f.ctx));
+    CHECK(dsp54_bridge_timed_output_selected(f.ctx));
+    CHECK(dsp54_bridge_tx_lane_base(protocol) == 0x2A84u);
     f.ctx->ctsi_port0f_active_phasebank = 1u;
-    rom6_unmask_timer_source(&f);
+    unmask_timer_source(&f);
     CHECK(c54x_port_read(f.ctx, 0x0Du) == 0u); /* held reset */
 
     /* Firmware may program the absolute compare before counter top/load.
@@ -421,7 +425,7 @@ static void test_rom6_unsigned_compare(void)
         fixture_init(&f, rtc0, 1800000u);
         fixture_select_protocol(&f, DSP54_RF_PROTOCOL_ROM6);
         f.ctx->ctsi_port0f_active_phasebank = 1u;
-        rom6_unmask_timer_source(&f);
+        unmask_timer_source(&f);
         c54x_port_write(f.ctx, 0x0Eu, 31u);
         c54x_port_write(f.ctx, 0x0Du, 0u);
         c54x_port_write(f.ctx, 0x0Fu, targets[i]);
@@ -453,7 +457,6 @@ static void test_unsupported_profiles_fail_closed(void)
     static const Dsp54RfProtocol protocols[] = {
         DSP54_RF_PROTOCOL_UNKNOWN,
         DSP54_RF_PROTOCOL_ROM3,
-        DSP54_RF_PROTOCOL_ROM5,
     };
     unsigned i;
 
@@ -515,11 +518,11 @@ static void test_unsupported_profiles_fail_closed(void)
 static void test_p0e_programming_latch_readback(void)
 {
     const Dsp54RfProtocol protocols[] = {
-        DSP54_RF_PROTOCOL_ROM6, DSP54_RF_PROTOCOL_ROM4
+        DSP54_RF_PROTOCOL_ROM6, DSP54_RF_PROTOCOL_ROM5, DSP54_RF_PROTOCOL_ROM4
     };
     for (unsigned i = 0; i < sizeof protocols / sizeof protocols[0]; ++i) {
         struct slot_fixture f;
-        const int latch = protocols[i] == DSP54_RF_PROTOCOL_ROM6;
+        const int latch = protocols[i] != DSP54_RF_PROTOCOL_ROM4;
         fixture_init(&f, 3000000u, 1600000u);
         fixture_select_protocol(&f, protocols[i]);
         CHECK(c54x_port_read(f.ctx, 0x0Eu) == 0u);
@@ -576,7 +579,8 @@ int main(void)
         test_p0f_one_shot_unchanged();
         test_p0e_then_p0f_override();
         test_p0e_zero_no_arm();
-        test_rom6_local_counter();
+        test_local_counter(DSP54_RF_PROTOCOL_ROM5);
+        test_local_counter(DSP54_RF_PROTOCOL_ROM6);
         test_rom6_unsigned_compare();
         test_unsupported_profiles_fail_closed();
     }

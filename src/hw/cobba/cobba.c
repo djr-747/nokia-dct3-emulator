@@ -762,20 +762,11 @@ void rf_lazy(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset,
         *bts_phase_qs = (uint32_t)strtoul(v, NULL, 0);
     if ((v = getenv("DSP54_RF_CHFORCE")) && *v) handset->chforce = atoi(v);
     if ((v = getenv("DSP54_RF_CHTAP"))   && *v) handset->synthtap = (*v == 's');
-    /* A DSP-driven receiver programmed off the camped carrier hears
-     * incoherent noise, never exact zeros or the camped cell's coherent
-     * bursts: exact-zero dwells corrupt the ROM-4 scan calibration (3210:
-     * 7 SEARCH rounds, rejected SCH, then a neighbor-excursion park with no
-     * return tune and serving loss) while coherent leakage fabricates
-     * phantom neighbors (5130: -66 dBm on empty DCS slots). The default
-     * follows the cosim harness: on where the DSP ROM drives the synth,
-     * off for standalone RF unit fixtures. A never-programmed front end
-     * and dedicated-window sampling keep their legacy contracts.
-     * Model profile owns the default (rf_offchannel_noise: 3210 needs
-     * noise for its scan calibration; the other ROM4s depend on the
-     * exact-zero floor, so default-off regressed none of them).
-     * DSP54_RF_SYNTHDISC explicitly overrides either way (also pinned by
-     * the RF BTS contract guard). */
+    /* The board profile selects receiver noise when the synthesiser is
+     * tuned away from the cell. Exact-zero samples disturb the NSE-8
+     * calibration and put vacant channels on the NHM-5 search list.
+     * Other ROM4 profiles still depend on the zero floor. The explicit
+     * diagnostic override also applies to standalone RF fixtures. */
     handset->synth_discriminator = radio->rf_offchannel_noise;
     if ((v = getenv("DSP54_RF_SYNTHDISC")) && *v)
         handset->synth_discriminator = atoi(v) != 0;

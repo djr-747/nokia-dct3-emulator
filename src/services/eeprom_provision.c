@@ -538,7 +538,7 @@ static void record_area_cksum_family(struct Mad2* m, const char* tag) {
                tag, REC_CKSUM_OFF, s, REC_CKSUM_OFF - 1);
 }
 
-// ---- Generic ROM-4 low-record family -----------------------------------------------
+// ---- External EEPROM low records (ROM4 and the ROM6 NSE-8) -------------------------
 // Binds the whole shipped set (IMEI @0x00, FLASH-ID @0x14, SIMlock @0x20/0x2C,
 // sum @0x3E) to three measured inputs — never to a synthetic MSID CRC, and never
 // to a profile IMEI that contradicts the EEPROM's plain identity:
@@ -600,15 +600,17 @@ static int rom4_valid_imei14(const char* s) {
     return s[14] == '\0';
 }
 
-static void rom4_provision_lowrec(struct Mad2* m, const EepromLowRec* lr,
-                                  int template_src) {
+static void provision_external_lowrec(struct Mad2* m, const EepromLowRec* lr,
+                                      int template_src) {
     if (!m->model || !m->model->i2c_eeprom_size || m->model->i2c_eeprom_size < 0x40u)
         return;
     const uint8_t* msid = m->model->identity.msid;
     int pinned = 0;
     for (int i = 0; i < 13; ++i) if (msid[i]) { pinned = 1; break; }
     if (!pinned) return;                    // no pinned identity -> nothing coherent to write
-    uint8_t algo = msid[0];
+    // The NSE-8 ROM6 board still stores its factory records on the
+    // external 24C128. Its DSP reports a different record format.
+    uint8_t algo = model_dsp_board(m->model, m->board_protocol).external_identity_format;
     if (algo != 0x81 && algo != 0x82 && algo != 0x83) return;
 
     uint8_t seed[4];
@@ -685,7 +687,7 @@ static int faid_provision(struct Mad2* m, int template_src) {
         // Generic data-driven low-record family (offsets + transit framing measured
         // off each build's boot ring; see EepromLowRec). The 5110's FAID-derive +
         // donor-network fix-ups do NOT apply here (different record areas).
-        rom4_provision_lowrec(m, m->model->eeprom_lowrec, template_src);
+        provision_external_lowrec(m, m->model->eeprom_lowrec, template_src);
     }
     const EepromFaid* f = m->model ? m->model->eeprom_faid : NULL;
     if (!f) return defer;
