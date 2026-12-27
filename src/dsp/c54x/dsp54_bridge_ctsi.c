@@ -563,6 +563,21 @@ int ctsi_rx_sch_terminal_profile_active(void)
         g_bc->ctsi_rx_compare_selected != 0u);
 }
 
+/* With P03 closed, ROM4 can repeat the 0299 setup over several frame
+ * ticks. P04 restarts the finite image, but the first closed P29 still
+ * belongs to the acquired FCCH epoch. Recognise that wait only in the
+ * diagnostic. The sample clock must stay off until P03 opens. */
+static int ctsi_rx_closed_acquisition_setup(void)
+{
+    return g_bc->tick_svc.radio.dsp_image_protocol == DSP54_RF_PROTOCOL_ROM4 &&
+           g_port4_latch == 0x0299u && !(g_port3_latch & 1u) &&
+           g_bc->fcch_epoch_stage == FCCH_EPOCH_READY &&
+           g_bc->fcch_epoch_p29_stage == 1u && g_bc->fcch_epoch_origin_qs &&
+           g_frame_tick_next > g_host_cycle && g_bc->capture_p29_stage <= 1u &&
+           !g_bc->ctsi_rx_compare_selected && !g_bc->ctsi_rx_capture_selected &&
+           !g_rxstream_on && !g_rf_block_next;
+}
+
 /* The receiver profile controls the sample clock independently
  * of the fine timer target programmed by the guest. */
 int ctsi_rx_profile_known(void)
@@ -575,7 +590,8 @@ int ctsi_rx_profile_known(void)
         return 1;
     if (ctsi_rx_immediate_block_profile_active())
         return 1;
-    return ctsi_rx_sch_terminal_profile_active();
+    return ctsi_rx_sch_terminal_profile_active() ||
+           ctsi_rx_closed_acquisition_setup();
 }
 
 /* Default-off unknown-profile catcher.  When DSP54_UNKNOWN_PROFILE_HALT is
@@ -652,20 +668,16 @@ void ctsi_unknown_profile_halt(Dsp54MachineStamp now, const char *trigger,
 int ctsi_fcch_sweep_origin(uint64_t close_qs, int sweep_complete,
                            uint64_t *origin_qs)
 {
-    const uint64_t frame_qs = 5000u;
+    const uint64_t frame_qs = GSM_QS_PER_FRAME;
     uint64_t origin;
-    unsigned guard;
 
     if (!origin_qs || !close_qs || !sweep_complete)
         return 0;
     origin = close_qs - close_qs % frame_qs;
-    /* Keep the last FCCH on the recovered local frame grid. */
-    guard = 0u;
-    while (origin >= frame_qs && guard < 64u &&
-           (unsigned)((origin / frame_qs) % 51u) % 10u != 0u) {
+    /* Use the same TS0 calendar as the SCH deadline. The last frame
+     * in a multiframe is idle, ten frames after the final FCCH. */
+    while (origin && gsm_ts0_sched((origin / frame_qs) % 51u) != 'F')
         origin -= frame_qs;
-        ++guard;
-    }
     if (!origin)
         return 0;
     *origin_qs = origin;

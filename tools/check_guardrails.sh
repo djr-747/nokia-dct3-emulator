@@ -23,24 +23,24 @@
 #
 # ROM4 holds check staging, service, the full standby display and zero
 # resets. The cases below specify the windows and firmware revisions.
-#   6110cosim  NSE-3 v5.48, latch 57.48M, registration complete 61.59M
-#   5130cosim  NSK-1 v5.30, latch 52.06M, registration complete 56.19M
-#   6130cosim  NSK-3 v5.61, latch 52.47M, registration complete 56.59M
-#   6150cosim  NSM-1 v5.23, DSP54_COSIM=1 120M, latch~51.1M win[43M,59M],  lcd f2678728cea5d45c2c2775b008eceb2e
-#   8810cosim  NSE-6 v6.02, DSP54_COSIM=1 120M, latch~53.2M win[45M,62M],  lcd f2678728cea5d45c2c2775b008eceb2e
+# Serial profiles use the factory EEPROM and a 65,000-clock write.
+#   5110cosim  NSE-1 v5.30, latch 68.55M, registration complete 72.67M
+#   6110cosim  NSE-3 v5.48, latch 57.71M, registration complete 61.82M
+#   5130cosim  NSK-1 v5.30, latch 58.10M, registration complete 62.23M
+#   6130cosim  NSK-3 v5.61, latch 57.81M, registration complete 61.93M
+#   6150cosim  NSM-1 v5.23, latch 59.41M, registration complete 63.54M
+#   8810cosim  NSE-6 v6.02, latch 61.57M, registration complete 65.69M
 #   7110cosim  NSE-5 v5.01, DSP54_COSIM=1 150M + nse-5-rom4-nvram.bin sidecar,
-#              latch~59.7M headless, win[50M,75M], lcd e0f37c9aae97ba54f5dce1ed90203f32
+#              latch~71.0M headless, win[50M,75M], lcd e0f37c9aae97ba54f5dce1ed90203f32
 #   5110icosim NSE-2 v5.53, DSP54_COSIM=1 120M, stock COBBA,
-#              stage 0D->02 @15.2M (win[12M,18M]), latch~43.1M win[35M,52M],
+#              stage 0D->02 @15.36M (win[12M,18M]), latch~57.84M win[55M,60M],
 #              lcd a29602151818e644989129665d31aa73
-#   3210cosim  NSE-8 v6.00, DSP54_COSIM=1 150M + profile rf_offchannel_noise,
-#              latch~49.9M win[42M,58M], lcd a29602151818e644989129665d31aa73
-#              (3 scans, no excursion drop to 150M; sibling ROM4s keep the
-#              exact-zero floor — default-on regressed 5110/6110/7110)
-#   5190cosim  NSB-1 v6.71, DSP54_COSIM=1 65M, latch~49.0M win[39M,52M],
-#              COMPLETE~53.1M win[40M,55M], lcd b1f344e2c47d68d1895f3e424247b3ad
+#   3210cosim  NSE-8 v6.00 with rf_offchannel_noise, latch 58.17M,
+#              registration complete 62.28M and held through 150M
+#   5190cosim  NSB-1 v6.71, DSP54_COSIM=1 75M, latch~57.2M win[51M,63M],
+#              COMPLETE~61.3M win[55M,67M], lcd b1f344e2c47d68d1895f3e424247b3ad
 #   6190cosim  NSB-3 v6.13, DSP54_COSIM=1 80M, stage 0D->02 @15.4M
-#              win[12M,18M], latch 02->80 @44.0M win[42M,57M],
+#              win[12M,18M], latch 02->80 @57.3M win[51M,63M], COMPLETE~61.4M win[55M,67M],
 #              lcd d2adc38d4cd1862235587c99e7bddf09 (held to 80M, 0 resets)
 #   TRACKED-KNOWN-BAD (no pass-pin — never green, listed so regressions stay visible):
 #   7110-bare (no sidecar): 20x WARM-RESET loop — the sidecar is load-bearing, never drop it
@@ -112,11 +112,11 @@ rom4_cosim_gate() { # name fw steps want_md5 serving_addr win02_lo win02_hi latc
             echo "GUARD $name: FAIL — incomplete registration on ARFCN $arfcn (log: $log)"
             return 1
         fi
-        if [ "$name" = 5190cosim ]; then
+        if [[ "$name" = 5190cosim || "$name" = 6190cosim ]]; then
             local complete_step
             complete_step=$(sed -nE 's/^REG-BTS stage=COMPLETE .* step=([0-9]+).*/\1/p' "$log" | head -1)
-            if [[ -z "$complete_step" || "$complete_step" -lt 40000000 || "$complete_step" -gt 55000000 ]]; then
-                echo "GUARD $name: FAIL — COMPLETE at step $complete_step outside [40M,55M] (log: $log)"
+            if [[ -z "$complete_step" || "$complete_step" -lt 55000000 || "$complete_step" -gt 67000000 ]]; then
+                echo "GUARD $name: FAIL — COMPLETE at step $complete_step outside [55M,67M] (log: $log)"
                 return 1
             fi
         fi
@@ -151,7 +151,8 @@ cosim_registration_gate() { # rom name model steps latch_lo latch_hi comp_lo com
     if [ $rc -ne 0 ]; then
         echo "GUARD $name: FAIL — emulator rc=$rc (log: $log)"; return 1
     fi
-    if ! grep -aFq "backend=cosim model=$model rom=$rom " "$log"; then
+    # The ROM tag can be the final field of an MDI record.
+    if ! grep -aEq "^\[mdi\] .* backend=cosim model=$model rom=$rom([[:space:]]|$)" "$log"; then
         echo "GUARD $name: FAIL — no $model $rom co-simulation trace (log: $log)"; return 1
     fi
     if grep -qE "^\\[reset\\] +CATCH" "$log"; then
@@ -341,10 +342,16 @@ for g in $GATES; do
         rom6_registration_gate 3330reg 3330 60000000 7700000 10500000 45000000 57000000 \
                   d46f013c67aa1d0499c4416ddb8dc348 || FAILED=1 ;;
     3350reg)
-        # Production ROM6 PLL: serving latch at 17,217,819 and BTS
-        # COMPLETE at 57,987,056. Sample after the date/time notice clears.
+        # NHM-9 v5.22. With embedded settings the serving cell latches at
+        # 17,217,237 and registration completes at 57,997,895.
         rom6_registration_gate 3350reg 3350 75000000 14500000 20000000 46000000 61000000 \
-                  71cabb4cbd670dcdba26161bdb06f077 || FAILED=1 ;;
+                  71cabb4cbd670dcdba26161bdb06f077 "" EEPROM= || FAILED=1
+        if [ -f firmware/3350/NHM-9/nvram/factory-default.bin ]; then
+            # The launcher's verified factory partition has different
+            # standby pixels and reaches these events at 7,396,038 and 54,481,830.
+            rom6_registration_gate 3350reg-factory 3350 75000000 6000000 9000000 46000000 59000000 \
+                      a5be6053b64c98b84b446fac682a3855 || FAILED=1
+        fi ;;
     3390reg|3390rom5)
         # NPB-1 v7.16 A with virgin settings. Enter the factory code and
         # press Navi on the actual matrix, including 1 at (1,4).
@@ -355,6 +362,11 @@ for g in $GATES; do
                   "1,4@60000000:1150000;1,3@64400000:1150000;4,1@68800000:1150000;2,4@73200000:1150000;2,3@77600000:1150000;4,3@82000000:1150000" \
                   "DSP54_IMAGE=firmware/dsp/$npb_rom/program.be16" \
                   "FW=firmware/3390/NPB-1/v7.16/Nokia 3390 NPB-1 v7.16 A (EEPROM).fls" || FAILED=1 ;;
+    3395reg)
+        # NPB-1BB v4.03 A with the reset partition. No first-start keystrokes.
+        rom6_registration_gate 3395reg 3395 82000000 43000000 50000000 47000000 55000000 \
+                  e5b6d9130853557044c643878de9f227 "" GSM_BTS_CIPHER=A5/1 \
+                  ROM6_KEY_LO=1 ROM6_KEY_HI=0 || FAILED=1 ;;
     3410reg)
         # Production ROM6 PLL: serving latch at 34,641,281 and BTS COMPLETE
         # at 55,963,436. The BMC-3 inputs change only the battery pixels.
@@ -365,20 +377,21 @@ for g in $GATES; do
         # when the launcher can also select a local factory partition.
         npm5_lcd=d46f013c67aa1d0499c4416ddb8dc348
         rom6_registration_gate 5510reg 5510 60000000 0 0 46000000 58000000 \
-                  "$npm5_lcd" "" EEPROM= || FAILED=1
+                  "$npm5_lcd" "" EEPROM= MU4_DIR= || FAILED=1
         if [ -f firmware/5510/NPM-5/nvram/factory-default.bin ]; then
             # Factory settings delay the first survey by about 22M steps.
             rom6_registration_gate 5510reg-factory 5510 80000000 0 0 70000000 77000000 \
-                      "$npm5_lcd" || FAILED=1
+                      "$npm5_lcd" "" MU4_DIR= || FAILED=1
             # With MU4 disconnected the handset later powers off. Check
             # sustained service with its music board and a fresh RAM-only NAND.
             mu4=firmware/5510/NPM-5/dsp/mu4/R061
             if [ -f "$mu4/ResidentBoot.bin" ] && [ -f "$mu4/FactoryNAND.pages.bin" ]; then
                 rom6_registration_gate 5510reg-mu4 5510 104000000 0 0 70000000 77000000 \
-                          "$npm5_lcd" "" "MU4_DIR=$mu4" || FAILED=1
+                          "$npm5_lcd" || FAILED=1
                 mu4_log="$GUARD_TMP/guard_5510reg-mu4.log"
-                if ! grep -aq '^\[mu4-mcbsp2\].* U301->U101 ' "$mu4_log"; then
-                    echo "GUARD 5510reg-mu4: FAIL — no music DSP reply"
+                if ! grep -aq '^\[mu4-mcbsp2\].* U301->U101 ' "$mu4_log" ||
+                   ! grep -aq '^\[mu4-mcbsp2\].* U101->U301 ' "$mu4_log"; then
+                    echo "GUARD 5510reg-mu4: FAIL — missing music DSP request or reply"
                     FAILED=1
                 elif grep -aq '^REG-RESULT .*verdict=LOST_SERVICE' "$mu4_log"; then
                     echo "GUARD 5510reg-mu4: FAIL — lost service with the board attached"
@@ -387,13 +400,22 @@ for g in $GATES; do
             fi
         fi ;;
     5210reg)
-        # Net Monitor displays the measured receive level and the pack gauge.
+        # NSM-5 v5.40. The embedded and factory settings differ on screen.
         rom6_registration_gate 5210reg 5210 60000000 0 0 45000000 57000000 \
-                  1b914d4add54d74c9acaed26789f0de5 || FAILED=1 ;;
+                  1b914d4add54d74c9acaed26789f0de5 "" EEPROM= || FAILED=1
+        if [ -f firmware/5210/NSM-5/nvram/factory-default.bin ]; then
+            rom6_registration_gate 5210reg-factory 5210 60000000 0 0 45000000 57000000 \
+                      9b7c617612bfc63a3f578e3e230513e5 || FAILED=1
+        fi ;;
     2100reg)
-        # At the programmed PLL, BTS COMPLETE occurs around 56.4M steps.
+        # NAM-2 v5.84 reaches registration at 56.4M steps with the
+        # embedded settings and 49.5M with the factory partition.
         rom6_registration_gate 2100reg 2100 60000000 0 0 53000000 58000000 \
-                  c9682f6bc17ecc8a26dbab141f5b341a || FAILED=1 ;;
+                  c9682f6bc17ecc8a26dbab141f5b341a "" EEPROM= || FAILED=1
+        if [ -f firmware/2100/NAM-2/nvram/factory-default.bin ]; then
+            rom6_registration_gate 2100reg-factory 2100 60000000 0 0 48000000 51000000 \
+                      c9682f6bc17ecc8a26dbab141f5b341a || FAILED=1
+        fi ;;
     8210upload)
         nsm3_rom5_upload_gate || FAILED=1 ;;
     8210reg|8290reg|8850reg|8890reg)
@@ -465,22 +487,18 @@ for g in $GATES; do
         # The last gain write lands inside the SCH burst on this setup.
         # Check that the DSP recovers and registers on the correct carrier.
         rom4_cosim_gate 5130cosim "firmware/5130/NSK-1/v5.30/Nokia 5130 NSK-1 v5.30 A.fls" 65000000 \
-                  05ae6a802f25343448ef40085706abcb 0x10A8F9 12000000 18000000 50000000 55000000 || FAILED=1 ;;
+                  05ae6a802f25343448ef40085706abcb 0x10A8F9 12000000 18000000 55000000 60000000 || FAILED=1 ;;
     6130cosim)
         rom4_cosim_gate 6130cosim "firmware/6130/NSK-3/v5.61/Nokia 6130 NSK-3 v5.61 A.fls" 65000000 \
-                  859047d9a613406f59ce4ffc1cf2e941 0x10ADF9 13000000 19000000 50000000 55000000 || FAILED=1 ;;
+                  859047d9a613406f59ce4ffc1cf2e941 0x10ADF9 13000000 19000000 55000000 60000000 || FAILED=1 ;;
     6150cosim)
-        # NSM-1 v5.23: bare cosim registers + holds (latch 02->80 @0x10FF26
-        # @51,082,351; still staging at 50M, so the budget is 120M). Range-bound.
         rom4_cosim_gate 6150cosim "firmware/6150/NSM-1/v5.23/Nokia 6150 NSM-1 v5.23 A.fls" 120000000 \
-                  f2678728cea5d45c2c2775b008eceb2e 0x10FF26 15000000 21000000 43000000 59000000 || FAILED=1 ;;
+                  f2678728cea5d45c2c2775b008eceb2e 0x10FF26 15000000 21000000 57000000 62000000 || FAILED=1 ;;
     8810cosim)
-        # NSE-6 v6.02: bare cosim registers + holds (latch 02->80 @0x11F315
-        # @53,219,652; still staging at 50M, so the budget is 120M). Range-bound.
         rom4_cosim_gate 8810cosim "firmware/8810/NSE-6/v6.02/Nokia 8810 NSE-6 v6.02 A.fls" 120000000 \
                   f2678728cea5d45c2c2775b008eceb2e 0x11F315 18000000 25000000 45000000 62000000 || FAILED=1 ;;
     7110cosim)
-        # NSE-5 v5.01: latch 02->80 at 59.7M and hold to 150M. The
+        # NSE-5 v5.01: latch 02->80 at 71.0M and hold to 150M. The
         # archived and clean partitions have the same standby display.
         # The nse-5-rom4-nvram.bin sidecar is required for this fixture.
         fw="firmware/7110/NSE-5/v5.01/Nokia 7110 NSE-5 v5.01 A.fls"
@@ -488,18 +506,25 @@ for g in $GATES; do
         rom4_cosim_gate 7110cosim "$fw" 150000000 \
                   e0f37c9aae97ba54f5dce1ed90203f32 0x161F2E 14000000 21000000 50000000 75000000 \
                   EEPROM="$eeprom" || FAILED=1
-        # The threaded encrypted startup exposed a different SCH/P10 phase.
+        # On the same sidecar the threaded run releases at 77.28M and
+        # completes registration at 79.35M. Check the first completion
+        # and require at least another 3M steps of stable service.
         log="${GUARD_TMP}/guard_7110_threaded_cipher.log"
         if tools/cap.sh -m 8 "$log" -- env -i PATH="$PATH" LC_ALL=C TMPDIR="$GUARD_TMP" \
                 DSP54_COSIM=1 DSP54_EXEC=threaded DSP54_THREAD_SCHED=parallel \
                 DSP54_THREAD_WINDOW=64 DSP54_UNKNOWN_PROFILE_HALT=1 \
                 GSM_BTS_CIPHER=A5/1 MDILOG=1 EEPROM="$eeprom" \
-                LCDOUT="${log%.log}.pgm" \
-                ./build/dct3_boot_trace "$fw" 72000000 &&
+                LCDOUT="${log%.log}.pgm" SIM_OUT="${log%.log}.swiccfs" \
+                ./build/dct3_boot_trace "$fw" 85000000 &&
             grep -qF 'SRES-VERIFIED-CMC-QUEUED' "$log" &&
             grep -qF 'CIPHER-COMPLETE-DECODED' "$log" &&
             grep -qE 'd2m rcv op=80 .*060D00' "$log" &&
-            grep -qE '^REG-RESULT final verdict=REGISTERED step=72000000 reset_count=0 .*handset_stable=1' "$log"; then
+            awk -F ' step=' '/^REG-BTS stage=COMPLETE / {
+                                step = $2 + 0; channel = $0 ~ / arfcn=1 step=/; exit
+                            }
+                            END { exit (!channel || step < 65000000 || step > 82000000) }' "$log" &&
+            ! grep -qE '^REG-RESULT .*verdict=LOST_SERVICE' "$log" &&
+            grep -qE '^REG-RESULT final verdict=REGISTERED step=85000000 reset_count=0 .* handset_stable=1( |$)' "$log"; then
             echo "GUARD 7110-threaded-cipher: PASS (A5/1 registration, release and idle)"
         else
             echo "GUARD 7110-threaded-cipher: FAIL (log: $log)"; FAILED=1
@@ -508,7 +533,7 @@ for g in $GATES; do
         # NSE-2 v5.53: the default COBBA identity and provisioned EEPROM
         # must agree for stock co-simulation to register without lab pins.
         rom4_cosim_gate 5110icosim "firmware/5110i/NSE-2/v5.53/Nokia 5110i NSE-2 v5.53 A.fls" 120000000 \
-                  a29602151818e644989129665d31aa73 0x10ABD9 12000000 18000000 35000000 52000000 || FAILED=1 ;;
+                  a29602151818e644989129665d31aa73 0x10ABD9 12000000 18000000 55000000 60000000 || FAILED=1 ;;
     3210rom6)
         # Both secondary uploads use the external 24C128 and SUMMA.
         # Exercise the normal A2 selection and the explicit A1 override.
@@ -521,30 +546,22 @@ for g in $GATES; do
                 "${board_args[@]}" || FAILED=1
         done ;;
     3210cosim)
-        # NSE-8 v6.00: cosim registers + holds (staging 0D->02 @0x10FCC6
-        # @16,345,325, latch 02->80 @49,943,419; COMPLETE @54.1M, held to
-        # budget 150M, 0 resets). Requires the profile rf_offchannel_noise
-        # bit (off-channel dwells serve noise, not exact-zero IQ — zeros
-        # corrupted the ROM's measurement calibration: 7 SEARCH rounds +
-        # the 107.19M excursion drop; noise reads dead-air honestly so it
-        # tunes back). Range-bound, DSP54_COSIM backend.
+        # Keep the board's vacant-channel noise and the full 150M hold.
+        # The previous zero-input control lost service around 107M.
         rom4_cosim_gate 3210cosim "firmware/3210/NSE-8/v6.00/Nokia 3210 NSE-8 v6.00 A.fls" 150000000 \
-                  a29602151818e644989129665d31aa73 0x10FCC6 13000000 19000000 42000000 58000000 || FAILED=1 ;;
+                  a29602151818e644989129665d31aa73 0x10FCC6 13000000 19000000 55000000 60000000 || FAILED=1 ;;
     5190cosim)
-        # NSB-1 v6.71 publishes its MMI latch at 0x10AF46. A clean chip
-        # completes registration at 53.1M. Keep the original
-        # 40M-55M COMPLETE window and observe the handset through 65M.
-        rom4_cosim_gate 5190cosim "firmware/5190/NSB-1/v6.71/Nokia 5190 NSB-1 v6.71 A.fls" 65000000 \
-                  b1f344e2c47d68d1895f3e424247b3ad 0x10AF46 12000000 18000000 39000000 52000000 || FAILED=1 ;;
+        # Both NSB builds complete around 61M on the measured Timer0 clock
+        # with either the original or the ten-slot EEPROM layout.
+        rom4_cosim_gate 5190cosim "firmware/5190/NSB-1/v6.71/Nokia 5190 NSB-1 v6.71 A.fls" 75000000 \
+                  b1f344e2c47d68d1895f3e424247b3ad 0x10AF46 12000000 18000000 51000000 63000000 || FAILED=1 ;;
     6190cosim)
-        # NSB-3 v6.13: cosim registers + holds (staging 0D->02 @0x10AE26
-        # @15.4M, latch 02->80 @44.0M; COMPLETE @48.2M, held to budget 80M,
-        # 0 resets). The serving cell is the display-struct byte 0x10AE26
+        # NSB-3 v6.13 holds until 80M. The serving cell is the display-struct byte 0x10AE26
         # (struct base 0x10AE0C +0x1A), NOT the dispatch-struct 0x1089E0
         # (ORR-0x80 tail that never fires live headless: 00->40 only).
         # Range-bound, DSP54_COSIM backend.
         rom4_cosim_gate 6190cosim "firmware/6190/NSB-3/v6.13/Nokia 6190 NSB-3 v6.13 A.fls" 80000000 \
-                  d2adc38d4cd1862235587c99e7bddf09 0x10AE26 12000000 18000000 42000000 57000000 || FAILED=1 ;;
+                  d2adc38d4cd1862235587c99e7bddf09 0x10AE26 12000000 18000000 51000000 63000000 || FAILED=1 ;;
     6150boot)
         # Bare native C54x co-sim boot handshake only (NOT registration).
         # Pins the MCU DSP-firmware download past the download-era synth

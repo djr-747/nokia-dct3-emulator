@@ -18,6 +18,7 @@
 #include "dsp/hle/rom4.h"   // Rom4Dsp (ROM-4 network engine state), mad2_dsp_rom4
 #include "hw/mbus/mbus.h"           // MbusState MBUS UART (owned instance, Phase 10)
 #include "hw/keypad/keypad.h"       // KeypadState UIF keypad (owned instance, Phase 10)
+#include "hw/eeprom/eeprom.h"       // SerialEeprom external 24Cxx
 #include "hw/flash/flash.h"         // FlashState CFI flash (owned instance, Phase 10)
 #include "hw/display/display.h"     // DisplayState PCD8544/SED1565 (owned instance, Phase 10)
 #include "hw/ccont/ccont.h"         // CcontState/RtcState/WdtState (owned instances, Phase 10)
@@ -42,12 +43,36 @@ typedef struct {
     uint64_t origin;           // elapsed Timer0 pulses at the last load
     uint64_t reload;           // pending divider transfer, ARM cycles
     uint64_t sample;           // next low or high sample, ARM cycles
+    uint32_t matches;
     uint16_t base;             // count at origin
     uint16_t dest;
+    uint16_t next_dest;        // halfword in transit on the peripheral bus
+    uint8_t dest_pending;      // commit after servicing the store's cycles
     uint8_t divider;
     uint8_t next_divider;
     uint8_t wait_low;          // acknowledged, needs a sampled mismatch
 } CtsiTimer0;
+
+/* MAD2 serial controller. Retain the reply independently of changes
+ * at the selected CCONT register while the processor is busy. */
+typedef struct {
+    uint64_t deadline;
+    uint32_t command_pc;     // preserve the issuing instruction for CCLOG
+    uint8_t config, status, data, period;
+} GensioState;
+
+enum { GENSIO_IDLE = 0x03, GENSIO_READY = 0x07, GENSIO_TX = 0x11,
+       GENSIO_RX = 0x21, GENSIO_DRAIN = 0x31 };
+
+void gensio_advance(GensioState *port, CcontState *cc, const RtcState *rtc,
+                    uint8_t rx_ready, uint64_t now, int *verbose);
+
+/* Command readback and delivery have different timing at FIQ enable.
+ * The ARM and both DSP schedulers must see the same effective gate. */
+static inline bool ctsi_fiq_blocked(uint8_t control, uint8_t enable_steps)
+{
+    return (control & 2u) || enable_steps;
+}
 
 struct Mad2 {
     int verbose;                // log decoded CCONT/LCD transactions
@@ -88,6 +113,7 @@ struct Mad2 {
     // cascade, wall-clock, and watchdog contract (held by value; seeded at init).
     // Scheduler-owned clock edges stay machine-side below.
     CcontState ccont;
+    GensioState gensio;
     RtcState   rtc;
     WdtState   wdt;
 
@@ -163,10 +189,10 @@ struct Mad2 {
     // of latching power_off. Toggle via dct3_web_set_wdt_service.
 
     CtsiTimer0 t0;
-    uint32_t timer0_matches;
     uint64_t sleep_next;        // first count after the 15-bit wrap
     uint8_t  fiq8_ctrl;         // 0x16 EN, ACT and MSK
     uint8_t  intctrl_gate;      // master interrupt gating policy saved with the controller state
+    uint8_t  fiq_enable_steps;  // advancing ARM boundaries until master FIQ opens
     uint64_t fiq8_next_cyc;     // next ACT deadline (0 = disabled)
     uint64_t fiq8_ticks;        // activity ticks, including masked ticks
 
@@ -242,35 +268,14 @@ struct Mad2 {
     // (held by value; seeded from the profile by keypad_init).
     KeypadState keypad;
 
-    // Early-MAD2 serial bus (BusOps mad2_bus_serial): CCONT bit-banged over GENSIO 0x2A/0x2D.
-    uint8_t  ext_eeprom_din;   // current data-in byte presented on [0x2D]
-
-    // Early-MAD2 external EEPROM: a 24C16 (2 KB) I2C chip bit-banged on I/O port 0x19
-    // (MADos: SDA = bit7, SCL = bit6; write-to-drive, read-to-sample). The 24C16 FSM
-    // tracks START/STOP + clocked bits and presents EEPROM data on SDA reads. Backed by
-    // the NokiX virgin blob nse-1.bin (loaded once at first use). See ext_eeprom.c.
-    uint8_t  i2c_eeprom[32768]; // ext I2C-EEPROM contents (baked NokiX blob / EE5110 file). Sized
-                                // to the largest device (24C256 = 32K); the active device size +
-                                // word-address width come from ModelProfile.i2c_eeprom_size
-                                // (24C16 2K/1-byte addr for the 5110, 24C64 8K/2-byte for the 6110).
+    // External I2C EEPROM. Firmware drives SDA and SCL through GENIO
+    // at 0x20 and sets direction at 0x24. See ext_eeprom.c.
+    uint8_t  i2c_eeprom[32768]; // storage for the largest chip, 24C256
     uint8_t  i2c_loaded;        // blob loaded yet?
     uint8_t  i2c_src_file;      // blob came from EE5110=<file> (saved-state rules)
     uint8_t  i2c_family_pending;// footer-seeded lowrec family deferred: flash unmapped at load
-    uint32_t i2c_eeprom_writes; // count of MCU data-writes to the 24C16 (web auto-save trigger,
-                                // mirrors flash_eeprom_programs for the in-flash-EEPROM models)
-    uint8_t  i2c_scl, i2c_sda;  // last master-driven SCL / SDA levels
-    uint8_t  i2c_active;        // inside a START..STOP transaction
-    uint8_t  i2c_phase;         // 0 = device-addr, 1 = word-addr (high for 24C64+), 2 = data,
-                                // 3 = word-addr low byte (24C64+ 2-byte addressing)
-    uint8_t  i2c_bit;           // bit index 0..8 (8 = ACK clock)
-    uint8_t  i2c_shift;         // byte being clocked in/out
-    uint8_t  i2c_reading;       // current transfer direction (1 = master reads EEPROM)
-    uint8_t  i2c_drive;         // slave is driving SDA this bit (ACK or read-data) -> level in i2c_dout
-    uint8_t  i2c_dout;          // SDA level the slave presents (0 = pulled low)
-    uint8_t  i2c_rdack;         // current byte was EEPROM-read (1) vs master-written (0) -> who ACKs
-    uint8_t  i2c_rbit;          // read-data bit latched at SCL rising (pre-increment, MSB first)
-    uint16_t i2c_addr;          // 11-bit EEPROM word address (page<<8 | byte), auto-increment
-    uint8_t  i2c_page;          // device-address page bits (A10..A8 of the 24C16)
+    uint32_t i2c_eeprom_writes; // bytes committed to the array (NVRAM auto-save)
+    SerialEeprom i2c;         // GENIO slave, page latch and busy deadline
 
     // LCD framebuffer (DDRAM) + controller state — hw/display/display.h carries
     // the decode/render contract (held by value; geometry seeded by display_init).
@@ -463,12 +468,6 @@ void mad2_init(Mad2* m, const ModelProfile* prof);
 // DspOps when it supplies the hook.  Reset is exposed through the typed
 // Dct3Machine composition edge in machine/machine.h.
 void mad2_dsp_backend_destroy(Mad2* m, const struct DspOps *dsp);
-
-// Native 5110 cosim backend (src/dsp/c54x — not linked into web builds):
-// force-create the C54x co-sim if it does not exist yet (no-op once created,
-// and inert unless this profile's engine is the c54x one). Used by the
-// whole-machine snapshot save/resume paths in tools/boot_trace.c.
-void mad2_dsp_c54x_ensure_init(Mad2* m);
 
 // The DSP ops actually driving this device: the runtime override when active,
 // else the profile's engine (mad2_dsp_rom4 / mad2_dsp_rom6, or the native 5110's

@@ -20,8 +20,12 @@ def digest(data):
 class FactoryEEPROM(unittest.TestCase):
     def test_pinned_model_set_and_decoded_arrays(self):
         pins = factory.catalog()
-        self.assertEqual(len(pins), 29)
-        self.assertEqual(pins["3390"]["product"], "NPB-1")
+        self.assertEqual(len(pins), 30)
+        for model, product, size in (("3390", "NPB-1", 0x30000), ("3395", "NPB-1BB", 0xB0000)):
+            pin = pins[model]
+            self.assertEqual((pin["product"], pin["storage"], pin["bytes"]),
+                             (product, "flash", size))
+        self.assertNotEqual(pins["3395"]["sha256"], pins["3330"]["sha256"])
         self.assertEqual({m for m, p in pins.items() if p["storage"] == "i2c"}, set(chips.CHIPS))
         self.assertEqual(pins["3310"]["flash_sha256"], pins["3315"]["flash_sha256"])
         self.assertNotEqual(pins["3310"]["sha256"], pins["3315"]["sha256"])
@@ -37,7 +41,8 @@ class FactoryEEPROM(unittest.TestCase):
             self.assertEqual(pin["sha256"], digest(data))
             profile = (chips.OUT / model / "profile.c").read_text()
             self.assertRegex(profile, rf"(?m)^\s*\.i2c_eeprom_default\s*=\s*{name}\s*,")
-            self.assertRegex(profile, rf"(?m)^\s*\.i2c_eeprom_size\s*=\s*{name}_LEN\s*,")
+            field = "i2c_eeprom_seed_size" if ".i2c_eeprom_seed_size" in profile else "i2c_eeprom_size"
+            self.assertRegex(profile, rf"(?m)^\s*\.{field}\s*=\s*{name}_LEN\s*,")
             images[model] = data
         for name, expected in chips.render(images).items():
             self.assertEqual((chips.OUT / name).read_text(), expected)

@@ -43,6 +43,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mcu_id import TYPE_MODEL, fw_build_id, read_mcu_id  # noqa: E402
+
 REPO     = Path(__file__).resolve().parent.parent.parent
 NOKIX    = REPO / "tools" / "nokix" / "nokix"
 LOC_ONE  = REPO / "tools" / "nokix" / "locate_one.nrx"
@@ -88,41 +91,6 @@ def harvest_names(extra_files=()):
     return sorted(names - TEXT_OR_META)
 
 
-def fnv1a32(data: bytes) -> int:
-    """FNV-1a 32-bit over an arbitrary byte range."""
-    h = 0x811C9DC5
-    for b in data:
-        h ^= b
-        h = (h * 0x01000193) & 0xFFFFFFFF
-    return h
-
-
-def fw_build_id(fw_bytes: bytes) -> int:
-    """Stable firmware id: hash the canonical 32-byte MCU version header at
-    flash offset 0x1FC, NOT the whole file. The EEPROM/FFS partition at the
-    tail mutates per session, so a whole-file hash gives the same code-identical
-    firmware different ids (e.g. flash/My ... vs firmware/Factory Reset ...).
-    MAD2 puts the header at 0x1FC; the V1/MAD1 family (5110/6110/8810/...) has no 0x1FC
-    header — its version header lives in the PPM/content block at a 64 KB-block boundary +4
-    (0xN0004), so scan boundaries before the whole-file last resort.
-    Matches the algorithm in tools/disfw.c (fw_build_id) and tools/nokix/nokix.c.
-    """
-    HDR_LEN = 32
-
-    def _is_hdr(h):
-        return (h[0:1] == b"V" and h[1:2] == b" " and h[7:8] == b"\n"
-                and h[10:11] == b"-" and h[13:14] == b"-" and h[16:17] == b"\n")
-
-    if len(fw_bytes) >= 0x1FC + HDR_LEN and _is_hdr(fw_bytes[0x1FC:0x1FC + HDR_LEN]):
-        return fnv1a32(fw_bytes[0x1FC:0x1FC + HDR_LEN])   # MAD2 canonical
-    off = 0x4
-    while off + HDR_LEN <= len(fw_bytes):
-        if _is_hdr(fw_bytes[off:off + HDR_LEN]):
-            return fnv1a32(fw_bytes[off:off + HDR_LEN])   # V1/MAD2 block header
-        off += 0x10000
-    return fnv1a32(fw_bytes)                              # last resort
-
-
 def run_one(fw, model, name, free_pool, flash_end, timeout=10):
     """Spawn nokix for a single locator. Returns (name, addr_int, reason).
 
@@ -165,7 +133,7 @@ def run_one(fw, model, name, free_pool, flash_end, timeout=10):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("firmware", help="Path to .fls image")
-    ap.add_argument("--model", default="3310")
+    ap.add_argument("--model", help="override the model inferred from the MCU product type")
     ap.add_argument("--out", help="Output YAML path (default: firmware/<model>/.../symbols/<model>-<ver>.nokix.yaml)")
     ap.add_argument("--names", help="File with one name per line (override the LOCATE_*.rx harvest)")
     ap.add_argument("--workers", "-j", type=int, default=8)
@@ -184,6 +152,13 @@ def main():
         sys.exit(f"firmware not found: {fw}")
 
     fw_bytes = fw.read_bytes()
+    mcu = read_mcu_id(fw_bytes)
+    if not mcu:
+        sys.exit("No valid MCU directory or version record in this image")
+    if not args.model:
+        args.model = TYPE_MODEL.get(mcu.type)
+        if not args.model:
+            sys.exit(f"Unknown MCU product {mcu.type}, specify --model")
     fw_id = f"{fw_build_id(fw_bytes):08x}"
 
     if args.names:
@@ -218,20 +193,7 @@ def main():
     elapsed = time.time() - t0
     print(f"[dump_nokix] total: ok={len(results)}  skip={len(skipped)}  in {elapsed:.1f}s", file=sys.stderr)
 
-    # Parse the canonical DCT3 MCU version header at fixed offset 0x1FC. Same
-    # format nokix.c uses now (32 bytes: "V VV.VV\nDD-MM-YY\n<TYPE>\n(c) NMP.").
-    # This is model-agnostic (any DCT3 build) — relying on the regex previously
-    # only matched NHM-5/3310. Returns ("05.79", "NHM-5") or ("", "") on miss.
-    fw_str, fw_type = "", ""
-    if len(fw_bytes) >= 0x1FC + 32:
-        h = fw_bytes[0x1FC:0x1FC + 32]
-        if h[0:1] == b"V" and h[1:2] == b" " and h[7:8] == b"\n" and h[10:11] == b"-" and h[13:14] == b"-" and h[16:17] == b"\n":
-            v0 = b"0" if h[2:3] == b" " else h[2:3]
-            fw_str = (v0 + h[3:4] + b"." + h[5:7]).decode("ascii", "ignore")
-            # type follows the date \n at offset 17, terminated by next \n
-            end = h.find(b"\n", 17)
-            if end > 17:
-                fw_type = h[17:end].decode("ascii", "ignore")
+    fw_str, fw_type = mcu.version.zfill(5), mcu.type
 
     out = args.out
     if not out:

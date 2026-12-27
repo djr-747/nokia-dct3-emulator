@@ -93,13 +93,45 @@ static unsigned serial_port(uint16_t address)
     return address == VC5416_SPSD0 ? 0 : address == VC5416_SPSD1 ? 1 : 2;
 }
 
-void vc5416_receive(Vc5416 *chip, unsigned port, uint16_t word)
+/* SPRU302B 2.3.2 and 2.3.7.1. The unread DRR and the RBR can hold
+ * consecutive words. Only the next completed shift sets RFULL. */
+bool vc5416_receive_irq(Vc5416 *chip, unsigned port, uint16_t word, uint16_t rint)
 {
     static const uint8_t drr[] = { VC5416_DRR10, VC5416_DRR11, VC5416_DRR12 };
-    if (vc5416_rx_enabled(chip, port)) {
+    if (!vc5416_rx_enabled(chip, port))
+        return false;
+    uint16_t *control = &chip->mcbsp[port][VC5416_SPCR1];
+    if (!(*control & VC5416_READY)) {
         chip->data[drr[port]] = word;
-        chip->mcbsp[port][VC5416_SPCR1] |= VC5416_READY;
+        *control |= VC5416_READY;
+        if (rint)
+            c54_interrupt(&chip->cpu, rint);
+    } else if (!chip->rbr[port].full) {
+        chip->rbr[port].word = word;
+        chip->rbr[port].rint = rint;
+        chip->rbr[port].full = true;
+    } else {
+        *control |= VC5416_RFULL;
+        return false;
     }
+    return true;
+}
+
+static uint16_t read_receiver(Vc5416 *chip, unsigned port, uint16_t address)
+{
+    uint16_t value = chip->data[address];
+    uint16_t *control = &chip->mcbsp[port][VC5416_SPCR1];
+    *control &= ~VC5416_RFULL;
+    if (chip->rbr[port].full) {
+        chip->data[address] = chip->rbr[port].word;
+        chip->rbr[port].full = false;
+        /* A read may be inside an instruction. Latch the next ready
+         * interrupt for arbitration at the instruction boundary. */
+        chip->cpu.ifr |= chip->rbr[port].rint;
+    } else {
+        *control &= ~VC5416_READY;
+    }
+    return value;
 }
 
 void vc5416_transmitted(Vc5416 *chip, unsigned port)
@@ -123,9 +155,9 @@ uint16_t vc5416_data_read(Vc5416 *chip, uint16_t address)
             value = chip->pins.read_pcr(chip->pins.context, port, value);
         return value;
     }
-    case VC5416_DRR10: chip->mcbsp[0][VC5416_SPCR1] &= ~VC5416_READY; break;
-    case VC5416_DRR11: chip->mcbsp[1][VC5416_SPCR1] &= ~VC5416_READY; break;
-    case VC5416_DRR12: chip->mcbsp[2][VC5416_SPCR1] &= ~VC5416_READY; break;
+    case VC5416_DRR10: return read_receiver(chip, 0, address);
+    case VC5416_DRR11: return read_receiver(chip, 1, address);
+    case VC5416_DRR12: return read_receiver(chip, 2, address);
     case VC5416_DMSDI: case VC5416_DMSDN:
         return vc5416_dma_read(chip, address);
     }
@@ -159,9 +191,15 @@ bool vc5416_data_store(Vc5416 *chip, uint16_t address, uint16_t word)
         unsigned port = serial_port(address), sub = chip->data[address - 1] & 31;
         old = chip->mcbsp[port][sub];
         if (sub <= VC5416_SPCR2) {
-            word &= ~VC5416_READY;
+            uint16_t status = VC5416_READY;
+            if (sub == VC5416_SPCR1) {
+                status |= VC5416_RFULL;
+                if (!(word & VC5416_RELEASE))
+                    chip->rbr[port].full = false;
+            }
+            word &= ~status;
             if (word & VC5416_RELEASE) {
-                word |= old & VC5416_READY;
+                word |= old & status;
                 if (sub == VC5416_SPCR2 && !(old & VC5416_RELEASE))
                     word |= VC5416_READY;
             }
@@ -239,6 +277,7 @@ void vc5416_reset(Vc5416 *chip)
     chip->pll = (DspPll){ 0 };
     chip->dma = (Vc5416Dma){ 0 };
     memset(chip->mcbsp, 0, sizeof chip->mcbsp);
+    memset(chip->rbr, 0, sizeof chip->rbr);
     chip->data[VC5416_SPSA0] = chip->data[VC5416_SPSA1] = chip->data[VC5416_SPSA2] = 0;
     chip->data[VC5416_DMPREC] = chip->data[VC5416_DMSA] = 0;
     vc5416_rebind(chip);

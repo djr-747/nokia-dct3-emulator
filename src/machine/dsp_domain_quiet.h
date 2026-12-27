@@ -209,7 +209,8 @@ static int domain_run_unpublished(DspDomainRun *run)
 static inline bool domain_wait_can_issue(const Dct3Machine *mach,
                                          const DspDomainRun *run, bool allow_fiq)
 {
-    return allow_fiq && !(mach->mad2.intctrl_gate && (mach->mad2.int_ctrl & 2u)) &&
+    return allow_fiq && !(mach->mad2.intctrl_gate &&
+           ctsi_fiq_blocked(mach->mad2.int_ctrl, mach->mad2.fiq_enable_steps)) &&
            !((mach->mad2.fiq_pending | mach->mad2.fiq_mask) & 1u) &&
            run && run->issuer_owns && !run->request_pending &&
            run->ctx == mach->mad2.dsp_backend && run->services_valid &&
@@ -266,6 +267,7 @@ static unsigned domain_inline_wait_span(Dct3Machine *mach, DspDomainRun *run,
 unsigned dsp_domain_wait_quiet_span(Dct3Machine *mach, bool allow_fiq, bool allow_irq,
                                     const uint8_t *offsets, unsigned count, unsigned limit)
 {
+    if (mach->mad2.fiq_enable_steps) return 0;
     DspDomainRun *run = mach->domain_rt;
     if (run && !run->worker && count && limit)
         return domain_inline_wait_span(mach, run, allow_fiq, allow_irq,

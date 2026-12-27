@@ -10,6 +10,9 @@ typedef struct {
     uint8_t image_id[20];
     uint8_t clocked, stop;
     uint8_t cpu[offsetof(C54, limit)];
+    /* Two zero-filled alignment bytes before history in D54SNAP v76.
+     * A zero adjustment restores the live SP used by earlier builds. */
+    uint16_t sp_adjust;
     C54Sample history[2];
     uint64_t io_read_at, io_write_at, hint_edges;
     uint16_t deferred, uncertain_lines;
@@ -38,6 +41,7 @@ int dsp54_device_save(const Dsp54 *d, void *out, size_t length)
     v->clocked = d->clocked;
     v->stop = d->stop;
     memcpy(v->cpu, &m->cpu, sizeof v->cpu);
+    v->sp_adjust = (uint16_t)(m->cpu.direct_sp - m->cpu.sp);
     memcpy(v->history, m->cpu.history, sizeof v->history);
     v->io_read_at = m->bus.io_read_at;
     v->io_write_at = m->bus.io_write_at;
@@ -87,6 +91,7 @@ int dsp54_device_restore(Dsp54 *d, const void *input, size_t length)
         return -1;
     }
     Mad2Dsp *m = &d->chip;
+    cpu.direct_sp = (uint16_t)(cpu.sp + v->sp_adjust);
     memcpy(cpu.history, v->history, sizeof cpu.history);
     m->cpu = cpu;
     d->stop = (C54Stop)v->stop;

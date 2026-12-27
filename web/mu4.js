@@ -3,6 +3,8 @@
 (function (root) {
   "use strict";
   const residentHash = "1be63c456f2b85f931e95ca9759d6b46d1aa4586b6eb4d745b8e4c24342df666";
+  const controllerHash = "07e3acdaa6262a81d93fabaf22f2facaa87a6823872fabd436f86a736424d71e";
+  const maskHash = "69c1399b2e55562e47b2421abe5d9fbf9157f0ce7651ca9c7a62a5ed8c728cbc";
   const factoryHashes = {
     R060: "6392f4a9196221b878104581b418cd623ef62c42c2776460a8a9eb4393d5775b",
     R061: "e448458638ae0b15e272edff57746333a2739f16311f3ec2c9fe3a3922166930",
@@ -15,7 +17,7 @@
     return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
   }
 
-  async function install(mod, resident, factory) {
+  async function install(mod, resident, factory, controller, maskrom) {
     if (!mod._dct3_web_mu4_install) throw Error("This build has no 5510 music board.");
     if (resident.byteLength !== 21578 || factory.byteLength !== 953344)
       throw Error("Use ResidentBoot.bin and the unmodified FactoryNAND.pages.bin together.");
@@ -25,12 +27,28 @@
     const hash = await sha256(nand);
     const revision = Object.keys(factoryHashes).find(key => factoryHashes[key] === hash);
     if (!revision) throw Error("FactoryNAND.pages.bin failed verification.");
-    const p = mod._malloc(boot.length + nand.length);
+    if (maskrom && !controller) throw Error("maskrom.bin also needs U301_MSP430.bin.");
+    if (controller && !mod._dct3_web_mu4_install_images)
+      throw Error("This build lacks MSP430 support.");
+    const mcu = controller && new Uint8Array(controller);
+    const mask = maskrom && new Uint8Array(maskrom);
+    if (mcu && (mcu.length !== 16384 || await sha256(mcu) !== controllerHash))
+      throw Error("U301_MSP430.bin failed verification.");
+    if (mask && (mask.length !== 32768 || await sha256(mask) !== maskHash))
+      throw Error("maskrom.bin failed verification.");
+    const p = mod._malloc(boot.length + nand.length + (mcu?.length || 0) + (mask?.length || 0));
     if (!p) throw Error("Insufficient memory for the 5510 firmware.");
     try {
       mod.HEAPU8.set(boot, p);
       mod.HEAPU8.set(nand, p + boot.length);
-      const result = mod._dct3_web_mu4_install(p, boot.length, p + boot.length, nand.length);
+      const u = p + boot.length + nand.length;
+      const r = u + (mcu?.length || 0);
+      if (mcu) mod.HEAPU8.set(mcu, u);
+      if (mask) mod.HEAPU8.set(mask, r);
+      const result = mcu
+        ? mod._dct3_web_mu4_install_images(p, boot.length, p + boot.length, nand.length,
+                                           u, mcu.length, mask ? r : 0, mask?.length || 0)
+        : mod._dct3_web_mu4_install(p, boot.length, p + boot.length, nand.length);
       if (result !== Number(revision.slice(1))) throw Error("5510 firmware SHA-1 check failed.");
       return revision;
     } finally {
@@ -251,7 +269,114 @@
     return {push};
   }
 
-  function picker(mod, model, reboot) {
+  // The codec has its own sample clock. Both frontends play the decoded
+  // jack samples and cancel every outstanding block when the plug opens.
+  function stereoOutput(mod, pcm) {
+    const sources = new Set();
+    let queue, next = 0, reserve = .045;
+
+    function flush() {
+      next = 0;
+      reserve = .045;
+      queue = null;
+      for (const source of sources) {
+        source.onended = null;
+        source.stop();
+        source.disconnect();
+      }
+      sources.clear();
+      mod._dct3_web_mu4_pcm_read?.();
+    }
+
+    function setHeadphones(inserted) {
+      if (!mod._dct3_web_mu4_stereo?.(Number(!!inserted))) return false;
+      flush();
+      root.DCT3Mu4.refreshJacks?.();
+      return true;
+    }
+
+    function drain() {
+      const n = mod._dct3_web_mu4_pcm_read?.();
+      const context = pcm.context;
+      if (!n || !context || context.state !== "running") return;
+      const now = context.currentTime;
+      if (next > now + .35) return; // bound latency during fast-forward
+      if (!queue) {
+        queue = stereoPlayout();
+        next = now + .08;
+      } else if (next < now) {
+        // A late host can grow its reserve without penalizing a host
+        // that runs at real time. Catch up on the next audio block.
+        reserve = Math.min(.18, reserve + .035);
+        next = now + .045;
+      }
+      const stretch = Math.min(1.65, 1 + Math.max(0, reserve - (next - now)) * 6);
+      const base = mod._dct3_web_mu4_pcm_ptr() >>> 1;
+      const rate = mod._dct3_web_mu4_pcm_rate();
+      queue.push(mod.HEAP16.subarray(base, base + n * 2), stretch, (left, right) => {
+        const block = context.createBuffer(2, left.length, rate);
+        block.copyToChannel(left, 0);
+        block.copyToChannel(right, 1);
+        const source = context.createBufferSource();
+        source.buffer = block;
+        source.connect(context.destination);
+        source.onended = () => { source.disconnect(); sources.delete(source); };
+        sources.add(source);
+        source.start(next);
+        next += block.duration;
+      });
+    }
+    return {flush, drain, setHeadphones};
+  }
+
+  async function setLineSource(mod, file) {
+    if (!file.size || file.size > 32 * 1024 * 1024)
+      throw Error("Choose a non-empty WAV up to 32 MiB.");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.length !== file.size) throw Error("The WAV changed while loading.");
+    const p = mod._malloc(bytes.length);
+    if (!p) throw Error("Insufficient memory for this WAV.");
+    try {
+      mod.HEAPU8.set(bytes, p);
+      if (!mod._dct3_web_mu4_line_wave(p, bytes.length))
+        throw Error("Choose a 44.1 kHz stereo 16-bit PCM WAV with the board attached.");
+    } finally {
+      mod._free(p);
+    }
+  }
+
+  function lineSource(mod) {
+    const input = document.getElementById("mu4-wave");
+    const clear = document.getElementById("mu4-wave-clear");
+    const status = document.getElementById("mu4-wave-status");
+    if (!input || !clear || !status || !mod._dct3_web_mu4_line_wave) return;
+    let source = "";
+    input.addEventListener("change", async () => {
+      const file = input.files[0];
+      if (!file) return;
+      input.value = "";
+      input.disabled = clear.disabled = true;
+      try {
+        await setLineSource(mod, file);
+        source = file.name;
+        status.textContent = "Looping " + source + " when line-in is selected.";
+      } catch (error) {
+        status.textContent = error.message + (source ? " Still using " + source + "." : "");
+      } finally {
+        input.disabled = false;
+        clear.disabled = !source;
+      }
+    });
+    clear.addEventListener("click", () => {
+      if (mod._dct3_web_mu4_line_wave(0, 0)) {
+        source = "";
+        status.textContent = "No signal";
+        clear.disabled = true;
+      }
+    });
+  }
+
+  function picker(mod, model, reboot, setStereo) {
     const input = document.getElementById("mu4-files");
     const status = document.getElementById("mu4-status");
     if (!input || !status) return;
@@ -259,6 +384,34 @@
       input.disabled = true;
       status.textContent = "This build has no 5510 music board.";
       return;
+    }
+    const jacks = document.getElementById("mu4-jacks");
+    const headset = document.getElementById("headset-label");
+    const mono = document.getElementById("chk-headset");
+    const headphones = document.getElementById("mu4-headphones");
+    const line = document.getElementById("mu4-line");
+    if (jacks && headphones && line && mod._dct3_web_mu4_jacks) {
+      const update = () => {
+        const pins = mod._dct3_web_mu4_jacks();
+        jacks.hidden = pins < 0;
+        if (headset) headset.textContent = pins < 0 ? "Headset connected" : "Mono headset (HDC-5)";
+        // The existing headset control also serves phones without MU4.
+        if (mono && pins >= 0) mono.checked = !!(pins & 1);
+        headphones.checked = pins >= 0 && !!(pins & 2);
+        line.checked = pins >= 0 && !!(pins & 4);
+      };
+      headphones.addEventListener("change", () => {
+        if (setStereo) setStereo(headphones.checked);
+        else mod._dct3_web_mu4_stereo(Number(headphones.checked));
+        update();
+      });
+      line.addEventListener("change", () => {
+        mod._dct3_web_mu4_line_in(Number(line.checked));
+        update();
+      });
+      root.DCT3Mu4.refreshJacks = update;
+      lineSource(mod);
+      update();
     }
     input.addEventListener("change", async () => {
       const files = Array.from(input.files);
@@ -268,11 +421,16 @@
       try {
         const resident = files.find(f => f.size === 21578);
         const factory = files.find(f => f.size === 953344);
-        if (files.length !== 2 || !resident || !factory)
-          throw Error("Choose ResidentBoot.bin and FactoryNAND.pages.bin together.");
-        const rev = await install(mod, await resident.arrayBuffer(), await factory.arrayBuffer());
+        const controller = files.find(f => f.size === 16384);
+        const mask = files.find(f => f.size === 32768);
+        if (!resident || !factory || files.length !== 2 + Number(!!controller) + Number(!!mask))
+          throw Error("Choose the resident and factory files, with optional controller and mask ROM.");
+        const rev = await install(mod, await resident.arrayBuffer(), await factory.arrayBuffer(),
+                                  await controller?.arrayBuffer(), await mask?.arrayBuffer());
         if (model() === "5510") reboot();
-        status.textContent = "Verified " + rev + " for this tab.";
+        root.DCT3Mu4.refreshJacks?.();
+        const mode = mask ? "MSP430 and DSP mask ROM" : controller ? "MSP430" : "controller HLE";
+        status.textContent = "Verified " + rev + " with " + mode + " for this tab.";
       } catch (error) {
         status.textContent = error.message;
       } finally {
@@ -281,5 +439,5 @@
     });
   }
 
-  root.DCT3Mu4 = { install, picker, readTrack, setTracks, capacity, maxTracks, stereoPlayout };
+  root.DCT3Mu4 = { install, picker, readTrack, setTracks, setLineSource, capacity, maxTracks, stereoPlayout, stereoOutput };
 })(globalThis);

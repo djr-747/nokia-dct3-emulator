@@ -31,6 +31,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mcu_id import fw_build_id  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 
@@ -60,36 +63,6 @@ def parse_header(path: Path) -> dict:
     return out
 
 
-def fnv1a32(data: bytes) -> int:
-    """FNV-1a 32-bit over an arbitrary byte range."""
-    h = 0x811C9DC5
-    for b in data:
-        h ^= b
-        h = (h * 0x01000193) & 0xFFFFFFFF
-    return h
-
-
-def fw_build_id(fw_bytes: bytes) -> int:
-    """Stable firmware id: hash the canonical 32-byte MCU version header, NOT the whole
-    file. MAD2 puts it at flash 0x1FC; the V1/MAD1 family (5110/6110/8810/...) has no
-    0x1FC header — its version header lives in the PPM/content block at a 64 KB-block
-    boundary +4 (0xN0004). Mirrors disfw/nokix/dump_nokix."""
-    HDR_LEN = 32
-
-    def _is_hdr(h):
-        return (h[0:1] == b"V" and h[1:2] == b" " and h[7:8] == b"\n"
-                and h[10:11] == b"-" and h[13:14] == b"-" and h[16:17] == b"\n")
-
-    if len(fw_bytes) >= 0x1FC + HDR_LEN and _is_hdr(fw_bytes[0x1FC:0x1FC + HDR_LEN]):
-        return fnv1a32(fw_bytes[0x1FC:0x1FC + HDR_LEN])   # MAD2 canonical
-    off = 0x4
-    while off + HDR_LEN <= len(fw_bytes):
-        if _is_hdr(fw_bytes[off:off + HDR_LEN]):
-            return fnv1a32(fw_bytes[off:off + HDR_LEN])   # V1/MAD2 block header
-        off += 0x10000
-    return fnv1a32(fw_bytes)                              # last resort
-
-
 # Per-model memory map (matches src/models/<model>/profile.c MemMap).
 MEM_MAPS = {
     "5110": {"flash": (0x00200000, 0x00300000), "ram": (0x00100000, 0x00200000),
@@ -97,6 +70,8 @@ MEM_MAPS = {
     "3310": {"flash": (0x00200000, 0x00400000), "ram": (0x00100000, 0x00200000),
              "io":    (0x00010000, 0x00100000), "mmio": (0x00020000, 0x00020100)},
     "3390": {"flash": (0x00200000, 0x00400000), "ram": (0x00100000, 0x00200000),
+             "io":    (0x00010000, 0x00100000), "mmio": (0x00020000, 0x00020100)},
+    "3395": {"flash": (0x00200000, 0x00600000), "ram": (0x00100000, 0x00200000),
              "io":    (0x00010000, 0x00100000), "mmio": (0x00020000, 0x00020100)},
     "3410": {"flash": (0x00200000, 0x00600000), "ram": (0x00100000, 0x00200000),
              "io":    (0x00010000, 0x00100000), "mmio": (0x00020000, 0x00020100)},
@@ -168,7 +143,11 @@ def check_one(build_tag: str, verbose: bool) -> int:
             print(f"  [FAIL] {build_tag}: firmware not found: {fw_rel}")
             return 1
     fw_bytes = fw_path.read_bytes()
-    actual_id = f"{fw_build_id(fw_bytes):08x}"
+    actual = fw_build_id(fw_bytes)
+    if not actual:
+        print(f"  [FAIL] {build_tag}: no MCU identification in {fw_path.name}")
+        return 1
+    actual_id = f"{actual:08x}"
     expected_id = header.get("id", "")
     if expected_id and expected_id != actual_id:
         print(f"  [FAIL] {build_tag}: id mismatch — yaml={expected_id} actual={actual_id} ({fw_path.name})")

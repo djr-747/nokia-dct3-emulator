@@ -30,6 +30,8 @@
 #include <ctype.h>
 #include <errno.h>
 #include <stdint.h>
+#include "../../src/models/mcu_id.h"
+#include "../mcu_names.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1485,90 +1487,45 @@ int main(int argc, char **argv)
         if (macros && realpath(macros, abs)) env_set("sys/macros_path", abs);
     }
 
-    /* Parse the embedded MCU version string at fixed offset 0x1FC (CPU 0x2001FC).
-     * Every DCT3 firmware we've seen carries this 32-byte header:
-     *   "V VV.VV\n"          version (2 chars, space-padded when version < 10)
-     *   "DD-MM-YY\n"         build date
-     *   "<TYPE>\n"           e.g. "NHM-5" (3310), "NSM-2" (8850), "NSE-5" (7110)
-     *   "(c) NMP."           tail marker
-     * We derive sys/firmware_{type,version,date} from this, NOT from -m, so the
-     * env vars NokiX's REXX sees match the loaded image. -m still wins on phone
-     * model if provided (manual override for test fixtures / unusual builds).
-     * Falls back to -m's hardcoded values if parsing fails (defensive). */
+    /* Read the same MCU directory as the emulator and symbol tools. -m
+     * overrides the requested phone model only, never the software build. */
     {
-        const size_t off = 0x1FC;
-        char ftype[16] = "", fvers[8] = "", fdate[16] = "";
-        char fmodel_from_type[16] = "";
-        int parsed = 0;
-        if (g_flash_size >= off + 32) {
-            const unsigned char *h = g_flash + off;
-            /* Bytes 0..7: "V VV.VV\n" — extract chars 2-6, strip leading space */
-            if (h[0] == 'V' && h[1] == ' ' && h[7] == '\n') {
-                fvers[0] = (h[2] == ' ') ? '0' : (char)h[2];
-                fvers[1] = (char)h[3]; fvers[2] = '.';
-                fvers[3] = (char)h[5]; fvers[4] = (char)h[6]; fvers[5] = 0;
-                /* Bytes 8..16: "DD-MM-YY\n" — expand to "20YY-MM-DD" or "19YY-MM-DD".
-                 * Years 80-99 = 19xx (very early DCT2), 00-79 = 20xx. */
-                if (h[10] == '-' && h[13] == '-' && h[16] == '\n') {
-                    int yy = (h[14] - '0') * 10 + (h[15] - '0');
-                    int century = (yy >= 80) ? 19 : 20;
-                    snprintf(fdate, sizeof fdate, "%d%02d-%c%c-%c%c",
-                             century, yy, h[11], h[12], h[8], h[9]);
-                    /* Bytes 17..: <TYPE>\n */
-                    size_t i = 17, j = 0;
-                    while (i < 32 && h[i] != '\n' && j < sizeof(ftype) - 1)
-                        ftype[j++] = (char)h[i++];
-                    ftype[j] = 0;
-                    if (j > 0) parsed = 1;
-                }
+        Dct3McuId mcu;
+        const char *fmodel_from_type = NULL;
+        if (dct3_mcu_id(g_flash, g_flash_size, &mcu)) {
+            const char *ftype = mcu.type;
+            const char *date = mcu.date;
+            char fvers[8], fdate[16];
+            snprintf(fvers, sizeof fvers, "%s%s", mcu.version[1] == '.' ? "0" : "", mcu.version);
+            const char *year = date + strlen(date) - 2;
+            unsigned month = 0;
+            if (date[5] == '-') {
+                month = (date[3] - '0') * 10 + date[4] - '0';
+            } else {
+                static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+                for (unsigned i = 0; i < 12; ++i)
+                    if (!memcmp(date + 3, months + 3 * i, 3)) month = i + 1;
             }
-        }
-        if (parsed) {
-            /* Map firmware_type code -> phone model (subset of NokiX's table in
-             * LOCATE.rx:93). Extend as more DCT3 models come online. */
-            static const struct { const char *type; const char *model; } map[] = {
-                { "NHM-5", "3310" }, { "NHM-6", "3330" }, { "NHM-2", "3410" },
-                { "NHM-3", "6210" }, { "NSE-5", "7110" }, { "NSM-2", "8850" },
-                { "NSM-3", "8210" }, { "NSE-3", "6110" }, { "NSE-6", "8810" },
-                { NULL, NULL }
-            };
-            for (int i = 0; map[i].type; i++) {
-                if (!strcmp(ftype, map[i].type)) {
-                    strncpy(fmodel_from_type, map[i].model, sizeof(fmodel_from_type) - 1);
-                    break;
-                }
-            }
+            if (month && month <= 12)
+                snprintf(fdate, sizeof fdate, "%s%.2s-%02u-%.2s", year[0] >= '8' ? "19" : "20",
+                         year, month, date);
+            else
+                snprintf(fdate, sizeof fdate, "%s", date);
+            fmodel_from_type = model_name_of_type(ftype);
             env_set("sys/firmware_type",    ftype);
             env_set("sys/firmware_version", fvers);
             env_set("sys/firmware_date",    fdate);
             if (g_verbose)
                 fprintf(stderr,
                         "[nokix] detected from flash@0x%lX: type=%s version=%s date=%s model=%s\n",
-                        (unsigned long)(g_flash_base + off), ftype, fvers, fdate,
-                        fmodel_from_type[0] ? fmodel_from_type : "(unknown — pass -m to override)");
+                        (unsigned long)(g_flash_base + mcu.offset), ftype, fvers, fdate,
+                        fmodel_from_type ? fmodel_from_type : "(unknown — pass -m to override)");
         }
 
         /* Phone model: -m wins (explicit override), else use the auto-detected one,
          * else fall through to nothing (LOCATE.rx will fail with a clear error). */
-        const char *pm = NULL;
-        if (model)                    pm = model;
-        else if (fmodel_from_type[0]) pm = fmodel_from_type;
+        const char *pm = model ? model : fmodel_from_type;
         if (pm) env_set("sys/phone_model", pm);
-
-        /* If we didn't parse the header (rare — non-DCT3 image, or stripped header)
-         * AND the user passed -m, use the legacy hardcoded fallback so existing
-         * scripts keep working on test fixtures. */
-        if (!parsed && model) {
-            if (!strcmp(model, "3310")) {
-                env_set("sys/firmware_type",    "NHM-5");
-                env_set("sys/firmware_version", "05.79");
-                env_set("sys/firmware_date",    "2003-09-30");
-            } else if (!strcmp(model, "8850")) {
-                env_set("sys/firmware_type",    "NSM-2");
-                env_set("sys/firmware_version", "05.31");
-                env_set("sys/firmware_date",    "2002-06-01");
-            }
-        }
 
         /* C-side locators NokiX implements in C rather than via LOCATE_*.rx
          * (e.g. ui_task — no .rx definition anywhere). Per-build addresses; pre-
@@ -1596,25 +1553,8 @@ int main(int argc, char **argv)
             env_set("func/GFXID_EMPTY",         "1");
         }
     }
-    /* Compute a stable firmware ID. Hash the canonical 32-byte MCU version header
-     * ("V VV.VV\nDD-MM-YY\n<TYPE>\n(c) NMP."), NOT the whole file — the EEPROM/FFS
-     * partition at the tail mutates per session and would give the same code-identical
-     * firmware different ids. MAD2 puts the header at 0x1FC; the V1/serial-bus family
-     * (5110/6110/8810/…) has none there — its header lives in the PPM/content block at a
-     * 64 KB-block boundary +4 (0xN0004), so scan boundaries before the whole-file fallback. */
-    {
-        uint32_t h = 0x811C9DC5u;  /* FNV-1a 32-bit */
-        const size_t HDR_LEN = 32;
-        const uint8_t *p = NULL;
-        #define NOKIX_IS_HDR(q) ((q)[0]=='V' && (q)[1]==' ' && (q)[7]=='\n' && (q)[10]=='-' && (q)[13]=='-' && (q)[16]=='\n')
-        if (g_flash_size >= 0x1FC + HDR_LEN && NOKIX_IS_HDR(g_flash + 0x1FC))
-            p = g_flash + 0x1FC;                            /* MAD2 canonical */
-        for (size_t off = 0x4; !p && off + HDR_LEN <= g_flash_size; off += 0x10000)
-            if (NOKIX_IS_HDR(g_flash + off)) p = g_flash + off;   /* V1/serial-bus block header */
-        #undef NOKIX_IS_HDR
-        if (p) for (size_t i = 0; i < HDR_LEN; i++)       { h ^= p[i];          h *= 0x01000193u; }
-        else   for (size_t i = 0; i < g_flash_size; i++)  { h ^= g_flash[i];    h *= 0x01000193u; }
-        if (h == 0) h = 1;        /* never 0, handle() treats 0 as "not found" */
+    uint32_t h = dct3_mcu_build_id(g_flash, g_flash_size);
+    if (h) {
         char buf[16];
         snprintf(buf, sizeof buf, "%u", h);
         env_set("sys/firmware_id", buf);

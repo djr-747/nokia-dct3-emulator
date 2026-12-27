@@ -7,9 +7,9 @@ fall inside a calibrated step window, the latch must hold 0x80 to budget,
 and the LCD must match the pinned standby hash. A missed window or an
 early drop fails. No guest state is changed; the trace is read-only.
 
-Windows are model-specific (firmware timing differs — e.g. 7110 latches
-much later than 5130/6130) and carry +/-15-20% margin over the observed
-captures. See the ROM4 COSIM GUARD INVENTORY in tools/check_guardrails.sh.
+Each model has its own measured windows. The serial boards include
+the time spent polling EEPROM page writes. See tools/check_guardrails.sh
+for the exact MCU, budget, register and display reference.
 """
 
 from __future__ import annotations

@@ -40,12 +40,9 @@
 // firmware's MBUS receiver cares about is wire time, and an instruction count is not time.
 #define ARM_HZ 13000000ull
 
-// Inter-byte spacing is NOT paced. Delivery is window-paced: the firmware opens its MBUS
-// receiver only briefly, when it is ready for the next byte, so a byte goes out the moment the
-// window opens — exactly what the host serial bridge does. A live Rolis session measures ~420
-// emulated cycles/byte, but that is the EMERGENT result of those windows, not a rate to impose
-// (imposing it makes us miss windows and the link dies). Nor is a half-duplex turnaround
-// needed; both were tried, measured and removed.
+// The service port waits for a change of direction after handset
+// transmission. Within each frame it follows the receiver's short
+// enable windows, exactly like the external MBUS bridge.
 //
 // Gap between two frames WE send. This one is real and measured: Rolis leaves a median of
 // 10455 cycles (min 945) between its ACK and the command that follows it, and comparable gaps
@@ -53,7 +50,7 @@
 // back-to-back with no gap at all, and the phone's response was to ignore the ACK and
 // retransmit its previous reply forever — the exact stall this service kept hitting.
 // Inter-BYTE pacing is window-driven (above); inter-FRAME pacing is not, so it must be
-// applied explicitly. IDPROVFRAMECYC=<cycles> overrides.
+// applied explicitly.
 #define INTERFRAME_CYCLES 10455ull
 
 // The firmware only services MBUS from its accessory poll, so allow generous slack.
@@ -70,8 +67,9 @@ enum {                      // where we are in the sequence
     ST_WRITE_IMEI,          // B6 -> B7
     ST_WRITE_FAID,          // B8 -> B9
     ST_VERIFY,              // 66 -> 66, read the IMEI back through the firmware
-    ST_RESET,               // 65/08, reset phone settings — LAST, see the order note
-    ST_SETTLE,              // let the last write commit
+    ST_RESET,               // optional 65/08 after successful readback
+    ST_SETTLE,              // delay the next request while still delivering ACKs
+    ST_DRAIN,               // deliver the last reply's ACK before returning
     ST_DONE,
     ST_FAILED,
 };
@@ -101,24 +99,26 @@ static const struct { uint8_t cmd, sub, expect, typ; } PROLOGUE[] = {
 #define PROLOGUE_N ((int)(sizeof PROLOGUE / sizeof PROLOGUE[0]))
 
 static struct {
+    struct Mad2* owner;          // only this handset can advance the service session
     int      state;
     int      pro_step;           // index into PROLOGUE while ST_PROBE is running
     uint8_t  expect_type;        // frame type of the awaited reply (0x40, or 0xD2 for the
                                  // version request). ZERO = not waiting for anything.
-    int      next_state;         // where ST_SETTLE returns to
-    int      written;            // records committed so far (0..3)
+    int      next_state;         // target of ST_SETTLE or terminal result of ST_DRAIN
+    int      written;            // write replies received so far
     uint8_t  seq;
     uint8_t  expect;             // reply command byte we are waiting for. NOT a "waiting"
                                  // flag — the version step legitimately expects 0x00, which
                                  // is why expect_type is the sentinel instead.
     uint64_t deadline;           // rtc_mono cycle at which the wait gives up
     uint64_t settle_until;
+    MbusServicePeer peer;
     uint64_t tx_next;            // earliest cycle we may start the NEXT frame (see below)
     uint8_t  tx[TX_STAGE_SZ];
     unsigned tx_head, tx_tail;
     uint8_t  rx[RX_ASM_SZ];
     unsigned rx_len;
-    char     status[160];
+    char     status[224];
     // The record set for this run, built once at start.
     uint8_t  faid[12], lock1[12], lock2[12], imei[12], imei_bcd[7];
     uint8_t  msid[13];
@@ -126,16 +126,31 @@ static struct {
     char     romver[16];         // DSP ROM version as service C8/09 reported it
     int      verified;           // the phone reported that IMEI back via service cmd 0x66
     int      verify_only;        // read the identity back WITHOUT writing anything
-    int      reset_sent;         // the 65/08 settings reset was issued (run complete)
+    int      reset_ui;           // explicitly requested on a write run
+    unsigned reset_end;          // position just after the final request checksum
+    int      reset_sent;         // checksum entered the phone's UART
+    int      reset_acked;        // matching transport acknowledgement
+    int      tx_overflow;
     int      log;                // IDPROVLOG=1 — per-byte wire trace, like MBUSLOG
     uint64_t rx_ctrl_seen;       // steps on which the firmware had MBUS RX enabled
-    uint64_t frame_cycles;       // gap between our own frames (INTERFRAME_CYCLES)
     unsigned frame_end[16];      // tx ring positions at which each staged frame ends
     unsigned fe_head, fe_tail;
 } G;
 
 static void set_status(const char* s) {
     snprintf(G.status, sizeof G.status, "%s", s);
+}
+
+static void note_status(const char* detail) {
+    const size_t used = strlen(G.status);
+    snprintf(G.status + used, sizeof G.status - used, ". %s", detail);
+}
+
+static void finish_after_ack(struct Mad2* m, int result) {
+    G.state = ST_DRAIN;
+    G.next_state = result;
+    G.expect = G.expect_type = 0;
+    G.deadline = m->rtc_mono + REPLY_TIMEOUT_CYCLES;
 }
 
 // ---- frame construction ---------------------------------------------------------------
@@ -147,13 +162,15 @@ static uint8_t xor_of(const uint8_t* b, unsigned n) {
 }
 
 static void stage(const uint8_t* b, unsigned n) {
-    for (unsigned i = 0; i < n; ++i) {
-        if ((unsigned)(G.tx_tail - G.tx_head) >= TX_STAGE_SZ) return;   // overrun: drop
-        G.tx[G.tx_tail++ % TX_STAGE_SZ] = b[i];
+    // Queue whole frames only. A truncated request cannot be counted as sent.
+    if (n > TX_STAGE_SZ || G.tx_tail - G.tx_head > TX_STAGE_SZ - n ||
+        G.fe_tail - G.fe_head >= 16u) {
+        G.tx_overflow = 1;
+        return;
     }
-    // Remember where this frame ends so pump_tx can hold the inter-frame gap at the boundary
-    // instead of running two frames together.
-    if ((unsigned)(G.fe_tail - G.fe_head) < 16u) G.frame_end[G.fe_tail++ % 16u] = G.tx_tail;
+    for (unsigned i = 0; i < n; ++i)
+        G.tx[G.tx_tail++ % TX_STAGE_SZ] = b[i];
+    G.frame_end[G.fe_tail++ % 16u] = G.tx_tail;
 }
 
 // Bus addresses, from the raw capture frames (NOT the payload's leading 00 01, which is a
@@ -247,33 +264,14 @@ static void begin_state(struct Mad2* m, int st) {
             set_status("reading the MSID (B4)");
             send_sec(m, 0xB4, NULL, 0);
             break;
-        case ST_RESET:
-            // "Reset phone settings", captured from Rolis and documented in
-            // ref/gnokii/fbus-6110.txt: s { 0x65, value, 0x00 } -> r { 0x65, 0x00 }, with
-            // value 0x08 = reset UI settings, 0x38 = UI + SCM + call counters. So the
-            // trailing 0x00 is part of the command, not an argument we invented, and this is
-            // NOT a restart and NOT an EEPROM wipe — it restores the user-interface settings.
-            //
-            // Not a 0x4F security-record command either, so it carries no family checksum
-            // (that rule would want 0x6D here).
-            //
-            // It runs LAST, and that ordering is forced by measurement, not preference: the
-            // phone ACKs the 65/08 frame and then goes PERMANENTLY silent — no 65/00 reply,
-            // and nothing answers afterwards, not even a fresh prologue. Rolis's own capture
-            // ends at its 65/08 for the same reason. Running it first therefore costs us the
-            // session we need for the identity writes. Running it last loses nothing, because
-            // 0x65 only resets UI settings and cannot discard the records written before it.
-            //
-            // Consequently we do NOT wait for a reply here: the frame is sent, the phone acks
-            // it, and the run is complete. Treating the missing 65/00 as a failure would
-            // report a good provisioning as broken.
-            { static const uint8_t arg = 0x00; send_cmd_arg(m, 0x65, 0x08, 0x65, &arg, 1); }
-            G.expect = 0; G.expect_type = 0;      // fire-and-forget; see above
-            G.reset_sent = 1;
-            G.next_state = ST_DONE;
-            G.state = ST_SETTLE;                  // let the frame actually reach the phone
-            G.settle_until = m->rtc_mono + SETTLE_CYCLES;
+        case ST_RESET: {
+            // A bare transport ACK and the 65/00 application report are
+            // separate. Neither establishes that all NOR writes have ended.
+            static const uint8_t arg = 0x00;
+            send_cmd_arg(m, 0x65, 0x08, 0x65, &arg, 1);
+            G.reset_end = G.tx_tail;
             break;
+        }
         case ST_WRITE_FAID:
             set_status("writing the FLASH-ID / FAID record (B8)");
             send_sec(m, 0xB8, G.faid, 12);
@@ -294,10 +292,8 @@ static void begin_state(struct Mad2* m, int st) {
             break;
         }
         case ST_VERIFY:
-            // Read the IMEI back the way a real tool does — service command 0x66, answered by
-            // the firmware from whatever it actually stored. This is the only end-to-end proof
-            // the write landed: we never learn the EEPROM offset, so "the firmware reports the
-            // IMEI we asked for" IS the verification. (Rolis issues exactly this after its B6.)
+            // Read back through the handset. The reported value can come
+            // from a fitted register, independently of the array commit.
             set_status("reading the IMEI back (66)");
             send_cmd(m, 0x66, 0x00, 0x66);
             break;
@@ -311,7 +307,7 @@ static void fail(const char* why) {
     G.tx_head = G.tx_tail = 0;
     G.rx_len = 0;
     char buf[160];
-    snprintf(buf, sizeof buf, "%s (%d/2 records written)", why, G.written);
+    snprintf(buf, sizeof buf, "%s (%d/2 write replies received)", why, G.written);
     set_status(buf);
 }
 
@@ -359,10 +355,15 @@ static void on_reply(struct Mad2* m, const uint8_t* p, unsigned n) {
             return;
         }
         case ST_RESET:
-            // Settle before writing: the firmware is committing its settings reset.
-            G.next_state = ST_WRITE_IMEI;
-            G.state = ST_SETTLE;
-            G.settle_until = m->rtc_mono + SETTLE_CYCLES;
+            // Readback already succeeded. This is the final request even
+            // on rejection. Never restart the earlier write sequence.
+            if (n == 4 && p[2] == 0x65 && p[3] == 0)
+                note_status("Phone reported UI reset (65/00). Persistence unverified");
+            else if (n == 4 && p[2] == 0xff && p[3] == 0x65)
+                note_status("Phone rejected UI reset (FF/65)");
+            else
+                note_status("Unexpected UI reset reply. Persistence unverified");
+            finish_after_ack(m, ST_DONE);
             return;
         case ST_WRITE_IMEI:
             G.written++;
@@ -386,30 +387,18 @@ static void on_reply(struct Mad2* m, const uint8_t* p, unsigned n) {
                 snprintf(buf, sizeof buf, "identity present: phone reports IMEI %s", got);
             else if (G.verified)
                 snprintf(buf, sizeof buf,
-                         "IMEI + FAID written; phone reports IMEI %s", got);
-            else if (G.verify_only)
-                snprintf(buf, sizeof buf,
-                         "no identity: phone reports IMEI '%s', expected %s",
-                         got[0] ? got : "(none)", G.imei15);
+                         "Write requests answered. Phone reports matching IMEI %s", got);
             else
-                // The writes were ACKed but nothing stuck. Seen on the 8890, whose profile
-                // never gets past CONTACT SERVICE (its DSP upload handshake does not
-                // complete): the firmware answers B7/B9/BB and commits nothing — EEPROM write
-                // count stays at 0 and 0x66 still reports the unprovisioned '?' pattern. That
-                // is a FAILURE, not a success with a note; without this read-back it would
-                // look identical to a good run.
+                // A mismatch can reflect a locked factory value (2100) or
+                // an absent commit (8890). The wire cannot tell which.
                 snprintf(buf, sizeof buf,
-                         "wrote the records but the phone reports IMEI '%s', expected %s "
-                         "— the firmware ACKed but did not commit",
+                         "Readback mismatch. Phone reports IMEI '%s', expected %s",
                          got[0] ? got : "(none)", G.imei15);
             set_status(buf);
-            // A good WRITE run ends with the settings reset; a bad one stops, so the failure
-            // is not masked by a reset that also ends the session. A verify-only run never
-            // sends it at all — the whole point of that mode is that it changes nothing.
-            if (G.verify_only)      G.state = G.verified ? ST_DONE : ST_FAILED;
-            else if (G.verified)  { begin_state(m, ST_RESET); return; }
-            else                    G.state = ST_FAILED;
-            fprintf(stderr, "[idprov] %s\n", buf);
+            if (G.verified && !G.verify_only && G.reset_ui)
+                begin_state(m, ST_RESET);
+            else
+                finish_after_ack(m, G.verified ? ST_DONE : ST_FAILED);
             return;
         }
         default:
@@ -422,10 +411,7 @@ static void on_reply(struct Mad2* m, const uint8_t* p, unsigned n) {
 // Drain the phone's TX ring into our assembly buffer, then consume every XOR-valid frame.
 static void pump_rx(struct Mad2* m) {
     int b;
-    while ((b = mbus_tx_out_pop(&m->mbus)) >= 0) {
-        // The phone is driving the single wire: hold off our own transmission until it has
-        // been quiet for a turnaround. Re-armed on EVERY received byte, so a multi-byte
-        // reply keeps pushing our next transmission out until the frame is complete.
+    while ((b = mbus_service_read(&G.peer, &m->mbus, m->rtc_mono)) >= 0) {
         if (G.log) fprintf(stderr, "[idprov] phone-> 0x%02X\n", (unsigned)b);
         if (G.rx_len < RX_ASM_SZ) G.rx[G.rx_len++] = (uint8_t)b;
         else { memmove(G.rx, G.rx + 1, RX_ASM_SZ - 1); G.rx[RX_ASM_SZ - 1] = (uint8_t)b; }
@@ -446,23 +432,31 @@ static void pump_rx(struct Mad2* m) {
         if (i + n > G.rx_len) break;                       // body incomplete — wait
         if (xor_of(G.rx + i, n - 1) != G.rx[i + n - 1]) { i++; continue; }   // resync
 
-        if (G.rx[i + 3] != 0x7F) {
+        if (G.rx[i + 1] != ADDR_TOOL || G.rx[i + 2] != ADDR_PHONE) {
+            i += n;  // ignore broadcasts and traffic for another station
+            continue;
+        }
+        if (G.rx[i + 3] == 0x7F) {
+            if (G.state == ST_RESET && G.reset_sent && G.rx[i + 4] == G.seq)
+                G.reset_acked = 1;
+        } else {
             const uint8_t* p = G.rx + i + 6;
             unsigned pl = n - 8;
             uint8_t seq = G.rx[i + n - 2];
             if (G.log) fprintf(stderr, "[idprov] frame dst=%02X type=%02X pl=%u cmd=%02X "
                                        "(want %02X)\n", G.rx[i+1], G.rx[i+3], pl,
                                        pl >= 3 ? p[2] : 0, G.expect);
-            // ACK only what is addressed to us. The phone's power-on "hello" is a 0xFF
-            // broadcast and a real tool does not ack it (verified in the captures) — acking
-            // it just injects unexpected frames into the phone's parser.
-            if (G.rx[i + 1] == ADDR_TOOL) send_ack(seq);
+            send_ack(seq);
             // Match on frame TYPE first: the version reply is a 0xD2 frame whose payload is
             // the MCU header string, so there is no command byte to compare — accepting it on
             // the type alone is what the real tools do.
             uint8_t typ = G.rx[i + 3];
             int hit = G.expect_type && typ == G.expect_type &&
                       (G.expect_type == 0xD2 || (pl >= 3 && p[2] == G.expect));
+            if (G.state == ST_RESET)
+                hit = G.reset_acked && typ == 0x40 && pl >= 4 &&
+                      p[0] == 1 && p[1] == 1 &&
+                      (p[2] == 0x65 || (p[2] == 0xff && p[3] == 0x65));
             if (hit) {
                 G.seq = seq;                               // shared counter advances here
                 G.expect = 0; G.expect_type = 0;
@@ -484,14 +478,16 @@ static void pump_rx(struct Mad2* m) {
 static void pump_tx(struct Mad2* m) {
     if (G.tx_head == G.tx_tail) return;
     if (m->rtc_mono < G.tx_next) return;                   // hold the inter-FRAME gap
-    if (!mbus_rx_enabled(&m->mbus)) return;                  // receiver disabled
-    if (mbus_rx_count(&m->mbus) != 0) return;               // FIFO not drained yet
     uint8_t b = G.tx[G.tx_head % TX_STAGE_SZ];
-    if (mbus_rx_push(&m->mbus, &m->fiq_pending, b)) {
+    if (mbus_service_write(&G.peer, &m->mbus, m->rtc_mono, &m->fiq_pending, b)) {
         G.tx_head++;
+        if (G.state == ST_RESET && G.tx_head == G.reset_end) {
+            G.reset_sent = 1;
+            G.deadline = m->rtc_mono + REPLY_TIMEOUT_CYCLES;
+        }
         if (G.fe_head != G.fe_tail && G.tx_head == G.frame_end[G.fe_head % 16u]) {
             G.fe_head++;                                   // frame complete -> hold the gap
-            G.tx_next = m->rtc_mono + G.frame_cycles;
+            G.tx_next = m->rtc_mono + INTERFRAME_CYCLES;
         }
         if (G.log) fprintf(stderr, "[idprov]   ->phone 0x%02X (%u staged left)\n",
                            b, (unsigned)(G.tx_tail - G.tx_head));
@@ -502,6 +498,12 @@ static void pump_tx(struct Mad2* m) {
 
 int identity_provision_start(struct Mad2* m) { return identity_provision_run(m, 0); }
 int identity_provision_verify(struct Mad2* m) { return identity_provision_run(m, 1); }
+
+int identity_provision_with_ui_reset(struct Mad2* m) {
+    if (!identity_provision_run(m, 0)) return 0;
+    G.reset_ui = 1;
+    return 1;
+}
 
 int identity_provision_run(struct Mad2* m, int verify_only) {
     if (!m || !m->model) { set_status("no model"); return 0; }
@@ -523,11 +525,11 @@ int identity_provision_run(struct Mad2* m, int verify_only) {
     }
 
     memset(&G, 0, sizeof G);
+    G.owner = m;
     G.verify_only = verify_only;
     memcpy(G.msid, msid, 13);
     G.seq = 0x01;
     G.log = getenv("IDPROVLOG") && *getenv("IDPROVLOG") != '0';
-    G.frame_cycles = INTERFRAME_CYCLES;
 
     // Everything below is derived from the pinned MSID, so the whole record set is bound to
     // one COBBA — which is the entire point of pinning it.
@@ -558,34 +560,45 @@ int identity_provision_run(struct Mad2* m, int verify_only) {
 
 void identity_provision_tick(struct Mad2* m) {
     if (G.state == ST_IDLE || G.state == ST_DONE || G.state == ST_FAILED) return;
-    if (!m) return;
+    if (!m || G.owner != m) return;
 
-    if (G.state == ST_SETTLE) {
-        if (m->rtc_mono >= G.settle_until) {
-            if (G.next_state == ST_DONE && G.reset_sent) {
-                char b2[200];
-                snprintf(b2, sizeof b2, "%s; settings reset (65/08) sent", G.status);
-                set_status(b2);
-                fprintf(stderr, "[idprov] %s\n", G.status);
-                G.state = ST_DONE;
-                return;
-            }
-            begin_state(m, G.next_state);
-        }
-        return;
-    }
+    if (G.state == ST_SETTLE && m->rtc_mono >= G.settle_until)
+        begin_state(m, G.next_state);
 
     if (mbus_rx_enabled(&m->mbus)) G.rx_ctrl_seen++;
-    pump_tx(m);
+    // A receiver can reopen after a long guest pause. Never start or
+    // finish a timed-out request just because a FIFO slot is free now.
+    if (G.state == ST_SETTLE || m->rtc_mono < G.deadline)
+        pump_tx(m);
     pump_rx(m);
 
-    if (G.expect_type && m->rtc_mono > G.deadline) {
-        // The settings reset is BEST-EFFORT and must not abort the run. Rolis gets a 65/00
-        // back from this same emulated 3350, but only somewhere inside a long session we have
-        // not yet reproduced — sending 64/01 or 64/02 immediately before it (Rolis's own
-        // predecessor) is not enough on its own. Since 0x65 only touches UI settings, skipping
-        // it costs nothing that the identity writes depend on, whereas failing here would
-        // throw away a provisioning path that demonstrably works. Reported, never silent.
+    const int expired = m->rtc_mono >= G.deadline;
+    if (G.state == ST_DRAIN) {
+        const int pending = G.tx_head != G.tx_tail || mbus_rx_count(&m->mbus);
+        if (pending && !expired && !G.tx_overflow) return;
+        if (pending || G.tx_overflow)
+            note_status("Final MBUS acknowledgement unconfirmed");
+        G.state = G.next_state;
+        fprintf(stderr, "[idprov] %s\n", G.status);
+        return;
+    }
+    if (G.state == ST_RESET && (expired || G.tx_overflow)) {
+        // Never replay this request on timeout. Preserve the readback result.
+        if (G.reset_acked)
+            note_status("UI reset acknowledged without a report. Persistence unverified");
+        else if (G.reset_sent)
+            note_status("UI reset sent without acknowledgement. Persistence unverified");
+        else
+            note_status("UI reset delivery unconfirmed");
+        G.state = ST_DONE;
+        fprintf(stderr, "[idprov] %s\n", G.status);
+        return;
+    }
+    if (G.tx_overflow) {
+        fail("MBUS transmit queue full");
+        return;
+    }
+    if (G.expect_type && expired) {
         char why[160];
         // Report whether the firmware's MBUS receiver ever opened. If it never did, the
         // frames were never delivered and the problem is the phone's state, not the frames.

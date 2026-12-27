@@ -3,8 +3,7 @@
 // Family-A key layout — but a 2 MB flash (the image is 2 MB, RAM sits ~0x11xxxx like the
 // 3310, vs the 1 MB 6110's ~0x10Fxxx). Clone of src/models/6110/profile.c with:
 //
-//   1. Ident "NSM-1" (header not at flash 0x1FC; whole-image string match, like the 6110).
-//      Registered with the other serial-family variants BEFORE the 6110 in model.c.
+//   1. The MCU directory identifies NSM-1.
 //   2. flash_size 2 MB.
 //   3. The NSM-1 has its own 24C128 (16 KiB) factory EEPROM.
 //
@@ -64,7 +63,7 @@ const ModelProfile model_6150 = {
         .pack = DCT3_BATTERY_PACK_BLS2_900,
     },
     .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
-    .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
+    .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
     .asic = {

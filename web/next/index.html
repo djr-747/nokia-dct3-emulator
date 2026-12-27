@@ -162,7 +162,19 @@
       <div class="dev-group">
         <h3>Hardware</h3>
         <label><input type="checkbox" id="chk-charger"> Charger connected</label>
-        <label><input type="checkbox" id="chk-headset"> Headset connected</label>
+        <label><input type="checkbox" id="chk-headset"> <span id="headset-label">Headset connected</span></label>
+        <div id="mu4-jacks" hidden>
+          <label><input type="checkbox" id="mu4-headphones"> Stereo headphones</label>
+          <label><input type="checkbox" id="mu4-line"> Line-in plug</label>
+          <details>
+            <summary>Line-in source</summary>
+            <label>Loop a 44.1 kHz stereo 16-bit WAV
+              <input id="mu4-wave" type="file" accept=".wav,audio/wav">
+            </label>
+            <button type="button" id="mu4-wave-clear" disabled>Clear source</button>
+            <span id="mu4-wave-status" role="status">No signal</span>
+          </details>
+        </div>
         <label><input type="checkbox" id="chk-sim" checked> SIM inserted</label>
         <label class="dev-range">
           Battery
@@ -230,7 +242,7 @@
           5510 music board
           <input type="file" id="mu4-files" accept=".bin" multiple aria-describedby="mu4-status">
         </label>
-        <p class="dev-note" id="mu4-status" role="status">Choose ResidentBoot.bin and FactoryNAND.pages.bin together for the 5510. Both stay in this tab.</p>
+        <p class="dev-note" id="mu4-status" role="status">Choose ResidentBoot.bin and FactoryNAND.pages.bin. You can include U301_MSP430.bin for the MSP430 and maskrom.bin for DSP startup. All files stay in this tab.</p>
       </div>
 
       <div class="dev-group">

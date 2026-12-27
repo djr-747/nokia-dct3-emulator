@@ -1,5 +1,40 @@
 /* Private frontend scheduling helpers for boot_trace.c. */
 
+/* The 5510 has three independent sockets. Validate the whole selection
+ * before changing either board. Other phones keep one analog accessory. */
+static bool boot_trace_attach_audio(BootTraceRun *run, const char *selection)
+{
+    Dct3Machine *machine = &run->h.mach;
+    if (!strcmp(selection, "none"))
+        return machine_attach_audio_accessory(machine, DCT3_ACCESSORY_NONE) &&
+               (!run->mu4 || (machine_set_mu4_stereo(machine, false) &&
+                              machine_set_mu4_line_in(machine, false)));
+    if (!strcmp(selection, "handsfree"))
+        return machine_attach_audio_accessory(machine, DCT3_ACCESSORY_HANDSFREE);
+    if (!run->mu4)
+        return !strcmp(selection, "headset") &&
+               machine_attach_audio_accessory(machine, DCT3_ACCESSORY_HEADSET);
+
+    bool mono = false, stereo = false, line = false;
+    for (const char *p = selection; ; ) {
+        const size_t n = strcspn(p, ",");
+        if (!mono && n == 7 && !memcmp(p, "headset", n))
+            mono = true;
+        else if (!stereo && n == 6 && !memcmp(p, "stereo", n))
+            stereo = true;
+        else if (!line && n == 7 && !memcmp(p, "line-in", n))
+            line = true;
+        else
+            return false;
+        if (!p[n])
+            break;
+        p += n + 1;
+    }
+    return machine_attach_audio_accessory(machine, mono ? DCT3_ACCESSORY_HEADSET : DCT3_ACCESSORY_NONE)
+        && machine_set_mu4_stereo(machine, stereo)
+        && machine_set_mu4_line_in(machine, line);
+}
+
 /* A headless phone can otherwise outrun a real serial peer. Keep the
  * existing MBUS pacing policy. Graphical FBUS has the GUI's own clock. */
 typedef struct {

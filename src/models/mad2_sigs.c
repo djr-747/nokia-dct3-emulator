@@ -571,6 +571,15 @@ const SigResolve MAD2_SIGS_3390[] = {
 _Static_assert(sizeof MAD2_SIGS_3390 / sizeof *MAD2_SIGS_3390 == MAD2_N_SIGS_3390,
                "NPB-1 signature count");
 
+// The NPB-1BB v4.03 publisher uses the same instruction sequence.
+// Its value table places the serving flag one byte later than NPB-1.
+const SigResolve MAD2_SIGS_3395[] = {
+    { "mmi_serving_state", offsetof(FwAddrs, mmi_serving_state),
+      { SIG_LITERAL, MMCAMP3390_PAT, MMCAMP_MSK, 32, 0x14, 0x59, 0, 0, 0 } },
+};
+_Static_assert(sizeof MAD2_SIGS_3395 / sizeof *MAD2_SIGS_3395 == MAD2_N_SIGS_3395,
+               "NPB-1BB signature count");
+
 // 3330 (+0x52) and 3350 (+0x56) camp cells: same MMCAMP block shape and literals
 // extraction, per-model addends (struct drift documented in mad2_sigs.h).
 const SigResolve MAD2_SIGS_MMCAMP33[] = {

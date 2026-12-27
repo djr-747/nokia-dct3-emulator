@@ -1,11 +1,9 @@
 // Nokia 6130 model profile — NSK-3, a band variant of the 6110 (NSE-3). Same board family:
 // 1 MB flash (MCU+PPM only, NO in-flash EEPROM), external serial-bus EEPROM + CCONT on the
-// bit-banged serial bus, PCD8544 84x48, NSM Family-A key layout. Clone of
+// early GENSIO port, PCD8544 84x48, NSM Family-A key layout. Clone of
 // src/models/6110/profile.c with per-build differences:
 //
-//   1. Ident "NSK-3" (header not at flash 0x1FC; whole-image string match, like the 6110).
-//      NOTE: the NSK-3 image embeds a stray "NSE-3" string, so this profile MUST be
-//      registered BEFORE the 6110 in model.c (first-match-wins).
+//   1. The MCU directory identifies NSK-3.
 //   2. NSK-3 uses an 8 KiB factory image.
 //
 // Per-build RAM/code addresses below were gen_sig-ported from 6110 v5.48 to NSK-3 v5.61
@@ -65,7 +63,7 @@ const ModelProfile model_6130 = {
     },
     .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
-    .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
+    .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,
     .asic = {
         .hookdet_mask = 0x02,

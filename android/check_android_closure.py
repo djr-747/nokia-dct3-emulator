@@ -47,6 +47,7 @@ ANDROID_EXTRA = [
     "src/models/battery_pack.c",
     "src/models/sha1.c",
     "src/models/dsp_image_catalog.c",
+    "src/models/board.c",
     "src/models/model.c",
     "src/models/3410/profile.c",
     # The shared EXT-UI reader links these tables even with a 3410-only registry.

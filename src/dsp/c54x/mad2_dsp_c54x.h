@@ -5,6 +5,9 @@
 #include "dsp/host/dsp_services.h"
 #include "dsp54_machine_stamp.h"
 
+/* Select the receiving C54x context and load its core if necessary. */
+void c54x_hub_lazy_init(void *ctx);
+
 /* Reset C54x execution and private transactions while retaining the owned
  * backend and the DSP's DARAM/API RAM. */
 int mad2_dsp_c54x_can_warm_reset(const void *ctx);

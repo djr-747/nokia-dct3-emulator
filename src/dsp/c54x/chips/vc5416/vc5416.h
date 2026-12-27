@@ -29,7 +29,7 @@ enum {
 
 enum {
     VC5416_SPCR1 = 0, VC5416_SPCR2 = 1, VC5416_PCR = 14,
-    VC5416_RELEASE = 1, VC5416_READY = 2
+    VC5416_RELEASE = 1, VC5416_READY = 2, VC5416_RFULL = 4
 };
 
 typedef struct {
@@ -45,6 +45,7 @@ typedef struct {
     C54Bus bus;
     Vc5416Pins pins;
     uint16_t mcbsp[3][32];
+    struct { uint16_t word, rint; bool full; } rbr[3];
     const uint16_t *rom;            /* optional 0xc000..0xffff program image */
     uint16_t data[65536];           /* MMRs, scratch and eight DARAM banks */
     uint16_t saram[65536];          /* eight SARAM banks */
@@ -75,7 +76,13 @@ bool vc5416_data_store(Vc5416 *chip, uint16_t address, uint16_t word);
 /* The scheduler supplies the DSP clock and the board supplies serial edges. */
 void vc5416_dma_service(Vc5416 *chip);
 bool vc5416_mcbsp0_clock(Vc5416 *chip, int16_t input, int16_t *output);
-void vc5416_receive(Vc5416 *chip, unsigned port, uint16_t word);
+/* Clock a complete serial word. A nonzero RINT line is asserted when
+ * that word reaches DRR. Return false on receiver reset or overrun. */
+bool vc5416_receive_irq(Vc5416 *chip, unsigned port, uint16_t word, uint16_t rint);
+static inline bool vc5416_receive(Vc5416 *chip, unsigned port, uint16_t word)
+{
+    return vc5416_receive_irq(chip, port, word, 0);
+}
 void vc5416_transmitted(Vc5416 *chip, unsigned port);
 
 static inline bool vc5416_rx_enabled(const Vc5416 *chip, unsigned port)

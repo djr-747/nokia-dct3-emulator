@@ -11,6 +11,5 @@ uint32_t dsp54_bridge_accif_baud(const struct Dsp54BridgeCtx *bridge);
 bool dsp54_bridge_fbus_attach(void *ctx, struct DspFbus *bus);
 
 bool dsp54_bridge_mu4_key(void *ctx, const struct DspHostServices *svc, uint8_t raw, bool down);
-bool dsp54_bridge_mu4_stereo(const void *ctx, bool *inserted);
-bool dsp54_bridge_mu4_set_stereo(void *ctx, bool inserted);
-void dsp54_bridge_mu4_set_mono(void *ctx, bool inserted);
+bool dsp54_bridge_mu4_jack(const void *ctx, Mu4Jack jack, bool *inserted);
+bool dsp54_bridge_mu4_set_jack(void *ctx, Mu4Jack jack, bool inserted);

@@ -55,9 +55,10 @@ typedef enum Dsp54RfTopology {
     DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
     DSP54_RF_TOPOLOGY_HAGAR,
     DSP54_RF_TOPOLOGY_SUMMA_CRFU3,
+    DSP54_RF_TOPOLOGY_SUMMA_ROM4,  /* SUMMA without the late PA09 comparator */
 } Dsp54RfTopology;
 
-/* Hardware on an alternate board selected by DSP image. */
+/* DSP-facing hardware on a receiving board revision. */
 typedef struct ModelDspBoard {
     Dsp54RfProtocol protocol;
     Dsp54RfTopology rf_topology;

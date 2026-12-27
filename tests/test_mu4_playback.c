@@ -28,7 +28,7 @@ static void serial(void *opaque, bool from_dsp, uint64_t rtc, uint64_t cycles,
     (void)rtc;
     (void)cycles;
     (void)clkmd;
-    if (!from_dsp && count == 12 && words[3] == 10 && words[4] == 0x30 && words[5] == 4) {
+    if (!from_dsp && count == 11 && words[3] == 10 && words[4] == 0x30 && words[5] == 4) {
         if (state->stop_frames++)
             assert(!memcmp(state->stop, words, count * sizeof *words));
         else
@@ -74,7 +74,7 @@ static void advance(Mu4Board *board, Playback *state, uint64_t *now, uint64_t un
         assert(mu4_board_advance(board, *now));
         Mu4Packet packet;
         while (mu4_board_take_packet(board, &packet)) {
-            if (packet.mode_accepted || packet.length < 4)
+            if (packet.local || packet.length < 4)
                 continue;
             const uint16_t *p = packet.words;
             if (!p[0] && p[1] == 3 && p[2] == 1 && p[3] == 1) {
@@ -130,7 +130,7 @@ static void check_resident(Mu4Board *board)
         }
         Mu4Packet packet;
         while (mu4_board_take_packet(board, &packet)) {
-            if (!packet.mode_accepted && packet.length == 9 &&
+            if (!packet.local && packet.length == 9 &&
                 packet.words[0] == request[0] && packet.words[1] == 0x6f) {
                 assert(ms > 800 && packet.words[2] == 1 && packet.words[3] == 5);
                 /* Endpoints may each fall between two stereo frames. */

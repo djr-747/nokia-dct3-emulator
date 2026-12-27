@@ -1266,6 +1266,23 @@ static int physical_rx_block_clock_contract_test(void)
         fprintf(stderr, "P29 sweep FCCH origin mismatch\n");
         return 1;
     }
+    /* Every close from the start to the end of an idle frame still
+     * refers to FCCH 40. The next burst is at 0 of the next multiframe.
+     * Include the wrap and a counter beyond the 32-bit quarter-symbol range. */
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        const uint64_t start = (pass ? 20000ull : 1ull) * 51u;
+        for (unsigned fn = 0; fn <= 51; ++fn) {
+            unsigned last = fn == 51u ? 51u : fn == 50u ? 40u : fn - fn % 10u;
+            for (unsigned pos = 0; pos < 5000u; pos += 4999u) {
+                if (!mad2_dsp_c54x_test_fcch_sweep_origin(
+                        (start + fn) * 5000u + pos, 1, &origin_qs) ||
+                    origin_qs != (start + last) * 5000u) {
+                    fprintf(stderr, "FCCH origin mismatch for frame %u at +%u\n", fn, pos);
+                    return 1;
+                }
+            }
+        }
+    }
     if (mad2_dsp_c54x_test_fcch_p29_sequence_advance(
             &p29_stage, 0x1321u, 0, 0x0834u) || p29_stage != 1u ||
         mad2_dsp_c54x_test_fcch_p29_sequence_advance(

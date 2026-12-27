@@ -87,6 +87,7 @@ struct C54 {
     uint64_t limit;             /* current grant only, set at run entry */
     const C54Bus *bus;
     C54Sample history[2];
+    uint16_t direct_sp;        /* SP sampled at the most recent issue */
 };
 
 typedef enum {

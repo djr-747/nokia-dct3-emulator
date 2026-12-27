@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "dsp/host/dsp_mu4_fbus.h"
+#include "dsp/host/dsp_mu4_jacks.h"
 
 enum {
     DSP54_ACCIF_P1_TX = 0x0100u,
@@ -23,6 +24,7 @@ typedef struct Dsp54Accif {
     uint16_t rx_shift;
     uint16_t rx_data;
     bool rx_full;
+    bool rx_started; /* first RX enable since power-on, in v76 tail padding */
 } Dsp54Accif;
 
 typedef struct Dsp54AccifEvents {
@@ -51,10 +53,12 @@ typedef struct Dsp54Mu4Controller {
     uint64_t reply_due;
     uint16_t reply[46];
     uint8_t count, next, sequence;
+    /* Keep the key and transaction bits at their D54SNAP v76 positions.
+     * Plug sensing is state of the external MU4 board. */
     bool ready : 1;
-    bool stereo_reported : 1;
+    bool : 1;
     uint8_t key_sequence : 3;
-    bool mono_reported : 1;
+    bool : 1;
     bool processing : 1;
     uint8_t frame[MU4_FBUS_APP_FRAME_MAX];
     uint8_t last_request_seq, last_request_transaction;
@@ -67,6 +71,7 @@ void dsp54_mu4_link_transmitted(Dsp54Mu4Link *link, uint64_t now, uint16_t word)
 void dsp54_mu4_controller_transmitted(Dsp54Mu4Link *link, Dsp54Mu4Controller *controller,
                                       uint64_t now, uint16_t word);
 void dsp54_mu4_controller_bind(Dsp54Mu4Controller *controller, struct Mu4Board *board);
+bool dsp54_mu4_controller_set_jack(Dsp54Mu4Controller *controller, Mu4Jack jack, bool inserted);
 bool dsp54_mu4_controller_set_stereo(Dsp54Mu4Controller *controller, bool inserted);
 void dsp54_mu4_controller_set_mono(Dsp54Mu4Controller *controller, bool inserted);
 void dsp54_mu4_controller_service(Dsp54Mu4Controller *controller, uint64_t now);

@@ -253,6 +253,9 @@ static void emit_port_write(Dsp54 *adapter, uint16_t port, uint16_t value)
         port >> 8, (uint8_t)port, value >> 8, (uint8_t)value,
     };
     dsp54_fixture_program(adapter, code, sizeof code);
+    /* The ROM6 adapter adds one posted write clock to the three-word
+     * PORTW. The callback runs at issue and retirement follows at four. */
+    CHECK(dsp54_step_cycles(adapter, 3) == 0);
     CHECK(dsp54_step_cycles(adapter, 1) == 1);
 }
 
@@ -427,6 +430,83 @@ static void test_p04_exact_pc_private_obs_matrix(void)
     else
         CHECK(unsetenv("DSP54_PORTLEDGER_PC") == 0);
     free(saved_portledger_pc);
+}
+
+/* ROM4 can reprogram the fine comparator and replace the capture
+ * image while the receiver remains closed. Only the second and third
+ * P29 writes of an acquisition require an open gate. */
+static void test_closed_acquisition_setup(void)
+{
+    Dct3Machine mach;
+    setenv("DSP54_COSIM", "1", 1);
+    machine_init(&mach, &model_5110);
+    Dsp54BridgeCtx *c = (Dsp54BridgeCtx *)mach.mad2.dsp_backend;
+    CHECK(c != NULL);
+    if (!c)
+        return;
+    c->tick_svc = machine_dsp_tick_services(&mach);
+    dsp54_bridge_activate_ctx(c);
+    c->tick_svc.radio.dsp_image_protocol = DSP54_RF_PROTOCOL_ROM4;
+    c->port3_latch = 0x0104u;
+    c->fcch_epoch_stage = FCCH_EPOCH_READY;
+    c->fcch_epoch_origin_qs = 50000u;
+    c->sem.host_cycle = 660000u;
+    c->frame_tick_next = 720000u;
+    c54x_port_write(c, 0x04u, 0x0299u);
+    c54x_port_write(c, 0x29u, 0x032au);
+    CHECK(c->capture_p29_stage == 1u && c->fcch_epoch_p29_stage == 1u);
+    c54x_port_write(c, 0x0fu, 0x09c4u);
+    CHECK(ctsi_rx_profile_known());
+    CHECK(!ctsi_rx_immediate_block_profile_active());
+    CHECK(!ctsi_rx_short_block_profile_active());
+
+    /* A repeated P04 consumes the old capture setup only. */
+    c54x_port_write(c, 0x04u, 0x0299u);
+    CHECK(c->capture_p29_stage == 0u && c->fcch_epoch_p29_stage == 1u);
+    c54x_port_write(c, 0x0fu, 0x3a98u);
+    CHECK(ctsi_rx_profile_known());
+    CHECK(!ctsi_rx_immediate_block_profile_active());
+    CHECK(!c->sem.rxstream_on && !c->rf_block_next);
+    CHECK(c->frame_tick_next == 720000u);
+
+    c->fcch_epoch_p29_stage = 2u;
+    CHECK(!ctsi_rx_profile_known());
+    c->fcch_epoch_p29_stage = 1u;
+    c->capture_p29_stage = 2u;
+    CHECK(!ctsi_rx_profile_known());
+    c->capture_p29_stage = 0u;
+    c->ctsi_rx_capture_selected = 1u;
+    CHECK(!ctsi_rx_profile_known());
+    c->ctsi_rx_capture_selected = 0u;
+    c->ctsi_rx_compare_selected = 1u;
+    CHECK(!ctsi_rx_profile_known());
+    c->ctsi_rx_compare_selected = 0u;
+    c->rf_block_next = 670000u;
+    CHECK(!ctsi_rx_profile_known());
+    c->rf_block_next = 0u;
+    c->sem.rxstream_on = 1u;
+    CHECK(!ctsi_rx_profile_known());
+    c->sem.rxstream_on = 0u;
+    c->port4_latch = 0x0834u;
+    CHECK(!ctsi_rx_profile_known());
+    c->port4_latch = 0x0299u;
+    c->fcch_epoch_stage = FCCH_EPOCH_IDLE;
+    CHECK(!ctsi_rx_profile_known());
+    c->fcch_epoch_stage = FCCH_EPOCH_READY;
+    c->fcch_epoch_origin_qs = 0u;
+    CHECK(!ctsi_rx_profile_known());
+    c->fcch_epoch_origin_qs = 50000u;
+    c->frame_tick_next = c->sem.host_cycle;
+    CHECK(!ctsi_rx_profile_known());
+    c->frame_tick_next = 720000u;
+    c->tick_svc.radio.dsp_image_protocol = DSP54_RF_PROTOCOL_ROM6;
+    CHECK(!ctsi_rx_profile_known());
+    c->tick_svc.radio.dsp_image_protocol = DSP54_RF_PROTOCOL_ROM4;
+    CHECK(ctsi_rx_profile_known());
+    c54x_port_write(c, 0x03u, 0x0105u);
+    CHECK(ctsi_rx_immediate_block_profile_active());
+    dsp54_bridge_activate_ctx(NULL);
+    mad2_dsp_backend_destroy(&mach.mad2, mad2_active_dsp(&mach.mad2));
 }
 
 static void test_p04_outcome_matrix(void)
@@ -822,6 +902,7 @@ int dsp54_rf_edge_faults_test(void)
     failures = 0;
     if (getenv("DSP54_P04_EDGE_TEST"))
         test_p04_exact_pc_private_obs_matrix();
+    test_closed_acquisition_setup();
     test_p04_outcome_matrix();
     test_p04_fault_host_port();
     test_p04_edge_faults_are_early();

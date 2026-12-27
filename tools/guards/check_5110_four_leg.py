@@ -35,18 +35,25 @@ def check_replay(root, directory, binary, accessory):
         cmd = ["./run", "5110", "gui", "500000000", "GUI=0"]
     result = subprocess.run([root / "tools/cap.sh", "-m", "64", log, "--", "stdbuf", "-oL",
                              *cmd], env=env, cwd=root)
+    check_capture(log, result.returncode, accessory)
+
+
+def check_capture(log, status, accessory):
+    # The factory EEPROM takes 65,000 reference clocks per page. This
+    # positions the calls within the GSM frame schedule. With no input
+    # samples the incoming call yields 14 frames and the outgoing call 3.
     checks = (r"^\[gsm-mixed\] FINAL VERDICT=PASS transitions=4 replay=37/37$",
               r"^REG-RESULT final verdict=REGISTERED .*reset_count=0 .*handset_stable=1 ",
-              r"^\[a1-tch\] decoded=21 .*return_failed=0 non_silence=21 "
-              r"codec_hash=EE7472DE source_gen=1351\.\.2222 "
-              r"burst_fn=5850\.\.9631 .*errors=0/0/0$")
+              r"^\[a1-tch\] decoded=17 .*return_failed=0 non_silence=17 "
+              r"codec_hash=7B3616D2 source_gen=1447\.\.2318 "
+              r"burst_fn=6266\.\.10047 .*errors=0/0/0$")
     found = set()
     with log.open(errors="replace") as stream:
         for line in stream:
             found.update(i for i, pattern in enumerate(checks) if re.search(pattern, line))
-    if result.returncode or len(found) != len(checks):
+    if status or len(found) != len(checks):
         raise SystemExit(f"5110 four-leg replay with {accessory or 'empty connector'} "
-                         f"failed (exit {result.returncode}, {len(found)}/{len(checks)} "
+                         f"failed (exit {status}, {len(found)}/{len(checks)} "
                          f"checks). See {log}")
 
 

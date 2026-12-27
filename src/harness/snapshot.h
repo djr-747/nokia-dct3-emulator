@@ -5,7 +5,7 @@
 // tag, or size mismatch fails closed. There are no legacy readers, no
 // version dispatch, and no migration paths: historical images do not load.
 //
-// NATIVE-ONLY: the loader calls mad2_dsp_c54x_ensure_init(), which has no
+// NATIVE-ONLY: the loader calls c54x_hub_lazy_init(), which has no
 // wasm build. Native compositions link this TU (NAT_HARNESS); the web
 // manifest excludes it via NATIVE_ONLY_SRCS.
 
@@ -21,15 +21,15 @@
 
 // Current image layout: {fixed header, [tag, ver, len, payload]*}:
 //
-//   header: magic[8]="DCT3MACH" version=13 nsec u32 flags u32 mcu_steps u64
+//   header: magic[8]="DCT3MACH" version u32 nsec u32 flags u32 mcu_steps u64
 //           ram_fnv u64   (36 bytes, explicit little-field order)
 //   flags:  bit 0 selects the internal ARM bootstrap over vector RAM.
 //           While mapped, bits 1..31 identify the page by FNV-1a.
 //           Reject a different image before restoring CPU or device state.
 //   section: tag[8] (NUL-padded, e.g. "ARM") ver u32 len u32 payload[len]
 //
-// Known sections and their single accepted versions: ARM(1), MAD2(6 =
-// component payload, see below), COBBA(whole-RF-state schema), DSP(1),
+// Known sections and their single accepted versions: ARM(1), MAD2
+// (MACHSNAP_MAD2_VER, see below), COBBA(whole-RF-state schema), DSP(1),
 // SIM(2), RAM(1). The reader requires every known section exactly
 // once at its exact live-contract size and rejects trailing bytes. An
 // optional REPLAY(1) section carries the native absolute-input cursor
@@ -59,7 +59,14 @@ typedef struct {
 // extends MCORE and COBBA (schema 11 -> 12, MAD2 section 4 -> 5).
 // Schema 13 replaces the overlay and external-card envelope with one
 // mandatory, self-contained card section. MAD2 retains only the UART.
-#define MACHSNAP_VERSION 13u
+// Schema 14 preserves NOR die revision, JEDEC command and polling phase.
+// Schema 15 preserves an in-flight Timer0 comparator write.
+// Schema 16 preserves the master FIQ enable in transit.
+// Schema 17 retains the serial transfer phase, deadline and receive latch.
+// Schema 18 replaces the charger sample with the last CCONT conversion.
+// Schema 19 stores the remapped vector RAM in the external SRAM bank.
+// Schema 20 preserves the serial EEPROM latch, write control and busy interval.
+#define MACHSNAP_VERSION 20u
 #define MACHSNAP_SIM_VER 2u
 
 typedef struct MachSnapPeerRead {
@@ -102,10 +109,10 @@ void mach_machine_pod(const Dct3Machine* m, Dct3Machine* pod);
 void mach_machine_rebind(Dct3Machine* m, const Dct3Machine* pod,
                          const Dct3Machine* live);
 
-// MAD2 component sections (section ver 7): owned structs plus selected image
+// MAD2 component sections: owned structs plus selected image
 // travel as tagged components (tag[8] ver u32 len u32 payload, LE) plus MCORE
 // (the pod excluding the separately encoded card and host reader).
-#define MACHSNAP_MAD2_VER 7u
+#define MACHSNAP_MAD2_VER 13u
 #define MACHSNAP_MAD2_NCOMP 11u   // 10 owned structs + MCORE
 
 // Live-layout packed length of the payload (MCORE + components).

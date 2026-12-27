@@ -454,7 +454,8 @@ void dsp_domain_preempt_poll(Dct3Machine *mach, int allow_fiq, int allow_irq,
         unsigned enabled_fiq = (uint8_t)~mach->mad2.fiq_mask;
         unsigned active_fiq = mach->mad2.fiq_pending & enabled_fiq;
         unsigned active_irq = mach->mad2.irq_pending & (uint8_t)~mach->mad2.irq_mask;
-        bool fiq_unmasked = allow_fiq && !(ctrl & 2u);
+        bool fiq_unmasked = allow_fiq && !(mach->mad2.intctrl_gate &&
+            ctsi_fiq_blocked(ctrl, mach->mad2.fiq_enable_steps));
         /* A new DSP source can matter only if it can change which
          * interrupt this instruction sees. Priority scans can wait until
          * after the DSP prefix has published any new pending bits. */

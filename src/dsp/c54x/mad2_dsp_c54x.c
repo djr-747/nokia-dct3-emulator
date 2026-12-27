@@ -24,7 +24,7 @@
 //                         defaults as FREEFRAME; explicit =0/=1 wins
 //   DSP54_IMAGE=<path>   override the typed catalog-selected DSP image
 //   DSP54_RATIO=<n>      fixed integer DSP/ARM clock override
-//   DSP54_RATIO_NUM/DEN  fixed rational override (ROM4 and ROM6 use CLKMD by default)
+//   DSP54_RATIO_NUM/DEN  fixed rational override (ROM4–6 use CLKMD by default)
 //   DSP54_LOG=1          trace lazy-init + first port/HPI activity
 //   DSP54_RF_CAPTURE_SETUP32_TRACE=1  trace assigned-channel setup arm/rearm/discard
 //   DSP54_RF_CAPTURE_SETUP32_TRACE_AFTER=<dsp-step> lower-bound for the
@@ -543,16 +543,6 @@ void mad2_dsp_data_write(void *opaque, uint16_t addr,
 
 }
 
-/* Whole-machine snapshot support (tools/boot_trace SNAPSHOT_*): force the
- * C54x backend to exist so the D54SNAP envelope can be captured/restored
- * outside the natural first-tick lazy init. Inert unless this profile's
- * engine is the cosim backend; c54x_lazy_init guards on g_state. */
-void mad2_dsp_c54x_ensure_init(Mad2 *m)
-{
-    if (m)
-        c54x_lazy_init(m);
-}
-
 #ifdef DSP54_TEST_HOOKS
 int mad2_dsp_c54x_test_data_write_relevant(uint16_t addr)
 {
@@ -594,7 +584,7 @@ static int c54x_crossing(void* ctx, uint32_t addr, int is_write) {
     /* Until the backend is bound, any dispatch may perform the lazy
      * bind (a tested contract: the first real bus write creates the
      * core), so nothing is classified as declined yet. */
-    if (g_state != 1) return 1;
+    if (bc->state != 1) return 1;
     addr = dsp54_hpi_norm(m, addr);
     if (is_write) {
         if (dsp_hpi_host_contains(addr)) return 1;
@@ -605,8 +595,8 @@ static int c54x_crossing(void* ctx, uint32_t addr, int is_write) {
         if (addr == m->fw.mdisnd_tail) return 1;
         return 0;
     }
-    if (g_cosim && (dsp_hpi_host_contains(addr) ||
-                    addr == 0x00030000u || addr == 0x00030001u))
+    if (bc->cosim_active && (dsp_hpi_host_contains(addr) ||
+                             addr == 0x00030000u || addr == 0x00030001u))
         return 1;
     if (addr == m->fw.dsp_mbox0 || addr == m->fw.dsp_mbox1) return 1;
     if (addr == 0x00010002u) return 1;
@@ -650,7 +640,7 @@ static int c54x_read(void* ctx, const DspHostServices* svc, uint32_t addr, int s
             const uint16_t high = dsp54_hpi_read(g_dsp, aligned);
             *out = dsp_hpi_join_read32(addr, high, dsp54_hpi_read(g_dsp, aligned + 2u));
         } else {
-            *out = dsp54_hpi_read(g_dsp, addr);
+            *out = dsp_hpi_read_lane(addr, size, dsp54_hpi_read(g_dsp, addr));
             if (bc->cold_upload_payload && size == 2) {
                 const unsigned bank = cold_upload_mailbox_bit(addr);
                 if (*out == 1u)
@@ -1090,6 +1080,8 @@ void dsp54_install_tick_services(void *ctx, const DspTickServices *svc)
     Dsp54BridgeCtx *bc = (Dsp54BridgeCtx *)ctx;
     if (!bc || !svc)
         return;
+    if (g_bc != bc)
+        dsp54_bridge_activate_ctx(bc);
     bc->tick_svc = *svc;
 }
 
@@ -1271,7 +1263,10 @@ void c54x_hub_pcm_capture(void *ctx, int pc_on, uint16_t frame_word,
 
 void c54x_hub_lazy_init(void *ctx) {
     Dsp54BridgeCtx *bc = (Dsp54BridgeCtx *)ctx;
-    if (bc && bc->owner) c54x_lazy_init(bc->owner);
+    if (!bc || !bc->owner) return;
+    if (g_bc != bc)
+        dsp54_bridge_activate_ctx(bc);
+    c54x_lazy_init(bc->owner);
 }
 
 void c54x_hub_mailbox_tick(void *ctx) {
@@ -1434,7 +1429,6 @@ const DspOps mad2_dsp_c54x = {
     .mu4_attach = mad2_dsp_c54x_bind_mu4,
     .fbus_attach = dsp54_bridge_fbus_attach,
     .mu4_key = dsp54_bridge_mu4_key,
-    .mu4_stereo = dsp54_bridge_mu4_stereo,
-    .mu4_set_stereo = dsp54_bridge_mu4_set_stereo,
-    .mu4_set_mono = dsp54_bridge_mu4_set_mono,
+    .mu4_jack = dsp54_bridge_mu4_jack,
+    .mu4_set_jack = dsp54_bridge_mu4_set_jack,
 };

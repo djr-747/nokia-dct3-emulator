@@ -1575,8 +1575,9 @@ typedef struct {
 static const ShellDef *shell_lookup(const ShellDef *shells, size_t count, const char *model) {
     for (size_t i = 0; i < count; ++i)
         if (strcmp(shells[i].model, model) == 0) return &shells[i];
-    // NPB-1 shares the NHM-5 front layout. Keep its machine and save ID distinct.
-    if (!strcmp(model, "3390")) return shell_lookup(shells, count, "3310");
+    // Both PCS variants share the NHM-5 front layout and keep their own save IDs.
+    if (!strcmp(model, "3390") || !strcmp(model, "3395"))
+        return shell_lookup(shells, count, "3310");
     return NULL;
 }
 
@@ -1985,6 +1986,7 @@ static void gui_boot_hold_before_key(struct Mad2* m, long long step) {
 static char g_dump_status[96] = "";
 static SDL_Rect g_dump_btn = { 0, 0, 0, 0 };
 static SDL_Rect g_charger_btn;
+static SDL_Rect g_jack_btn[3]; /* mono, stereo, line-in */
 
 #include "gui_controls.h"
 
@@ -2573,6 +2575,14 @@ static GuiInput gui_frame_owner(struct Dct3Machine* mach, struct ARMCore* cpu,
         }
         else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT) {
             SDL_Point p = { ev.button.x, ev.button.y };
+            if (SDL_PointInRect(&p, &g_jack_btn[0]) ||
+                SDL_PointInRect(&p, &g_jack_btn[1]) ||
+                SDL_PointInRect(&p, &g_jack_btn[2])) {
+                const SDL_Keycode key = SDL_PointInRect(&p, &g_jack_btn[2]) ? SDLK_F11 : SDLK_F10;
+                unsigned mod = SDL_PointInRect(&p, &g_jack_btn[0]) ? 0 : KMOD_CTRL;
+                gui_accessory_key(mach, key, true, mod, stereo_unplugged);
+                continue;
+            }
             if (SDL_PointInRect(&p, &g_charger_btn)) {
                 gui_toggle_charger(mach);
                 continue;

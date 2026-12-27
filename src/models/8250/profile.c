@@ -111,9 +111,8 @@ const ModelProfile model_8250 = {
     .boot = {
         },
     .ident = {
-        .match = "NSM-3D",           // 8250 product code (0x1FC header) — more specific
-        .flash_size = 0,             // than 8210's "NSM-3"; MUST be registered first.
-                                     // String-only match (like 8850).
+        .match = "NSM-3D",
+        .flash_size = 0,
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (src/mad2/dsp/dsp_rom6.c)
     .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,

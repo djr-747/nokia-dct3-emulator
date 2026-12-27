@@ -7,6 +7,7 @@
 #include "harness/diagnostics/dsp54_sync_probe.h"
 #include "dct3_dsp54.h"
 #include "mad2_dsp_c54x.h"
+#include "mu4/board.h"
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -106,7 +107,7 @@ void c54x_backend_warm_reset(Dsp54BridgeCtx *c,
     KEEP_SEM(b195trace_on); KEEP_SEM(b195trace_lo); KEEP_SEM(b195trace_hi);
     KEEP_SEM(daramtrace_init); KEEP_SEM(daramtrace_on);
     KEEP_SEM(daramtrace_lo); KEEP_SEM(daramtrace_hi);
-    KEEP_SEM(ratio_num); KEEP_SEM(ratio_den);
+    KEEP_SEM(ratio_num); KEEP_SEM(ratio_den); KEEP_SEM(clock_source);
     KEEP_SEM(log); KEEP_SEM(p27_init);
     KEEP_SEM(p27_on); KEEP_SEM(p27_val); KEEP_SEM(hwtrace);
     KEEP_SEM(hwtrace_max); KEEP_SEM(hwtrace_report_max);
@@ -139,6 +140,8 @@ bool mad2_dsp_c54x_bind_mu4(void *ctx, struct Mu4Board *board)
     if (!bridge)
         return false;
     dsp54_mu4_controller_bind(&bridge->accessory.controller, board);
+    if (mu4_board_has_u301(board))
+        bridge->accessory.link = (Dsp54Mu4Link){0};
     return true;
 }
 

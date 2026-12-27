@@ -30,7 +30,7 @@ cd "$(dirname "$0")"
 #      under that model's version dirs (firmware/<model>/*/v*/*.fls).
 #      (firmware/ is gitignored; the preflight prints the one-line rebuild
 #      when nothing matches.)
-PROFILED="2100 3210 3310 3315 3310v6 3330 3350 3390 3410 3610 5110 5110i 5130 5190 5210 5510 6110 6130 6150 6190 6210 6250 7110 8210 8250 8290 8810 8850 8855 8890"
+PROFILED="2100 3210 3310 3315 3310v6 3330 3350 3390 3395 3410 3610 5110 5110i 5130 5190 5210 5510 6110 6130 6150 6190 6210 6250 7110 8210 8250 8290 8810 8850 8855 8890"
 
 fw_curated() {
   case "$1" in
@@ -48,6 +48,7 @@ fw_curated() {
     # the former serving image depended on captured live NVRAM and did not register.
     3350)   echo "firmware/3350/NHM-9/v5.22/Nokia 3350 NHM-9 v5.22 A (virgin EEPROM).fls" ;;
     3390)   echo "firmware/3390/NPB-1/v7.16/Nokia 3390 NPB-1 v7.16 A (EEPROM).fls" ;;
+    3395)   echo "firmware/3395/NPB-1BB/v4.03/Nokia 3395 NPB-1BB v4.03 A.fls" ;;
     # Stock WinTesla MCU+PPM with virgin EEPROM and the required pre-EEPROM
     # trailer seed.  The former FAID-off image erased that seed and stopped at
     # "SIM not valid" before RF identity/registration could begin.
@@ -163,7 +164,11 @@ dct3 launcher — ./run <model> <scenario> [steps] [extra passthrough args]
 
   full backup    ./run fubu gui FW=/path/backup.fls FLASHPORT=8210
     Optional FLASHWAIT=1 parks the phone at startup. For an unlabelled
-    full-size image add MODEL=8210 or its actual product profile.
+    full-size image set MODEL or choose the receiving BOARD.
+
+  fitted board   ./run 8210 boot COSIM=1 BOARD=8210-r5-sharp DSP54_RF_CELLS=1:-84
+    BOARD=8210-r6-intel selects the other measured handset.
+    See docs/board-profiles.md for presets, detection and compatibility.
 
   models:     $(all_models)
     profiled (known-good): $PROFILED
@@ -191,7 +196,8 @@ EOF
     ./run 3310 gui FBUSBRIDGE=1   # tty0tty or PTY, FBUSPORT=/dev/ttyUSB0 for a device
     ./run 5510 music /path/to/flash  # one-time setup from a local DSP Repair Tool
     ./run 5510 music --verify        # verify installed MU4 firmware and bundled songs
-    ./run 5510 gui                   # first boot seeds four tracks, Ctrl+F10 for stereo
+    ./run 5510 gui                   # F10 mono, Ctrl+F10 stereo, Ctrl+F11 line-in
+    ./run 5510 gui MU4_MSP430=/path/to/U301_MSP430.bin   # optional controller image
     ./run 5510 gui music=mix         # four songs on a separate save
     ./run 5510 gui music=demo   # separate NAND with a stereo test track, Ctrl+F10 for headphones
     ./run 3410 reset-recover
@@ -312,15 +318,14 @@ HLE_EXPLICIT=0
 [ "${HLE_COLD_BOOT+x}" ] && HLE_EXPLICIT=1
 EEPROM_EXPLICIT=0
 CHIP_OVERRIDE="${EE5110:-}"
-IMAGE_EXPLICIT=0
 MU4_DIR_EFFECTIVE=${MU4_DIR-firmware/5510/NPM-5/dsp/mu4/R061}
+MU4_DIR_EXPLICIT=${MU4_DIR+x}
 MU4_STATE_EXPLICIT=${MU4_STATE+x}
 MU4_MODE=
 REPLAY_EFFECTIVE=${REPLAY-}
 FW_EXPLICIT=0
 FW_REQ=""
 [ "${EEPROM+x}" ] && EEPROM_EXPLICIT=1
-[ "${DSP54_IMAGE+x}" ] && IMAGE_EXPLICIT=1
 [ "$FW_INHERITED_SET" = 1 ] && { FW_EXPLICIT=1; FW_REQ="$FW_INHERITED"; }
 for a in "$@"; do
   case "$a" in
@@ -330,7 +335,7 @@ for a in "$@"; do
     HLE_COLD_BOOT=*)          HLE_COLD_BOOT_EFFECTIVE="${a#*=}"; HLE_EXPLICIT=1; ENVK+=("$a") ;;
     SIMABSENT=*)              SIMABSENT_EFFECTIVE=x; ENVK+=("$a") ;;
     SIMBRIDGE=*)              SIMBRIDGE_EFFECTIVE="${a#*=}"; ENVK+=("$a") ;;
-    MU4_DIR=*)                MU4_DIR_EFFECTIVE="${a#*=}"; ENVK+=("$a") ;;
+    MU4_DIR=*)                MU4_DIR_EFFECTIVE="${a#*=}"; MU4_DIR_EXPLICIT=x; ENVK+=("$a") ;;
     MU4_STATE=*)              MU4_STATE_EXPLICIT=x; ENVK+=("$a") ;;
     music=demo|music=mix)     MU4_MODE="${a#*=}" ;;
     music=*)                  echo "run: use music=mix or music=demo for the Nokia 5510" >&2; exit 2 ;;
@@ -340,7 +345,6 @@ for a in "$@"; do
         ENVK+=("$a")                                      # VAR=VAL → debug knob (env)
         [[ "$a" == EEPROM=* ]] && EEPROM_EXPLICIT=1
         [[ "$a" == EE5110=* ]] && CHIP_OVERRIDE="${a#*=}"
-        [[ "$a" == DSP54_IMAGE=* ]] && IMAGE_EXPLICIT=1
       elif [[ "$a" =~ ^[0-9]+$ ]];                 then STEPS="$a"; STEPS_EXPLICIT=1 # numeric → step override
       else PASS+=("$a"); fi ;;
   esac
@@ -411,9 +415,7 @@ if [ "$STOCK_DIAGNOSTIC_DEFAULT" = 1 ] &&
   COSIM_ENABLED=1
   ENVK+=("DSP54_COSIM=1")
   COSIM_NOTE="faithful C54x co-sim (upload handshake; clears CONTACT SERVICE)"
-  if [ "$IMAGE_EXPLICIT" = 0 ] && [ -f build/rom6_full_stitched.bin ]; then
-    ENVK+=("DSP54_IMAGE=build/rom6_full_stitched.bin")
-  fi
+  # The receiving board selects the matching DSP program and DROM.
   if [ -z "${DSP54_RATIO_NUM+x}" ] && [ -z "${DSP54_RATIO_DEN+x}" ]; then
     ENVK+=("DSP54_RATIO_NUM=7" "DSP54_RATIO_DEN=2")
   fi
@@ -497,7 +499,7 @@ if [[ $MODEL == 5510 && $GUI_SCENARIO == 1 && -n $MU4_DIR_EFFECTIVE ]] &&
     # Replays and explicit checkpoints own their writable NAND.
     MU4_DIR="$MU4_DIR_EFFECTIVE" "${MU4_SETUP[@]}" --firmware-only
   fi
-  MU4_NOTE="Ctrl+F10 for stereo, then Music > Music player. F10 is mono."
+  MU4_NOTE="F10 mono, Ctrl+F10 stereo, Ctrl+F11 line-in. Music > Music player."
   if [[ $MU4_MODE == demo ]]; then
     MU4_NOTE="Stereo Test on demo NAND. Ctrl+F10, then Music > Music player."
   elif [[ $MU4_MODE == mix ]]; then
@@ -506,6 +508,15 @@ if [[ $MODEL == 5510 && $GUI_SCENARIO == 1 && -n $MU4_DIR_EFFECTIVE ]] &&
 elif [[ -n $MU4_MODE ]]; then
   echo "run: music=$MU4_MODE requires the 5510 GUI with MU4 enabled" >&2
   exit 2
+elif [[ $MODEL == 5510 && $SCEN == boot && -z $MU4_DIR_EXPLICIT &&
+        -z $MU4_STATE_EXPLICIT && -z $REPLAY_EFFECTIVE ]] &&
+     [[ $COSIM_ENABLED == 1 || $HLE_COLD_BOOT_EFFECTIVE == 1 ]] &&
+     [[ -f $MU4_DIR_EFFECTIVE/ResidentBoot.bin &&
+        -f $MU4_DIR_EFFECTIVE/FactoryNAND.pages.bin ]]; then
+  # NPM-5 can register and then shut down if its music DSP never replies.
+  # Headless boots only read the installed pair. No GUI save or provisioning.
+  ENVK+=("MU4_DIR=$MU4_DIR_EFFECTIVE")
+  MU4_NOTE="R061, fresh in-memory NAND. MU4_DIR= disconnects the board."
 fi
 
 sources_newer_than() {

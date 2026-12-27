@@ -301,7 +301,8 @@ static void test_nse8_charger(void)
     mad2_write(&g_tm, 0, pwm, 1, 0);
     CHECK_EQ("closed PSCC develops 29 codes across R137", g_m.ccont.adc[3], battery + 29);
     ccont_write_reg(0, 0x18);
-    CHECK_EQ("RSSI channel reads pack voltage", ccont_read_reg(2), battery & 0xFFu);
+    CHECK_EQ("3210 channel one samples the routed battery input",
+             ccont_read_reg(2) | ((ccont_read_reg(3) & 3u) << 8), battery);
     ccont_write_reg(0, 0x38);
     CHECK_EQ("BSI channel reads PSCC output", ccont_read_reg(2), (battery + 29) & 0xFFu);
     ccont_write_reg(0, 0x58);
@@ -357,14 +358,24 @@ static void test_nse8_acp9(void)
 
     mad2_write(&g_tm, 0, gensio, 1, 8);
     mad2_write(&g_tm, 0, gensio, 1, 64);
+    CHECK_EQ("changing PWM preserves the previous sample",
+             ccont_read_reg(2) | ((ccont_read_reg(3) & 3u) << 8), 521);
+    ccont_write_reg(0, 0x58);
     CHECK_EQ("25% external PWM reduces VCHAR to 7.1 V",
              ccont_read_reg(2) | ((ccont_read_reg(3) & 3u) << 8), 440);
     CHECK_EQ("external PWM alone draws no charging current", g_m.ccont.adc[3], battery);
 
     mad2_write(&g_tm, 0, pwm, 1, 0);
     CHECK_EQ("closing PSCC draws 800 mA through R137", g_m.ccont.adc[3], battery + 37);
+    ccont_write_reg(0, 0x58);
+    const uint16_t loaded = ((battery + 37u) * 4700u + 8065u) / 16131u;
+    CHECK_EQ("PSCC samples the loaded adapter",
+             ccont_read_reg(2) | ((ccont_read_reg(3) & 3u) << 8), loaded);
     mad2_write(&g_tm, 0, cut, 1, 0x80);
     CHECK_EQ("CHARGE_OFF interrupts ACP-9 charge", g_m.ccont.adc[3], battery);
+    CHECK_EQ("CHARGE_OFF preserves the loaded sample",
+             ccont_read_reg(2) | ((ccont_read_reg(3) & 3u) << 8), loaded);
+    ccont_write_reg(0, 0x58);
     CHECK_EQ("CHARGE_OFF leaves 25% CHARG_CTRL active",
              ccont_read_reg(2) | ((ccont_read_reg(3) & 3u) << 8), 440);
     mad2_write(&g_tm, 0, cut, 1, 0);

@@ -13,6 +13,7 @@
 #include "hw/mad2/mad2.h"
 #include "machine/machine.h"
 #include "dsp54_bridge_image.h"
+#include "dsp/host/dsp54_lifecycle_trace.h"
 #include "harness/d2m_observe.h"
 #include "dsp/mdi/mdi_trace.h"
 #include "dsp/host/dsp54_tx_ram_oracle_observer.h"
@@ -178,14 +179,6 @@ void dsp54_rf_monitor_invalidate_core_binding(Dsp54BridgeCtx *c)
         return;
     dsp54_rf_monitor_detach(binding);
 }
-
-/* c54x_lazy_init resolves the bridge's startup knobs once per backend
- * context.  A process-lifetime boolean is incorrect here: a GUI warm reboot
- * destroys one Mad2/backend and creates another, and the new context must
- * receive the same cached startup configuration.  Keep the cache identity
- * explicit and clear it at lifecycle boundaries (init/destroy); reset of an
- * existing context intentionally retains its startup configuration. */
-static Dsp54BridgeCtx *g_lazy_init_ctx;
 
 void hot_env_lazy(void)
 {
@@ -462,23 +455,27 @@ void dsp54_fcch_inject_fired(Dsp54HotEnv *env, uint64_t dsp_steps)
 
 void c54x_lazy_init(Mad2 *m) {
     const Dsp54ImageSpec *image = NULL;
-    bool fixed_clock = false;
+    Dsp54Sem *sem = &g_bc->sem;
 
-    /* F-A: the bridge driver block lives in the per-Mad2 bridge ctx.
-     * Stay before the g_state gate: the DSP core is process-global
-     * while the ctx is per-Mad2, so a second machine must not inherit
-     * the first machine's early return. */
+    /* The board retains startup policy when a reset replaces its DSP. */
     if (g_state) return;
     dsp54_sync_probe_reset();
     dsp54_diag_private_observation_audit_init();
-    if (g_lazy_init_ctx != g_bc) {
-        g_lazy_init_ctx = g_bc;
+    if (sem->clock_source == DSP54_CLOCK_UNCONFIGURED) {
+        sem->clock_source = DSP54_CLOCK_FIRMWARE;
         g_cosim = getenv("DSP54_COSIM") ? 1 : 0;
         g_log   = getenv("DSP54_LOG") ? 1 : 0;
         /* DSP54_REALUP knob REMOVED: reset-gating is unconditional (the DSP only
          * steps under cosim, held until the firmware's 0x20002 release edge). */
         const char *r = getenv("DSP54_RATIO");
-        if (r && *r) { int v = atoi(r); if (v > 0) { g_ratio_num = v; g_ratio_den = 1; fixed_clock = true; } }
+        if (r && *r) {
+            int v = atoi(r);
+            if (v > 0) {
+                g_ratio_num = v;
+                g_ratio_den = 1;
+                sem->clock_source = DSP54_CLOCK_FIXED;
+            }
+        }
         /* Keep the physical DSP/ARM ratio independent from the accumulator's
          * remainder pattern.  A pair such as 7/2 versus 14/4 has the same
          * long-run clock rate but different per-host-tick DSP quanta; it is a
@@ -492,7 +489,7 @@ void c54x_lazy_init(Mad2 *m) {
             if (n > 0 && d > 0 && n <= 1000000L && d <= 1000000L) {
                 g_ratio_num = (int)n;
                 g_ratio_den = (int)d;
-                fixed_clock = true;
+                sem->clock_source = DSP54_CLOCK_FIXED;
             }
         }
     }
@@ -529,9 +526,17 @@ void c54x_lazy_init(Mad2 *m) {
         image = loaded.image;
         if (image && (image->protocol == DSP54_RF_PROTOCOL_ROM4 ||
                       image->protocol == DSP54_RF_PROTOCOL_ROM5 ||
-                      image->protocol == DSP54_RF_PROTOCOL_ROM6) &&
-            !fixed_clock)
-            dsp54_enable_mad2_clock(g_dsp);
+                      image->protocol == DSP54_RF_PROTOCOL_ROM6)) {
+            if (sem->clock_source == DSP54_CLOCK_FIRMWARE)
+                dsp54_enable_mad2_clock(g_dsp);
+            else if (g_cosim) {
+                const Dsp54LifecycleTraceEvent event = {
+                    .kind = DSP54_LIFECYCLE_TRACE_FIXED_CLOCK,
+                    .ratio = g_ratio_num, .ratio_den = g_ratio_den,
+                };
+                dsp54_lifecycle_trace_emit(&event);
+            }
+        }
         if (g_bc && g_bc != &g_bc_default && loaded.image) {
             /* Capture the validated catalog binding before the first DSP
              * port callback. The dispatch tick projection may still be
@@ -637,6 +642,7 @@ void c54x_reset_ctx(void *ctx, const DspHostServices *svc)
     c->sem.daramtrace_hi = startup.daramtrace_hi;
     c->sem.ratio_num = startup.ratio_num;
     c->sem.ratio_den = startup.ratio_den;
+    c->sem.clock_source = startup.clock_source;
     c->sem.log = startup.log;
     c->sem.p27_init = startup.p27_init;
     c->sem.p27_on = startup.p27_on;
@@ -696,8 +702,6 @@ void c54x_backend_destroy(void *ctx)
         c->sem.host_cycle, DSP54_PA09_CANCEL_DESTROY);
     if (g_bc_live == c)
         g_bc_live = &g_bc_default;
-    if (g_lazy_init_ctx == c)
-        g_lazy_init_ctx = NULL;
     if (c->dsp) {
         dsp54_descriptor_oracle_retire(c);
         dsp54_rf_monitor_invalidate_core_binding(c);
@@ -715,27 +719,19 @@ bool dsp54_bridge_mu4_key(void *ctx, const DspHostServices *svc, uint8_t raw, bo
     if (!bridge || !dsp54_bridge_requests_selected(bridge))
         return false;
     dsp54_mu4_controller_sync(&bridge->accessory.controller);
+    if (mu4_board_has_u301(bridge->accessory.controller.board))
+        return mu4_board_key(bridge->accessory.controller.board, raw, down);
     return dsp54_mu4_link_queue_key(&bridge->accessory.link, svc->clock.rtc_mono, raw, down);
 }
 
-bool dsp54_bridge_mu4_stereo(const void *ctx, bool *inserted)
+bool dsp54_bridge_mu4_jack(const void *ctx, Mu4Jack jack, bool *inserted)
 {
     const Dsp54BridgeCtx *bridge = ctx;
-    if (!bridge || !bridge->accessory.controller.board)
-        return false;
-    *inserted = mu4_board_stereo_inserted(bridge->accessory.controller.board);
-    return true;
+    return bridge && mu4_board_jack(bridge->accessory.controller.board, jack, inserted);
 }
 
-bool dsp54_bridge_mu4_set_stereo(void *ctx, bool inserted)
+bool dsp54_bridge_mu4_set_jack(void *ctx, Mu4Jack jack, bool inserted)
 {
     Dsp54BridgeCtx *bridge = ctx;
-    return bridge && dsp54_mu4_controller_set_stereo(&bridge->accessory.controller, inserted);
-}
-
-void dsp54_bridge_mu4_set_mono(void *ctx, bool inserted)
-{
-    Dsp54BridgeCtx *bridge = ctx;
-    if (bridge)
-        dsp54_mu4_controller_set_mono(&bridge->accessory.controller, inserted);
+    return bridge && dsp54_mu4_controller_set_jack(&bridge->accessory.controller, jack, inserted);
 }

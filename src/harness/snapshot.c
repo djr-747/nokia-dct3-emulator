@@ -5,6 +5,7 @@
 
 #include "core/dct3_core.h"
 #include "machine/dsp_domain.h"
+#include "dsp/c54x/mad2_dsp_c54x.h"
 #include "machine/machine.h"   // machine_active_dsp (10A-13)
 #include "hw/mad2/mad2.h"
 #include "mad2/cobba.h"
@@ -290,7 +291,7 @@ int machsnap_write_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
     Mad2* m = &mach->mad2;
     const struct DspOps* sd = machine_active_dsp(mach);
     if (sd == &mad2_dsp_c54x)
-        mad2_dsp_c54x_ensure_init(m);
+        c54x_hub_lazy_init(machine_dsp_ctx(m, sd));
     if (!sd || !sd->snapshot_save || !m->dsp_backend) {
         fprintf(stderr, "[mach] no snapshot-capable DSP backend\n");
         return -1;
@@ -408,7 +409,7 @@ long machsnap_load_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
     }
     const struct DspOps* expected_dsp = machine_active_dsp(mach);
     if (expected_dsp == &mad2_dsp_c54x)
-        mad2_dsp_c54x_ensure_init(m);
+        c54x_hub_lazy_init(machine_dsp_ctx(m, expected_dsp));
     uint32_t expected_dsp_size = expected_dsp && expected_dsp->snapshot_size
         ? (uint32_t)expected_dsp->snapshot_size(machine_dsp_ctx(m, expected_dsp)) : 0u;
     MachSnapArm arm; Dct3Machine pod;
@@ -512,6 +513,15 @@ dup:
             goto done;
         }
     }
+    if ((pod.mad2.i2c.program.valid && !pod.mad2.i2c_loaded) ||
+        !serial_eeprom_valid(&pod.mad2.i2c, &mach->mad2.i2c.chip, pod.mad2.rtc_mono)) {
+        fprintf(stderr, "[mach] %s: invalid serial EEPROM state\n", path);
+        goto done;
+    }
+    if (pod.mad2.flash.geo.direct_a21 != mach->mad2.flash.geo.direct_a21) {
+        fprintf(stderr, "[mach] %s: flash address wiring mismatch\n", path);
+        goto done;
+    }
     if (have_peer) {
         const CobbaRfOwner owner = cobba_rf_owner_from_state(&mach->cobba_rf);
         if (!cobba_rf_snapshot_peer_audio_matches(&owner, cobba, cobba_len,
@@ -541,6 +551,7 @@ dup:
         mach_arm_unpack(&c->cpu, &arm);
         mach_machine_rebind(mach, &pod, &reb);
         dct3_map_arm_boot_rom(c, (flags & MACHSNAP_ARM_BOOT_MAPPED) != 0);
+        dct3_set_bus_timing(c, mach->mad2.model->board.timing);
         dct3_refresh_io2_fetch(c);
         int rc_c = cobba_rf_snapshot_load(&mach->cobba_rf, cobba, cobba_len,
                                           have_peer);

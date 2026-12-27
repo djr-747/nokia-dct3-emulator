@@ -63,7 +63,7 @@ const ModelProfile model_3390 = {
     },
     .sigs = MAD2_SIGS, .n_sigs = MAD2_N_SIGS,
     .sigs2 = MAD2_SIGS_3390, .n_sigs2 = MAD2_N_SIGS_3390,
-    .ident = { .match = "\nNPB-1\n", .flash_size = 0x00200000u },
+    .ident = { .match = "NPB-1", .flash_size = 0x00200000u },
     .dsp_image_default = DSP54_IMAGE_ROM6_PROGRAM,
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM5) |
                             DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),

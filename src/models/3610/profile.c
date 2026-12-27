@@ -153,9 +153,8 @@ const ModelProfile model_3610 = {
     .ident = {
         .match = "NAM-1",            // 3610 product code (0x1FC version header)
         // No size gate: the raw dump is 0x350000 bytes but padded/graft
-        // derivatives are full 4 MB. NAM-1 is unique (registry-appended
-        // last) and the 0x1FC-window check rules out stray matches, so any
-        // length with a NAM-1 header is a 3610.
+        // derivatives are full 4 MB. The MCU directory identifies NAM-1
+        // in either case.
         .flash_size = 0,
     },
     .dsp = &mad2_dsp_rom6,           // ROM-6 faithful engine (2100-inherited; UNVERIFIED on NAM-1)

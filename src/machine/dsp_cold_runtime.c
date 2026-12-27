@@ -806,7 +806,7 @@ int dsp_cold_read(void *context, const DspHostServices *svc, uint32_t address,
     if (size == 4) {
         *out = dsp_hpi_join_read32(address, boot->state.shared[index], boot->state.shared[index + 1u]);
     } else {
-        *out = boot->state.shared[index];
+        *out = dsp_hpi_read_lane(address, size, boot->state.shared[index]);
     }
     return 1;
 }
@@ -912,7 +912,8 @@ static int attach_selected_cold_boot(Dct3Machine *mach, bool model_drom)
          !strcmp(name, "5510") || !strcmp(name, "8210") || !strcmp(name, "8250") ||
          !strcmp(name, "8290") || !strcmp(name, "8850") || !strcmp(name, "8890") ||
          !strcmp(name, "3350") || !strcmp(name, "6210") || !strcmp(name, "8855") ||
-         !strcmp(name, "2100") || !strcmp(name, "3390") || !strcmp(name, "3410")) &&
+         !strcmp(name, "2100") || !strcmp(name, "3390") ||
+         !strcmp(name, "3395") || !strcmp(name, "3410")) &&
         image->id == DSP54_IMAGE_ROM6_PROGRAM)
         return machine_attach_dsp_cold_boot(mach, 6, NULL);
     if ((strcmp(name, "5110") && strcmp(name, "5110i") && strcmp(name, "6150") &&

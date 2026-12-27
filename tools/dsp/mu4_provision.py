@@ -51,6 +51,19 @@ def installed_files(directory, revision):
             yield path, name if name == INITDISK else f"{revision}/{name}"
 
 
+def optional_images(directory):
+    """Match the native launcher's per-revision and shared ROM lookup."""
+    locations = [directory]
+    if directory.name in FACTORY_HASHES:
+        locations.append(directory.parent)
+    for name in ("U301_MSP430.bin", "maskrom.bin"):
+        for location in locations:
+            path = location / name
+            if path.exists():
+                yield path, name
+                break
+
+
 def detect_revision(directory):
     if directory.name in FACTORY_HASHES:
         return directory.name
@@ -143,7 +156,11 @@ def main():
         if args.verify:
             for audio, _, _, _, digest in SONGS:
                 read_song(audio, digest)
-            for _, name in installed_files(directory, revision):
+            verified = list(installed_files(directory, revision))
+            for path, name in optional_images(directory):
+                read_verified(path, name)
+                verified.append((path, name))
+            for _, name in verified:
                 print(f"{HASHES[name]['sha1']}  {HASHES[name]['sha256']}  {name}")
             print(f"5510 {revision} SHA-1 and SHA-256 verified, {len(SONGS)} songs verified")
         elif not args.firmware_only:

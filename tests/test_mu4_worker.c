@@ -43,7 +43,7 @@ static void serial(void *opaque, bool from_dsp, uint64_t rtc, uint64_t cycles,
 {
     Result *r = opaque;
     ++r->frames;
-    if (count == 11 && words[0] == 0x1e && (words[3] & 0x7f) == 16) {
+    if (count == (from_dsp ? 11u : 10u) && words[0] == 0x1e && (words[3] & 0x7f) == 16) {
         if (!from_dsp && words[4] == 0x2c) {
             assert(words[3] == (r->fades ? 0x90 : 16));
             assert(words[5] == 6 && words[6] == 4 && words[7] == 2);

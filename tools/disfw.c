@@ -22,6 +22,7 @@
 #include <ctype.h>
 #include <glob.h>
 #include <stdint.h>
+#include "models/mcu_id.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -291,32 +292,6 @@ static int sym_nearest(Sym *arr, int n, uint32_t key) {
         else hi = mid - 1;
     }
     return best;
-}
-
-// Compute the FNV-1a-32 hash of a byte range.
-static uint32_t fnv1a32(const uint8_t *b, size_t n) {
-    uint32_t h = 0x811C9DC5u;
-    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 0x01000193u; }
-    return h ? h : 1;
-}
-
-// A 32-byte MCU version header looks like "V VV.VV\nDD-MM-YY\n<TYPE>\n(c) NMP.".
-static int is_ver_hdr(const uint8_t *h) {
-    return h[0] == 'V' && h[1] == ' ' && h[7] == '\n' && h[10] == '-' && h[13] == '-' && h[16] == '\n';
-}
-// Build-stable firmware id: hash the canonical 32-byte MCU version header, NOT the whole
-// file — the EEPROM/FFS partition at the tail mutates per session and would give the same
-// code-identical firmware different ids (e.g. `flash/My...fls` vs `firmware/Factory
-// Reset...fls`). MAD2 puts the header at flash 0x1FC. The V1/serial-bus family (5110/6110/8810/…)
-// has no 0x1FC header — its version header lives in the PPM/content block, always at a
-// 64 KB-block boundary +4 (0xN0004) — so scan boundaries before the whole-file last resort.
-static uint32_t fw_build_id(const uint8_t *d, size_t n) {
-    const size_t HDR_LEN = 32;
-    if (n >= 0x1FC + HDR_LEN && is_ver_hdr(d + 0x1FC))
-        return fnv1a32(d + 0x1FC, HDR_LEN);            // MAD2 canonical
-    for (size_t off = 0x4; off + HDR_LEN <= n; off += 0x10000)
-        if (is_ver_hdr(d + off)) return fnv1a32(d + off, HDR_LEN);   // V1/serial-bus block header
-    return fnv1a32(d, n);                              // last resort (non-DCT3)
 }
 
 // Append a symbol to one of the three arrays. Reallocs in chunks of 64.
@@ -1145,12 +1120,12 @@ int main(int argc, char **argv) {
                 ram_path, rn);
     }
 
-    uint32_t fw_id = fw_build_id(d, (size_t)n);
+    uint32_t fw_id = dct3_mcu_build_id(d, (size_t)n);
     uint32_t addr = addr_str ? (uint32_t)strtoul(addr_str, NULL, 0) : 0;
     int count = count_str ? atoi(count_str) : 32;
 
     if (annotate) {
-        if (!symbols_path) symbols_path = auto_locate_sidecar(fw_id);
+        if (!symbols_path && fw_id) symbols_path = auto_locate_sidecar(fw_id);
         if (symbols_path && load_symbols(symbols_path)) {
             fprintf(stderr, "[disfw] symbols: %s  (%d addrs, %d msgs, %d reasons)\n",
                     symbols_path, g_addrs_n, g_msgs_n, g_rsns_n);

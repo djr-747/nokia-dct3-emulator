@@ -21,6 +21,7 @@
 #include "models/model.h"
 #include "dsp54_test_device.h"
 #include "dsp54_bridge_internal.h"
+#include "mad2_dsp_c54x.h"
 #include "dsp54_bridge_hpi.h"
 #include "dsp/c54x/dsp54_bridge_tick.h"
 #include "dsp/c54x/dsp54_descriptor_oracle.h"
@@ -29,6 +30,14 @@
 #include "dsp54_rf_synth.h"
 #include "dsp54_rf_edge_contract.h"
 #include "dsp/host/dsp54_rf_edge_trace.h"
+
+/* The bridge fixtures name the handset. Production passes the selected
+ * backend context at the machine boundary. */
+static inline void mad2_dsp_c54x_ensure_init(Mad2 *m)
+{
+    if (m && mad2_active_dsp(m) == &mad2_dsp_c54x)
+        c54x_hub_lazy_init(m->dsp_backend);
+}
 
 /* TMPDIR-aware anonymous/named temporary files for contract tests.
  *

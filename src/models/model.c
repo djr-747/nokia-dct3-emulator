@@ -1,6 +1,7 @@
 // DCT3 model registry + firmware-address signature resolver. See model.h.
 
 #include "models/model.h"
+#include "models/mcu_id.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -16,6 +17,7 @@ extern const ModelProfile model_3315;   // NHM-5 3310 variant (programmed EEPROM
 // so a 3310-only link needs no c54x at all. See Makefile `gui-release` +.
 #ifndef DCT3_MODEL_3310_ONLY
 extern const ModelProfile model_3390;   // NPB-1 (single-band PCS1900)
+extern const ModelProfile model_3395;   // NPB-1BB (single-band PCS1900)
 extern const ModelProfile model_8850;
 extern const ModelProfile model_7110;
 extern const ModelProfile model_3410;
@@ -67,22 +69,17 @@ static const ModelProfile* const REGISTRY[] = {
     &model_5210,   // 4 MB scaffold — NSM-5 v5.40, bring-up in progress
     &model_3330,   // 4 MB scaffold — NHM-6, 3310 HW (84x48, Family B)
     &model_3390,   // 2 MB NPB-1, 84x48 Family B
+    &model_3395,   // 4 MB NPB-1BB, 84x48 Family B
     &model_3350,   // 4 MB scaffold — NHM-9, 3410 HW (96x65, Family C)
     &model_5510,   // 4 MB scaffold — NPM-5, 3310-based (LCD/keypad TBD)
     // NSM Family-A scaffolds (shared keypad + BLB-2 battery; DSP scratch unresolved).
-    // 8250 (NSM-3D) MUST precede 8210 (NSM-3) — "NSM-3" is a prefix of "NSM-3D", and
-    // model_detect is first-match-wins, so the 8250 image must match NSM-3D first.
     &model_8250,   // 2 MB — NSM-3D
     &model_8210,   // 2 MB — NSM-3
     &model_8855,   // 4 MB — NSM-4 (slide)
     &model_8290,   // 2 MB — NSB-7 (US-band 8210)
     &model_8890,   // 2 MB — NSB-6 (US-band 8850, slide)
-    // Serial-family band/market variants — these MUST precede the 6110: their images have
-    // no canonical 0x1FC header AND embed a stray "NSE-3" string (all but the 6150/6250),
-    // so whole-image detect would otherwise first-match the 6110. Each variant image
-    // carries its own unique product code and none of the older images carry these codes
-    // (swept 2026-07-14), so this order is the only constraint.
-    &model_5110i,  // 2 MB — NSE-2 (5110 refresh; image embeds a stray "NSE-1" -> before 5110)
+    // Serial-family variants have distinct MCU types, including NSE-2.
+    &model_5110i,  // 2 MB — NSE-2 (5110 refresh)
     &model_5130,   // 1 MB — NSK-1 (5110 sibling; ROM-4 HLE DSP)
     &model_5190,   // 1 MB — NSB-1 (US-band 5110 sibling; ROM-4 HLE DSP)
     &model_6130,   // 1 MB — NSK-3 (6110 sibling; ROM-4 HLE DSP)
@@ -112,55 +109,48 @@ const ModelProfile* model_by_name(const char* name) {
     return NULL;
 }
 
-// Plain substring search (no memmem dependency).
-static int buf_contains(const uint8_t* hay, uint32_t hlen, const char* needle) {
-    size_t nlen = strlen(needle);
-    if (nlen == 0 || nlen > hlen) return 0;
-    for (uint32_t i = 0; i + nlen <= hlen; i++)
-        if (memcmp(hay + i, needle, nlen) == 0) return 1;
-    return 0;
+// A settings capture can come from an earlier virtual board. Select that
+// board only for its complete partition. The normal pre-boot checks still
+// validate the image, and virgin or unrelated images use the model defaults.
+const IdentitySpec *model_boot_identity(const ModelProfile *model,
+                                        const uint8_t *flash, size_t size) {
+    if (!model) return NULL;
+    const MemMap *mem = &model->mem;
+    if (!model->factory_board || !flash || !mem->eeprom_size ||
+        mem->eeprom_base < mem->flash_base)
+        return &model->identity;
+    size_t off = mem->eeprom_base - mem->flash_base;
+    if (off > size || mem->eeprom_size > size - off)
+        return &model->identity;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < mem->eeprom_size; ++i)
+        hash = (hash ^ flash[off + i]) * UINT64_C(1099511628211);
+    return hash == model->factory_eeprom_fnv1a ? model->factory_board : &model->identity;
 }
 
-// The product/TYPE code lives in the canonical 32-byte MCU version header at flash
-// offset 0x1FC ("V VV.VV\nDD-MM-YY\nTYPE\n", the same window dump_nokix.py hashes for
-// the fw-id). Match the ident THERE when the header is present — like nokix/dump_nokix —
-// so a stray product code elsewhere in the image can't cause a misdetect. (A 3410 dump
-// carries a lone "NHM-5" in its PPM data that a whole-image search wrongly read as a
-// 3310.) Images without the canonical header — e.g. a converted MCU+PPM 7110 dump whose
-// 0x1FC is not a "V ..." string — fall back to whole-image search (legacy behaviour).
-#define VER_HDR_OFF 0x1FCu
-#define VER_HDR_LEN 0x20u
-static int ident_matches(const uint8_t* flash, uint32_t len, const char* needle) {
-    if (len >= VER_HDR_OFF + VER_HDR_LEN && flash[VER_HDR_OFF] == 'V')
-        return buf_contains(flash + VER_HDR_OFF, VER_HDR_LEN, needle);
-    return buf_contains(flash, len, needle);   // no canonical header → legacy whole-image
-}
-
-// The ident's string requirement is satisfied if it asks for no string, or ANY of its
-// accepted codes (match / match2) is present in the header window.
-static int ident_has_str(const FwIdent* id) {
-    return (id->match && *id->match) || (id->match2 && *id->match2);
-}
-static int ident_str_ok(const FwIdent* id, const uint8_t* flash, uint32_t len) {
-    if (!ident_has_str(id)) return 1;                                        // size-only ident
-    if (id->match  && *id->match  && ident_matches(flash, len, id->match))  return 1;
-    if (id->match2 && *id->match2 && ident_matches(flash, len, id->match2)) return 1;
-    return 0;
-}
-
-// Autodetect from the raw loaded flash image: first profile whose FwIdent matches
-// (size, if specified, AND product/version code in the 0x1FC header, if specified).
-// NULL = no match.
-const ModelProfile* model_detect(const uint8_t* flash, uint32_t len) {
-    if (!flash || !len) return NULL;
+// The MCU tag determines the exact product type. Image size disambiguates
+// shared types such as cooked NHM-5 images. Firmware can still be loaded on
+// explicitly selected hardware when its MCU directory is absent.
+static const ModelProfile *detect_image(const uint8_t *flash, uint32_t len, int split) {
+    Dct3McuId mcu;
+    if (!dct3_mcu_id(flash, len, &mcu)) return NULL;
     for (int i = 0; i < N_MODELS; i++) {
         const FwIdent* id = &REGISTRY[i]->ident;
-        if (id->flash_size && id->flash_size != len) continue;
-        if (!ident_str_ok(id, flash, len)) continue;
-        if ((id->flash_size && id->flash_size == len) || ident_has_str(id))
+        if (split ? len > REGISTRY[i]->mem.flash_size :
+                    (id->flash_size && id->flash_size != len)) continue;
+        if ((id->match && !strcmp(id->match, mcu.type)) ||
+            (id->match2 && !strcmp(id->match2, mcu.type)))
             return REGISTRY[i];
     }
     return NULL;
+}
+
+const ModelProfile *model_detect(const uint8_t *flash, uint32_t len) {
+    return detect_image(flash, len, 0);
+}
+
+const ModelProfile *model_detect_mcu(const uint8_t *flash, uint32_t len) {
+    return detect_image(flash, len, 1);
 }
 
 // --- Signature resolution -----------------------------------------------------

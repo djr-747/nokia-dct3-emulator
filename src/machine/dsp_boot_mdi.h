@@ -153,6 +153,7 @@ bool dsp_boot_rom6_aux_setup_valid(const DspBootRom6AuxSetup *setup, unsigned ve
 bool dsp_boot_rom6_aux_link_ack(const DspBootRom6AuxSetup *setup, uint8_t *ack);
 bool dsp_boot_rom6_mu4_registration_ack(uint16_t *shared, uint8_t *ack);
 unsigned dsp_boot_rom6_take_mu4_data(uint16_t *shared, uint8_t *frame, unsigned capacity);
+unsigned dsp_boot_rom6_take_mu4_wire(uint16_t *shared, uint8_t *frame, unsigned capacity);
 bool dsp_boot_rom6_mu4_retire_ack(uint16_t *shared, uint16_t *type_sequence);
 
 enum { DSP_BOOT_ROM6_AUX_ACTIVE_PENDING = 0x0980 };

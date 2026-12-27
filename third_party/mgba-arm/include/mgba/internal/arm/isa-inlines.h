@@ -73,8 +73,9 @@
 static inline uint32_t ARMFetch32(struct ARMCore* cpu, uint32_t address) {
 	const uint32_t* region = cpu->memory.activeRegion;
 	uint32_t mask = cpu->memory.activeMask;
-	if (cpu->memory.fetchOverride && address >= cpu->memory.fetchOverrideLo &&
-	    address < cpu->memory.fetchOverrideHi) {
+	uint32_t select = address & cpu->memory.fetchSelectMask;
+	if (cpu->memory.fetchOverride && select >= cpu->memory.fetchOverrideLo &&
+	    select < cpu->memory.fetchOverrideHi) {
 		if (cpu->memory.fetchOverrideRead)
 			return cpu->memory.fetchOverrideRead(cpu->memory.fetchOverrideCtx, address, 4);
 		region = cpu->memory.fetchOverride;
@@ -88,8 +89,9 @@ static inline uint32_t ARMFetch32(struct ARMCore* cpu, uint32_t address) {
 static inline uint16_t ARMFetch16(struct ARMCore* cpu, uint32_t address) {
 	const uint32_t* region = cpu->memory.activeRegion;
 	uint32_t mask = cpu->memory.activeMask;
-	if (cpu->memory.fetchOverride && address >= cpu->memory.fetchOverrideLo &&
-	    address < cpu->memory.fetchOverrideHi) {
+	uint32_t select = address & cpu->memory.fetchSelectMask;
+	if (cpu->memory.fetchOverride && select >= cpu->memory.fetchOverrideLo &&
+	    select < cpu->memory.fetchOverrideHi) {
 		if (cpu->memory.fetchOverrideRead)
 			return cpu->memory.fetchOverrideRead(cpu->memory.fetchOverrideCtx, address, 2);
 		region = cpu->memory.fetchOverride;

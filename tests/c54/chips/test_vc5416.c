@@ -129,6 +129,38 @@ static void serial_registers(void)
     assert(!vc5416_rx_enabled(&dsp, 2) && !vc5416_tx_enabled(&dsp, 2));
 }
 
+static void buffered_receive(void)
+{
+    const uint16_t rint = 1u << 6;
+    const uint16_t ready = VC5416_RELEASE | VC5416_READY;
+    vc5416_init(&dsp, rom, (Vc5416Pins){0});
+    assert(vc5416_data_store(&dsp, VC5416_SPSA2, VC5416_SPCR1));
+    assert(!vc5416_receive_irq(&dsp, 2, 0x11, rint));
+    assert(!dsp.cpu.ifr);
+    /* RRDY and RFULL are read-only. Latch RINT only at DRR transfer. */
+    assert(vc5416_data_store(&dsp, VC5416_SPSD2, ready | VC5416_RFULL));
+    assert(vc5416_data_read(&dsp, VC5416_SPSD2) == VC5416_RELEASE);
+    assert(vc5416_receive_irq(&dsp, 2, 0x22, rint) && dsp.cpu.ifr == rint);
+    dsp.cpu.ifr = 0;
+    assert(vc5416_receive_irq(&dsp, 2, 0x33, rint));
+    assert(!dsp.cpu.ifr && vc5416_data_read(&dsp, VC5416_SPSD2) == ready);
+    assert(!vc5416_receive_irq(&dsp, 2, 0x44, rint));
+    assert(vc5416_data_store(&dsp, VC5416_SPSD2, VC5416_RELEASE));
+    assert(vc5416_data_read(&dsp, VC5416_SPSD2) == (ready | VC5416_RFULL));
+    assert(vc5416_data_read(&dsp, VC5416_DRR12) == 0x22 && dsp.cpu.ifr == rint);
+    assert(vc5416_data_read(&dsp, VC5416_SPSD2) == ready);
+    assert(vc5416_data_read(&dsp, VC5416_DRR12) == 0x33);
+    assert(vc5416_data_read(&dsp, VC5416_SPSD2) == VC5416_RELEASE);
+    /* A receiver reset discards a pending RBR word. */
+    assert(vc5416_receive(&dsp, 2, 0x55));
+    assert(vc5416_receive(&dsp, 2, 0x66));
+    assert(vc5416_data_store(&dsp, VC5416_SPSD2, 0));
+    assert(vc5416_data_store(&dsp, VC5416_SPSD2, VC5416_RELEASE));
+    assert(vc5416_receive(&dsp, 2, 0x77));
+    assert(vc5416_data_read(&dsp, VC5416_DRR12) == 0x77);
+    assert(vc5416_data_read(&dsp, VC5416_SPSD2) == VC5416_RELEASE);
+}
+
 int main(void)
 {
     banks();
@@ -136,5 +168,6 @@ int main(void)
     receiver_unmask();
     clock_edges();
     serial_registers();
+    buffered_receive();
     return 0;
 }

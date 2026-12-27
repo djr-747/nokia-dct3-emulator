@@ -12,7 +12,10 @@
 //       sim:remove sim:insert sim:new=optus sim:load=PATH sim:save=PATH
 //       Each supports @frames. Save the dirty card before replacing it.
 // --sim-profile default|telstra|optus or --simload FILE. --simsave NEWFILE.
-// --mu4 DIR loads the 5510 ResidentBoot.bin and FactoryNAND.pages.bin for this session.
+// --mu4 DIR loads the 5510 resident and factory files. Add --mu4-track FILE per MP3.
+// --mu4-msp430 FILE and optional --mu4-maskrom FILE run the controller.
+// --mu4-line-wav FILE feeds the line socket when plugged in and selected.
+// Jack actions are jack:mono=on, jack:stereo=off, jack:line=on and their inverses.
 // --eeprom FILE mounts a chip or partition. --eeprom-initial NEW and
 // --eeprom-out NEW save that storage before the first cycle and at the end.
 // --model ID checks the detected model and selects the correct NHM-5 variant.
@@ -34,7 +37,7 @@
 // `convert`; without it the raw .pgm is written.
 
 import '../web/sim-cards.js';
-import '../web/mu4.js';
+import { createMu4Replay } from './nav-mu4.mjs';
 import { createRequire } from 'module';
 import { readFileSync, writeFileSync, mkdirSync, statSync, linkSync, unlinkSync } from 'fs';
 import { resolve } from 'path';
@@ -52,7 +55,7 @@ const argv = process.argv.slice(2);
 let webBuild = webDir, radioTrace = false;
 let eeInitial = null, eeOut = null;
 let expectedModel = null, identityHints = null;
-let mu4Dir = null;
+const mu4 = createMu4Replay();
 let fw = null, eeprom = null, outDir = '/tmp/nav', watch = [], settle = 240, per = 45, replay = null, idle = 0, macroName = null;
 let ramout = null, ramoutStep = 0, ramoutDone = false;   // --ramout <file>[@step]: dump full 16MB RAM (disfw --ram compatible)
 function doRamDump(tag) {
@@ -181,7 +184,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--batt') battAdc = parseInt(argv[++i], 16) >>> 0;         // override vbatt adc[2]
   else if (a === '--charger') chargerAdc = parseInt(argv[++i], 16) >>> 0;   // override charger adc[5]
   else if (a === '--web-build') webBuild = resolve(argv[++i]);
-  else if (a === '--mu4') mu4Dir = resolve(argv[++i]);
+  else if (mu4.option(a, argv[i+1])) i++;
   else if (a === '--radio') radioTrace = true;
   else if (a === '--settle') settle = +argv[++i];
   else if (a === '--per') per = +argv[++i];
@@ -692,11 +695,7 @@ if (statSync(resetFile, { throwIfNoEntry: false })?.size === 256) {
 }
 // Load fw (and optional EEPROM overlay) like the browser.
 { const b = new Uint8Array(readFileSync(fw)); try { M.FS.unlink('/fw.fls'); } catch (e) {} M.FS.writeFile('/fw.fls', b); }
-if (mu4Dir) {
-  const revision = await globalThis.DCT3Mu4.install(M,
-    readFileSync(resolve(mu4Dir, 'ResidentBoot.bin')), readFileSync(resolve(mu4Dir, 'FactoryNAND.pages.bin')));
-  console.log('5510 verified ' + revision);
-}
+await mu4.install(M);
 // --env: set BEFORE boot — machine initialization reads SIMLOG and GSMBRIDGE.
 for (const kv of envSets) {
   const eq = kv.indexOf('=');
@@ -704,7 +703,7 @@ for (const kv of envSets) {
   if (C.setEnv) { C.setEnv(k, v); console.log(`env ${k}=${v}`); }
 }
 bootModel(M, C, expectedModel);
-if (mu4Dir && !M._dct3_web_mu4_attached()) throw Error('The 5510 music board did not attach');
+await mu4.checkAttached(M);
 FLASH_HI = (C.flashHi && C.flashHi() >>> 0) || 0x400000;   // model-aware code ceiling
 // Cold mount before the first APDU, then use the same API for hot swaps.
 const tray = globalThis.DCT3SimCards.engine(M);
@@ -888,6 +887,7 @@ function runWatched(frames) {
   const hist = {};
   for (let i = 0; i < frames; i++) {
     C.runCyc(216667);
+    mu4.listen(M);
     if (radioTrace) showRadio();
     if (wapGw) pumpWapGw();
     const p = (C.pc() >>> 0).toString(16); hist[p] = (hist[p] || 0) + 1;
@@ -1465,6 +1465,7 @@ for (const tok of keys) {
       ' present=' + Number(tray.present()) + ' pending=' + Number(tray.pending()) +
       ' apdus=' + M._dct3_web_sim_apdus() + ' writes=' + tray.writes());
   }
+  else if (k.startsWith('jack:')) mu4.jack(M, k, step, label, f);
   else if (k === 'wait') step(label, null, f);
   else if (k === 'reboot') { C.warmReset(); step(label, null, f); }   // force a warm reboot (keep flash+EEPROM)
   else if (k === 'pwr') { step(label, () => { C.power(1); }, f); C.power(0); }
@@ -1619,6 +1620,7 @@ if (lcdlog && C.lcdlogW) {
 // Phase 6 Instrument 2: end-of-run branch ring + wedge snapshot (in case the run ended
 // without an LCD-stall trigger firing — still surfaces the last-N taken branches).
 writeEndOfRunReports({ C, ...diagnosticOptions, outDir, hx }, dumpWedge);
+mu4.report(M);
 if (eeOut) saveEeprom(M, C, eeOut, 'final');
 if (leakTrace && C.acallN) {
   const an = C.acallN() >>> 0, arows = [];

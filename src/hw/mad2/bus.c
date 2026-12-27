@@ -14,78 +14,32 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uint32_t timer_read(uint16_t word, uint32_t addr, int size)
-{
-    if (size >= 2)
-        return word;
-    return (addr & 1u) ? (word & 0xffu) : (word >> 8);
-}
+/* M7.read at CFG=25h. The last observed transmit sample was at
+ * 85 clocks, the first receive sample at 112. The byte arrived after
+ * 193 and by 219. Fit two equal intervals of nine 12-clock periods.
+ * The early port released the select between clocks 9 and 18 after
+ * reading. The fit uses the measured ARM bus and GENSIO together. */
+enum { GENSIO_PERIODS_PER_PHASE = 9 };
 
-static void publish_buzzer_control(const Dct3Machine *mach)
+void gensio_advance(GensioState *port, CcontState *cc, const RtcState *rtc,
+                    uint8_t rx_ready, uint64_t now, int *verbose)
 {
-    if (mach->buzzer_control_sink)
-        mach->buzzer_control_sink(mach->mad2.rtc_mono, mach->mad2.buzz_div,
-                                  mach->mad2.buzz_on);
-}
-
-// --- dbgcon: emulator-only developer console (mad2.h DCT3_DBGCON_*) -----------
-// Diagnostic patches print to the host console without changing machine state.
-// Enabling one therefore leaves unpatched boot behavior unchanged.
-static void dbgcon_flush(Mad2* m) {
-    if (!m->dbgcon_len) return;
-    printf("[dbgcon] %.*s\n", (int)m->dbgcon_len, m->dbgcon_buf);
-    fflush(stdout);
-    m->dbgcon_len = 0;
-}
-static void dbgcon_write(Mad2* m, uint32_t pc, uint32_t addr, int size, uint32_t value) {
-    m->dbgcon_writes++;
-    switch (addr) {
-        case DCT3_DBGCON_CHAR:
-            for (int i = size - 1; i >= 0; --i) {          // MSB-first = BE store order
-                char c = (char)(value >> (8 * i));
-                if (c == '\n') { dbgcon_flush(m); continue; }
-                if (c == '\0') continue;
-                m->dbgcon_buf[m->dbgcon_len++] = c;
-                if (m->dbgcon_len >= sizeof(m->dbgcon_buf) - 1) dbgcon_flush(m);
-            }
-            break;
-        case DCT3_DBGCON_HEX:
-            dbgcon_flush(m);                               // keep line/value order coherent
-            printf("[dbgcon] pc=%06X val=%0*X (%u)\n", pc & 0xFFFFFFu,
-                   size * 2, value & (size >= 4 ? 0xFFFFFFFFu : size >= 2 ? 0xFFFFu : 0xFFu),
-                   value & (size >= 4 ? 0xFFFFFFFFu : size >= 2 ? 0xFFFFu : 0xFFu));
-            fflush(stdout);
-            break;
-        case DCT3_DBGCON_FLUSH:
-            dbgcon_flush(m);
-            break;
-        default: break;                                    // reserved slots: swallow
+    if (now < port->deadline) return;
+    if (port->status == GENSIO_TX) {
+        port->status = GENSIO_RX;
+        port->deadline += GENSIO_PERIODS_PER_PHASE * port->period;
+        if (now < port->deadline) return;
     }
+    if (port->status == GENSIO_RX) {
+        port->data = ccont_read(cc, rtc, port->deadline, port->command_pc, verbose);
+        port->status = rx_ready ? rx_ready : GENSIO_READY;
+    } else if (port->status == GENSIO_DRAIN) {
+        port->status = GENSIO_IDLE;
+    }
+    port->deadline = 0;
 }
 
-/* T5d controller-blocked local window (threaded-sync-audit-20261117):
- * these operations touch only MCU-owned state. Both controller fabrics
- * must stay disabled; pending/ACK/mask and enabling control writes join,
- * so the unmasking write admits all due edges before enabling
- * delivery. A completed horizon also publishes the backend's initial
- * bind before consulting its otherwise generation-stable classifier. */
-static int controller_blocked_local_access(Dct3Machine *mach, const DspOps *d,
-                                 void *ctx, const ModelProfile *model,
-                          uint32_t addr, int write, uint32_t value, int blocked)
-{
-    uint32_t off = addr - MMIO_BASE;
-    int local = write
-        ? (off == model->lcd.io_data || off == model->lcd.io_cmd ||
-           off == IO_T0_DIV || off == IO_T0_DEST || off == IO_T0_DEST + 1u ||
-           (off == IO_INT_CTRL && (value & 0x0Au) == 0x0Au))
-        : (off == IO_T0_DIV || off == IO_T0_VAL || off == IO_T0_VAL + 1u ||
-           off == IO_T0_DEST || off == IO_T0_DEST + 1u || off == IO_INT_CTRL);
-    if (!local || !blocked || mach->dsp_composition != DSP_COMPOSITION_C54X ||
-        !d->crossing || !dsp_domain_threaded(mach) ||
-        !dsp_domain_causal_horizon(mach))
-        return 0;
-    return !d->crossing(ctx, addr, write);
-}
+#include "bus_internal.h"
 
 uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram_value) {
     Dct3Machine* mach = (Dct3Machine*)ctx;   // hook ctx is the owning machine (10A-5)
@@ -114,22 +68,29 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
                                                 addr, 0, 0u, blocked)) {
             if (parallel) (void)dsp_domain_sync_access(mach, DSP_SYNC_BUS_READ, addr, (unsigned)size);
             DspHostServices svc = machine_dsp_services(mach);
+            if (mach->dsp_composition == DSP_COMPOSITION_HLE && svc.mem.base) {
+                uint32_t hpi = dsp_hpi_host_address(addr, m->model->dsp_hpi_alias_base);
+                if (dsp_hpi_host_contains(hpi) && (hpi != addr || size == 1)) {
+                    uint32_t data = hpi_ram_read(svc.mem, hpi, size), result;
+                    if (d->read(ctx, &svc, size == 1 ? hpi & ~1u : hpi,
+                                size == 1 ? 2 : size, data, &result)) data = result;
+                    return size == 1 ? dsp_hpi_read_lane(hpi, size, (uint16_t)data) : data;
+                }
+            }
             uint32_t out; if (d->read(ctx, &svc, addr, size, ram_value, &out)) return out;
         } } }
-    // Per-model bus transport (BusOps; see models/model.h): the early-MAD2 serial-
-    // attached models own the external-EEPROM I2C lines + the GENSIO status port.
-    // Gets first crack like the DSP hook; NULL bus = the memory-mapped MAD2 path.
+    // The external EEPROM owns its GENIO lines independently of GENSIO.
     if (m->model->bus && m->model->bus->read) {
         uint32_t out;
         if (m->model->bus->read(m, addr, size, ram_value, &out)) return out;
     }
     if (addr >= MMIO_BASE && addr < MMIO_END) {
-        // CCONT readback over GENSIO — the port is profile DATA (MAD2 0x6C / serial-bus
-        // 0x2D; 0 -> MAD2 default). Matched on READ, so it never collides with the
-        // MAD2 START write at 0x2D. (: addressing as data.)
-        uint8_t ccont_rp = m->model->gensio.ccont_r ? m->model->gensio.ccont_r : IO_GENSIO_CCONT_R;
-        if ((addr - MMIO_BASE) == ccont_rp)
-            return ccont_read(&m->ccont, &m->rtc, m->rtc_mono, m->model->adc_route, m->cur_io_pc, &m->verbose);
+        const GensioSpec *serial = &m->model->gensio;
+        uint32_t off = addr - MMIO_BASE;
+        if (off == (serial->status ? serial->status : IO_GENSIO_STATUS))
+            return m->gensio.status;
+        if (off == (serial->ccont_r ? serial->ccont_r : IO_GENSIO_CCONT_R))
+            return gensio_consume(&m->gensio, m->rtc_mono);
         // Keypad COLUMN read — port is profile DATA (MAD2 0x2A / serial-bus 0x30; 0 -> 0x2A).
         uint8_t kp_col = m->model->keypad.col_port ? m->model->keypad.col_port : 0x2A;
         if ((addr - MMIO_BASE) == kp_col) { m->keypad.reads++; return kbd_cols(&m->keypad); }
@@ -151,6 +112,8 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
                                 ? m->model->asic.dsp_release_mask : 0x01;  // 3310 = bit0
                     if (m->model->asic.dsp_reset_running && (ram_value & rel))
                         return m->model->asic.dsp_reset_running;
+                    if (m->model->board.io2_sampled || m->model->asic.dsp_reset_held)
+                        return m->model->asic.dsp_reset_held;
                     // Release bit CLEAR = DSP held in reset: the ready/clock status bit
                     // (bit4) reads LOW on real HW. Mask it out of the RAM-backed value,
                     // because a firmware RMW while released can have latched the synthesised
@@ -195,7 +158,6 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
             case IO_SIM_CLK_CTRL: case IO_SIM_TXD_LWM: case IO_SIM_RXD_QUE:
             case IO_SIM_RXD_FL: case IO_SIM_TXD_FL: case IO_SIM_TXD_QUE:
                 return sim_read(m, (uint8_t)(addr - MMIO_BASE));   // SIM UART block
-            case IO_GENSIO_STATUS: return 0x07;          // always ready (wr/txn/rd)
             case 0x18: return ram_value & 0x7Fu;          // MBUS control: bit7 (busy) always clear
             // MBUS status, hardware-driven (MADos MBUS_STATUS_*): bit6 SCL (bus idle =
             // ok to TX) always set; bit4 TXDRDY tracks the transmit engine; bit5 RXDRDY
@@ -219,11 +181,12 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
                 break;
             case IO_T0_DIV: return ctsi_t0_countdown(&m->t0, m->rtc_mono);
             case IO_T0_VAL: case IO_T0_VAL + 1:
-                return timer_read(ctsi_t0_value(&m->t0, m->rtc_mono), addr, size);
+            case IO_SLEEP_CTR: case IO_SLEEP_CTR + 1:
+                return counter_read(&m->t0, m->rtc_mono,
+                                    io_interval(m->model->board.timing, m->mem, m->mem_mask),
+                                    addr, size);
             case IO_T0_DEST: case IO_T0_DEST + 1:
                 return timer_read(m->t0.dest, addr, size);
-            case IO_SLEEP_CTR: case IO_SLEEP_CTR + 1:
-                return timer_read(mad2_sleep_value(m->rtc_mono), addr, size);
             case IO_SLEEP_CTR + 2: case IO_SLEEP_CTR + 3:
                 return timer_read(0x7fffu, addr, size);
             case IO_CTSI_WDT: return m->wdt.reg;          // watchdog CTSI shadow readback
@@ -305,6 +268,18 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
                                                 addr, 1, value, blocked)) {
             if (parallel) (void)dsp_domain_sync_access(mach, DSP_SYNC_BUS_WRITE, addr, (unsigned)size);
             DspHostServices svc = machine_dsp_services(mach);
+            if (mach->dsp_composition == DSP_COMPOSITION_HLE && svc.mem.base) {
+                uint32_t hpi = dsp_hpi_host_address(addr, m->model->dsp_hpi_alias_base);
+                if (dsp_hpi_host_contains(hpi) && (hpi != addr || size == 1)) {
+                    hpi_ram_write(svc.mem, hpi, size, value);
+                    if (size == 1) {
+                        size = 2;
+                        hpi &= ~1u;
+                        value = hpi_ram_word(svc.mem, hpi);
+                    }
+                    addr = hpi;
+                }
+            }
             if (d->write(ctx, &svc, addr, size, value)) return;
         } } }
     // Per-model bus transport (BusOps): the early-MAD2 serial bus owns the external
@@ -332,11 +307,40 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
         }
         uint8_t ccont_wp = m->model->gensio.ccont_w ? m->model->gensio.ccont_w : IO_GENSIO_CCONT_W;
         uint8_t start_p  = m->model->gensio.start   ? m->model->gensio.start   : IO_GENSIO_START;
-        if (off == ccont_wp) {   // CCONT reg-select / value
-            machine_write_ccont_serial(mach, (uint8_t)value);
+        if (off == start_p) {
+            m->gensio.config = (uint8_t)value;
+            m->gensio.period = 0;
+            m->gensio.status = GENSIO_IDLE;
+            m->gensio.deadline = 0;
+            m->ccont.have_addr = 0;
             return;
         }
-        if (off == start_p)  { m->ccont.have_addr = 0; return; }          // begin transaction
+        if (off == ccont_wp) {
+            GensioState *port = &m->gensio;
+            if (port->status == GENSIO_TX || port->status == GENSIO_RX)
+                return;
+            const bool read = !m->ccont.have_addr && (value & 4u);
+            machine_write_ccont_serial(mach, (uint8_t)value);
+            if (read) {
+                port->command_pc = pc;
+                /* Only the fitted clock and matching BusC establish the
+                 * instruction-to-serial clock ratio. Latch it at the command. */
+                const Dct3BusTiming *timing = m->model->board.timing;
+                port->period = port->config == 0x25 &&
+                    dct3_bus_matches(timing, m->mem, m->mem_mask)
+                    ? timing->gensio25 : 0;
+                if (port->period) {
+                    port->status = GENSIO_TX;
+                    port->deadline = m->rtc_mono + GENSIO_PERIODS_PER_PHASE * port->period;
+                } else {
+                    port->status = GENSIO_RX;
+                    port->deadline = m->rtc_mono;
+                    gensio_advance(port, &m->ccont, &m->rtc, m->model->gensio.rx_ready,
+                                   m->rtc_mono, &m->verbose);
+                }
+            }
+            return;
+        }
         // Keypad ROW-select + ROW-direction writes — profile data (MAD2 0x28/0xA8,
         // serial-bus 0x31/0x2F; 0 -> MAD2 default). The core still RAM-backs the port (the
         // has_slide read of 0x28 consumes ram_value), so latching here + returning is
@@ -571,7 +575,19 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
         case IO_FIQ_MASK:
             machine_write_fiq_mask(mach, (uint8_t)value);
             break;
-        case IO_INT_CTRL: m->int_ctrl = (uint8_t)value; break;
+        case IO_INT_CTRL: {
+            const uint8_t old = m->int_ctrl;
+            m->int_ctrl = interrupt_control(old, (uint8_t)value);
+            /* M6.matrix saved the flags of the next Thumb instruction
+             * after opening the master FIQ gate. Count the end of STRB
+             * and the next instruction. A disable takes effect at once. */
+            if (m->int_ctrl & 2u)
+                m->fiq_enable_steps = 0;
+            else if ((old & 2u) && size == 1 && m->intctrl_gate &&
+                     io_interval(m->model->board.timing, m->mem, m->mem_mask))
+                m->fiq_enable_steps = 2;
+            break;
+        }
         case IO_T0_DIV:
             ctsi_t0_write_div(&m->t0, m->rtc_mono, (uint8_t)value);
             break;
@@ -579,10 +595,15 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             if (size == 1)
                 value = (addr & 1u) ? (m->t0.dest & 0xff00u) | (uint8_t)value
                                     : (m->t0.dest & 0x00ffu) | ((uint8_t)value << 8);
-            m->t0.dest = (uint16_t)value;
-            /* DEST also clears a pending FIQ4, independently of IRQ4. */
-            ctsi_t0_rearm(&m->t0, m->rtc_mono, (m->fiq_pending & 0x10u) != 0);
-            mad2_ack_fiq(m, 4);
+            /* The memory hook runs at instruction entry. A pulse during
+             * STRH still samples the previous comparator (M3.rearm2). */
+            m->t0.next_dest = (uint16_t)value;
+            if (size == 2 && !(addr & 1u) &&
+                io_interval(m->model->board.timing, m->mem, m->mem_mask)) {
+                m->t0.dest_pending = 1;
+            } else {
+                ctsi_t0_commit_dest(&m->t0, m->rtc_mono, &m->fiq_pending);
+            }
             break;
         case IO_PUP_GENOUT:
             // MCUGenOut4 selects the CHAPS voltage limit on early boards.

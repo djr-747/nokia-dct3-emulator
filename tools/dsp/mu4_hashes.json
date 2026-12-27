@@ -104,9 +104,19 @@
     "sha1": "df706f9fd7fbc532a55b2aa8b4080bd9c54047a9",
     "sha256": "0174cb7eaf89298f340e6cf50ce15a02a72832997ae3867ae3eab30051846397"
   },
+  "U301_MSP430.bin": {
+    "bytes": 16384,
+    "sha1": "48d881c0a99b80c1bf3d27fbc1e973f5c87dbfba",
+    "sha256": "07e3acdaa6262a81d93fabaf22f2facaa87a6823872fabd436f86a736424d71e"
+  },
   "initdisk_R060.a00": {
     "bytes": 72470,
     "sha1": "43c4418f24f319740713562f749202753ec4134b",
     "sha256": "8240fc14b3683dee1018426359e74fc9cb1bb5d0ed438685312015b14e79fe4c"
+  },
+  "maskrom.bin": {
+    "bytes": 32768,
+    "sha1": "5dfa294571d7c769319fd2095439b53f7b3d219f",
+    "sha256": "69c1399b2e55562e47b2421abe5d9fbf9157f0ce7651ca9c7a62a5ed8c728cbc"
   }
 }

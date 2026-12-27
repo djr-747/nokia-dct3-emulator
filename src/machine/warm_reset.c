@@ -87,6 +87,7 @@ MachineWarmResetResult machine_warm_reset(DCT3Core *core, Dct3Machine *mach,
     dct3_set_io_range2(core, profile->mem.flash_base,
                        profile->mem.flash_base + profile->mem.flash_size);
     dct3_set_io2_fetch_hook(core, mach, machine_flash_fetch_words);
+    dct3_set_bus_timing(core, profile->board.timing);
     dct3_boot_at(core, profile->mem.boot_entry);
 #if DCT3_HAS_C54X
     if (dsp == &mad2_dsp_c54x) machine_project_dsp_tick_services(mach);

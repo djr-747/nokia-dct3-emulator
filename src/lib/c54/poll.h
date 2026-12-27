@@ -90,6 +90,7 @@ static inline void poll_advance(C54 *cpu, uint64_t budget)
     cpu->st0 |= C54_C;
     cpu->acc[d] = 0;
 
+    cpu->direct_sp = cpu->sp;
     C54Sample sample = {
         .acc = { cpu->acc[0], cpu->acc[1] }, .st0 = cpu->st0, .bio = cpu->bio
     };

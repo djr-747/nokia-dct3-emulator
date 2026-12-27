@@ -94,10 +94,15 @@ active region. The render/scan paths clamp to the active geometry.
 ## Selection
 
 1. **Explicit** — web model selector / a CLI/env name → `model_by_name("8850")`.
-2. **Autodetect** — `model_detect(flash, len)` matches `FwIdent` (product-code or
-   version string in the dump, plus flash size) and returns the best profile. The
-   web firmware-picker uses this so dropping in a dump "just works".
-3. **Fallback** — default to 3310 if nothing matches (today's behaviour).
+2. The [MCU directory](board-profiles.md#how-the-mcu-identifies-itself)
+   starts the lookup. The word at flash offset `0x3C` points to a second
+   word containing the address of the version record. Both addresses are
+   big-endian and relative to CPU address space.
+3. `model_detect` compares the complete MCU product type and any specified
+   image size with the compiled profiles. A split MCU stream can occupy a
+   shorter span than a full NOR dump.
+4. Without a valid record, automatic detection stops. To inspect an
+   unlabelled image on the native emulator select `MODEL` or `BOARD`.
 
 The existing web model dropdown is currently cosmetic (nav-key layout only); it gets
 wired to real selection.

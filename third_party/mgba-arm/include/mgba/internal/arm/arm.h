@@ -132,6 +132,7 @@ struct ARMMemory {
 	const uint32_t* fetchOverride;
 	uint32_t fetchOverrideMask;
 	uint32_t fetchOverrideLo, fetchOverrideHi;
+	uint32_t fetchSelectMask; /* DCT3: lines decoded by the range selector */
 	uint32_t (*fetchOverrideRead)(void*, uint32_t, int);
 	void* fetchOverrideCtx;
 	uint32_t activeSeqCycles32;

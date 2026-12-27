@@ -95,12 +95,38 @@ static void radio_block(void)
     dsp54_destroy(dsp);
 }
 
+/* A snapshot between adjacent pushes needs the live SP for the stack
+ * write and the preceding SP for the next direct source address. */
+static void stack_resume(void *image, size_t size)
+{
+    enum { TOP = 64, SP = DSP_HPI_DATA_BASE + TOP };
+    const uint16_t code[] = {
+        0x7718, SP, 0xf7be, 0xf495, 0xf495, /* STM #SP,SP / SSBX CPL / NOPs */
+        0x4b07, 0x4b06, 0xf4e1              /* PSHD 7 / PSHD 6 / IDLE 1 */
+    };
+    Dsp54 *a = phone(), *b = phone();
+    for (unsigned i = 0; i < sizeof code / sizeof *code; ++i)
+        dsp54_hpi_write(a, DSP_HPI_HOST_BASE + 2 * i, code[i]);
+    for (unsigned i = 5; i <= 7; ++i)
+        dsp54_hpi_write(a, DSP_HPI_HOST_BASE + 2 * (TOP + i), 0x30 + i);
+    dsp54_cold_release(a, DSP_HPI_DATA_BASE);
+    assert(dsp54_step_cycles(a, 6) == 5);
+    assert(dsp54_data_peek(a, SP - 1) == 0x37);
+    assert(dsp54_device_save(a, image, size) == 0);
+    dsp54_destroy(a);
+    assert(dsp54_device_restore(b, image, size) == 0);
+    assert(dsp54_step_cycles(b, 1) == 1);
+    assert(dsp54_data_peek(b, SP - 2) == 0x36);
+    dsp54_destroy(b);
+}
+
 int main(void)
 {
     radio_block();
     size_t size = dsp54_device_state_size();
     void *image = malloc(size);
     assert(image);
+    stack_resume(image, size);
     Dsp54 *a = phone(), *b = phone();
     pending_input(a);
     upload(a, 0xe82a);

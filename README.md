@@ -1,6 +1,6 @@
 # Nokia DCT3 Emulator
 
-This emulator runs original Nokia DCT3 firmware and has profiles for 29
+This emulator runs original Nokia DCT3 firmware and has profiles for 30
 handsets. It emulates the ARM MCU, DSP, display, keypad, SIM and radio, so
 the phone's own firmware runs the menus and handles calls and texts. Run it
 in the native SDL app or in your browser.
@@ -8,6 +8,24 @@ in the native SDL app or in your browser.
 Start in a Git checkout with `make gui`, supply your [handset firmware and saved data](#firmware-and-dsp-images), then run `./run 3310 gui`. HLE v2 runs the ROM4 and ROM6 profiles without a separate GSM DSP dump. With matching DSP images, `./run 3310 gui cosim=1` executes the original TMS320C54x code.
 
 ## Changelog
+
+### 2026-12-27
+
+- **Nokia 3395.** The 30th profile runs NPB-1BB v4.03 A on PCS 1900.
+  It shares the 3310 handset shell and keeps its own 704 KiB settings
+  partition. Native ROM6 and HLE v2 both reached standby on channel 586.
+- **Nokia 5510.** Run the [MU4 controller](docs/5510-controller.md)
+  from a local U301 MSP430 image. Add the U101 music DSP boot ROM
+  to receive the serial boot table on the DSP. The original two-file
+  setup still works with the high-level controller.
+- **Board selection.** Choose a [board and fitted flash](docs/board-profiles.md)
+  on native builds. The 8210 presets reproduce the measured Sharp
+  ROM5 and Intel ROM6 configurations. The emulator now follows the
+  MCU version pointer when it identifies firmware.
+
+The [full change log](CHANGELOG.md#2026-12-27) covers NOR commands,
+EEPROM timing, MBUS, recording and the move to snapshot format 20.
+Keep your handset and SIM saves when upgrading.
 
 ### 2026-12-22
 
@@ -131,12 +149,13 @@ These groups show the default DSP ROM family for each handset profile.
 
 ### ROM6
 
-2100, 3310, 3315, 3330, 3350, 3390, 3410, 3610, 5210, 5510, 6210, 6250,
-8210, 8250, 8290, 8850, 8855, 8890.
+2100, 3310, 3315, 3330, 3350, 3390, 3395, 3410, 3610, 5210, 5510, 6210,
+6250, 8210, 8250, 8290, 8850, 8855, 8890.
 
-The DSP ROM family can vary with the firmware. The 5110 and 6110 also
-have early ROM3 variants, which remain untested. On the 8210 NSM-3,
-v5.21 supports ROM5 only. The first dual upload in the versions tested
+The DSP ROM family can vary with the firmware. Early 5110 and 6110
+ROM3 variants remain unsupported. For the 6110 NSE-3 v5.48, use the
+3 September 1999 MCU with ROM4. The 8 September MCU has a different
+DSP upload. On the 8210 NSM-3, v5.21 supports ROM5 only. The first dual upload in the versions tested
 was v5.27. Native registration worked with both ROM5 and ROM6 on the
 8210 NSM-3 v5.31, 8290 NSB-7 v5.22, 8850 NSM-2 v5.31, 8890 NSB-6
 v12.16 and the three 3390 versions above. The 3210 NSE-8 also registered
@@ -204,11 +223,11 @@ applies to all profiles. See [Reset and execution](docs/architecture-3310.md#res
 Supply your own handset flash and keep it out of Git. Only co-simulation
 requires GSM DSP images. The 5510 also needs its separate MU4 files for music.
 The ten phones with I²C EEPROMs have built-in factory settings. For the
-other 19, the launcher can pair a local settings partition with its
+other 20, the launcher can pair a local settings partition with its
 matching flash. See [Handset factory settings](docs/factory-eeprom.md)
 for the model list, image checks and how to keep a personal save.
 
-The checkout has empty folders for all 29 models and three DSP ROM
+The checkout has empty folders for all 30 models and three DSP ROM
 families. Put handset images under
 `firmware/<model>/<product-code>/v<version>/`. Here are some of the
 launcher's default paths.
@@ -216,6 +235,7 @@ launcher's default paths.
 ```text
 firmware/
 ├── 3310/NHM-5/v5.79/Factory Reset 3310 NR1 v5.79.fls
+├── 3395/NPB-1BB/v4.03/Nokia 3395 NPB-1BB v4.03 A.fls
 ├── 3410/NHM-2/v5.46/Nokia 3410 NHM-2 v5.46 (assembled).fls
 ├── 5110/NSE-1/v5.30/Nokia 5110 NSE-1 v5.30 A.fls
 ├── 6110/NSE-3/v5.48/Nokia 6110 NSE-3 v5.48 A.fls
@@ -281,6 +301,12 @@ Keep the NVRAM and audio calibration with the handset they came from. On the
 5210, boot provisioning fills wholly erased audio records `0x0301` and
 `0x0302` from verified 5210 defaults and preserves populated records. Audio
 repair for the 8855 still needs validation.
+
+For the [5510 music board](docs/5510-music.md), supply your own
+`ResidentBoot.bin` and `FactoryNAND.pages.bin` for R060 or R061.
+Use `./run 5510 music --verify` to check the files. The optional
+`U301_MSP430.bin` and `maskrom.bin` enable the original
+[controller and DSP boot ROM](docs/5510-controller.md).
 
 The native 5510 GUI runs the GSM DSP on a parallel worker with a 64-grant
 window. Its MU4 music DSP has a separate worker. Set `DSP54_EXEC=inline`
@@ -539,6 +565,8 @@ and the separate `gui-pgo` scenario.
 **[Henri Lavikainen](https://github.com/djr-747/nokia-dct3-emulator/pull/8)**
 contributed the [Android front end](android/README.md) for the Nokia 3410,
 including the LCD view and HMD Terra M keypad mapping.
+
+Thanks to [retrohack.eu](https://retrohack.eu/) for the Nokia 5510 U301 MSP430 firmware and U101 music DSP boot ROM.
 
 **Source code used**
 

@@ -7,8 +7,70 @@
 
 static uint8_t mem[0x20000];
 
+static void persistence(void)
+{
+    FlashState st;
+    const uint32_t mask = sizeof mem - 1u;
+    const uint32_t boundary = 0x10000;
+    FlashGeometry geo = { .size = sizeof mem, .eeprom_base = boundary };
+    memset(mem, 0xff, sizeof mem);
+    flash_init(&st, &geo);
+
+    /* A save between admission and completion still sees the old bytes. */
+    flash_write(&st, mem, mask, boundary, 0x40, 2);
+    flash_write(&st, mem, mask, boundary, 0x4567, 2);
+    assert(st.eeprom_programs == 1 && !st.eeprom_generation);
+    flash_advance_to(&st, mem, mask, st.deadline - 1u);
+    assert(mem[boundary] == 0xff && !st.eeprom_generation);
+    flash_advance_to(&st, mem, mask, st.deadline);
+    uint32_t first = st.eeprom_generation;
+    assert(first && mem[boundary] == 0x45 && mem[boundary + 1] == 0x67);
+
+    /* A second pulse with the same data, or an actual change just outside
+     * the partition, must not publish another settings generation. */
+    for (uint32_t addr = boundary - 2; addr <= boundary; addr += 2) {
+        flash_write(&st, mem, mask, addr, 0x40, 2);
+        flash_write(&st, mem, mask, addr, 0x4567, 2);
+        flash_advance_to(&st, mem, mask, st.deadline);
+        assert(mem[addr] == 0x45 && st.eeprom_generation == first);
+    }
+    assert(st.programs == 3 && st.eeprom_programs == 2);
+
+    /* Erase as the only operation after a fresh power-on. */
+    flash_init(&st, &geo);
+    flash_write(&st, mem, mask, boundary, 0x20, 2);
+    flash_write(&st, mem, mask, boundary, 0xd0, 2);
+    flash_advance_to(&st, mem, mask, st.deadline - 1u);
+    assert(mem[boundary] == 0x45 && !st.eeprom_generation);
+    flash_advance_to(&st, mem, mask, st.deadline);
+    assert(mem[boundary] == 0xff && mem[boundary - 2] == 0x45);
+    assert(st.eeprom_generation && !st.eeprom_programs);
+    first = st.eeprom_generation;
+    flash_write(&st, mem, mask, boundary, 0x20, 2);
+    flash_write(&st, mem, mask, boundary, 0xd0, 2);
+    flash_advance_to(&st, mem, mask, st.deadline);
+    assert(st.erases == 2 && st.eeprom_generation == first);
+
+    /* This API reserves zero for a run without any changes. */
+    st.eeprom_generation = UINT32_MAX;
+    flash_write(&st, mem, mask, mask, 0x40, 1);
+    flash_write(&st, mem, mask, mask, 0x5a, 1);
+    flash_advance_to(&st, mem, mask, st.deadline);
+    assert(mem[mask] == 0x5a && st.eeprom_generation == 1);
+
+    /* A board with an external serial chip has no NOR settings tail. */
+    geo.eeprom_base = 0;
+    flash_init(&st, &geo);
+    flash_write(&st, mem, mask, boundary, 0x40, 2);
+    flash_write(&st, mem, mask, boundary, 0x4567, 2);
+    flash_advance_to(&st, mem, mask, st.deadline);
+    assert(mem[boundary] == 0x45 && st.programs == 1);
+    assert(!st.eeprom_programs && !st.eeprom_generation);
+}
+
 int main(void)
 {
+    persistence();
     FlashState st;
     FlashGeometry geo = { .size = sizeof mem, .eeprom_base = 0x10000 };
     const uint32_t addr = 0x1e000, mask = sizeof mem - 1;
@@ -78,6 +140,7 @@ int main(void)
     assert(st.busy && mem[addr] == 0xff);
     flash_advance_to(&st, mem, mask, 286);
     assert(!st.busy && (st.sr & 0x18u) == 0x18u);
+    assert(st.eeprom_generation && !mem[addr]); /* Vpp loss changed the word */
     assert(st.interrupted_operations == 1u && mem[addr - 1u] == 0xa5);
     st.vpp = 1;
     flash_advance_to(&st, mem, mask, 1000);
@@ -161,7 +224,10 @@ int main(void)
     flash_write(&st, mem, mask, other, 0x40, 2);
     flash_write(&st, mem, mask, other, 0x1234, 2);
     assert(st.busy && st.suspended_erase.valid && (st.sr & 0x40));
+    assert(!st.eeprom_generation);
     flash_advance_to(&st, mem, mask, 2100);
+    uint32_t saved_program = st.eeprom_generation;
+    assert(saved_program);
     assert(mem[other] == 0x12 && mem[other + 1] == 0x34);
     assert(st.suspended && !st.busy && st.pending_kind == 2);
     assert(st.remaining_cycles == 893 && !st.suspended_erase.valid);
@@ -169,8 +235,9 @@ int main(void)
     flash_write(&st, mem, mask, addr, 0xd0, 2);
     assert(st.busy && st.deadline == 3893);
     flash_advance_to(&st, mem, mask, 3892);
-    assert(mem[addr] == 0);
+    assert(mem[addr] == 0 && st.eeprom_generation == saved_program);
     flash_advance_to(&st, mem, mask, 3893);
+    assert(st.eeprom_generation != saved_program);
     assert(mem[addr] == 0xff && mem[other] == 0x12 && !st.busy);
     flash_write(&st, mem, mask, 0, 0x90, 2);
     assert(flash_read(&st, mem, mask, 0, 4, 0) == 0x00898890);

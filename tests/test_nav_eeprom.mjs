@@ -67,6 +67,25 @@ try {
   assert.deepEqual(readFileSync(path('chip')), bytes);
   assert.equal(heap[359], 0xff);
   assert.equal(heap[376], 0xff);
+  // The WASM model permits only documented legacy prefixes. Retain
+  // the rest of the live chip and always export the physical size.
+  chip = 8192;
+  const nsb = {...M, HEAPU8: new Uint8Array(9000).fill(0xbc),
+    _dct3_web_i2c_eeprom_prefix: n => n === 2048 || n === 4096,
+    cwrap: () => () => '5190'};
+  for (const n of [2048, 4096, 8192]) {
+    const data = Buffer.alloc(n, n / 1024);
+    overlayEeprom(nsb, C, input(data));
+    saveEeprom(nsb, C, path('legacy-' + n), 'initial');
+    const out = readFileSync(path('legacy-' + n));
+    assert.equal(out.length, chip);
+    assert.deepEqual(out.subarray(0, n), data);
+    assert.deepEqual(out.subarray(n), Buffer.alloc(chip - n, 0xbc));
+  }
+  for (const n of [0, 4095, 4097, 8193])
+    assert.throws(() => overlayEeprom(nsb, C, input(Buffer.alloc(n))), /size/);
+  assert.throws(() => overlayEeprom({...nsb, _dct3_web_i2c_eeprom_prefix: () => 0},
+    C, input(Buffer.alloc(4096))), /size/);
   chip = 153;
   assert.throws(() => saveEeprom(M, C, path('invalid'), 'end'), /No valid EEPROM/);
 } finally {

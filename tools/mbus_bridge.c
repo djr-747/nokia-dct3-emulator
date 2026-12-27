@@ -10,7 +10,7 @@
 #include "mbus_bridge.h"
 #include "serial_port.h"
 #include "hw/mad2/mad2.h"
-#include "hw/mbus/mbus.h"   // mbus_rx_push, mbus_tx_out_pop, mbus_rx_count
+#include "hw/mbus/mbus.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +27,7 @@
 #define HOSTBUF_SZ 1024u
 static uint8_t  g_hostbuf[HOSTBUF_SZ];
 static unsigned g_hb_head, g_hb_tail;     // count = tail-head
+static MbusServicePeer g_peer;
 static int      g_echo;
 static long     g_log = -1;
 
@@ -66,6 +67,7 @@ static int open_tnt_pair(int echo) {
 int mbus_bridge_open(const char* port, int echo) {
     g_echo = echo;
     g_hb_head = g_hb_tail = 0;
+    g_peer = (MbusServicePeer){0};
     if (g_log < 0) g_log = getenv("MBUSLOG") ? 1 : 0;
     int fd;
     if (port && *port) {
@@ -111,23 +113,15 @@ int mbus_bridge_open(const char* port, int echo) {
 }
 
 void mbus_bridge_feed(struct Mad2* m) {
-    if (!m) return;
-    // staging -> phone: dribble ONE byte per emptied RX FIFO while the receiver is enabled
-    // (ctrl bit6), mirroring the MBUSFRAME path byte-for-byte (same FIQ2 assertion). Called
-    // every step: the firmware's RX-enable can open only briefly between bytes, and a byte
-    // must land the instant the FIFO drains — a periodic (every-N-steps) feed would skip
-    // past those windows and the firmware's frame parser would never assemble the frame.
-    if (g_hb_head != g_hb_tail && mbus_rx_enabled(&m->mbus) && mbus_rx_count(&m->mbus) == 0) {
-        uint8_t b = g_hostbuf[g_hb_head++ % HOSTBUF_SZ];
-        mbus_rx_push(&m->mbus, &m->fiq_pending, b);
-        // The trailing @<cycles> is emulated ARM time (m->rtc_mono, ~13 MHz). It is what makes
-        // the log a TIMING reference and not just a byte order: inter-byte spacing within a
-        // frame, and the half-duplex turnaround between the phone's last byte and the tool's
-        // first, are both only visible here. (mbusdec.py's byte regex is unaffected.)
-        if (g_log) fprintf(stderr, "[mbus-bridge]   ->phone 0x%02X (%u staged left) @%llu\n",
-                           b, (unsigned)(g_hb_tail - g_hb_head),
-                           (unsigned long long)m->rtc_mono);
-    }
+    if (!m || g_hb_head == g_hb_tail) return;
+    // Service every instruction so even brief RX windows can drain the
+    // staged frame. Leave the byte queued until the line is available.
+    uint8_t b = g_hostbuf[g_hb_head % HOSTBUF_SZ];
+    if (!mbus_service_write(&g_peer, &m->mbus, m->rtc_mono, &m->fiq_pending, b)) return;
+    g_hb_head++;
+    if (g_log) fprintf(stderr, "[mbus-bridge]   ->phone 0x%02X (%u staged left) @%llu\n",
+                       b, (unsigned)(g_hb_tail - g_hb_head),
+                       (unsigned long long)m->rtc_mono);
 }
 
 void mbus_bridge_poll(struct Mad2* m, int fd) {
@@ -148,10 +142,9 @@ void mbus_bridge_poll(struct Mad2* m, int fd) {
                            n, (unsigned long long)m->rtc_mono);
     }
 
-    // 2) phone -> host: forward everything the firmware has shifted out (the 64-byte TX ring
-    //    holds ~1 byte / 64 steps, so a 256-step drain never overruns).
+    // Forward the handset bytes and start the turnaround at the last one.
     int b;
-    while ((b = mbus_tx_out_pop(&m->mbus)) >= 0) {
+    while ((b = mbus_service_read(&g_peer, &m->mbus, m->rtc_mono)) >= 0) {
         uint8_t ob = (uint8_t)b;
         ssize_t w = write(fd, &ob, 1); (void)w;
         if (g_log) fprintf(stderr, "[mbus-bridge] tool<-phone 0x%02X @%llu\n",
@@ -167,5 +160,6 @@ void mbus_bridge_reboot(void) {
     /* Staged-but-undelivered host bytes belonged to the pre-reset session; the
      * rebooted firmware must not receive them. The fd itself stays open. */
     g_hb_head = g_hb_tail = 0;
+    g_peer = (MbusServicePeer){0};
     if (g_log) fprintf(stderr, "[mbus-bridge] reboot: staging drained, fd kept up\n");
 }

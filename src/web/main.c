@@ -23,6 +23,7 @@
 #include "dsp/mdi/mdi_trace.h" // run-origin ROM tag for [mdi] lines
 #include "host/audio.h"   // EmuHost — the shared HAL observation/input contract
 #include "models/model.h"
+#include "models/mcu_id.h"
 #include "harness/harness.h"                  // shared fault detection + D-06 instruments (plan 04)
 #include "harness/dsp_machine_init.h"
 #include "machine/dsp_domain.h"
@@ -394,18 +395,21 @@ static int web_boot(int defer_identity) {
     FILE* f = fopen("/fw.fls", "rb");
     if (!f) return -1;
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-    if (n <= 0) { fclose(f); return -2; }
+    if (n <= 0 || n > DCT3_RAM_SIZE - DCT3_MCU_BASE) { fclose(f); return -2; }
     uint8_t* b = (uint8_t*)malloc((size_t)n);
     if (!b || fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); fclose(f); return -3; }
     fclose(f);
 
-    // Select the phone profile from the loaded image (autodetect by product code),
-    // falling back to the 3310. Determines the memory map + per-model behaviour.
+    // An erased or truncated MCU directory cannot identify the receiving board.
     g_model = model_detect(b, (uint32_t)n);
+    if (!g_model) {
+        fprintf(stderr, "[web] no supported MCU identification in /fw.fls\n");
+        free(b);
+        return -7;
+    }
     g_nhm5_variants = g_model && g_model == model_by_name("3310") && model_by_name("3315");
     if (!g_nhm5_variants) g_nhm5_use_3315 = 0;
     if (g_nhm5_use_3315) g_model = model_by_name("3315");
-    if (!g_model) g_model = model_default();
 #ifdef DCT3_WEB_COSIM
     g_release_on_input = 1;
 #else
@@ -473,6 +477,7 @@ static int web_boot(int defer_identity) {
     dct3_set_io_range2(g_core, g_model->mem.flash_base,
                        g_model->mem.flash_base + g_model->mem.flash_size);
     dct3_set_io2_fetch_hook(g_core, &g_mach, machine_flash_fetch_words);
+    dct3_set_bus_timing(g_core, g_mach.mad2.model->board.timing);
 
     dct3_boot_at(g_core, g_model->mem.boot_entry);
     g_step = 0;
@@ -1254,29 +1259,7 @@ int dct3_web_tone_hz(void)  { return dct3_tone_hz_at(DCT3_TONE_FREQ_ADDR); }   /
 EMSCRIPTEN_KEEPALIVE
 int dct3_web_tone_hz2(void) { return dct3_tone_hz_at(DCT3_TONE_FREQ2_ADDR); }  // osc2 (DTMF pair)
 
-// Battery (CCONT A/D ch2 Vbatt) and charger (ch5) — let the page set the raw 10-bit
-// ADC reading so a UI slider/toggle drives the on-screen battery bars / charge state.
-// Full battery ~0x2C0; charger absent = 0. Charger-detect lives at firmware 0x2E8CFC.
-EMSCRIPTEN_KEEPALIVE
-void dct3_web_set_battery(int adc) { mad2_set_battery_adc(&g_mach.mad2, (uint16_t)adc); }
-EMSCRIPTEN_KEEPALIVE
-int  dct3_web_get_battery(void)    { return g_mach.mad2.ccont.adc[2]; }
-EMSCRIPTEN_KEEPALIVE
-void dct3_web_set_charger(int adc) { machine_set_charger_adc(&g_mach, (uint16_t)adc); }
-EMSCRIPTEN_KEEPALIVE
-int  dct3_web_get_charger(void)    { return g_mach.mad2.ccont.adc[5]; }
-
-// Wired-headset accessory detect (CCONT A/D ch0).  This is deliberately a
-// hardware input rather than a UI/profile shortcut: the Nokia firmware samples
-// the divider and decides whether and how to announce the accessory.
-EMSCRIPTEN_KEEPALIVE
-void dct3_web_set_headset(int connected)
-{
-    if (!machine_attach_audio_accessory(&g_mach, connected ? DCT3_ACCESSORY_HEADSET : DCT3_ACCESSORY_NONE))
-        mad2_set_headset(&g_mach.mad2, connected);
-}
-EMSCRIPTEN_KEEPALIVE
-int  dct3_web_get_headset(void)           { return g_mach.mad2.ccont.adc[0] < 0x0200u; }
+#include "web/accessories.h"
 
 // SIM card present/absent toggle (modeled GSM test SIM). Setting present=1 makes the
 // SIMI UART deliver an ATR on the firmware's next card activate (and FIQ7 fires on
@@ -1869,7 +1852,7 @@ EMSCRIPTEN_KEEPALIVE uint32_t dct3_web_pcring_cpsr(int i)   { return g_pcring_cp
 
 // Keep the web ABI. T0 and the 15-bit sleep counter are live MMIO projections.
 EMSCRIPTEN_KEEPALIVE
-double dct3_web_t0_ticks(void)  { return (double)g_mach.mad2.timer0_matches; }
+double dct3_web_t0_ticks(void)  { return (double)g_mach.mad2.t0.matches; }
 EMSCRIPTEN_KEEPALIVE
 double dct3_web_t1_edges(void)  { return (double)mad2_sleep_events(g_mach.mad2.rtc_mono); }
 EMSCRIPTEN_KEEPALIVE
@@ -1892,15 +1875,8 @@ int dct3_web_ram(uint32_t addr) { return g_core ? g_core->ram[addr & DCT3_RAM_MA
 EMSCRIPTEN_KEEPALIVE
 uint8_t* dct3_web_ram_ptr(void) { return g_core ? g_core->ram : 0; }
 
-// EEPROM/NVRAM region for browser persistence: the page snapshots
-// ram_ptr()+EE_OFF .. +EE_SIZE to localStorage and overlays it on next boot.
-// dct3_web_eeprom_writes() = count of flash program ops (firmware NVRAM writes);
-// the page saves only when it changes, so it isn't re-encoding the region every
-// frame. The window comes from the ACTIVE profile (g_model->mem) — it is NOT a
-// constant: 2 MB images keep NVRAM at 0x3D0000, but the 4 MB images push it late
-// (3330/5510 0x550000, 3410 0x570000, 5210/8855 0x580000, 7110 0x5D0000). Hardcoding
-// the 3310 window here persisted firmware *code* (not NVRAM) on every 4 MB model and
-// never captured their real EEPROM. The pre-boot fallback matches the 3310 default.
+// The front ends save this CPU-order range from ram_ptr(). The active
+// board supplies both bounds. Before boot use the 3310 window.
 EMSCRIPTEN_KEEPALIVE
 uint32_t dct3_web_eeprom_off(void)   { return g_model ? g_model->mem.eeprom_base : 0x003D0000u; }
 EMSCRIPTEN_KEEPALIVE
@@ -1937,14 +1913,16 @@ int dct3_web_upgrade_saved_eeprom(void)
     return factory_eeprom_upgrade_save(g_model->name, dct3_web_eeprom_overlay(size), size, 0);
 }
 
-// EEPROM "writes" the persistence layer watches = programs that actually landed
-// in the NVRAM partition (>=0x3D0000). This is the faithful auto-save trigger:
-// the page snapshots the region only once the firmware has really committed a
-// record to it (a settings change reaches flash). Programs below eeprom_base
-// (non-EEPROM region) are excluded here, so a write outside the NVRAM partition
-// never spuriously persists.
+// The navigation harness reports programs admitted in the settings
+// partition. This diagnostic can advance before the data changes.
 EMSCRIPTEN_KEEPALIVE
 uint32_t dct3_web_eeprom_writes(void){ return (uint32_t)g_mach.mad2.flash.eeprom_programs; }
+
+// Compare generations to detect a change in the settings array. A guest
+// program request can still be pending. Erase and interrupted operations
+// can change the array without admitting a program.
+EMSCRIPTEN_KEEPALIVE
+uint32_t dct3_web_eeprom_generation(void){ return g_mach.mad2.flash.eeprom_generation; }
 
 // External I2C-EEPROM (24Cxx) persistence for early-MAD2 serial-bus models (5110/…). Unlike the
 // in-flash NVRAM partition above (a region of the flat RAM), this EEPROM is a separate buffer
@@ -1957,6 +1935,17 @@ uint8_t* dct3_web_i2c_eeprom_ptr(void)   { return g_mach.mad2.i2c_eeprom; }
 EMSCRIPTEN_KEEPALIVE
 uint32_t dct3_web_i2c_eeprom_size(void)  { return (g_model && g_model->i2c_eeprom_default)
                                                   ? g_model->i2c_eeprom_size : 0u; }
+/* Earlier releases saved just the low addresses on these receivers.
+ * Keep the remainder of the initialised chip when importing a prefix.
+ * A truncated capture on any other model is still an error. */
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_i2c_eeprom_prefix(size_t length)
+{
+    if (!g_core || !g_model || g_step || !length || length >= dct3_web_i2c_eeprom_size())
+        return 0;
+    return length == g_model->i2c_eeprom_seed_size ||
+           length == g_model->i2c_eeprom_legacy_size;
+}
 EMSCRIPTEN_KEEPALIVE
 uint32_t dct3_web_i2c_eeprom_writes(void){ return g_mach.mad2.i2c_eeprom_writes; }
 
@@ -2003,7 +1992,7 @@ int dct3_web_sim_set_spn(const uint8_t *data, size_t length) {
 // services/identity_provision.c.
 //
 // The result is an ordinary EEPROM change, so the NVRAM persistence already in the page picks
-// it up (dct3_web_eeprom_writes() moves) and saves/exports it like any other. Run it with the
+// it up (dct3_web_eeprom_generation() moves) and saves/exports it like any other. Run it with the
 // phone booted into normal mode; a run that gets no reply times out and says so.
 EMSCRIPTEN_KEEPALIVE
 int dct3_web_reprovision(void)          { return identity_provision_start(&g_mach.mad2); }

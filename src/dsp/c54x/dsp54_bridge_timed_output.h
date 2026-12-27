@@ -35,7 +35,8 @@ typedef struct Dsp54BridgeTimedOutput {
     uint64_t generation;
     uint8_t deadline_valid;
     uint8_t schedule_status;
-    uint8_t reserved[6];
+    uint8_t pending_p0c5; /* observed high since this compare was armed */
+    uint8_t reserved[5];
 } Dsp54BridgeTimedOutput;
 
 static inline uint64_t dsp54_bridge_timed_output_deadline(
@@ -59,6 +60,7 @@ typedef struct Dsp54BridgeTimedOutputEvent {
     uint16_t p31;
     uint16_t p32;
     uint8_t valid_mask;
+    uint8_t p0c5;
     uint64_t deadline_rtc_mono;
     uint64_t delivery_rtc_mono;
     uint64_t generation;

@@ -314,7 +314,7 @@ static void canary_machine(Dct3Machine* pod) {
     m.runtime_identity.cobba_serial[3] = 0xC3u;
     m.mad2.rtc_mono = 0x1122334455667788ull;
     m.mad2.verbose = 7;
-    m.mad2.timer0_matches = 23;
+    m.mad2.t0.matches = 23;
     m.mad2.power_off = 1;
     m.mad2.irq_pending = 0x5Au;
     m.mad2.fiq_pending = 0xA5u;
@@ -326,11 +326,11 @@ static void canary_machine(Dct3Machine* pod) {
 
 static void test_mad2_comp_registry(void) {
     // Structural registry: 11 components (MCORE + 10 owned structs), MAD2
-    // section ver 6. Lengths track the live structs — see the
+    // one version per schema. Lengths track the live structs — see the
     // layout-change contract above.
-    assert(MACHSNAP_VERSION == 13u); // separate SIM card and reader
+    assert(MACHSNAP_VERSION == 20u); // serial EEPROM programming
     assert(MACHSNAP_MAD2_NCOMP == 11u);
-    assert(MACHSNAP_MAD2_VER == 7u);
+    assert(MACHSNAP_MAD2_VER == 13u);
     size_t expect = 16 + MCORE_BYTES
         + 16 + sizeof(((Dct3Machine*)0)->mad2.mbus)
         + 16 + sizeof(((Dct3Machine*)0)->mad2.keypad)
@@ -385,6 +385,15 @@ static void test_mad2_comp_roundtrip(void) {
     // Preserve an in-flight divider change and an acknowledged compare.
     pod.mad2.t0.divider = 31;
     pod.mad2.t0.next_divider = 7;
+    pod.mad2.t0.next_dest = 0x8157;
+    pod.mad2.t0.dest_pending = 1;
+    pod.mad2.int_ctrl = 0x49;
+    pod.mad2.fiq_enable_steps = 1;
+    pod.mad2.ccont.adc_result = 0x2ac;
+    pod.mad2.gensio = (GensioState) {
+        .config = 0x25, .status = GENSIO_RX, .data = 0x74, .period = 12,
+        .deadline = pod.mad2.rtc_mono + 18
+    };
     pod.mad2.t0.reload = pod.mad2.rtc_mono + 456;
     pod.mad2.t0.wait_low = 1;
     pod.mad2.t0.sample = pod.mad2.rtc_mono + 72;
@@ -1033,15 +1042,19 @@ static void test_flash_pending_machine_snapshot(void) {
     assert(core->cpu.prefetch[0] == 0);
     uint64_t due = machine->mad2.flash.deadline;
     assert(due > machine->mad2.rtc_mono);
+    assert(!machine->mad2.flash.eeprom_generation);
     assert(machsnap_write(path, core, machine, 42) == 0);
     flash_advance_to(&machine->mad2.flash, core->ram, DCT3_RAM_MASK, due);
     assert(core->ram[addr] == 0x12 && !machine->mad2.flash.busy);
+    uint32_t committed = machine->mad2.flash.eeprom_generation;
+    assert(committed);
     flash_write(&machine->mad2.flash, core->ram, DCT3_RAM_MASK, addr, 0xffu, 2);
     dct3_refresh_io2_fetch(core);
     dct3_core_force_pc_cpsr(core, profile->mem.boot_entry | 1u, 0x3f, 0);
     assert(core->cpu.prefetch[0] == 0x2042);
     assert(machsnap_load(path, core, machine) == 42);
     assert(core->ram[addr] == 0xff && machine->mad2.flash.busy);
+    assert(!machine->mad2.flash.eeprom_generation);
     assert(machine->mad2.flash.vpp); /* Saved board output, not reset defaults. */
     assert(machine->mad2.flash.deadline == due);
     assert(machine->mad2.rtc_mono == 1000u);
@@ -1052,6 +1065,7 @@ static void test_flash_pending_machine_snapshot(void) {
     assert(core->ram[addr] == 0xff);
     flash_advance_to(&machine->mad2.flash, core->ram, DCT3_RAM_MASK, due);
     assert(core->ram[addr] == 0x12 && core->ram[addr + 1u] == 0x34);
+    assert(machine->mad2.flash.eeprom_generation == committed);
     assert(!machine->mad2.flash.busy);
     unlink(path);
     machine_active_dsp(machine)->destroy(machine->mad2.dsp_backend);
@@ -1062,7 +1076,7 @@ static void test_flash_pending_machine_snapshot(void) {
 
 // Test both sides of the bus write. The two instructions after the store
 // have already been fetched from ROM even when address zero selects RAM.
-static void test_boot_overlay_machine_snapshot(void) {
+static void boot_overlay_machine_snapshot(const ModelProfile *profile) {
     char path[256];
     snapsec_tmp_path(path, sizeof path);
     int fd = mkstemp(path);
@@ -1070,7 +1084,6 @@ static void test_boot_overlay_machine_snapshot(void) {
     close(fd);
     DCT3Core *core = dct3_core_create();
     Dct3Machine *machine = calloc(1, sizeof *machine);
-    const ModelProfile *profile = model_by_name("3310");
     assert(core && machine && profile);
     setenv("DSP54_COSIM", "1", 1);
     assert(machine_init(machine, profile) == DSP54_IMAGE_RESOLVE_OK);
@@ -1082,7 +1095,8 @@ static void test_boot_overlay_machine_snapshot(void) {
     dct3_set_io_range2(core, profile->mem.flash_base,
                        profile->mem.flash_base + profile->mem.flash_size);
     dct3_set_io2_fetch_hook(core, machine, machine_flash_fetch_words);
-    dct3_write32(core, 0, 0xCAFEBABE);
+    dct3_set_bus_timing(core, profile->board.timing);
+    dct3_write32(core, DCT3_ARM_SRAM_BASE, 0xCAFEBABE);
     dct3_write32(core, profile->mem.flash_base, 0x20650F59);
     dct3_write32(core, profile->mem.boot_entry, 0xE3A00042);
     const int steps[] = { 2, 23, 24 };
@@ -1110,14 +1124,105 @@ static void test_boot_overlay_machine_snapshot(void) {
             assert(dct3_set_arm_boot_rom(core, NULL, 0));
         }
         assert(machsnap_load(path, core, machine) == n);
-        assert(core->boot_rom_mapped == mapped);
+        assert(core->boot_rom_mapped == mapped && core->sram_mapped != mapped);
         dct3_run(core, 27 - n);
         assert(!core->boot_rom_mapped && dct3_reg(core, 0) == 0x42);
         assert(dct3_read32(core, 0) == 0xCAFEBABE && core->cpu.cycles == cycles);
+        assert(dct3_read32(core, 0x80000) == dct3_read32(core, DCT3_ARM_SRAM_BASE));
         assert(!core->cpu.cpsr.t && dct3_reg(core, ARM_PC) == profile->mem.boot_entry + 8u);
+    }
+    if (profile->board.timing) {
+        struct ARMCore *cpu = &core->cpu;
+        cpu->memory.store32(cpu, 0x40000, profile->board.product->busc, NULL);
+        assert(core->bus_active && cpu->memory.activeSeqCycles32 == 3);
+        assert(machsnap_write(path, core, machine, 28) == 0);
+        cpu->memory.store8(cpu, 0x40002, 0, NULL);
+        assert(!core->bus_active && cpu->memory.activeSeqCycles32 == 1);
+        assert(!core->boot_rom_mapped && !core->sram_mapped);
+        dct3_write32(core, 0x80000, 0x12233445);
+        assert(machsnap_load(path, core, machine) == 28);
+        assert(core->bus_active && cpu->memory.activeSeqCycles32 == 3);
+        assert(core->sram_mapped && dct3_read32(core, 0x80000) == 0xCAFEBABE);
+        core->cpu.memory.store32(cpu, 0x80000, 0x01020304, NULL);
+        assert(dct3_read32(core, DCT3_ARM_SRAM_BASE) == 0x01020304);
     }
     unlink(path);
     mad2_dsp_backend_destroy(&machine->mad2, machine_active_dsp(machine));
+    free(machine);
+    dct3_core_destroy(core);
+}
+
+static void test_boot_overlay_machine_snapshot(void) {
+    ModelProfile fit;
+    const Dct3BoardRequest r = { .id = "8210-r6-intel" };
+    assert(!dct3_board_resolve(model_by_name("8210"), &r, &fit));
+    boot_overlay_machine_snapshot(model_by_name("3310"));
+    boot_overlay_machine_snapshot(&fit);
+}
+
+static void test_serial_eeprom_machine_snapshot(void) {
+    char path[256];
+    snapsec_tmp_path(path, sizeof path);
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    DCT3Core *core = dct3_core_create();
+    Dct3Machine *machine = calloc(1, sizeof *machine);
+    const ModelProfile *profile = model_by_name("5110");
+    assert(core && machine && profile);
+    setenv("DSP54_COSIM", "1", 1);
+    assert(machine_init(machine, profile) == DSP54_IMAGE_RESOLVE_OK);
+    Mad2 *m = &machine->mad2;
+    m->mem = core->ram;
+    m->mem_mask = DCT3_RAM_MASK;
+    dct3_set_io_hooks(core, machine, profile->mem.io_lo, profile->mem.io_hi,
+                      mad2_read, mad2_write);
+    dct3_set_io_range2(core, profile->mem.flash_base,
+                       profile->mem.flash_base + profile->mem.flash_size);
+    dct3_set_io2_fetch_hook(core, machine, machine_flash_fetch_words);
+    ext_eeprom_preload(m);
+    m->i2c_eeprom[31] = 0x51;
+    m->i2c.active = 1;
+    m->i2c.phase = 2;
+    m->i2c.addr = 16;
+    m->i2c.program = (SerialEepromPage){
+        .base = 16, .valid = 1u << 15, .data = {[15] = 0x7c}
+    };
+    assert(serial_eeprom_valid(&m->i2c, &m->i2c.chip, m->rtc_mono));
+    assert(!machsnap_write(path, core, machine, 31));
+    m->i2c.program.valid = 0;
+    m->i2c.active = 0;
+    m->i2c.chip.page_bytes = 32;
+    assert(machsnap_load(path, core, machine) < 0);
+    assert(m->i2c.chip.page_bytes == 32 && !m->i2c.active);
+    m->i2c.chip.page_bytes = 16;
+    assert(machsnap_load(path, core, machine) == 31);
+    assert(m->i2c.active && m->i2c.program.valid && !m->i2c.program.deadline);
+    ext_eeprom_write(m, 0x20, 0);
+    ext_eeprom_write(m, 0x20, 4);
+    ext_eeprom_write(m, 0x20, 5);
+    assert(m->i2c.program.deadline == 65000 && !m->i2c.active);
+    assert(!machsnap_write(path, core, machine, 32));
+    m->i2c_eeprom[31] = 0;
+    m->i2c.program = (SerialEepromPage){0};
+    assert(machsnap_load(path, core, machine) == 32);
+    assert(m->i2c.program.deadline == 65000 && m->i2c_eeprom[31] == 0x51);
+    m->i2c.program.valid |= 1u << 16;
+    assert(!serial_eeprom_valid(&m->i2c, &m->i2c.chip, m->rtc_mono));
+    m->i2c.program.valid = 1u << 15;
+    m->i2c.program.base = 2048;
+    assert(!machsnap_write(path, core, machine, 33));
+    m->i2c.program.base = 16;
+    core->ram[0x50] ^= 0x32;
+    uint8_t before = core->ram[0x50];
+    assert(machsnap_load(path, core, machine) < 0);
+    assert(core->ram[0x50] == before && m->i2c.program.base == 16);
+    m->rtc_mono = 65000;
+    ext_eeprom_advance(m);
+    assert(m->i2c_eeprom[31] == 0x7c && m->i2c_eeprom_writes == 1);
+    unlink(path);
+    machine_active_dsp(machine)->destroy(m->dsp_backend);
+    unsetenv("DSP54_COSIM");
     free(machine);
     dct3_core_destroy(core);
 }
@@ -1158,6 +1263,12 @@ static void test_c3_lock_setup_machine_snapshot(void) {
     assert(flash_set_reset(st, core->ram, DCT3_RAM_MASK, 0, 1) == 0);
     assert(flash_set_reset(st, core->ram, DCT3_RAM_MASK, 0, 0) == 0);
     assert(!st->lock_setup);
+    st->geo.direct_a21 = 1;
+    core->ram[a] ^= 0x5au;
+    uint8_t before = core->ram[a];
+    assert(machsnap_load(path, core, machine) < 0);
+    assert(st->geo.direct_a21 && !st->lock_setup && core->ram[a] == before);
+    st->geo.direct_a21 = 0;
     assert(machsnap_load(path, core, machine) == 99);
     assert(st->lock_setup && st->wp_high);
     /* The saved half-command consumes its confirmation exactly once. */
@@ -1203,6 +1314,49 @@ static void sharp_snapshot_finish(DCT3Core *core, Dct3Machine *machine) {
     machine->mad2.rtc_mono = machine->mad2.flash.deadline;
     flash_advance_to(&machine->mad2.flash, core->ram, DCT3_RAM_MASK, machine->mad2.rtc_mono);
     assert(!machine->mad2.flash.busy);
+}
+
+static void test_jedec_machine_snapshot(void) {
+    char path[256];
+    snapsec_tmp_path(path, sizeof path);
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    ModelProfile profile;
+    Dct3BoardRequest r = { .chip = "001F00C0@16x4" };
+    assert(!dct3_board_resolve(model_by_name("3310"), &r, &profile));
+    DCT3Core *core = dct3_core_create();
+    Dct3Machine *machine = calloc(1, sizeof *machine);
+    setenv("DSP54_COSIM", "1", 1);
+    assert(core && machine && machine_init(machine, &profile) == DSP54_IMAGE_RESOLVE_OK);
+    machine->mad2.mem = core->ram;
+    machine->mad2.mem_mask = DCT3_RAM_MASK;
+    FlashState *st = &machine->mad2.flash;
+    assert(st->command_set == FLASH_COMMAND_JEDEC && st->geo.revision == NOR_REV_16X4);
+    uint32_t base = st->geo.base, a = base + 2u * 0x5555, b = base + 2u * 0x2aaa;
+    flash_set_vpp(st, core->ram, DCT3_RAM_MASK, 0, 1);
+    flash_write(st, core->ram, DCT3_RAM_MASK, a, 0xaa, 2);
+    assert(st->jedec_step && machsnap_write(path, core, machine, 95) == 0);
+    flash_write(st, core->ram, DCT3_RAM_MASK, base, 0xf0, 2);
+    assert(!st->jedec_step && machsnap_load(path, core, machine) == 95);
+    flash_write(st, core->ram, DCT3_RAM_MASK, b, 0x55, 2);
+    flash_write(st, core->ram, DCT3_RAM_MASK, a, 0xa0, 2);
+    core->ram[base] = core->ram[base + 1] = 0xff;
+    flash_write(st, core->ram, DCT3_RAM_MASK, base, 0x1234, 2);
+    assert(st->busy && flash_read(st, core->ram, DCT3_RAM_MASK, base, 2, 0) == 0x80);
+    assert(machsnap_write(path, core, machine, 96) == 0);
+    flash_advance_to(st, core->ram, DCT3_RAM_MASK, st->deadline);
+    assert(!st->busy && core->ram[base] == 0x12);
+    assert(machsnap_load(path, core, machine) == 96);
+    assert(st->busy && core->ram[base] == 0xff);
+    assert(flash_read(st, core->ram, DCT3_RAM_MASK, base, 2, 0) == 0xc0);
+    flash_advance_to(st, core->ram, DCT3_RAM_MASK, st->deadline);
+    assert(!st->busy && !st->mode && core->ram[base] == 0x12 && core->ram[base + 1] == 0x34);
+    unlink(path);
+    machine_active_dsp(machine)->destroy(machine->mad2.dsp_backend);
+    unsetenv("DSP54_COSIM");
+    free(machine);
+    dct3_core_destroy(core);
 }
 
 static void test_sharp_machine_snapshot(void) {
@@ -1367,8 +1521,10 @@ void test_sim_handset(void);
 int main(void) {
     test_sim_handset();
     test_cobba_link_port_exclusion();
+    test_serial_eeprom_machine_snapshot();
     test_c3_lock_setup_machine_snapshot();
     test_sharp_machine_snapshot();
+    test_jedec_machine_snapshot();
     test_loader_rejects_noncurrent();
     test_arm_roundtrip();
     test_mad2_rebind();

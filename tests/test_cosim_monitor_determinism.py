@@ -64,14 +64,14 @@ PROFILE_DEFAULTS = {
         "firmware": "firmware/6150/NSM-1/v5.23/Nokia 6150 NSM-1 v5.23 A.fls",
         "step": 60000000,
         "physical": True,
-        # NSM-1 v5.23, native C54x. With the shared MAD2 frame timer
-        # the signal-strength scan completes later. Monitor off and on
-        # both deliver the same LU payload and the same two reads,
-        # still 297 steps apart. Pin the actual frame and cursor values.
-        "lu_consumes": [(169, 170, 59217362), (170, 187, 59217659)],
+        # NSM-1 v5.23, native C54x. Polling the serial EEPROM through
+        # 29 page writes changes the scan phase and two earlier reports.
+        # Both monitor modes deliver the same LU frames and ACK payload.
+        # The two cursor reads are still 297 instructions apart.
+        "lu_consumes": [(147, 148, 59394452), (148, 165, 59394749)],
         "lu_block_fn": 2754,
         "lu_delivery_fn": 2757,
-        "ack_step": 59400097,
+        "ack_step": 59577187,
         "ack_data": "00800321012B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B",
     },
 }
@@ -166,22 +166,28 @@ LIVE_PEER_SCRIPT = OUTDIR / "live-peer-status.script"
 # writer leaves both host bindings zero in the machine pod.
 # MAD2 v7 replaces the old Timer0 mirrors. The compiled layout moves
 # every range below eight bytes earlier. The separate RF image is unchanged.
-MCORE_LEN = 515280
-MCORE_COBBA_RF = (254680, 506296)       # reserved; authoritative COBBA follows
+# MAD2 v8 adds eight bytes of NOR state ahead of all ranges below.
+# All JEDEC command and polling state remains in the comparison.
+# MAD2 v11 adds the GENSIO receive latch and guest-clock deadline.
+# The extra 16 bytes stay in the comparison before these host fields.
+# MAD2 v13 moves these fields by 96 bytes on the measured ABI. Keep
+# the serial EEPROM geometry, page latch and deadline in the comparison.
+MCORE_LEN = 515400
+MCORE_COBBA_RF = (254800, 506416)       # reserved; authoritative COBBA follows
 # Exact host-only Mad2 audio fields that differ when the SDL sink is attached.
 # Keep the surrounding mixer/RF/audio state in the comparison.
 MCORE_AUDIO_HOST_FIELDS = [
-    (248672, 248680),                    # pcm_rate (double)
-    (248680, 248688),                    # audio_last_cyc
-    (248688, 248696),                    # audio_last_codec_cyc (stale-carrier cursor)
-    (248696, 248704),                    # audio_rf_last_cyc
-    (248740, 248741),                    # pcm_codec_seen
+    (248792, 248800),                    # pcm_rate (double)
+    (248800, 248808),                    # audio_last_cyc
+    (248808, 248816),                    # audio_last_codec_cyc (stale-carrier cursor)
+    (248816, 248824),                    # audio_rf_last_cyc
+    (248860, 248861),                    # pcm_codec_seen
 ]
-MCORE_PCM_SOURCE = (250632, 250648)    # Mad2 host input callback/latch
-MCORE_DSP_SELECT = (250648, 250656)    # DspOps host function-table pointer
-MCORE_DSP_CACHE = (512784, 515264)      # derived DspHostServices cache/pointers
-MCORE_BUZZER_SINK = (515264, 515272)
-MCORE_CODEC_SINK = (515272, 515280)
+MCORE_PCM_SOURCE = (250752, 250768)    # Mad2 host input callback/latch
+MCORE_DSP_SELECT = (250768, 250776)    # DspOps host function-table pointer
+MCORE_DSP_CACHE = (512904, 515384)      # derived DspHostServices cache/pointers
+MCORE_BUZZER_SINK = (515384, 515392)
+MCORE_CODEC_SINK = (515392, 515400)
 COBBA_FISH_FRAMES_PTR = (112608, 112616)  # tch_audio.fish_frames host pointer
 
 DSP_HEADER = 16
@@ -200,10 +206,10 @@ DSP_HEADER = 16
 # before comparing architectural state, just as for the MU4 board.
 # v61 replaces the old nested interpreter dump with a pointer-free
 # device image. v62 includes ROM4 PRAM. v63 removes retired host slots.
-# v74 still stores the bridge, the coded xCCH collector and device
-# image in that order. Its bridge uses the shared timer and request state.
-DSP_VERSION = 74
-MCORE_RUNTIME_IDENTITY = (250660, 250679)  # current typed 19-byte member
+# v76 records the board clock source in the bridge, followed by the
+# coded xCCH collector and the device as before.
+DSP_VERSION = 76
+MCORE_RUNTIME_IDENTITY = (250780, 250799)  # current typed 19-byte member
 
 # These host wiring fields must be zero in the image. Their offsets and
 # widths are compiler-derived from production structures, not snapshots.

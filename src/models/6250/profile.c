@@ -2,7 +2,7 @@
 // DCT3 (2000) with an in-flash EEPROM partition, 96x60 graphic display, ROM-6 DSP. Clone of
 // src/models/6210/profile.c (closest analogue) with per-build differences:
 //
-//   1. Ident "NHM-3" (no canonical 0x1FC header in the image; whole-image string match).
+//   1. The MCU directory identifies NHM-3.
 //   2. verdict re-located for v5.00 (the 6210 v5.56 gate sig doesn't match this older build;
 //      found by a raw scan for the gate SHAPE — see .fw comment).
 //

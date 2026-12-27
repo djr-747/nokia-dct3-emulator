@@ -30,6 +30,7 @@ uint8_t ctsi_t0_countdown(const CtsiTimer0 *t, uint64_t now);
 void ctsi_t0_write_div(CtsiTimer0 *t, uint64_t now, uint8_t value);
 void ctsi_t0_rearm(CtsiTimer0 *t, uint64_t now, bool cleared);
 bool ctsi_t0_service(CtsiTimer0 *t, uint64_t now);
+void ctsi_t0_commit_dest(CtsiTimer0 *t, uint64_t now, uint8_t *fiq);
 
 /* MAD2 I/O window (the 0x20000 MMIO page) + register offsets within it. The
  * DSP shared-RAM mailbox addresses are per-model and live in m->fw. */

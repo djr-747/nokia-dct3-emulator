@@ -2,12 +2,9 @@
 // models just differ in how peripherals attach. Two hard differences from the 2 MB family:
 //
 //   1. 1 MB flash (MCU+PPM only) — NO in-flash EEPROM partition. The EEPROM is an EXTERNAL
-//      24C16 serial chip, and the CCONT power ASIC is ALSO reached over a bit-banged serial
-//      bus rather than the later memory-mapped GENSIO. Modelled by the serial BusOps
-//      (mad2_bus_serial) + the gensio/keypad/lcd port DATA below — no platform fork.
-//   2. The MCU version header is NOT at the canonical flash 0x1FC (it sits at file
-//      0x94070 / addr 0x294070). flash[0x1FC] is code, so model_detect falls back to a
-//      whole-image search for the ident string — 1 MB + "NSE-1" is unambiguous.
+//      24C16 serial chip on the I2C lines. CCONT and the LCD use the earlier
+//      GENSIO layout. Each has its own select and register addresses.
+//   2. The NSE-1 v5.30 directory points to its MCU version at file offset 0x94070.
 //
 // The DCT3 RTOS/MMI core is shared with the 3310 (the sigs resolve), so our ARM core runs
 // it; RAM is shifted ~0x10000 down vs the 3310 (sim_gate 0x10FD22 vs ~0x11Fxxx). Boots to
@@ -35,7 +32,7 @@ const ModelProfile model_5110 = {
         .mmio_base   = 0x00020000u,
         .mmio_size   = 0x00000100u,
         // EXTERNAL EEPROM (serial chip) — there is no flash EEPROM region. eeprom_base 0
-        // signals "no in-flash partition"; the EEPROM lives on the I/O 0x28-0x2D serial bus.
+        // signals "no in-flash partition"; the EEPROM uses GENIO at 0x20 and 0x24.
         .eeprom_base = 0,
         .eeprom_size = 0,
     },
@@ -92,13 +89,7 @@ const ModelProfile model_5110 = {
         .pack = DCT3_BATTERY_PACK_BLS2_900,
     },
     .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
-    // Bit-banged serial CCONT ports (vs the later memory-mapped GENSIO 0x2C/0x6C/0x2D).
-    // CC_RD 0x2D is a READ; it does not collide with the later START 0x2D (a write)
-    // — ccont_r matches on reads only. The serial bus self-frames via CFG 0x28 (no START).
-    .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
-    // Early-MAD2 serial-attached transport: external 24C16 EEPROM I2C + GENSIO bus
-    // status (BusOps, not a flag —). The CCONT/keypad/LCD PORTS are
-    // the gensio/keypad/lcd spec data above; this owns the EEPROM lines + status.
+    .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
     .asic = {
@@ -161,9 +152,6 @@ const ModelProfile model_5110 = {
     .boot = {
         },
     .ident = {
-        // String-only match: the harness calls model_detect with a fixed 0x400000 length
-        // (boot_trace.c), so a 1 MB flash_size would never equal it. "NSE-1" is unique to
-        // the 5110 (header isn't at 0x1FC -> whole-image search finds it in the first 1 MB).
         .match = "NSE-1",
         .flash_size = 0,
     },

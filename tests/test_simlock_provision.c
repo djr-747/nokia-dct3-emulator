@@ -378,8 +378,8 @@ static void test_nsb_ordering(void) {
     prof.identity.imei14 = "49015420519001";
     prof.mem.flash_base = 0;
     prof.mem.flash_size = 0x100000u;
-    prof.i2c_eeprom_size = 2048;
-    prof.eeprom_lowrec = &LOWREC_VERBATIM;
+    prof.i2c_eeprom_size = 4096;
+    prof.eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 1, .simlock_pairs = 10 };
     faid.identity_off = 0x000C;
     faid.secstate_off = 0x04A8;
     faid.seclevel_off = 0x04CF;

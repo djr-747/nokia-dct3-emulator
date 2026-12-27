@@ -4,17 +4,20 @@
 #include <SDL.h>
 #include "machine/machine.h"
 
-static inline const char *gui_accessory_help(Dct3Machine *m, bool *stereo_inserted)
+typedef struct {
+    bool present, stereo, line_in;
+} GuiMu4Jacks;
+
+static inline const char *gui_accessory_help(Dct3Machine *m, GuiMu4Jacks *jacks)
 {
-    *stereo_inserted = false;
+    *jacks = (GuiMu4Jacks){0};
     const Dct3AudioConnector connector = machine_audio_connector(m);
     if (connector == DCT3_AUDIO_CONNECTOR_UNMODELED)
         return NULL;
     if (connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET) {
-        bool stereo;
-        if (machine_mu4_stereo(m, &stereo)) {
-            *stereo_inserted = stereo;
-            return stereo ? "Ctrl+F10 Unplug HDD-2 stereo" : "F10 HDC-5 / Ctrl+F10 HDD-2";
+        if (machine_mu4_stereo(m, &jacks->stereo) && machine_mu4_line_in(m, &jacks->line_in)) {
+            jacks->present = true;
+            return NULL; /* The monitor shows individual socket buttons. */
         }
         return machine_audio_accessory(m) == DCT3_ACCESSORY_HEADSET ? "F10 Unplug HDC-5" : "F10 Attach HDC-5";
     }
@@ -56,6 +59,15 @@ static inline bool gui_accessory_key(Dct3Machine *m, SDL_Keycode key, bool down,
             if (changed && inserted)
                 stereo_unplugged();
         }
+        return true;
+    }
+    /* Always let F11 up release a held headset button, even if Ctrl
+     * was pressed after the button went down. */
+    if (connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET && key == SDLK_F11 &&
+        down && (modifiers & KMOD_CTRL)) {
+        bool inserted;
+        if (machine_mu4_line_in(m, &inserted))
+            machine_set_mu4_line_in(m, !inserted);
         return true;
     }
     if (key == SDLK_F11 && connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM &&

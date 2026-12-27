@@ -82,6 +82,25 @@ static void test_rom6_mu4_ack_retirement(void)
     CHECK(dsp_boot_rom6_take_mu4_data(data, frame, sizeof frame) == 15u);
     CHECK(mu4_fbus_application_request(frame, 15u) == 5u);
 
+    /* The spare MDI byte must never reach the controller, even when
+     * the record wraps or the sender has left a non-zero byte there. */
+    data[BOOT_MDI_SEND_HEAD] = BOOT_MDI_SEND_TAIL - 1u;
+    data[7] = 0x41ffu;
+    data[0] = 0x1e0cu;
+    CHECK(!dsp_boot_rom6_take_mu4_wire(data, frame, sizeof frame));
+    data[0] = 0x1e28u;
+    CHECK(!dsp_boot_rom6_take_mu4_wire(data, frame, 17u));
+    CHECK(data[BOOT_MDI_SEND_HEAD] == BOOT_MDI_SEND_TAIL - 1u);
+    CHECK(dsp_boot_rom6_take_mu4_wire(data, frame, sizeof frame) == 18u);
+    CHECK(data[BOOT_MDI_SEND_HEAD] == 8u);
+    CHECK(frame[14] == 0x41 && !frame[15]);
+    for (unsigned i = 0; i < 2; ++i) {
+        uint8_t checksum = 0;
+        for (unsigned j = i; j < 18; j += 2)
+            checksum ^= frame[j];
+        CHECK(checksum == 0);
+    }
+
     /* A real 2C reply is needed to release the CMT request semaphore.
      * The McBSP and FBUS link ACKs alone do not release it. */
     uint16_t volume[] = {9, 0x54, 1, 10, 4};
@@ -127,6 +146,10 @@ static void test_rom6_mu4_ack_retirement(void)
     CHECK(shared[BOOT_MDI_SEND_HEAD] == head);
 
     shared[1] = 0x007fu;
+    CHECK(dsp_boot_rom6_take_mu4_wire(shared, frame, sizeof frame) == 10u);
+    const uint8_t wire_ack[] = {0x1e, 0x28, 0, 0x7f, 0, 2, 0, 1, 0x1e, 0x54};
+    CHECK(!memcmp(frame, wire_ack, sizeof wire_ack));
+    shared[BOOT_MDI_SEND_HEAD] = head;
     CHECK(dsp_boot_rom6_mu4_retire_ack(shared, NULL));
     CHECK(shared[BOOT_MDI_SEND_HEAD] == 5u);
 

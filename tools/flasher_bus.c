@@ -44,12 +44,7 @@ static uint32_t serial_read(void *ctx, uint32_t pc, uint32_t addr, int size, uin
     if (addr >= b->flash.geo.base) {
         if (addr - b->flash.geo.base >= b->flash.geo.size) return 0; /* no second chip */
         uint32_t a = flash_address(b, addr);
-        flash_advance_to(&b->flash, b->cpu->ram, DCT3_RAM_MASK, cycles(b));
-        if (a != addr) {
-            value = 0;
-            for (int i = 0; i < size; ++i) value = (value << 8) | b->cpu->ram[a + i];
-        }
-        return flash_read(&b->flash, b->cpu->ram, DCT3_RAM_MASK, a, size, value);
+        return flash_read_at(&b->flash, b->cpu->ram, DCT3_RAM_MASK, cycles(b), a, size);
     }
     if (addr == MAD2_ID) return b->asic;
     if (addr == 0x2006d) return 7; /* MAD2 GENSIO ready, as on the normal machine */

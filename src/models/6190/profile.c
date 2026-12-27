@@ -1,11 +1,9 @@
 // Nokia 6190 model profile — NSB-3, the US 1900 MHz sibling of the 6110 (NSE-3). Same board
 // family: 1 MB flash (MCU+PPM only, NO in-flash EEPROM), external serial-bus EEPROM + CCONT
-// on the bit-banged serial bus, PCD8544 84x48, NSM Family-A key layout. Clone of
+// on the early GENSIO port, PCD8544 84x48, NSM Family-A key layout. Clone of
 // src/models/6110/profile.c with per-build differences:
 //
-//   1. Ident "NSB-3" (header not at flash 0x1FC; whole-image string match, like the 6110).
-//      NOTE: the NSB-3 image embeds a stray "NSE-3" string, so this profile MUST be
-//      registered BEFORE the 6110 in model.c (first-match-wins).
+//   1. The MCU directory identifies NSB-3.
 //   2. NSB-3 uses an 8 KiB factory image. Records extend to 0x1950 (exclusive).
 //   3. Security + calibration provisioning ported verbatim from NSB-1 v6.71
 //      (eeprom_faid + nsb_cksum_*): both NSB builds validate the same blob layout.
@@ -68,7 +66,7 @@ const ModelProfile model_6190 = {
     },
     .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
-    .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
+    .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,
     .asic = {
         .hookdet_mask = 0x02,
@@ -127,9 +125,10 @@ const ModelProfile model_6190 = {
     .serve_defer = 5,               // strict revalidator like the 8810.
     .i2c_eeprom_default = EE_NSB3,
     .i2c_eeprom_size    = EE_NSB3_LEN,
+    .i2c_eeprom_legacy_size = 2048u,
     .i2c_two_byte_addr  = 1,
     // NSB-3 v6.13 ships {70 16} verbatim (measured: transmit == stored, pad nonzero).
-    .eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 1 },
+    .eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 1, .simlock_pairs = 10 },
     // Security-settings provisioning, ported verbatim from NSB-1 v6.71: both
     // NSB builds validate the same low record layout (identity 0x000C,
     // secstate record 0x0701, seclevel inside 0x0702). Re-derives the checksum

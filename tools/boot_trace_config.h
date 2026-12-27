@@ -33,6 +33,7 @@
 /* One raw string slot per knob. Field name is the lowercased knob name. */
 typedef struct BootTraceConfig {
     const char *audio_accessory; /* AUDIO_ACCESSORY */
+    const char *board; /* BOARD */
     const char *bsi; /* BSI */
     const char *btemp; /* BTEMP */
     const char *call; /* CALL */
@@ -64,6 +65,9 @@ typedef struct BootTraceConfig {
     const char *dsp54_cosim; /* DSP54_COSIM */
     const char *mu4_dir; /* MU4_DIR */
     const char *mu4_state; /* MU4_STATE */
+    const char *mu4_msp430; /* MU4_MSP430 */
+    const char *mu4_maskrom; /* MU4_MASKROM */
+    const char *mu4_line_wav; /* MU4_LINE_WAV */
     const char *hle_cold_boot; /* HLE_COLD_BOOT */
     const char *dsp54_exec_toggle_at; /* DSP54_EXEC_TOGGLE_AT */
     const char *dsp54_lu_timeout_dump; /* DSP54_LU_TIMEOUT_DUMP */
@@ -175,6 +179,7 @@ typedef struct BootTraceConfig {
     const char *mbusframe; /* MBUSFRAME */
     const char *mbusgap; /* MBUSGAP */
     const char *mbuslog; /* MBUSLOG */
+    const char *i2clog; /* I2CLOG */
     const char *mbuspoll_cyc; /* MBUSPOLL_CYC */
     const char *mbusport; /* MBUSPORT */
     const char *mbuspty; /* MBUSPTY */
@@ -264,7 +269,7 @@ typedef struct BootTraceConfigEntry {
     const char *dflt;      /* NULL for every knob (absent == NULL) */
 } BootTraceConfigEntry;
 
-#define BOOT_TRACE_CONFIG_KNOB_COUNT 218
+#define BOOT_TRACE_CONFIG_KNOB_COUNT 223
 
 #define BOOT_TRACE_EXEC_TOGGLE_MAX 16u
 

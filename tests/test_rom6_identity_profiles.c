@@ -38,8 +38,10 @@ const DspOps mad2_dsp_rom6;
 // fields only, never dereferenced): its key lines (models/5510/keymap.c) and
 // its EXT-UI bus peer (hw/extui/extui.c, which would drag in mbus).
 #include "models/5510/keymap.h"
+#include "models/5510/mu4.h"
 #include "hw/extui/extui.h"
 const KeyLine keylines_5510[1];
+const Mu4Profile mu4_npm5;
 const struct BusOps extui_bus_ops;
 // Stand-ins for the NSK/NSB serial-bus profiles' descriptor references
 // (never dereferenced here): the early-MAD2 serial bus and the ROM-4 HLE DSP.
@@ -53,6 +55,7 @@ extern const ModelProfile model_8850;
 extern const ModelProfile model_3330;
 extern const ModelProfile model_3350;
 extern const ModelProfile model_3390;
+extern const ModelProfile model_3395;
 extern const ModelProfile model_3410;
 extern const ModelProfile model_5210;
 extern const ModelProfile model_5510;
@@ -94,11 +97,11 @@ int main(void) {
     const ModelProfile* verified[] = { &model_3310, &model_8210, &model_8850,
         &model_3330, &model_3350, &model_3410, &model_5210, &model_5510,
         &model_8250, &model_8855, &model_6210, &model_6250, &model_8890,
-        &model_8290, &model_2100, &model_3390 };
+        &model_8290, &model_2100, &model_3390, &model_3395 };
     const char* names[] = { "3310", "8210", "8850",
         "3330", "3350", "3410", "5210", "5510",
         "8250", "8855", "6210", "6250", "8890",
-        "8290", "2100", "3390" };
+        "8290", "2100", "3390", "3395" };
     const uint8_t expected_cobba[][4] = {
         {0x00, 0x33, 0x10, 0x42}, {0x00, 0x82, 0x10, 0x42},
         {0x00, 0x88, 0x50, 0x42}, {0x00, 0x33, 0x30, 0x42},
@@ -108,6 +111,7 @@ int main(void) {
         {0x00, 0x62, 0x10, 0x42}, {0x00, 0x62, 0x50, 0x42},
         {0x00, 0x88, 0x90, 0x42}, {0x00, 0x82, 0x90, 0x42},
         {0x00, 0x21, 0x00, 0x42}, {0x00, 0x33, 0x90, 0x42},
+        {0x00, 0x33, 0x95, 0x42},
     };
     const Dsp54RfTopology topologies[] = {
         DSP54_RF_TOPOLOGY_HAGAR, DSP54_RF_TOPOLOGY_HAGAR,
@@ -118,6 +122,7 @@ int main(void) {
         DSP54_RF_TOPOLOGY_HAGAR, DSP54_RF_TOPOLOGY_HAGAR,
         DSP54_RF_TOPOLOGY_HAGAR, DSP54_RF_TOPOLOGY_HAGAR,
         DSP54_RF_TOPOLOGY_HAGAR, DSP54_RF_TOPOLOGY_HAGAR,
+        DSP54_RF_TOPOLOGY_HAGAR,
     };
     for (size_t i = 0; i < sizeof verified / sizeof *verified; ++i) {
         assert(!strcmp(verified[i]->name, names[i]));

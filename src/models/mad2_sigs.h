@@ -153,6 +153,10 @@ extern const SigResolve MAD2_SIGS_MMCAMP[];
 extern const SigResolve MAD2_SIGS_3390[];
 #define MAD2_N_SIGS_3390 2
 
+// NPB-1BB v4.03 uses a separate serving byte.
+extern const SigResolve MAD2_SIGS_3395[];
+#define MAD2_N_SIGS_3395 1
+
 // 3330/3350 camp-publisher overlays (wired via ModelProfile.sigs3). Same
 // MMCAMP block shape, per-model addends — the CALL_STATUS struct drifts by one
 // per model while the record SET is shared (same burst values, shifted):

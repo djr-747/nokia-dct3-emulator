@@ -77,6 +77,14 @@ static void test_thumb_wait_decode(void)
     dct3_set_io_hooks(core, NULL, gate - 1u, gate + 1u, read_flash, NULL);
     assert(!dct3_thumb_wait_decode(core, 6u, &wait));
     dct3_set_io_hooks(core, NULL, 0, 0, NULL, NULL);
+    /* The native batch reads this address directly. A ROM page
+     * cannot supply the byte. After remap use the physical RAM index. */
+    core->cpu.gprs[3] = 0x82803 - 6;
+    dct3_map_arm_boot_rom(core, true);
+    assert(!dct3_thumb_wait_decode(core, 6u, &wait));
+    core->cpu.memory.store8(&core->cpu, DCT3_BUSC + 2, 0x65, NULL);
+    assert(dct3_thumb_wait_decode(core, 6u, &wait));
+    assert(wait.gate == 0x102803);
     dct3_write16(core, loop + 4u, 0xd0fcu); /* BEQ into the loop */
     assert(!dct3_thumb_wait_decode(core, 6u, &wait));
     dct3_write16(core, loop + 4u, 0xd0f0u);
@@ -141,9 +149,31 @@ int main(void) {
         assert(f.core->cpu.prefetch[0] == 0x00800080);
         dct3_core_force_pc_cpsr(f.core, thumb | 1, 0x3f, 0);
         assert(f.core->cpu.prefetch[0] == 0x0080);
-        dct3_map_arm_boot_rom(f.core, false);
+        /* Release the ROM through the repeated bus controller.
+         * The same SRAM routine must execute while the chip returns
+         * status, a sparse ID and then the normal array. */
+        dct3_write32(f.core, 0x102800, 0xe3a0302a); /* MOV r3,#42 */
+        dct3_write16(f.core, 0x102804, 0x232b);     /* MOV r3,#43 */
+        f.core->cpu.memory.store8(&f.core->cpu, 0xc0002, 0x65, NULL);
+        assert(f.core->cpu.memory.load8(&f.core->cpu, DCT3_BUSC + 2, NULL) == 0x65);
         dct3_core_force_pc_cpsr(f.core, arm, 0x1f, 0);
         assert(f.core->cpu.prefetch[0] == 0x00800080);
+        dct3_core_force_pc_cpsr(f.core, 0x82800, 0x1f, 0);
+        dct3_step(f.core);
+        assert(dct3_reg(f.core, 3) == 42);
+        command(&f, geo.base, 0x90);
+        dct3_core_force_pc_cpsr(f.core, geo.base, 0x1f, 0);
+        assert(f.core->cpu.prefetch[0] == 0x00898890);
+        dct3_core_force_pc_cpsr(f.core, 0x2805, 0x3f, 0);
+        dct3_step(f.core);
+        assert(dct3_reg(f.core, 3) == 43);
+        command(&f, geo.base, 0xff);
+        assert(!f.core->cpu.memory.fetchOverrideRead);
+        dct3_core_force_pc_cpsr(f.core, 0x82800, 0x1f, 0);
+        dct3_step(f.core);
+        assert(dct3_reg(f.core, 3) == 42);
+        dct3_core_force_pc_cpsr(f.core, arm, 0x1f, 0);
+        assert(f.core->cpu.prefetch[0] == 0xe3a00011);
     }
     command(&f, geo.base, 0xff);
 

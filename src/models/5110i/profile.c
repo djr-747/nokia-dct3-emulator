@@ -1,16 +1,14 @@
 // Nokia 5110i model profile — NSE-2, the cost-reduced 5110 refresh. Same board family as the
-// 5110 (NSE-1): external serial 24C32 EEPROM + CCONT on the bit-banged serial bus, PCD8544
+// 5110 (NSE-1): external serial EEPROM + CCONT on the early GENSIO port, PCD8544
 // 84x48, 5110 keypad — but a 2 MB flash (vs the NSE-1's 1 MB). Clone of
 // src/models/5110/profile.c with per-build differences:
 //
-//   1. Ident "NSE-2" (header not at flash 0x1FC; whole-image string match). NOTE: the NSE-2
-//      image embeds a stray "NSE-1" string, so this profile MUST be registered BEFORE the
-//      5110 in model.c (first-match-wins). A genuine 5110 image carries no "NSE-2".
+//   1. The MCU directory identifies NSE-2.
 //   2. flash_size 2 MB.
-//   3. ROM-4 HLE DSP on BOTH native and web — the C54x co-sim backend loads the *5110's*
-//      recovered DSP image, canonical only for the 5110 v5.30 build, so the 5110i uses
-//      mad2_dsp_rom4.
+//   3. The fallback responder is ROM4. A native COSIM=1 start selects
+//      the ROM4 C54x program for NSE-2 v5.53.
 //   4. NSE-2 uses a 4 KiB factory image. Records extend to 0x94c (exclusive).
+//      MCU v5.51 and v5.53 address 8 KiB. The physical fit is unresolved.
 //
 // Per-build RAM/code addresses below were gen_sig-ported from 5110 v5.30 and literal-confirmed
 // in disfw against BOTH library builds. The profile pins v5.53 (the newest, what `./run 5110i`
@@ -79,7 +77,7 @@ const ModelProfile model_5110i = {
     },
     .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
-    .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
+    .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,
     .asic = {
         .hookdet_mask = 0x02,
@@ -121,12 +119,13 @@ const ModelProfile model_5110i = {
         .match = "NSE-2",
         .flash_size = 0,
     },
-    .dsp = &mad2_dsp_rom4,            // ROM-4 HLE on native + web (no 5110-image C54x cosim)
+    .dsp = &mad2_dsp_rom4,            // ROM4 responder when co-simulation is disabled
     .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
     .rf_topology = DSP54_RF_TOPOLOGY_PLUSSA_CRFU,  // NSE-2 = cost-reduced NSE-1, same CCONT/serial bus as 5110
     .i2c_eeprom_default = EE_NSE2,
     .i2c_eeprom_size    = EE_NSE2_LEN,
+    .i2c_eeprom_legacy_size = 2048u,
     .i2c_two_byte_addr  = 1,
     // NSE-2 places settings at 0x04A8. Keep the security checksum and
     // level tied to this model’s directory even when importing old saves.

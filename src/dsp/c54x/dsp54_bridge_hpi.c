@@ -243,6 +243,6 @@ int c54x_resident_receive_payload(void *ctx, uint32_t address, int size, uint32_
     const unsigned offset = first - MDI_D2M_FIRST_IDX;
     *out = size == 4 ? dsp_hpi_join_read32(address, cache->receive[offset],
                                           cache->receive[offset + 1u])
-                     : cache->receive[offset];
+                     : dsp_hpi_read_lane(address, size, cache->receive[offset]);
     return 1;
 }

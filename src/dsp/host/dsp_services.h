@@ -26,6 +26,7 @@
 // owner-method work, not this interface.
 #pragma once
 
+#include "dsp_mu4_jacks.h"
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -259,11 +260,8 @@ typedef struct DspOps {
     bool (*fbus_attach)(void *ctx, struct DspFbus *bus);
     /* Queue an edge from the MU4 keyboard controller at the current RTC. */
     bool (*mu4_key)(void *ctx, const DspHostServices *svc, uint8_t raw, bool down);
-    /* Read or drive the MU4 controller's physical ST_DET input. */
-    bool (*mu4_stereo)(const void *ctx, bool *inserted);
-    bool (*mu4_set_stereo)(void *ctx, bool inserted);
-    /* Drive U301's HDC5_INT from the same plug that loads the MA4 jack. */
-    void (*mu4_set_mono)(void *ctx, bool inserted);
+    bool (*mu4_jack)(const void *ctx, Mu4Jack jack, bool *inserted);
+    bool (*mu4_set_jack)(void *ctx, Mu4Jack jack, bool inserted);
 } DspOps;
 
 /* Per-step C54x execution needs only this hot subset.  Keeping it distinct

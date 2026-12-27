@@ -29,6 +29,7 @@ static void prepare(Fixture *f, unsigned reg, unsigned dst, unsigned sign,
     c->target = 0xa5a5;
     c->target_page = 7;
     c->cycles = clock;
+    c->sp = 0x17e0;
     c->ar[reg] = 0x231;
     c->acc[dst] = sign ? -341 : 0xfeab;
     c->acc[!dst] = -INT64_C(0x302010097);
@@ -42,6 +43,7 @@ static void compare(const C54 *a, const C54 *b)
 {
     assert(!memcmp(a, b, offsetof(C54, limit)));
     assert(a->limit == b->limit && a->bus == b->bus);
+    assert(a->direct_sp == b->direct_sp);
     for (unsigned i = 0; i < 2; ++i) {
         const C54Sample *x = a->history + i, *y = b->history + i;
         assert(x->acc[0] == y->acc[0] && x->acc[1] == y->acc[1]);

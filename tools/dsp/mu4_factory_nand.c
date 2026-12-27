@@ -49,8 +49,8 @@ static bool install(Mu4Installer *installer, const uint8_t *stream, size_t size)
             vc5416_rx_enabled(installer->dsp, HOST_PORT) && (dsp->imr & rint) &&
             !(dsp->ifr & rint) && !(dsp->st1 & (C54_XF | C54_INTM))) {
             /* The service replay supplies bytes at DRR1 when InitDisk accepts RINT. */
-            vc5416_receive(installer->dsp, HOST_PORT, stream[sent++]);
-            c54_interrupt(dsp, rint);
+            if (!vc5416_receive_irq(installer->dsp, HOST_PORT, stream[sent++], rint))
+                return false;
             next_byte = before + BYTE_CLOCKS;
         }
         if (sent == size && before >= next_byte + FINAL_WRITE_CLOCKS)

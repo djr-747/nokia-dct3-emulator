@@ -1,9 +1,9 @@
 // Nokia 6110 model profile — NSE-3, an EARLY MAD2 DCT3 (1998), same HW family as the 5110
 // (NSE-1): 1 MB flash (MCU+PPM, NO in-flash EEPROM), an EXTERNAL serial-bus EEPROM, and the
-// CCONT power ASIC on the bit-banged serial bus. "same HW profile as the 5110, just a
+// CCONT power ASIC on the early GENSIO port. "same HW profile as the 5110, just a
 // different keypad." So this is a near-clone of src/models/5110/profile.c with three changes:
 //
-//   1. Ident "NSE-3" (header not at flash 0x1FC; whole-image string match, like the 5110).
+//   1. The MCU directory identifies NSE-3.
 //   2. ROM-4 HLE DSP by default on native and web. The recovered resident ROM-4 image is shared;
 //      native `DSP54_COSIM=1` selects it and the 6110 supplies its own product overlays through
 //      the ordinary demand-page upload path.
@@ -76,8 +76,11 @@ const ModelProfile model_6110 = {
         .pack = DCT3_BATTERY_PACK_BLS2_900,
     },
     .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
-    .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
+    .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,
+    /* NSE-3 v5.48 M4.lanes and M5.aliasC read back the same DSP
+     * words through 10A20 and 11A20. Use the common HPI decoder. */
+    .dsp_hpi_alias_base = 0x00011000u,
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
     .asic = {
         .hookdet_mask = 0x02,

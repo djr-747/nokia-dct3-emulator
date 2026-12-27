@@ -69,7 +69,7 @@ static Dsp54ImageResolveError init_with_env(Dct3Machine *machine,
 static void test_backend_lazy_config_reinit(void)
 {
     static const char *const env_names[] = {
-        "DSP54_COSIM", "DSP54_RATIO_NUM", "DSP54_RATIO_DEN",
+        "DSP54_COSIM", "DSP54_RATIO", "DSP54_RATIO_NUM", "DSP54_RATIO_DEN",
         "DSP54_IMAGE", "DSP54_NODROM", "DSP54_FCCH_EPOCH_TRACE",
         "DSP54_P03_COMPLETION_TRACE", "DSP54_CTSI_P29_SWEEP_TRACE",
         "DSP54_CTSI_P03_CAPTURE_HOLD_TRACE", "DSP54_RX_ADMISSION_TRACE",
@@ -90,6 +90,7 @@ static void test_backend_lazy_config_reinit(void)
     }
 
     setenv("DSP54_COSIM", "1", 1);
+    unsetenv("DSP54_RATIO");
     setenv("DSP54_RATIO_NUM", "11", 1);
     setenv("DSP54_RATIO_DEN", "3", 1);
     setenv("DSP54_IMAGE", "firmware/dsp/rom4/program.be16", 1);
@@ -110,6 +111,7 @@ static void test_backend_lazy_config_reinit(void)
     CHECK(first && first->state == 1 && first->dsp != 0);
     CHECK(first->cosim_active == 1);
     CHECK(first->sem.ratio_num == 11 && first->sem.ratio_den == 3);
+    CHECK(first->dsp && !dsp54_clock_state(first->dsp).enabled);
     CHECK(g_hot_env.ctsi_fcch_epoch_trace == 1);
     CHECK(g_hot_env.ctsi_p03_completion_trace == 1);
     CHECK(g_hot_env.ctsi_p29_sweep_trace == 1);
@@ -143,6 +145,7 @@ static void test_backend_lazy_config_reinit(void)
      * that lifecycle invalidation—not pointer identity—drives re-parsing. */
     CHECK(second->cosim_active == 1);
     CHECK(second->sem.ratio_num == 11 && second->sem.ratio_den == 3);
+    CHECK(second->dsp && !dsp54_clock_state(second->dsp).enabled);
     CHECK(g_hot_env.ctsi_fcch_epoch_trace == 1);
     CHECK(g_hot_env.ctsi_p03_completion_trace == 1);
     CHECK(g_hot_env.ctsi_p29_sweep_trace == 1);
@@ -168,6 +171,8 @@ static void test_backend_lazy_config_reinit(void)
     second->p39.phase = 2u;
     second->p27_tx.active = 2u;
 
+    unsetenv("DSP54_RATIO_NUM");
+    unsetenv("DSP54_RATIO_DEN");
     /* Reset keeps the bridge context (and its startup cache) but gives the
      * next lazy edge a clean C54x core, including an empty upload window.
      * A later save must encode only the newly initialized core. */
@@ -183,6 +188,7 @@ static void test_backend_lazy_config_reinit(void)
     mad2_dsp_c54x_ensure_init(m);
     CHECK(second->state == 1 && second->cosim_active == 1);
     CHECK(second->sem.ratio_num == 11 && second->sem.ratio_den == 3);
+    CHECK(second->dsp && !dsp54_clock_state(second->dsp).enabled);
     CHECK(g_hot_env.ctsi_fcch_epoch_trace == 1);
     CHECK(g_hot_env.ctsi_p03_completion_trace == 1);
     CHECK(g_hot_env.ctsi_p29_sweep_trace == 1);
@@ -205,6 +211,69 @@ static void test_backend_lazy_config_reinit(void)
 
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
     CHECK(m->dsp_backend == 0);
+    /* The explicit 7/2 diagnostic and the default clock have the same
+     * stored ratio. Only the latter tracks the PLL programmed by the DSP.
+     * Start a second machine before resetting either one. */
+    Dct3Machine other;
+    machine_init(&mach, &model_5110);
+    mad2_dsp_c54x_ensure_init(m);
+    first = m->dsp_backend;
+    CHECK(first->sem.ratio_num == 7 && first->sem.ratio_den == 2);
+    CHECK(first->dsp && dsp54_clock_state(first->dsp).enabled);
+    setenv("DSP54_RATIO_NUM", "7", 1);
+    setenv("DSP54_RATIO_DEN", "2", 1);
+    machine_init(&other, &model_5110);
+    mad2_dsp_c54x_ensure_init(&other.mad2);
+    second = other.mad2.dsp_backend;
+    CHECK(second->sem.ratio_num == 7 && second->sem.ratio_den == 2);
+    CHECK(second->dsp && !dsp54_clock_state(second->dsp).enabled);
+    machine_dsp_backend_reset(&mach, mad2_active_dsp(m));
+    mad2_dsp_c54x_ensure_init(m);
+    CHECK(first->dsp && dsp54_clock_state(first->dsp).enabled);
+    unsetenv("DSP54_RATIO_NUM");
+    unsetenv("DSP54_RATIO_DEN");
+    machine_dsp_backend_reset(&other, mad2_active_dsp(&other.mad2));
+    mad2_dsp_c54x_ensure_init(&other.mad2);
+    CHECK(second->dsp && !dsp54_clock_state(second->dsp).enabled);
+    /* Interleave HPI accesses through the real dispatch. Reject a different
+     * clock source and tampered grant before touching the destination. */
+    if (first->dsp && second->dsp) {
+        DspHostServices a = machine_dsp_services(&mach);
+        DspHostServices b = machine_dsp_services(&other);
+        uint32_t word = 0;
+        CHECK(mad2_dsp_c54x.write(first, &a, loader1_mcu, 2, 0x317Au) == 1);
+        CHECK(mad2_dsp_c54x.write(second, &b, loader1_mcu, 2, 0x4FA2u) == 1);
+        CHECK(mad2_dsp_c54x.read(first, &a, loader1_mcu, 2, 0, &word) == 1);
+        CHECK(word == 0x317Au);
+        CHECK(mad2_dsp_c54x.read(second, &b, loader1_mcu, 2, 0, &word) == 1);
+        CHECK(word == 0x4FA2u);
+        size_t length = mad2_dsp_c54x.snapshot_size(second);
+        uint8_t *snap = length ? malloc(length) : NULL;
+        CHECK(snap != NULL);
+        if (snap) {
+            CHECK(mad2_dsp_c54x.snapshot_save(second, snap, length) == 0);
+            CHECK(mad2_dsp_c54x.snapshot_load(first, snap, length, &a) != 0);
+            CHECK(dsp54_hpi_read(first->dsp, loader1_mcu) == 0x317Au);
+            CHECK(mad2_dsp_c54x.write(second, &b, loader1_mcu, 2, 0x063Cu) == 1);
+            const size_t fields[] = {
+                offsetof(Dsp54BridgeCtx, sem.ratio_num),
+                offsetof(Dsp54BridgeCtx, sem.ratio_den),
+                offsetof(Dsp54BridgeCtx, sem.clock_source)
+            };
+            for (size_t i = 0; i < sizeof fields / sizeof fields[0]; i++) {
+                snap[16 + fields[i]] ^= 1;
+                CHECK(mad2_dsp_c54x.snapshot_load(second, snap, length, &b) != 0);
+                CHECK(dsp54_hpi_read(second->dsp, loader1_mcu) == 0x063Cu);
+                snap[16 + fields[i]] ^= 1;
+            }
+            CHECK(mad2_dsp_c54x.snapshot_load(second, snap, length, &b) == 0);
+            CHECK(dsp54_hpi_read(second->dsp, loader1_mcu) == 0x4FA2u);
+            free(snap);
+        }
+    }
+    mad2_dsp_backend_destroy(&other.mad2, mad2_active_dsp(&other.mad2));
+    mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
+
     /* Hot-path knobs are intentionally run-stable. */
     g_hot_env = saved_hot_env;
     for (size_t i = 0; i < sizeof env_names / sizeof env_names[0]; ++i) {

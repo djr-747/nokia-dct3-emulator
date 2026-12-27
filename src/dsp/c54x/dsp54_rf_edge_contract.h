@@ -82,7 +82,7 @@ static inline Dsp54RfRachTxOrigin dsp54_rf_rach_tx_origin(
     };
     if (!protocol_valid)
         return origin;
-    if (topology == DSP54_RF_TOPOLOGY_UNKNOWN) {
+    if (topology == DSP54_RF_TOPOLOGY_UNKNOWN || topology == DSP54_RF_TOPOLOGY_SUMMA_ROM4) {
         if (protocol != DSP54_RF_PROTOCOL_ROM4)
             return origin;
         origin.kind = DSP54_RF_RACH_TX_ORIGIN_RELEASE_EDGE;

@@ -57,6 +57,11 @@ void dsp54_lifecycle_trace_emit(const Dsp54LifecycleTraceEvent *event)
             fprintf(stderr,
                     "[dsp54] TIMER: on-chip timer armed (TINT vec 19, period (PRD+1)*(TDDR+1) insns)\n");
             break;
+        case DSP54_LIFECYCLE_TRACE_FIXED_CLOCK:
+            fprintf(stderr,
+                    "[dsp54] fixed DSP/ARM ratio %d/%d overrides firmware CLKMD\n",
+                    event->ratio, event->ratio_den);
+            break;
         case DSP54_LIFECYCLE_TRACE_IMAGE_LOADED:
             fprintf(stderr,
                     "[dsp54] loaded %s (%llu bytes) image=%s protocol=%u "

@@ -42,6 +42,45 @@ static void stack_and_frame(void)
     assert(cpu.ar[4] == 0x205);
 }
 
+/* SPRU131G table 7-9. The second push still addresses the original
+ * argument list, but its destination must move down another word. */
+static void stack_relative_operands(void)
+{
+    uint16_t code[] = {
+        0x4b07, 0x4b06,     /* PSHD 7, PSHD 6 */
+        0x1006, 0x1106,     /* LD 6,A then LD 6,B */
+        0x8a10, 0x6f00, 0x0c40, /* POPM AR0 then LD 0,0,A (extended) */
+        0xee01, 0x7001, 0x346   /* FRAME 1 then MVKD 346h,1 */
+    };
+    uint16_t data[256] = { [0x44] = 99, [0x45] = 1024, [0x46] = 8, [0x47] = 14 };
+    C54Bus bus = { .fetch = { .words = code, .count = 10 },
+                   .read = { [3] = data }, .write = { [3] = data } };
+    C54 cpu;
+    c54_reset(&cpu, &bus, 0);
+    cpu.sp = 0x340;
+    cpu.st1 = C54_CPL;
+    assert(c54_run_until(&cpu, 1) == C54_STOP_DEADLINE);
+    assert(cpu.sp == 0x33f && data[0x3f] == 14);
+    assert(c54_run_until(&cpu, 2) == C54_STOP_DEADLINE);
+    assert(cpu.sp == 0x33e && data[0x3e] == 8);
+    assert(c54_run_until(&cpu, 4) == C54_STOP_DEADLINE);
+    assert(cpu.acc[0] == 1024 && cpu.acc[1] == 99);
+    assert(c54_run_until(&cpu, 7) == C54_STOP_DEADLINE);
+    assert(cpu.ar[0] == 8 && cpu.acc[0] == 14);
+    assert(c54_run_until(&cpu, 10) == C54_STOP_DEADLINE);
+    assert(cpu.sp == 0x340 && data[0x40] == 0 && data[0x41] == 8);
+
+    /* A grant boundary alone preserves the conflict. An intervening
+     * clock makes the new base visible to the next short operand. */
+    c54_reset(&cpu, &bus, 0);
+    cpu.sp = 0x340;
+    cpu.st1 = C54_CPL;
+    assert(c54_run_until(&cpu, 1) == C54_STOP_DEADLINE);
+    c54_stall(&cpu, 1);
+    assert(c54_run_until(&cpu, 3) == C54_STOP_DEADLINE);
+    assert(cpu.sp == 0x33e && data[0x3e] == 1024);
+}
+
 /* Repeat a stack transfer across the register file, including the
  * register doing the addressing. Both baseband residents use this idiom. */
 static void stack_walk(void)
@@ -169,6 +208,7 @@ int main(void)
     memory_and_mmr();
     address_register_pointer();
     stack_and_frame();
+    stack_relative_operands();
     stack_walk();
     pop_addressing();
     block_move();

@@ -66,6 +66,14 @@ static inline int dsp_hpi_ring_writable(unsigned first, unsigned count,
     return dsp_hpi_ring_readable(first, count, base, slots, tail, reserved);
 }
 
+/* The DSP sees a 16-bit word. A host LDRB selects the big-endian
+ * lane, while STRB drives the same byte on both lanes (M4.lanes). */
+static inline uint16_t dsp_hpi_read_lane(uint32_t address, int size, uint16_t word)
+{
+    if (size != 1) return word;
+    return address & 1u ? word & 0xffu : word >> 8;
+}
+
 /* ARMv4 LDR reads the aligned pair with the high halfword first and
  * rotates the result using the original byte address. */
 static inline uint32_t dsp_hpi_join_read32(uint32_t address, uint16_t high, uint16_t low)
@@ -95,6 +103,7 @@ static inline DspHpiWrite dsp_hpi_decode_write(int size, uint32_t value)
 {
     if (size >= 4)
         return (DspHpiWrite){{ (uint16_t)(value >> 16), (uint16_t)value }, 2};
+    if (size == 1) value = (uint8_t)value * 0x0101u;
     return (DspHpiWrite){{ (uint16_t)value, 0 }, 1};
 }
 

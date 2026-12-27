@@ -154,7 +154,7 @@ class Mu4DemoTests(unittest.TestCase):
 
 class MusicSetupTests(unittest.TestCase):
     def test_stock_file_manifest(self):
-        keys = {mu4.INITDISK, "initdisk_R060.a00"}
+        keys = {mu4.INITDISK, "initdisk_R060.a00", "U301_MSP430.bin", "maskrom.bin"}
         for revision in ("R060", "R061"):
             keys.add(f"InitData_{revision}.a00")
             keys.update(f"{revision}/{name}" for name in
@@ -165,6 +165,33 @@ class MusicSetupTests(unittest.TestCase):
                 self.assertGreater(row["bytes"], 0)
                 self.assertRegex(row["sha1"], "^[0-9a-f]{40}$")
                 self.assertRegex(row["sha256"], "^[0-9a-f]{64}$")
+
+    def test_optional_rom_fingerprints(self):
+        # Both frontends must identify the same ROMs as the export audit.
+        native = (mu4.ROOT / "src/models/5510/mu4.h").read_text()
+        web = (mu4.ROOT / "web/mu4.js").read_text()
+        for name, size in (("U301_MSP430.bin", 16384), ("maskrom.bin", 32768)):
+            with self.subTest(name=name):
+                image = mu4.HASHES[name]
+                self.assertEqual(image["bytes"], size)
+                self.assertIn(image["sha1"], native)
+                self.assertIn(image["sha256"], web)
+
+    def test_optional_rom_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rev = root / "R060"
+            rev.mkdir()
+            self.assertEqual(list(setup.optional_images(rev)), [])
+            mcu, mask = "U301_MSP430.bin", "maskrom.bin"
+            (root / mcu).touch()
+            (root / mask).touch()
+            self.assertEqual(dict(setup.optional_images(rev)), {root / mcu: mcu, root / mask: mask})
+            (rev / mcu).touch()
+            self.assertEqual(dict(setup.optional_images(rev)), {rev / mcu: mcu, root / mask: mask})
+            custom = root / "custom"
+            custom.mkdir()
+            self.assertEqual(list(setup.optional_images(custom)), [])
 
     def test_each_digest_matters_before_install(self):
         blob = b"installation test"

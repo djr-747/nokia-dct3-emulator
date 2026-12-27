@@ -33,7 +33,7 @@ void ccont_init(CcontState *st, uint16_t vbatt, uint16_t bsi, uint16_t temp,
     st->adc[3] = bsi;        // battery type (BSI): genuine pack -> normal path
     st->adc[4] = temp;       // battery temperature: nominal (in the charge window)
     st->adc[5] = charger;    // charger voltage: none connected
-    st->chaps_vchar_adc = 0;
+    st->adc_result = 0;
     st->adc_channel = 0;
     st->int_mask = 0xFF;     // cascade powers up all-masked; fw writes 0xF0 (CHARGER/INT3)
     st->int_lines = poweron_int;   // cold power-on cause (PWR held); 0 for keypad models
@@ -260,7 +260,7 @@ static uint16_t ccont_chaps_vchar(const CcontState *st, uint64_t mono)
     return clamped < st->adc[5] ? (uint16_t)clamped : st->adc[5];
 }
 
-static uint16_t ccont_adc_sample(const CcontState *st, uint8_t channel)
+static uint16_t ccont_adc_sample(const CcontState *st, uint8_t channel, uint64_t mono)
 {
     // With the PSCC switch closed, the adapter current-limits into the pack.
     // VCHAR then follows Vchout. Approximate the switch itself as lossless.
@@ -274,7 +274,7 @@ static uint16_t ccont_adc_sample(const CcontState *st, uint8_t channel)
         return (uint16_t)input;
     }
     if (channel == 5 && chaps_sample_vchar(st))
-        return st->chaps_vchar_adc;
+        return ccont_chaps_vchar(st, mono);
     return st->adc[channel];
 }
 
@@ -309,22 +309,13 @@ void wdt_kick(WdtState *wdt, uint64_t mono, uint8_t value, int cc) {
 }
 
 uint8_t ccont_read(CcontState *st, const RtcState *rtc, uint64_t mono,
-                   const uint8_t adc_route[8], uint32_t io_pc, int *verbose) {
+                   uint32_t io_pc, int *verbose) {
     uint8_t reg = st->addr & 0x0F;
     uint8_t v;
-    // CCONT A/D MUX routing: the firmware-selected channel may map to a different
-    // st->adc[] quantity index on boards such as the 3210, which wires VBATT to ch1.
-    // adc_route[ch]==0 = identity (standard wiring); see ModelProfile.adc_route.
-    uint8_t _ch = st->adc_channel & 7;
-    if (adc_route[_ch]) _ch = adc_route[_ch] & 7;
-    if (reg == 0x02)      v = (uint8_t)(ccont_adc_sample(st, _ch) & 0xFF); // A/D value bits 7:0
-    // Reg 3 packs two things: bits[1:0] = A/D value bits 9:8 (the ADC routine at
-    // 0x2EF462 masks to these), bits[7:2] = CCONT chip-ID/revision. The boot
-    // self-test (test #7, 0x2D2318 via reader 0x2E99A4) reads reg 3 and requires
-    // (v & 0xFC) == 0xB0 — else it writes fail code 0xFD to the self-test table and
-    // the MMI shows CONTACT SERVICE. Return the ID in the high bits so both readers
-    // are satisfied.
-    else if (reg == 0x03) v = (uint8_t)(0xB0u | ((ccont_adc_sample(st, _ch) >> 8) & 0x03)); // chip-ID | A/D[9:8]
+    // Both registers belong to one conversion, even if the voltage
+    // changes between reads. The upper six bits of reg 3 identify CCONT.
+    if (reg == 0x02)      v = (uint8_t)st->adc_result;
+    else if (reg == 0x03) v = (uint8_t)(0xb0u | (st->adc_result >> 8));
     else if (reg >= 0x07 && reg <= 0x0A) {   // RTC: base time + elapsed seconds (13 MHz clock)
         uint32_t now = rtc->base_sec + (uint32_t)((mono - rtc->base_cyc) / 13000000u);
         switch (reg) {
@@ -365,8 +356,9 @@ void ccont_byte(CcontState *st, RtcState *rtc, WdtState *wdt, uint64_t mono,
         st->ccw_count[reg]++; st->ccw_last[reg] = b;   // per-reg write tracker
         if (reg == 0x00 && (b & 0x08)) {
             st->adc_channel = (b >> 4) & 0x07;
-            if (st->adc_channel == 5 && chaps_sample_vchar(st))
-                st->chaps_vchar_adc = ccont_chaps_vchar(st, mono);
+            const uint8_t route = ports->adc_route[st->adc_channel];
+            const uint8_t input = route ? route & 7u : st->adc_channel;
+            st->adc_result = ccont_adc_sample(st, input, mono) & 0x3ffu;
         }
         // Reg 0x0E ack: write-1-to-release, EXCEPT bit0 — that is the persistent
         // CCONT-ready device status (not a latched cause), so an ack-all write must

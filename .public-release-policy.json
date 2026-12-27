@@ -11,7 +11,9 @@
     "2b784950d9dc89705aaf7353b1d46603a5a282ad",
     "3dcf56c5ead4e4fc19eefd9cc6aee7f09125539a",
     "43c4418f24f319740713562f749202753ec4134b",
+    "48d881c0a99b80c1bf3d27fbc1e973f5c87dbfba",
     "52144323a41c6bca6be1f0b433c627e0ec81f8b5",
+    "5dfa294571d7c769319fd2095439b53f7b3d219f",
     "5ff0b99c8d93b6ef2cda0bcd002810a4ab7a0e8f",
     "670875199a4027614bb527ff8d152b4712fa4493",
     "67be8568bcb3e46ed699eb9170607fa2032e942e",
@@ -30,6 +32,7 @@
   ],
   "forbidden_sha256": [
     "0174cb7eaf89298f340e6cf50ce15a02a72832997ae3867ae3eab30051846397",
+    "07e3acdaa6262a81d93fabaf22f2facaa87a6823872fabd436f86a736424d71e",
     "09f43b41b84fd952a2191963aab55ee8a999ebae67a261b94bc61d731752d60b",
     "0e64f8b15ccc46dd17eb72995cd3079432af7afe69e284237d7f962f534d8e1b",
     "14cc8c5dec5cb69f4ca41bab18008ffce9661eefada22845247857ef406f6faf",
@@ -43,6 +46,7 @@
     "6392f4a9196221b878104581b418cd623ef62c42c2776460a8a9eb4393d5775b",
     "65118e00dfd8d78726a45e781e2c7c96714228ec025bc5ccb141d445d85db094",
     "66236c3f6de214237f158c6526c8fcb5818a0ab8da0b2fa120745613185f0c64",
+    "69c1399b2e55562e47b2421abe5d9fbf9157f0ce7651ca9c7a62a5ed8c728cbc",
     "6dcb794862da4d37faad3173ee02cb277a99317b6599ee15c268edc0ad7eb71e",
     "7edd2cc519e4a3219ae9960d9b099afd859094743b5a9c5a820680b497def37a",
     "8240fc14b3683dee1018426359e74fc9cb1bb5d0ed438685312015b14e79fe4c",
@@ -804,8 +808,8 @@
       "review": "Procedural signal only; regenerated bit-for-bit; no recording, firmware or external vector input"
     },
     "web/dct3.wasm": {
-      "sha256": "8328c46c0656e58458345e7f76d94d276a1571f010e08c3c97036d0104d84624",
-      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:8cfddcd4852a60cee16758f0d4c73c41f7bf2ea7d67d87e96998edaa21f9b0a3",
+      "sha256": "42f03df5a57a2668c58b6aca66d0f2c5c23aebbeacfb89c5cffbeabd36eb1141",
+      "source": "Independent fresh-object firmware-free rebuild; source inventory sha256:e835d358020b1dc9f095c806c9c2c57636c4fca13f4b92455ec2fcf893a4e465",
       "compiler": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 5.0.7 (263db4cffa6f9fc2ec514a70abac81362ea41849)",
       "license": "See LICENSE and retained third_party dependency notices",
       "review": "WEB_FW= WEB_COSIM=1 WEB_HLE=1; JS/WASM byte-identical rebuild; module smoke passed; complete I2C userdata verified in initialized memory",

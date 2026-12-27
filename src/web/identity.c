@@ -67,6 +67,8 @@ int web_identity_prepare(Dct3Machine *machine, DCT3Core *core,
                          const ModelProfile *model, size_t image_size, int opt_out) {
     if (!core || !model) return ROM6_ID_ERROR;
     if (!model->rom6_identity) return ROM6_ID_NOOP;
+    const IdentitySpec *board = model_boot_identity(model,
+        core->ram + model->mem.flash_base, image_size);
     int hint = opt_out ? -1 : load_serial_hint(model->name);
     uint32_t serial = (uint32_t)hint;
     uint8_t bytes[4] = {0, (uint8_t)(serial >> 16), (uint8_t)(serial >> 8), (uint8_t)serial};
@@ -85,7 +87,7 @@ int web_identity_prepare(Dct3Machine *machine, DCT3Core *core,
     }
     return rom6_identity_prepare_partition(core->ram + model->mem.flash_base, image_size,
         model->mem.flash_base, model->mem.eeprom_base, model->mem.eeprom_size,
-        model->identity.msid, model->identity.imei14, model->fw.origimei_slot,
+        board->msid, board->imei14, model->fw.origimei_slot,
         model->origimei_journal, opt_out, hint < 0 ? NULL : bytes,
         identity_log, NULL, publish_identity, machine);
 }

@@ -24,7 +24,6 @@
 enum {
     HFU2_WAKE = 1, HFU2_WAIT_WAKE, HFU2_ENABLE, HFU2_WAIT_ENABLE,
     HFU2_VERSION, HFU2_WAIT_VERSION, HFU2_REPEAT_ENABLE, HFU2_ACTIVE,
-    HFU2_CHAR_RTC = 14896,  // 9600 8-O-1 at 13 MHz
     HFU2_TURN_RTC = 39000,
     HFU2_SETTLE_RTC = 650000,
     HFU2_WAKE_RETRY_RTC = 3250000,
@@ -201,7 +200,7 @@ static bool mbus_hfu2_tick(MbusState *st, uint8_t *fiq_pending, uint64_t now, bo
         if (!kit.out_len)
             hfu2_next_packet(&kit);
         if (kit.out_len) {
-            kit.due = now + HFU2_CHAR_RTC;
+            kit.due = now + MBUS_CHAR_9600_RTC;
             if (mbus_rx_enabled(st) && !mbus_rx_count(st) &&
                 mbus_rx_push(st, fiq_pending, kit.outgoing[kit.out_pos]) &&
                 ++kit.out_pos == kit.out_len) {
@@ -304,6 +303,28 @@ int mbus_rx_push(MbusState *st, uint8_t *fiq_pending, uint8_t b) {
 int mbus_tx_out_pop(MbusState *st) {
     if (st->tx_out_head == st->tx_out_tail) return -1;
     return st->tx_out[st->tx_out_head++ % sizeof(st->tx_out)];
+}
+
+int mbus_service_read(MbusServicePeer *peer, MbusState *st, uint64_t now)
+{
+    int byte = mbus_tx_out_pop(st);
+    // The peer first sees the byte when the bridge drains the UART.
+    // Allow a normal timer interval to release the line, then one
+    // character for the peer's first byte to reach the phone's RX FIFO.
+    if (byte >= 0)
+        peer->send_after = now + MBUS_TIMER_RTC + MBUS_CHAR_9600_RTC;
+    return byte;
+}
+
+bool mbus_service_write(const MbusServicePeer *peer, MbusState *st, uint64_t now,
+                        uint8_t *fiq_pending, uint8_t byte)
+{
+    // A queued handset byte can predate the next host poll. Never send
+    // past it, even when the UART already advertises RX enable.
+    if (st->tx_pending || st->tx_out_head != st->tx_out_tail || mbus_tx_enabled(st) ||
+        now < peer->send_after || !mbus_rx_enabled(st) || mbus_rx_count(st))
+        return false;
+    return mbus_rx_push(st, fiq_pending, byte);
 }
 
 // 0x19 status byte: bit6 always set, bit4 = TX empty, bit5 = RXDRDY.

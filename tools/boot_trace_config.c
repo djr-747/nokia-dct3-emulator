@@ -201,7 +201,8 @@ int boot_trace_config_parse_exec_toggles(const char *text,
 /* Release allowlist, moved verbatim from boot_trace.c: only these knobs are
  * honoured in the release binary; every other name resolves to NULL. */
 static const char *const dct3_release_allow[] = {
-    "GUI", "GUIPWROFF", "GUIQUITAT", "AUDIO_ACCESSORY",
+    "GUI", "GUIPWROFF", "GUIQUITAT", "AUDIO_ACCESSORY", "BOARD",
+    "MU4_DIR", "MU4_STATE", "MU4_MSP430", "MU4_MASKROM", "MU4_LINE_WAV",
     "BTS_SECOND_ARFCN", "BTS_SECOND_PLMN",
     "GSM_BTS_CIPHER", "GSM_BTS_TIME",
     /* Pre-boot ROM6 identity runs in release too (it always has: the service
@@ -262,6 +263,7 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("UNCHARGERAT", unchargerat),
     CFG_ROW("RECHARGERAT", rechargerat),
     CFG_ROW("BATTERY_REMOVE_AT", battery_remove_at),
+    CFG_ROW("BOARD", board),
     CFG_ROW("DSP54_COBBA_REG5", dsp54_cobba_reg5),
     CFG_ROW("DSP54_COBBA_REG6", dsp54_cobba_reg6),
     CFG_ROW("DSP54_COSIM", dsp54_cosim),
@@ -379,6 +381,7 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("MBUSFRAME", mbusframe),
     CFG_ROW("MBUSGAP", mbusgap),
     CFG_ROW("MBUSLOG", mbuslog),
+    CFG_ROW("I2CLOG", i2clog),
     CFG_ROW("MBUSPOLL_CYC", mbuspoll_cyc),
     CFG_ROW("MBUSPORT", mbusport),
     CFG_ROW("MBUSPTY", mbuspty),
@@ -389,6 +392,9 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("MODEL", model),
     CFG_ROW("MU4_DIR", mu4_dir),
     CFG_ROW("MU4_STATE", mu4_state),
+    CFG_ROW("MU4_MSP430", mu4_msp430),
+    CFG_ROW("MU4_MASKROM", mu4_maskrom),
+    CFG_ROW("MU4_LINE_WAV", mu4_line_wav),
     CFG_ROW("PCMSINK", pcmsink),
     CFG_ROW("POKE", poke),
     CFG_ROW("POKEAFTER", pokeafter),

@@ -18,7 +18,7 @@ typedef struct CcontState {
     uint8_t  regs[16];        // CCONT register model
     uint8_t  battery_removed; // open battery connector, independent of SIM presence
     uint16_t adc[8];          // A/D channels (2=Vbatt, 3=type, 4=temp, 5=charger)
-    uint16_t chaps_vchar_adc;  // latched VCHAR conversion for the US8 charger input
+    uint16_t adc_result;      // last 10-bit conversion, shared by registers 2 and 3
     int      adc_channel;     // A/D channel selected via CCONT reg00
     uint8_t  int_lines;       // reg 0x0E pending (firmware clears via write-1)
     uint8_t  int_mask;        // reg 0x0F (0=passed, 1=masked); reset = all masked
@@ -75,6 +75,7 @@ typedef struct CcontPorts {
     int     *verbose;      // countdown transaction log knob (host-owned)
     uint32_t io_pc;        // attributing PC of the in-progress MMIO write
     uint64_t dsp_steps;    // step counter (CCLOG write-path correlation)
+    const uint8_t *adc_route; // board wiring, zero entries select the channel directly
 } CcontPorts;
 
 // Re-evaluate the CCONT interrupt cascade onto IRQ2 (level-driven).
@@ -97,7 +98,7 @@ uint16_t ccont_pscc_sense_drop(CcontState *st);
 void wdt_kick(WdtState *wdt, uint64_t mono, uint8_t value, int cc);
 // GENSIO transaction halves: address-then-value read / write.
 uint8_t ccont_read(CcontState *st, const RtcState *rtc, uint64_t mono,
-                   const uint8_t adc_route[8], uint32_t io_pc, int *verbose);
+                   uint32_t io_pc, int *verbose);
 void    ccont_byte(CcontState *st, RtcState *rtc, WdtState *wdt, uint64_t mono,
                    const CcontPorts *ports, uint8_t b);
 

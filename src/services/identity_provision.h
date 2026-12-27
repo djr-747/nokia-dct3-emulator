@@ -1,26 +1,13 @@
 // identity_provision — in-emulator EEPROM re-provisioning ("reset") service.
 //
-// Writes a complete, self-consistent factory identity into the phone's EEPROM: the FLASH-ID
-// (FAID) record, both SIMlock parts and the IMEI record, all derived from the model's pinned
-// MSID (ModelProfile.identity) via the Calcul codec in services/dct3_calcul.c.
+// The built-in service uses the emulated MBUS UART and the handset's
+// existing firmware handlers. The firmware selects and updates its
+// own storage. The handset must be running its accessory service.
 //
-// HOW it writes is the point. It does NOT poke EEPROM offsets — we do not know where each
-// build keeps its records, and guessing would be exactly the kind of shim this project
-// refuses. Instead it acts as a VIRTUAL SERVICE TOOL on the phone's own MBUS: it builds the
-// real B8 / BA / B6 (selector 0x4F) frames a Windows service tool sends, feeds them into the
-// MBUS RX FIFO through the same mbus_rx_push path the host serial bridge uses, and lets the
-// FIRMWARE's own service handlers decode them and write their own EEPROM. The records
-// therefore land wherever that build actually keeps them, and they land through the code path
-// a real re-provisioning would use. The frames are byte-identical in form to the captured
-// NokTool traffic in re/mbus-captures/ (decoder: re/mbus-captures/mbusdec.py).
-//
-// Because the writes go through the firmware, the result is an ordinary EEPROM change: the
-// existing NVRAM persistence (web localStorage / IndexedDB, keyed per firmware) saves and
-// exports it like any other, and it survives a reload. Nothing here is a boot-time patch.
-//
-// Preconditions: the phone must be booted far enough to be running its MBUS service handlers
-// (i.e. past startup, in normal mode). A run that gets no reply times out and reports it
-// rather than half-writing.
+// Ordinary runs preserve UI settings. A readback is a service response.
+// It can differ from the array on a board with a locked factory register.
+// A timeout can leave earlier requests committed. Check the saved state
+// before repeating a session.
 #ifndef DCT3_IDENTITY_PROVISION_H
 #define DCT3_IDENTITY_PROVISION_H
 
@@ -47,6 +34,10 @@ int identity_provision_run(struct Mad2* m, int verify_only);
 // identity or a run is already in flight (see identity_provision_status for why).
 int identity_provision_start(struct Mad2* m);
 
+// Opt in to one UI settings reset after a successful write and readback.
+// Completion reports the phone's reply separately from storage persistence.
+int identity_provision_with_ui_reset(struct Mad2* m);
+
 // Per-step pump. Called from the shared platform tick (mad2_timers_tick); a single flag
 // test when idle, so it costs nothing on every boot that never asks for it.
 void identity_provision_tick(struct Mad2* m);
@@ -54,11 +45,10 @@ void identity_provision_tick(struct Mad2* m);
 // IDPROV_* above.
 int identity_provision_state(void);
 
-// Human-readable progress/result line ("writing IMEI record", "timed out waiting for B9",
-// "wrote FAID + SIMlock + IMEI"). Never NULL.
+// Human-readable progress or result, including any optional UI response. Never NULL.
 const char* identity_provision_status(void);
 
-// Records written so far this run (0..3), for a progress indicator.
+// Write responses seen this run (0..2). Check readback and storage separately.
 int identity_provision_progress(void);
 
 #endif // DCT3_IDENTITY_PROVISION_H

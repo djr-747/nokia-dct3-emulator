@@ -1,11 +1,9 @@
 // Nokia 8810 model profile — NSE-6, the 1998 luxury slider. Electrically a 6110-family
 // serial-bus phone (closest analogue = 6110): external serial-bus EEPROM + CCONT
-// on the bit-banged serial bus, PCD8544 84x48, NSM Family-A key layout — but a 2 MB flash
+// on the early GENSIO port, PCD8544 84x48, NSM Family-A key layout — but a 2 MB flash
 // (RAM top ~0x13FDxx, above even the 3310's ~0x11FFxx). Clone of src/models/6110/profile.c:
 //
-//   1. Ident "NSE-6" (header not at flash 0x1FC; whole-image string match, like the 6110).
-//      NOTE: the NSE-6 image embeds a stray "NSE-3" string, so this profile MUST be
-//      registered BEFORE the 6110 in model.c (first-match-wins).
+//   1. The MCU directory identifies NSE-6.
 //   2. flash_size 2 MB.
 //   3. The NSE-6 has its own 24C256 (32 KiB) factory EEPROM.
 //   4. The slide uses the serial UIF row input and its own IRQ0 source bit.
@@ -77,7 +75,7 @@ const ModelProfile model_8810 = {
         .pack = DCT3_BATTERY_PACK_BMP1,
     },
     .ccont_poweron_int = 0x02, // US8 power key asserts CCONT PWRONX.
-    .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
+    .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,
     .asic = {
         .irq_sources = 8,

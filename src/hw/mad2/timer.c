@@ -74,6 +74,16 @@ void ctsi_t0_rearm(CtsiTimer0 *t, uint64_t now, bool cleared)
     timer_schedule(t, now);
 }
 
+void ctsi_t0_commit_dest(CtsiTimer0 *t, uint64_t now, uint8_t *fiq)
+{
+    t->dest = t->next_dest;
+    t->dest_pending = 0;
+    t->next_dest = 0;
+    /* DEST also clears a pending FIQ4, independently of IRQ4. */
+    ctsi_t0_rearm(t, now, (*fiq & 0x10u) != 0);
+    *fiq &= (uint8_t)~0x10u;
+}
+
 bool ctsi_t0_service(CtsiTimer0 *t, uint64_t now)
 {
     bool match = false;
@@ -83,6 +93,7 @@ bool ctsi_t0_service(CtsiTimer0 *t, uint64_t now)
                 t->wait_low = 0;
             else {
                 match = true;
+                ++t->matches;
                 t->sample = UINT64_MAX; /* disarmed until acknowledged */
             }
         }
@@ -105,10 +116,8 @@ int mad2_irq_poll(const Mad2* m) {
     return irq;
 }
 
-// Lowest unmasked pending FIQ (0..7), or -1. FIQ3 (MBUS TxD-ready) is asserted
-// edge-style when the firmware unmasks it (see mad2_write IO_FIQ_MASK): we send
-// instantly, so TxD-complete fires once; the TxD handler (0x2E35DC) then re-masks
-// FIQ3 and finishes the transmit.
+// Lowest unmasked pending FIQ (0..7), or -1. MBUS uses FIQ2 for
+// individual bytes and FIQ3 for the UART timer while enabled.
 int mad2_fiq_poll(const Mad2* m) {
     int fiq = -1;
     mad2_preempt_poll(m, &fiq, NULL);
@@ -129,7 +138,7 @@ void mad2_preempt_poll(const Mad2* m, int* fiq_out, int* irq_out) {
         // controller asserting FIQ. Honor it so FIQ8 (and any pending FIQ)
         // cannot preempt a guarded heap operation (faithful default;
         // INTCTRL_GATE=0 reverts).
-        if (!(m->intctrl_gate && (ctrl & 0x02))) {
+        if (!(m->intctrl_gate && ctsi_fiq_blocked(ctrl, m->fiq_enable_steps))) {
             uint8_t eff = (uint8_t)(m->fiq_pending & ~m->fiq_mask);
             if (eff)
                 fiq = __builtin_ctz(eff);   // lowest set bit == the old scan

@@ -49,7 +49,6 @@ int mbus_rx_count(const MbusState *st) { (void)st; return 0; }
 const uint32_t extui_shim_state[EXTUI_SHIM_NCAND] = { T_STATE, T_STATE + 0x800u };
 const uint32_t extui_shim_framebuf[EXTUI_SHIM_NCAND] = { T_FB, T_FB };
 const uint32_t extui_shim_st1flag[EXTUI_SHIM_NCAND] = { T_FLAG, T_FLAG };
-const uint32_t extui_mcu_version_base = 0x0000u;
 
 static uint8_t t_mem[T_MEMSZ];
 static struct Mad2 t_mach;

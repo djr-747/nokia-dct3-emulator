@@ -315,7 +315,15 @@ static void test_mu4_after_service_cable(void)
     dsp54_mu4_controller_set_mono(&pending.controller, true);
     CHECK(dsp54_accessory_deadline(&pending) == 0);
     dsp54_mu4_controller_queue_jacks(&pending.controller, now + 2);
-    CHECK(dsp54_accessory_deadline(&pending) == now + 2);
+    /* Scanning the contact leaves the key free to go first. Once the
+     * status is queued it owns the next transfer. */
+    CHECK(!pending.controller.count);
+    CHECK(dsp54_accessory_deadline(&pending) == now + 1);
+    now += 2 + 30u * 13000u; /* 30 ms */
+    CHECK(mu4_board_advance(board, now));
+    dsp54_mu4_controller_queue_jacks(&pending.controller, now);
+    CHECK(pending.controller.count == 11);
+    CHECK(dsp54_accessory_deadline(&pending) == now);
     mu4_board_destroy(board);
 }
 

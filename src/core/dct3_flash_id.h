@@ -1,20 +1,77 @@
-// dct3_flash_id.h — shared DCT3 flash-chip read-ID / autoselect model (Intel/Sharp CFI).
-//
-// The DCT3 MAD2 flash is a top-boot Intel/Sharp CFI NOR part. After an autoselect
-// command (0x90) the device returns its JEDEC identifiers — manufacturer ID at word
-// offset 0, device ID at offset 2, block-lock/ext at offset 4 — until a read-array
-// reset (0xFF/0xF0). This is real silicon behaviour that BOTH the platform flash model
-// (src/mad2/mad2_flash.c) and the bootstrap-capture bridge (tools/archive/lpt_realphone.c) must
-// honour, so it lives here as the single source of truth (header-only, no state owned).
-//
-// Modes match mad2_flash.c's flash_mode: 0 = read-array, 1 = read-status, 2 = read-id.
-// Unspecified mapped parts select an emulated Intel B3 for their capacity;
-// this is not a claim about every manufactured board. Explicit profiles can
-// select another fitted part. Unknown geometry retains the type-1 fallback.
+/* Full x16 manufacturer/device words identify one fitted NOR part.
+ * Geometry is in physical chip order. The board maps it into CPU space.
+ * The bootstrap bridge also uses the stateless Intel identifier helpers. */
 #ifndef DCT3_FLASH_ID_H
 #define DCT3_FLASH_ID_H
 
 #include <stdint.h>
+
+/* One identifier per x16 bus read. Keep both halves unsigned when
+ * forming the catalogue key, including manufacturer words above 7fff. */
+#define DCT3_NOR_ID(manufacturer, device) \
+    (((uint32_t)(uint16_t)(manufacturer) << 16) | (uint16_t)(device))
+
+#define DCT3_NOR_CATALOGUE_VERSION 1u
+enum Dct3NorFamily {
+    NOR_ARRAY, NOR_B3, NOR_C3, NOR_ST, NOR_SHARP, NOR_I28F008, NOR_AMD, NOR_ATMEL
+};
+/* Different die revisions may return exactly the same two ID words.
+ * The unsuffixed selection preserves the service catalogue's erase map. */
+enum Dct3NorRevision {
+    NOR_REV_SERVICE, NOR_REV_8192, NOR_REV_8192A, NOR_REV_16X4, NOR_REV_16X4A,
+    NOR_REV_LRS1319, NOR_REV_LRS1321, NOR_REV_28F320B3, NOR_REV_ALIAS_8893,
+    NOR_REV_COUNT
+};
+static inline const char *dct3_flash_revision_name(unsigned rev) {
+    static const char *const names[NOR_REV_COUNT] = {
+        "service", "8192", "8192a", "16x4", "16x4a", "lrs1319", "lrs1321", "28f320b3",
+        "alias8893"
+    };
+    return rev < NOR_REV_COUNT ? names[rev] : (const char *)0;
+}
+static inline int dct3_flash_revision_matches(uint32_t id, unsigned rev) {
+    switch (rev) {
+        case NOR_REV_SERVICE: return 1;
+        case NOR_REV_8192: case NOR_REV_8192A:
+            return id == DCT3_NOR_ID(0x001fu, 0x00a0u) || id == DCT3_NOR_ID(0x001fu, 0x00a3u);
+        case NOR_REV_16X4: case NOR_REV_16X4A:
+            return id == DCT3_NOR_ID(0x001fu, 0x00c0u) || id == DCT3_NOR_ID(0x001fu, 0x00c2u);
+        case NOR_REV_LRS1319: case NOR_REV_LRS1321:
+            return id == DCT3_NOR_ID(0x00b0u, 0x0060u);
+        case NOR_REV_ALIAS_8893:
+            return id == DCT3_NOR_ID(0x00b0u, 0x0061u);
+        case NOR_REV_28F320B3:
+            return id == DCT3_NOR_ID(0x8089u, 0x8896u);
+        default: return 0;
+    }
+}
+enum Dct3NorShape {
+    NOR_MAP_UNKNOWN, NOR_MAP_PARAM, NOR_MAP_AMDBOOT, NOR_MAP_INTELBOOT,
+    NOR_MAP_INTELBOOT128, NOR_MAP_INTELUNIFORM, NOR_MAP_ATMEL8192
+};
+typedef struct Dct3NorRegion {
+    uint16_t count, kib;
+} Dct3NorRegion;
+typedef struct Dct3FlashPart {
+    uint32_t id, size;
+    const char *name;
+    uint8_t family, shape, bottom, d3fp1_writer;
+    uint8_t regions; /* zero for service array-only parts */
+    Dct3NorRegion region[4];
+} Dct3FlashPart;
+#include "dct3_flash_catalogue.h"
+
+static inline const Dct3FlashPart *dct3_flash_part(uint32_t id) {
+    unsigned lo = 0, hi = DCT3_NOR_COUNT;
+    while (lo < hi) {
+        unsigned i = lo + (hi - lo) / 2u;
+        const Dct3FlashPart *p = dct3_flash_part_at(i);
+        if (id == p->id) return p;
+        if (id < p->id) hi = i;
+        else lo = i + 1u;
+    }
+    return (const Dct3FlashPart *)0;
+}
 
 #define DCT3_FLASH_MFR_INTEL  0x0089u   // JEDEC manufacturer: Intel
 #define DCT3_FLASH_DEV_TYPE1  0x8890u   // device id (type-1 Intel CFI part)
@@ -31,22 +88,12 @@ static inline uint16_t dct3_flash_b3_top_device(uint32_t byte_size) {
     }
 }
 
-/* Explicit top-boot choices for a raw backup. Sharp LH28F160BVE-TTL90
- * (00B0/0048) uses the B3-style array commands, 31 main blocks and eight
- * small top blocks. Its bottom-boot counterpart (0049) has a different map. */
+/* Compatibility helper for callers restricted to top-boot Intel-style
+ * commands. Other callers select by full ID and exact mapped capacity. */
 static inline int dct3_flash_top_boot_id_matches(uint32_t byte_size, uint32_t id) {
-    if (id == 0x00b00048u)
-        return byte_size == 0x200000u;
-    if ((id >> 16) != DCT3_FLASH_MFR_INTEL)
-        return 0;
-    uint16_t c3;
-    switch (byte_size) {
-        case 0x100000u: c3 = 0x88c0u; break;
-        case 0x200000u: c3 = 0x88c2u; break;
-        case 0x400000u: c3 = 0x88c4u; break;
-        default: return 0;
-    }
-    return (uint16_t)id == dct3_flash_b3_top_device(byte_size) || (uint16_t)id == c3;
+    const Dct3FlashPart *part = dct3_flash_part(id);
+    return part && part->size == byte_size && !part->bottom &&
+           (part->family == NOR_B3 || part->family == NOR_C3 || part->family == NOR_SHARP);
 }
 
 // Optional 18-byte x16 protection-register image, addressed at byte offsets

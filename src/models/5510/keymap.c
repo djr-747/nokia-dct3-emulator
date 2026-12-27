@@ -40,6 +40,30 @@
 #include "models/model.h"
 #include "hw/extui/extui.h"  // extui_5510_rawkey* decls (defined here)
 #include "models/5510/keymap.h"
+#include "models/5510/mu4.h"
+
+/* NPM-5 MU4 keypad. Each contact joins a P5 column to a P1 row.
+ * P1.1 is not part of the seven sense lines. Nominal DCO frequency
+ * follows the serial divider. The watch crystal supplies the timebase. */
+const Mu4Profile mu4_npm5 = {
+    .mclk_hz = 68u * 115200u, .crystal_hz = 32768,
+    .key = {
+        [ 1] = {3, 0x04}, [ 2] = {3, 0x40}, [ 3] = {3, 0x20}, [ 4] = {4, 0x04},
+        [ 5] = {3, 0x01}, [ 6] = {4, 0x40}, [ 7] = {3, 0x80}, [ 8] = {2, 0x04},
+        [ 9] = {2, 0x40}, [10] = {4, 0x20}, [11] = {2, 0x80}, [12] = {4, 0x01},
+        [13] = {2, 0x01}, [14] = {4, 0x80}, [15] = {1, 0x20}, [16] = {0, 0x20},
+        [17] = {2, 0x20}, [18] = {2, 0x10}, [19] = {4, 0x08}, [20] = {0, 0x08},
+        [21] = {2, 0x08}, [22] = {1, 0x80}, [23] = {0, 0x80}, [24] = {5, 0x08},
+        [25] = {3, 0x10}, [26] = {4, 0x10}, [27] = {0, 0x10}, [28] = {3, 0x08},
+        [29] = {1, 0x01}, [30] = {0, 0x01}, [31] = {1, 0x08}, [32] = {0, 0x40},
+        [33] = {0, 0x04}, [34] = {1, 0x10}, [35] = {5, 0x10}, [36] = {1, 0x04},
+        [37] = {1, 0x40}, [38] = {5, 0x20}, [39] = {5, 0x04}, [40] = {5, 0x01},
+        [41] = {5, 0x40}, [42] = {5, 0x80}, [43] = {7, 0x20}, [44] = {6, 0x01},
+        [45] = {6, 0x08}, [46] = {6, 0x10}, [47] = {6, 0x20}, [48] = {6, 0x40},
+        [49] = {6, 0x80}, [50] = {7, 0x01}, [51] = {7, 0x04}, [52] = {7, 0x08},
+        [53] = {7, 0x10}, [54] = {6, 0x04}, [55] = {7, 0x40}, [56] = {7, 0x80},
+    },
+};
 
 const KeyLine keylines_5510[] = {
     {KK_1,1,2,0}, {KK_2,1,3,0}, {KK_3,4,5,0},
@@ -130,12 +154,14 @@ _Static_assert((int)(sizeof(keylines_5510) / sizeof(keylines_5510[0])) == KEYLIN
 // MMI calibration (nav, v3.53): SMS abc-editor types letters + space
 // ("hello world"), shift uppercases the next letter, punct renders +,.:'; the
 // music player (Music#8 -> 8-1) opens to 00:00 and volup/voldown drive the
-// Music-volume OSD; PLAYER/RADIO are no-ops at standby AND inside the radio
-// app (blank+Options — likely headset-gated; nav has no headset flag, so
-// radio-with-headset is untested). The 5510 menu is scroll-only: it honors
-// up/down/select/back but digits AND letters fall through (digit opens the
-// dialer — the emergency bypass; letter exits to standby) — authentic, not a
-// bridge gap (the same C8 digit delivery drives the code editor + dialer).
+// Music-volume OSD. PLAYER/RADIO had no effect at standby or in the
+// radio application without the music board. On v3.50 with MU4 R061,
+// nav jack:stereo=on enables Music > Radio. Removing the plug displays
+// "Please connect headset" with either controller.
+// The 5510 menu honors up/down/select/back. Digits and letters fall
+// through to their normal handlers. A digit opens the dialer for emergency
+// calls, and a letter exits to standby. The same C8 digit delivery drives
+// the code editor and dialer.
 // HASH and SLASH have no separate raw codes. Neither dispatcher produces
 // r4=11. Raw 32 is EKEY_QUESTION and gives an apostrophe in the editor.
 // SEND/END UNMAPPED: r4=14/15 (PICKUP/HANGUP) have

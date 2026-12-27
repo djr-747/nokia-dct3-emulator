@@ -183,6 +183,70 @@ static void test_rom6_unresolved_p27_is_terminal(void)
     expect_rom6_unresolved_p27_is_terminal(1);
 }
 
+static void test_rom6_output_report(Dct3Machine *mach, Dsp54BridgeCtx *c)
+{
+    /* A1 NSM-3 v5.31 M1.orderOn. With P0C low the cold transfer
+     * does not set PA1.12, even with PA2.12 already unmasked. */
+    timed_output_test_clock(c, 720u);
+    c54x_port_write(c, 0x0Cu, 0u);
+    c54x_port_write(c, 0x0Eu, 0x3a98u);
+    c54x_port_write(c, 0x0Du, 0u);
+    c54x_port_write(c, 0x30u, 0x0100u);
+    c54x_port_write(c, 0x03u, 0x0100u);
+    c54x_port_write(c, 0x01u, 0x1000u);
+    c54x_port_write(c, 0x02u, 0xefffu);
+    c54x_port_write(c, 0x31u, 0x81c0u);
+    c54x_port_write(c, 0x32u, 0x4000u);
+    c54x_port_write(c, 0x04u, 0x012cu);
+    uint64_t due = c->timed_output.deadline_rtc_mono;
+    CHECK(c->timed_output.pending && due == 4320u);
+    timed_output_test_clock(c, due);
+    /* An enable at equality is too late for this transfer. */
+    c54x_port_write(c, 0x0Cu, 0x20u);
+    CHECK(!c->timed_output.pending);
+    CHECK(c54x_port_read(c, 0x01u) == 0u);
+    CHECK(c->requests.line == DSP54_REQUEST_LINE_LOW);
+
+    /* Reprogram while disabled. The replacement must not inherit
+     * the old output's enable, nor does the band bit qualify it. */
+    c54x_port_write(c, 0x04u, 301u);
+    c54x_port_write(c, 0x0Cu, 0x10u);
+    c54x_port_write(c, 0x04u, 302u);
+    timed_output_test_clock(c, due + 24u);
+    c54x_port_write(c, 0x31u, 0x81c0u);
+    CHECK(!c->timed_output.pending);
+    CHECK(c54x_port_read(c, 0x01u) == 0u);
+
+    /* Stock firmware raises P0C.5 after programming P04 at startup.
+     * An established transfer can also outlast a falling edge. */
+    c54x_port_write(c, 0x04u, 303u);
+    timed_output_test_clock(c, due + 25u);
+    c54x_port_write(c, 0x0Cu, 0x30u);
+    timed_output_test_clock(c, due + 36u);
+    c54x_port_write(c, 0x31u, 0x81c0u);
+    CHECK(c54x_port_read(c, 0x01u) == 0x1000u);
+    c54x_port_write(c, 0x01u, 0x1000u);
+    c54x_port_write(c, 0x04u, 304u);
+    timed_output_test_clock(c, due + 37u);
+    c54x_port_write(c, 0x0Cu, 0x10u);
+    CHECK(c54x_port_read(c, 0x01u) == 0u);
+    DspHostServices services = machine_dsp_services(mach);
+    size_t size = mad2_dsp_c54x.snapshot_size(c);
+    void *snapshot = size ? malloc(size) : NULL;
+    CHECK(snapshot != NULL);
+    if (snapshot) {
+        CHECK(mad2_dsp_c54x.snapshot_save(c, snapshot, size) == 0);
+        c54x_port_write(c, 0x04u, 305u);
+        CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, size, &services) == 0);
+        free(snapshot);
+        c->tick_svc = machine_dsp_tick_services(mach);
+    }
+    timed_output_test_clock(c, due + 48u);
+    c54x_port_write(c, 0x31u, 0x81c0u);
+    CHECK(c54x_port_read(c, 0x01u) == 0x1000u);
+    c54x_port_write(c, 0x01u, 0x1000u);
+}
+
 static void test_rom6_timed_output_bridge_contracts(void)
 {
     Dct3Machine mach;
@@ -234,6 +298,7 @@ static void test_rom6_timed_output_bridge_contracts(void)
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
 
     timed_output_test_clock(c, 1200u);
+    c54x_port_write(c, 0x0Cu, 0x20u); /* initialized serial output */
     c54x_port_write(c, 0x0Eu, 0xc007u);
     CHECK(c54x_port_read(c, 0x0Eu) == 7u);
     c54x_port_write(c, 0x0Du, 0xc001u);
@@ -703,6 +768,8 @@ static void test_rom6_timed_output_bridge_contracts(void)
         dsp54_bridge_requests_init(&c->requests);
         dsp54_bridge_rf_counter_init(&c->rf_frame_counter);
         dsp54_bridge_timed_output_init(&c->timed_output);
+        test_rom6_output_report(&mach, c);
+        c54x_port_write(c, 0x0Cu, 0x30u);
         CHECK(dsp54_bridge_rf_counter_write_top(
                   &c->rf_frame_counter, 7u, 2200u) ==
               DSP54_RF_COUNTER_OK);
@@ -1007,7 +1074,8 @@ static void test_summa_retained_compare(void)
     timed_output_test_clock(c, 1200u);
     c54x_port_write(c, 0x0Eu, 7u);
     c54x_port_write(c, 0x0Du, 0u);
-    c54x_port_write(c, 0x0Cu, 0x30u);
+    /* SUMMA does not use the HAGAR reset connection. */
+    c54x_port_write(c, 0x0Cu, 0x10u);
     c54x_port_write(c, 0x30u, 0x00B8u);
     c54x_port_write(c, 0x31u, 0x0400u);
     c54x_port_write(c, 0x32u, 0x8001u);
@@ -1020,6 +1088,8 @@ static void test_summa_retained_compare(void)
     c54x_port_write(c, 0x31u, 0x0400u);
     c54x_port_write(c, 0x32u, 0x8001u);
     CHECK(c->sem.synth.rom6.config_valid && !c->timed_output.pending);
+    CHECK(dsp54_bridge_requests_ack(c, 0x1000u) == 0x1000u);
+    c54x_port_write(c, 0x0Cu, 0x30u);
     timed_output_test_clock(c, 1248u);
     c54x_port_write(c, 0x31u, 0x1C00u);
     CHECK(c->sem.synth.rom6.config_valid && !c->timed_output.pending);

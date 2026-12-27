@@ -21,6 +21,7 @@
 
 #include "hw/mad2/mad2.h"
 #include "models/model.h"
+#include "models/mcu_id.h"
 
 static int g_pass, g_fail;
 #define CHECK(desc, cond) do { if (cond) { g_pass++; } \
@@ -52,18 +53,69 @@ static const ModelProfile* init_profile(const char* name) {
 
 static void check_npb1_profile(void) {
     const ModelProfile *profile = model_by_name("3390");
+    const ModelProfile *bb = model_by_name("3395");
     const size_t size = 2u << 20;
     uint8_t *flash = calloc(2, size);
     CHECK("3390 profile and fixture", profile && flash);
-    if (!profile || !flash) { free(flash); return; }
-    char *header = (char *)flash + 0x1FC;
+    CHECK("3395 profile", bb && bb != profile);
+    if (!profile || !bb || !flash) { free(flash); return; }
+    /* The old fixed window and a PPM each contain a plausible wrong type. */
+    strcpy((char *)flash + 0x1fc, "V 05.79\n30-09-03\nNHM-5\n");
+    strcpy((char *)flash + 0x10004, "V 05.21\n03-05-00\nNSM-3\n");
+    CHECK("no directory means unknown", model_detect(flash, size) == NULL);
+    memcpy(flash + 0x3c, "\x00\x20\x03\x00", 4);
+    memcpy(flash + 0x300, "\x00\x21\x03\x07", 4);
+    char *header = (char *)flash + 0x10307;
     strcpy(header, "V 07.16\n15-Jan-03\nNPB-1\n");
     CHECK("NPB-1 header selects 3390", model_detect(flash, size) == profile);
+    CHECK("split MCU has no flat image size", model_detect_mcu(flash, 0x10327) == profile);
+    CHECK("oversized split cannot fit", model_detect_mcu(flash, size + 1) == NULL);
+    Dct3McuId tag;
+    CHECK("relocated MCU and text month", dct3_mcu_id(flash, size, &tag) &&
+          tag.offset == 0x10307 && !strcmp(tag.date, "15-Jan-03") &&
+          !strcmp(dct3_mcu_release(&tag), "7.16"));
+    CHECK("must contain the entire 32-byte tag", !model_detect_mcu(flash, 0x10326) &&
+          !dct3_mcu_build_id(flash, 0x10326));
+    CHECK("short input cannot supply an address", !model_detect_mcu(flash, 63) &&
+          !model_detect_mcu(flash, 0x303));
+    flash[0x3f] = 1;
+    CHECK("the pointer word must be aligned", !model_detect(flash, size));
+    flash[0x3f] = 0;
+    flash[0x300] = 0xff;
+    CHECK("invalid MCU pointer cannot wrap", !model_detect(flash, size));
+    flash[0x300] = 0;
     CHECK("3390 requires a 2 MiB image", model_detect(flash, size * 2) != profile);
     strcpy(header, "V 05.00\n15-Jan-03\nNPB-1RB\n");
     CHECK("3390B is a separate product", model_detect(flash, size) != profile);
-    strcpy(header, "V 04.03\n15-Jan-03\nNPB-1BB\n");
-    CHECK("3395 is a separate product", model_detect(flash, size) != profile);
+    CHECK("3390B is distinct from 3395", model_detect(flash, size * 2) != bb);
+    strcpy(header, "V 04.03\n05-May-03\nNPB-1BB\n");
+    CHECK("3395 requires a 4 MiB image", model_detect(flash, size) == NULL);
+    CHECK("NPB-1BB header selects 3395", model_detect(flash, size * 2) == bb);
+    strcpy(header, "V  5.79\n11-11-02\nNHM-5\n");
+    CHECK("flat NHM-5 still uses capacity", model_detect(flash, size) == model_by_name("3310") &&
+          model_detect(flash, size * 2) == model_by_name("3330"));
+    CHECK("3395 has 704 KiB of settings", bb->mem.eeprom_base == 0x00550000u &&
+          bb->mem.eeprom_size == 0x000B0000u);
+    CHECK("3395 single-band PCS1900", bb->default_arfcn == 586 && !bb->dual_band);
+    CHECK("3395 uses the Navi keypad", bb->keypad.family == KP_FAMILY_3310 &&
+          bb->keypad.n_lines == 17);
+    CHECK("3395 defaults are distinct from the prototype",
+          bb->factory_board == &model_by_name("3330")->identity &&
+          model_boot_identity(bb, flash, size * 2) == &bb->identity);
+    CHECK("3395 truncated flash uses model defaults",
+          model_boot_identity(bb, flash, size * 2 - 1) == &bb->identity);
+    // A known FNV-1a test vector exercises board selection without a dump.
+    ModelProfile fixture = *bb;
+    fixture.mem.eeprom_base = fixture.mem.flash_base + 1;
+    fixture.mem.eeprom_size = 5;
+    fixture.factory_eeprom_fnv1a = UINT64_C(0xa430d84680aabd0b);
+    const uint8_t sample[] = "!hello";
+    CHECK("exact settings select saved board",
+          model_boot_identity(&fixture, sample, 6) == fixture.factory_board);
+    CHECK("partial settings retain defaults",
+          model_boot_identity(&fixture, sample, 5) == &fixture.identity);
+    CHECK("different settings retain defaults",
+          model_boot_identity(&fixture, sample + 1, 6) == &fixture.identity);
     free(flash);
 
     CHECK("3390 uses the Navi keypad", profile->keypad.family == KP_FAMILY_3310 &&
@@ -99,7 +151,7 @@ int main(void) {
     // 1b. Every ROM-6 profile: clean env keeps rom6; COSIM selects c54x.
     {
         static const char* const rom6[] = {
-            "2100", "3310", "3330", "3350", "3390", "3410", "5210", "5510",
+            "2100", "3310", "3330", "3350", "3390", "3395", "3410", "5210", "5510",
             "6210", "6250", "8210", "8250", "8290", "8850", "8855", "8890",
         };
         size_t i;
@@ -110,7 +162,7 @@ int main(void) {
             p = init_profile(rom6[i]);
             snprintf(desc, sizeof desc, "ROM6 %s clean env: effective is rom6",
                      rom6[i]);
-            const int composed = !strcmp(rom6[i], "3390");
+            const int composed = !strcmp(rom6[i], "3390") || !strcmp(rom6[i], "3395");
             CHECK(desc, model_defaults_to_rom6(p) &&
                   p->dsp == (composed ? NULL : &mad2_dsp_rom6) &&
                   g_m.dsp_override == (composed ? &mad2_dsp_rom6 : NULL) &&
@@ -197,7 +249,8 @@ int main(void) {
     CHECK("6190 has its own chip", nsb3->i2c_eeprom_default &&
           nsb3->i2c_eeprom_default != p5110->i2c_eeprom_default);
     CHECK("NSB chips are distinct", nsb1->i2c_eeprom_default != nsb3->i2c_eeprom_default);
-    CHECK("5190 4 KiB EEPROM", nsb1->i2c_eeprom_size == 4096u);
+    CHECK("5190 8 KiB EEPROM, 4 KiB template", nsb1->i2c_eeprom_size == 8192u &&
+          nsb1->i2c_eeprom_seed_size == 4096u);
     CHECK("6190 8 KiB EEPROM", nsb3->i2c_eeprom_size == 8192u);
 
     // 7. Serving-stream pacing: strict revalidators ride the COSIM-dense
@@ -222,7 +275,7 @@ int main(void) {
     // with zero profile edits.
     {
         static const char* const rom6[] = {
-            "2100", "3310", "3330", "3350", "3390", "3410", "5210", "5510",
+            "2100", "3310", "3330", "3350", "3390", "3395", "3410", "5210", "5510",
             "6210", "6250", "8210", "8250", "8290", "8850", "8855", "8890",
         };
         static const char* const rom4[] = {
@@ -252,7 +305,7 @@ int main(void) {
     // loader1 at MCU 0x11E00, and the 3210 was the original measured oddball.
     {
         static const char* const rom6[] = {
-            "2100", "3310", "3330", "3350", "3390", "3410", "5210", "5510",
+            "2100", "3310", "3330", "3350", "3390", "3395", "3410", "5210", "5510",
             "6210", "6250", "8210", "8250", "8290", "8850", "8855", "8890",
         };
         size_t i;
@@ -264,6 +317,8 @@ int main(void) {
         }
         CHECK("3210 pins HPI alias 0x11000",
               model_by_name("3210")->dsp_hpi_alias_base == 0x11000u);
+        CHECK("6110 has the measured upper HPI view",
+              model_by_name("6110")->dsp_hpi_alias_base == 0x11000u);
         CHECK("5110 has no HPI alias",
               model_by_name("5110")->dsp_hpi_alias_base == 0);
         CHECK("6150 has no HPI alias",

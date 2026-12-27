@@ -540,8 +540,8 @@ static void record_area_cksum_family(struct Mad2* m, const char* tag) {
 
 // ---- External EEPROM low records (ROM4 and the ROM6 NSE-8) -------------------------
 // Binds the whole shipped set (IMEI @0x00, FLASH-ID @0x14, SIMlock @0x20/0x2C,
-// sum @0x3E) to three measured inputs — never to a synthetic MSID CRC, and never
-// to a profile IMEI that contradicts the EEPROM's plain identity:
+// sum @0x3E on single-pair layouts) to three measured inputs. Keep the
+// EEPROM's plain identity authoritative over a profile fallback.
 //
 //   seed   = the loaded firmware image's last 4 bytes — the word the MCU ships
 //            as MDI sub13 (6110 v5.48 reads it from 0x2FFFFC; 5110 `054B7D89`,
@@ -620,6 +620,12 @@ static void provision_external_lowrec(struct Mad2* m, const EepromLowRec* lr,
     unsigned pairs = lr->simlock_pairs ? lr->simlock_pairs : 1u;
     unsigned siml_end = 0x20u + pairs * 24u;
     if (siml_end > m->model->i2c_eeprom_size) return;
+    // NSB BA writes ten independent pairs. Only a factory template gets
+    // repeated initial values. The final area sum belongs to legacy_nsb_finalize.
+    unsigned nsb_sum = m->model->nsb_cksum2_off;
+    if (nsb_sum && siml_end > nsb_sum) return;
+    if (!nsb_sum && !lr->checksum_in_faid && siml_end > 0x3eu) return;
+    if (nsb_sum && !template_src) pairs = 0;
     char digits[15];
     int have_digits = rom4_plain_digits(ee, digits);
     uint8_t init_bcd[7];
@@ -665,7 +671,7 @@ static void provision_external_lowrec(struct Mad2* m, const EepromLowRec* lr,
             ee[off + 12u + i] = (uint8_t)(p2[i] ^ pad[i]);
         }
     }
-    if (!lr->checksum_in_faid)
+    if (!nsb_sum && !lr->checksum_in_faid)
         record_area_cksum_family(m, m->model->name);   // must follow every record write
     if (getenv("I2CLOG")) {
         printf("[faid] %s lowrec provisioned (seed %02X%02X%02X%02X, key %02X%02X%02X%02X%s)\n",

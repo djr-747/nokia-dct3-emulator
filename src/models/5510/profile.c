@@ -23,6 +23,7 @@
 // regression test pins the real tables). Matrix: PWR-only (col 1); every
 // other line is a bridge placeholder decoding 62/none — see keymap.c.
 #include "models/5510/keymap.h"
+#include "models/5510/mu4.h"
 
 // Authorized EXT-UI [0]=30 shim — CMT firmware address candidates (see
 // src/hw/extui/extui.h for the layout). This profile is the fwpurity-
@@ -31,10 +32,9 @@
 const uint32_t extui_shim_state[EXTUI_SHIM_NCAND] = { 0x11CDD8u, 0x11CACCu };
 const uint32_t extui_shim_framebuf[EXTUI_SHIM_NCAND] = { 0x11CDE4u, 0x11CAD8u };
 const uint32_t extui_shim_st1flag[EXTUI_SHIM_NCAND] = { 0x125C2Au, 0x1257AEu };
-// MCU version header ("V 03.5X") base; shim_build selects the v3.50 flag.
-const uint32_t extui_mcu_version_base = 0x2001FCu;
 
 const ModelProfile model_5510 = {
+    .mu4 = &mu4_npm5,
     .name = "5510",
     .description = "Nokia 5510 (NPM-5, MAD2, 4 MB) — landscape display and split QWERTY keyboard",
     .mem = {
@@ -85,7 +85,7 @@ const ModelProfile model_5510 = {
         // release RMW and set the mask — see the 3410 bring-up §5 method.
         .dsp_reset_running = 0,
         .dsp_release_mask  = 0,     // 0 -> mad2 default 0x01 (bit0), like the 3310
-        .dsp_accif_baud = 115200,   // Service-link rate pending an internal MU4 timing capture.
+        .dsp_accif_baud = 115200,   // U301 USART0, 8N1 at 68 SMCLKs per bit.
     },
     // Power-on cause: the v3.5x boot power classifier (case-10 @0x391716) reads CCONT
     // reg 0x0E after the ADC/keypad gates and does a CLEAN POWER-OFF (WDT=0 @3.0M,
@@ -138,6 +138,9 @@ const ModelProfile model_5510 = {
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
     // NPM-5 technical/troubleshooting evidence names HAGAR and its serial bus.
     .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
+    // On a vacant channel the ROM6 power estimate for all-zero samples
+    // wraps into the positive range of the MCU's signed byte comparison.
+    .rf_offchannel_noise = 1,
     // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
     // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
     .dsp_ovly_end = 0x2000u,

@@ -19,9 +19,9 @@ EXPECTED_LCD_MD5 = "a29602151818e644989129665d31aa73"
 EXPECTED_STATE_PC = 0x0022205A
 EXPECTED_SERVICE_PC = 0x0021FFA0
 # NSE-1 v5.30 with factory settings, BLS-2 and the empty connector.
-# With the measured frame clock, RAMWATCH observes the same store
-# one step after servewatch. The BTS completes registration at 61,451,989.
-EXPECTED_SERVICE_STEP = 57_328_626
+# With 5 ms serial writes, RAMWATCH observes the same store one
+# step after servewatch. The BTS completes registration at 72,669,597.
+EXPECTED_SERVICE_STEP = 68_546_281
 EXPECTED_STEPS = 75_000_000
 EXPECTED_3310_STEPS = 100_000_000
 

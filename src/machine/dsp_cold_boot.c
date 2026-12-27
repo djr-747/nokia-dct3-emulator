@@ -1206,9 +1206,8 @@ static const DspOps cold_boot_ops = {
     .mu4_attach = dsp_cold_mu4_attach,
     .fbus_attach = dsp_cold_fbus_attach,
     .mu4_key = dsp_cold_mu4_key,
-    .mu4_stereo = dsp_cold_mu4_stereo,
-    .mu4_set_stereo = dsp_cold_mu4_set_stereo,
-    .mu4_set_mono = dsp_cold_mu4_set_mono,
+    .mu4_jack = dsp_cold_mu4_jack,
+    .mu4_set_jack = dsp_cold_mu4_set_jack,
 };
 
 int machine_attach_dsp_cold_boot(Dct3Machine *mach, unsigned version,

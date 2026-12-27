@@ -128,6 +128,7 @@ C54Stop c54_run_until(C54 *cpu, uint64_t deadline)
             return C54_STOP_UNMAPPED;
         const unsigned d = (word >> 8) & 1u;
         const unsigned s = (word >> 9) & 1u;
+        const uint16_t direct_sp = cpu->sp;
         uint16_t extra = 0, literal = 0, next;
         unsigned op, flags, words, cost, delay;
         C54Sample current;
@@ -171,6 +172,7 @@ C54Stop c54_run_until(C54 *cpu, uint64_t deadline)
 #include "ops/parallel.inc"
         }
         cpu->history[cpu->cycles & 1u] = current;
+        cpu->direct_sp = direct_sp;
         if (cpu->intm_guard)
             --cpu->intm_guard;
         if (cpu->xc && op != D_XC)

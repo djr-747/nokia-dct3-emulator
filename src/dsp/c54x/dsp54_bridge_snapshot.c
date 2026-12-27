@@ -16,9 +16,9 @@
 #include <unistd.h>
 
 
-/* Version 74 retains the shared timer and a single receive deadline. */
+/* Version 76 identifies the selected clock even for an explicit 7/2. */
 #define DSP54_SNAP_MAGIC "D54SNAP\0"
-#define DSP54_SNAP_VERSION 74u
+#define DSP54_SNAP_VERSION 76u
 #define DSP54_SNAP_HDR 16u
 
 static int dsp54_snapshot_protocol_matches_machine(
@@ -175,6 +175,14 @@ int c54x_snapshot_load_impl(Dsp54BridgeCtx* c, const void* buf, size_t len,
     Dsp54CodedXcchTxRuntime saved_tx;
     const size_t core_off = tx_off + sizeof saved_tx;
     const uint8_t *context = (const uint8_t *)buf + DSP54_SNAP_HDR;
+    /* The live board owns the clock. Compare both parts of a fixed
+     * grant before touching the device, even for equivalent fractions. */
+    if (context[offsetof(Dsp54BridgeCtx, sem.clock_source)] != c->sem.clock_source ||
+        memcmp(context + offsetof(Dsp54BridgeCtx, sem.ratio_num),
+               &c->sem.ratio_num, sizeof c->sem.ratio_num) ||
+        memcmp(context + offsetof(Dsp54BridgeCtx, sem.ratio_den),
+               &c->sem.ratio_den, sizeof c->sem.ratio_den))
+        return -1;
     /* A bound music board or external FBUS cannot be saved. Both live
      * bindings were checked for NULL above. Reject foreign pointer bytes
      * before restoring any device state. */

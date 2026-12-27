@@ -41,11 +41,15 @@ class ContentTests(unittest.TestCase):
         check.inspect('firmware/dsp/rom5/.gitkeep', b'')
         music = 'firmware/5510/NPM-5/dsp/mu4/.gitkeep'
         check.inspect(music, b'')
+        npb1bb = 'firmware/3395/NPB-1BB/v4.03/.gitkeep'
+        check.inspect(npb1bb, b'')
         self.assertEqual(check.errors, [])
         for policy, name, data in (
             ({}, marker, b''),
             (emulator, marker, b'renamed payload'),
             (emulator, music, b'payload'),
+            (emulator, npb1bb, b'payload'),
+            (emulator, 'firmware/3395/NPB-1BB/v4.03/handset.fls', b''),
             (emulator, 'firmware/5510/NPM-5/dsp/mu4/ResidentBoot.bin', b''),
             (emulator, 'firmware/bootrom/.gitkeep', bytes(256)),
             (emulator, 'firmware/bootrom/bootrom.bin', bytes(256)),

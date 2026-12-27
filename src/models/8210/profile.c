@@ -117,9 +117,8 @@ const ModelProfile model_8210 = {
     .boot = {
         },
     .ident = {
-        .match = "NSM-3",            // 8210 product code (0x1FC header). NOTE: prefix of
-        .flash_size = 0,             // "NSM-3D" (8250) — register 8250 BEFORE 8210. String-
-                                     // only match (like 8850); NSM-3 is unique to 8210/8250.
+        .match = "NSM-3",
+        .flash_size = 0,
     },
     // Provision the stale DSP-calibration checksum on load (the in-flash analog of the 5110
     // tune-checksum finalize; see model.h calib_cksum_*). The stock dump's framed journal

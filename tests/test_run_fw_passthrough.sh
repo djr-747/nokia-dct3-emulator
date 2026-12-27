@@ -41,6 +41,7 @@ cp "$repo_dir/tools/factory_eeprom.py" "$tmp_dir/tools/"
 cat >"$tmp_dir/build/dct3_boot_trace" <<'EOF'
 #!/usr/bin/env bash
 printf 'image=%s\nsettings=%s\n' "$1" "${EEPROM-<unset>}" >"$RECORD_OUT"
+printf 'mu4=%s\nnand=%s\n' "${MU4_DIR-<unset>}" "${MU4_STATE-<unset>}" >>"$RECORD_OUT"
 EOF
 chmod +x "$tmp_dir/build/dct3_boot_trace"
 export RECORD_OUT="$tmp_dir/invocation"
@@ -91,3 +92,33 @@ fi
 grep -q 'Wrong firmware' "$tmp_dir/mismatch.log"
 test ! -e "$RECORD_OUT"
 printf 'PASS: verified stock settings, explicit overrides and mismatch rejection\n'
+
+# Headless NPM-5 uses an installed music board with a fresh RAM copy.
+# A disconnected board, private save or replay remains a caller choice.
+unset MU4_DIR MU4_STATE REPLAY DSP54_COSIM HLE_COLD_BOOT
+mu4=firmware/5510/NPM-5/dsp/mu4/R061
+mkdir -p "$mu4" firmware/5510/NPM-5/v3.50
+touch "$mu4/ResidentBoot.bin" "firmware/5510/NPM-5/v3.50/Nokia 5510 NPM-5 v3.50 A.fls"
+boot_music() { ./run 5510 boot EEPROM= 1000 "$@" >/dev/null; }
+boot_music
+grep -Fxq 'mu4=<unset>' "$RECORD_OUT"
+touch "$mu4/FactoryNAND.pages.bin"
+boot_music
+grep -Fxq "mu4=$mu4" "$RECORD_OUT"
+grep -Fxq 'nand=<unset>' "$RECORD_OUT"
+boot_music COSIM=1
+grep -Fxq "mu4=$mu4" "$RECORD_OUT"
+boot_music MU4_DIR=
+grep -Fxq 'mu4=' "$RECORD_OUT"
+MU4_DIR= boot_music
+grep -Fxq 'mu4=' "$RECORD_OUT"
+boot_music MU4_DIR="other pair" MU4_STATE="other save"
+grep -Fxq 'mu4=other pair' "$RECORD_OUT"
+grep -Fxq 'nand=other save' "$RECORD_OUT"
+for opt in MU4_STATE=private REPLAY=test HLE_COLD_BOOT=0; do
+    boot_music "$opt"
+    grep -Fxq 'mu4=<unset>' "$RECORD_OUT"
+done
+./run 3310 boot EEPROM= 1000 >/dev/null
+grep -Fxq 'mu4=<unset>' "$RECORD_OUT"
+printf 'PASS: 5510 boot uses an installed music board and respects explicit settings\n'

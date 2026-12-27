@@ -363,6 +363,8 @@ static void rf_compare_edge_child(unsigned grant_mcu_clocks,
     if (pa04 ||
         edge == PA09_ARM_WITH_PA04_PENDING) {
         timed_output_test_clock(bridge, equality);
+        /* This cadence test exercises the initialized HAGAR output. */
+        c54x_port_write(bridge, 0x0cu, 0x0030u);
         c54x_port_write(bridge, 0x01u, 0x1000u);
         c54x_port_write(bridge, 0x30u, 0x0100u);
         c54x_port_write(bridge, 0x31u, 0x47beu);

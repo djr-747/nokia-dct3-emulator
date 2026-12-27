@@ -680,7 +680,9 @@ static void test_hpi_mapping(void)
     write = dsp_hpi_decode_write(2, 0x2468u);
     CHECK(write.count == 1 && write.words[0] == 0x2468u);
     write = dsp_hpi_decode_write(1, 0xABu);
-    CHECK(write.count == 1 && write.words[0] == 0xABu);
+    CHECK(write.count == 1 && write.words[0] == 0xABABu);
+    write = dsp_hpi_decode_write(1, 0xFFFF0012u);
+    CHECK(write.count == 1 && write.words[0] == 0x1212u);
     CHECK(dsp54_hpi_shared_dsp_addr(0x0800u));
     CHECK(dsp54_hpi_shared_dsp_addr(0x0fffu));
     CHECK(!dsp54_hpi_shared_dsp_addr(0x07ffu));
@@ -708,6 +710,45 @@ static void test_hpi_mapping(void)
 }
 
 #include "test_dsp54_bridge_contracts_event_boot.h"
+
+/* M4.lanes, M5.alias. Exercise both strobe positions and both views.
+ * Preserve the neighbouring word while the DSP is held. */
+static void test_hpi_lanes(void)
+{
+    static const uint8_t lanes[] = {0xa5, 0x5a, 0x39, 0xc6};
+    const uint32_t lo = DSP_HPI_HOST_BASE + 0xa20u;
+    const uint32_t hi = lo + DSP_HPI_HOST_BYTES;
+    const ModelProfile *profiles[] = { &model_6110, model_by_name("8210") };
+    for (unsigned i = 0; i < 2; ++i) {
+        Dct3Machine mach;
+        CHECK(machine_init(&mach, profiles[i]) == DSP54_IMAGE_RESOLVE_OK);
+        Mad2 *m = &mach.mad2;
+        mad2_dsp_c54x_ensure_init(m);
+        Dsp54BridgeCtx *c = m->dsp_backend;
+        CHECK(c && c->dsp && !c->dsp_run);
+        if (!c || !c->dsp) return;
+        for (unsigned j = 0; j < 2; ++j) {
+            const uint32_t src = j ? hi : lo, dst = j ? lo : hi;
+            for (unsigned k = 0; k < 4; ++k) {
+                mad2_write(&mach, 0, src, 4, 0xa55a39c6u);
+                CHECK(mad2_read(&mach, 0, dst + k, 1, 0) == lanes[k]);
+                mad2_write(&mach, 0, dst + k, 1, 0x3d);
+                uint32_t expected = k < 2 ? 0x3d3d39c6u : 0xa55a3d3du;
+                CHECK(mad2_read(&mach, 0, src, 4, 0) == expected);
+                CHECK(mad2_read(&mach, 0, dst, 4, 0) == expected);
+                CHECK(dsp54_hpi_read(c->dsp, lo + (k & 2u)) == 0x3d3du);
+            }
+        }
+        mad2_write(&mach, 0, lo, 4, 0xa55a39c6u);
+        for (unsigned j = 0; j < 2; ++j) {
+            mad2_write(&mach, 0, 0x20002, 1, 1);
+            CHECK(c->dsp_run && mad2_read(&mach, 0, hi, 4, 0) == 0xa55a39c6u);
+            mad2_write(&mach, 0, 0x20002, 1, 0);
+            CHECK(!c->dsp_run && mad2_read(&mach, 0, lo, 4, 0) == 0xa55a39c6u);
+        }
+        mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
+    }
+}
 
 /* ---- Physical DSPIF doorbell gating (Unit 5 slice 3) ----------------- */
 
@@ -4136,6 +4177,7 @@ int main(int argc, char **argv)
     }
     /* Isolate the running-core tests from process-wide bridge settings. */
     if (argc == 2 && !strcmp(argv[1], "--message-ports")) {
+        test_hpi_lanes();
         test_dspif_hint_mailbox();
         test_message_port_profiles();
         test_streaming_block_grant();

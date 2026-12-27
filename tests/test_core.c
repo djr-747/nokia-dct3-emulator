@@ -570,11 +570,116 @@ static void test_boot_window(void) {
     dct3_core_destroy(c);
 }
 
+/* M8.steps. Five 256-byte pages were tested cold on three handsets.
+ * Use non-uniform RAM underneath to distinguish a mirror from an
+ * independent zero-filled buffer. The exception vectors and the last
+ * word exercise the two edges of the documented 64 KiB window. */
+static void test_sram_remap(void) {
+    const uint32_t bus[] = {0x590f6520u, 0x6a0f6120u};
+    for (unsigned i = 0; i < 2; ++i) {
+        DCT3Core *c = boot_core();
+        struct ARMCore *cpu = &c->cpu;
+        const uint32_t base = 0x100000u, high = 0x80000u;
+        const uint8_t config = bus[i] >> 8;
+        dct3_write32(c, base, 0xe3a0002a);
+        dct3_write32(c, base + 0xfffc, 0x12345678);
+        dct3_write32(c, base + 0x2800, 0x87654321);
+        dct3_write32(c, base + 0x2804, 0x55aaaa55);
+        dct3_write32(c, base + 0x10000, 0x11223344);
+        dct3_write32(c, 0x10000, 0x55667788);
+        dct3_write32(c, high + 0x10000, 0x99aabbcc);
+        dct3_boot_at(c, 0x200040);
+        const uint32_t low = dct3_read32(c, 0);
+        const uint32_t pages[] = {0, 0x100, 0xff00, high, high + 0xff00};
+        for (unsigned j = 0; j < 5; ++j)
+            for (unsigned off = 0; off < 256; off += 4)
+                CHECK_EQ("cold page", dct3_read32(c, pages[j] + off), dct3_read32(c, off));
+        cpu->memory.store32(cpu, high, 0, NULL);
+        CHECK_EQ("ROM protects SRAM", dct3_read32(c, base), 0xe3a0002a);
+        cpu->memory.store8(cpu, 0x20072, 0, NULL);
+        cpu->memory.store8(cpu, DCT3_BUSC + 2, config, NULL);
+        CHECK_EQ("instructions remain prefetched", cpu->prefetch[0], low);
+        CHECK_EQ("byte select exposes vector", dct3_read32(c, 0), 0xe3a0002a);
+        CHECK_EQ("byte select exposes top", dct3_read32(c, high + 0xfffc), 0x12345678);
+        cpu->memory.store8(cpu, DCT3_BUSC + 2, 0x60, NULL);
+        cpu->memory.store32(cpu, DCT3_BUSC, bus[i], NULL);
+        const uint32_t views[] = {0x2800, 0x82800, 0x102800};
+        const uint32_t saved = cpu->memory.load32(cpu, 0x2800, NULL);
+        CHECK_EQ("word select exposes original", saved, 0x87654321);
+        const uint32_t marker = 0x31415926;
+        for (unsigned src = 0; src < 3; ++src) {
+            for (unsigned pass = 0; pass < 2; ++pass) {
+                uint32_t expected = pass ? ~marker : marker;
+                cpu->memory.store32(cpu, views[src], expected, NULL);
+                unsigned seen = 0;
+                for (unsigned dst = 0; dst < 3; ++dst)
+                    if (cpu->memory.load32(cpu, views[dst], NULL) == expected)
+                        seen |= 1u << dst;
+                CHECK_EQ("marker visibility", seen, 7);
+            }
+        }
+        cpu->memory.store8(cpu, 0x82800, 0x12, NULL);
+        cpu->memory.store8(cpu, 0x102801, 0x34, NULL);
+        cpu->memory.store16(cpu, 0x2802, 0x5678, NULL);
+        CHECK_EQ("big endian lanes", dct3_read32(c, 0x102800), 0x12345678);
+        CHECK_EQ("unaligned rotate", cpu->memory.load32(cpu, 0x82801, NULL), 0x78123456);
+        cpu->memory.store32(cpu, 0x2800, saved, NULL);
+        CHECK_EQ("restore XOR", dct3_read32(c, 0x102800) ^ saved, 0);
+        CHECK_EQ("adjacent word", dct3_read32(c, 0x82804), 0x55aaaa55);
+        CHECK_EQ("24-bit repeat", dct3_read32(c, 0x12082800), saved);
+
+        dct3_core_force_pc_cpsr(c, high, 0x1f, 0);
+        CHECK_EQ("RAM vector fetch", cpu->prefetch[0], 0xe3a0002a);
+        dct3_step(c);
+        CHECK_EQ("execute vector", dct3_reg(c, 0), 42);
+
+        /* M6.matrix switches the FIQ mask in RAM with MSR CPSR_c.
+         * Both forms refill the next two ARM instructions. */
+        dct3_write32(c, 0x400, 0xe121f002); /* MSR CPSR_c, r2 */
+        dct3_write32(c, 0x404, 0xe321f01f); /* MSR CPSR_c, #0x1f */
+        dct3_write32(c, 0x408, 0xe3a0102a); /* MOV r1, #42 */
+        dct3_write32(c, 0x40c, 0xe1a00000);
+        dct3_core_force_pc_cpsr(c, high + 0x400, 0x1f, 0);
+        cpu->gprs[2] = 0xdf;
+        dct3_step(c);
+        CHECK_EQ("MSR register refill", cpu->prefetch[0], 0xe321f01f);
+        CHECK_EQ("MSR register second", cpu->prefetch[1], 0xe3a0102a);
+        dct3_step(c);
+        CHECK_EQ("MSR immediate refill", cpu->prefetch[0], 0xe3a0102a);
+        CHECK_EQ("MSR immediate second", cpu->prefetch[1], 0xe1a00000);
+        dct3_step(c);
+        CHECK_EQ("execute after MSR", dct3_reg(c, 1), 42);
+        dct3_core_force_pc_cpsr(c, 0x8ffff, 0x3f, 0);
+        CHECK_EQ("RAM end Thumb fetch", cpu->prefetch[0], 0x5678);
+        CHECK_EQ("Thumb fetch leaves window", cpu->prefetch[1], 0x99aa);
+        dct3_core_force_pc_cpsr(c, 0xfffc, 0x1f, 0);
+        CHECK_EQ("RAM end ARM fetch", cpu->prefetch[0], 0x12345678);
+        CHECK_EQ("ARM fetch leaves window", cpu->prefetch[1], 0x55667788);
+        const uint8_t cross[] = {0x10, 0x20, 0x30, 0x40};
+        dct3_write_bytes(c, high + 0xfffe, cross, sizeof cross);
+        CHECK_EQ("bulk write follows alias", dct3_read32(c, base + 0xfffc), 0x12341020);
+        CHECK_EQ("bulk write leaves window", dct3_read32(c, high + 0x10000), 0x3040bbcc);
+        CHECK_EQ("next SRAM bank untouched", dct3_read32(c, base + 0x10000), 0x11223344);
+        cpu->gprs[1] = 0x11220044;
+        cpu->gprs[2] = 0x55660088;
+        cpu->memory.storeMultiple(cpu, 0x82800, 6, LSM_IA, NULL);
+        cpu->memory.loadMultiple(cpu, 0x2800, 0x18, LSM_IA, NULL);
+        CHECK_EQ("STM first physical word", dct3_read32(c, base + 0x2800), 0x11220044);
+        CHECK_EQ("STM second physical word", dct3_read32(c, base + 0x2804), 0x55660088);
+        CHECK_EQ("LDM first word", cpu->gprs[3], 0x11220044);
+        CHECK_EQ("LDM second word", cpu->gprs[4], 0x55660088);
+        dct3_boot_at(c, 0x200040);
+        CHECK_EQ("reset covers low RAM again", dct3_read32(c, high), low);
+        CHECK_EQ("reset leaves physical RAM", dct3_read32(c, base + 0xfffc), 0x12341020);
+        dct3_core_destroy(c);
+    }
+}
+
 static void test_boot(enum BootInput input) {
     DCT3Core *c = boot_core();
     BootPort port = { .input = input, .core = c };
     const uint32_t entry = 0x200040;
-    dct3_write32(c, 0, 0x12345678);
+    dct3_write32(c, DCT3_ARM_SRAM_BASE, 0x12345678);
     dct3_write32(c, 0x200000, input == ERASED ? 0x20FF0F59 : 0x20650F59);
     dct3_write32(c, entry, 0xE3A00042); // mov r0, #0x42
     dct3_boot_at(c, entry);
@@ -730,6 +835,7 @@ int main(int argc, char **argv) {
     printf("[reset] %s\n", bench_page ? bench_page : "built-in MAD reset program");
     if (!bench_page) test_boot_selection();
     test_boot_window();
+    test_sram_remap();
     for (int i = IDLE; i <= LOADER; ++i) test_boot(i);
     if (argc > 1) {
         printf("%d passed, %d failed\n", g_pass, g_fail);

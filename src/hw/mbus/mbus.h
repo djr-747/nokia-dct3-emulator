@@ -35,8 +35,17 @@ typedef struct MbusState {
 int     mbus_rx_count(const MbusState *st);
 uint8_t mbus_rx_pop(MbusState *st, uint8_t *fiq_pending);
 void    mbus_rx_signal(MbusState *st, uint8_t *fiq_pending);   // accessory injection
-int     mbus_rx_push(MbusState *st, uint8_t *fiq_pending, uint8_t b);  // host bridge feed
-int     mbus_tx_out_pop(MbusState *st);   // host bridge drain (-1 empty)
+int     mbus_rx_push(MbusState *st, uint8_t *fiq_pending, uint8_t b);  // raw FIFO injection
+int     mbus_tx_out_pop(MbusState *st);   // raw drain (-1 empty)
+
+// Service cable on the single MBUS wire. Each host session starts with
+// zeroed peer state. Reads are handset -> peer, writes are peer -> handset.
+typedef struct {
+    uint64_t send_after;
+} MbusServicePeer;
+int  mbus_service_read(MbusServicePeer *peer, MbusState *st, uint64_t now);
+bool mbus_service_write(const MbusServicePeer *peer, MbusState *st, uint64_t now,
+                        uint8_t *fiq_pending, uint8_t byte);
 
 // --- Register/dispatch side (bus + timers until hw/mad2 + machine land) ----
 uint8_t  mbus_status(const MbusState *st);   // 0x19 status byte
@@ -63,5 +72,6 @@ bool mbus_hfu2_receiving(const MbusState *st);
 
 // The MBUS FIQ3 timer runs at 423.1 Hz on the 13 MHz MCU clock.
 #define MBUS_TIMER_RTC 30725u
+#define MBUS_CHAR_9600_RTC 14896u  // 9600 8-O-1 at 13 MHz
 
 #endif // HW_MBUS_MBUS_H

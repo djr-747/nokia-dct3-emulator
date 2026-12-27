@@ -171,12 +171,11 @@ struct Mad2;
  * ST1FLAG: the stage-1 completion flag the SELFTEST-fwd builder ORs with
  * 0x04 (v3.53 0x335AE4 -> [0x125C2A]; v3.50 0x334670 -> [0x1257AE]).
  * Unlike the framebuf gate, the flag is single-bit, so it is selected by
- * build (MCU version header "V 03.5X" at 0x2001FC), never dual-probed. */
+ * build (the MCU directory identifies NPM-5 v3.50), never dual-probed. */
 #define EXTUI_SHIM_NCAND 2u
 extern const uint32_t extui_shim_state[EXTUI_SHIM_NCAND];
 extern const uint32_t extui_shim_framebuf[EXTUI_SHIM_NCAND];
 extern const uint32_t extui_shim_st1flag[EXTUI_SHIM_NCAND];
-extern const uint32_t extui_mcu_version_base;
 
 /* Key-frame shape (single definition; builder + shim matcher + the
  * regression test all derive from these). Offsets into the 15-byte wire

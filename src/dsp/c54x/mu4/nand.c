@@ -168,6 +168,14 @@ uint8_t mu4_nand_read(Mu4Nand *nand)
         static const uint8_t id[] = {0xec, 0x76};
         return id[nand->column++ & 1u];
     }
+    /* K9F1208U0M sequential read. After the spare area the next page
+     * in this erase block is delivered from column zero. Cross-block
+     * reads require another address cycle, as in the MU4 boot loader. */
+    if (nand->command == 0 && nand->address_count == 4 &&
+        nand->column == MU4_NAND_PAGE_SIZE && (nand->row + 1u) % PAGES_PER_BLOCK) {
+        ++nand->row;
+        nand->column = 0;
+    }
     if (nand->address_count == 4 && nand->column < MU4_NAND_PAGE_SIZE) {
         const uint8_t *page = nand->pages[nand->row];
         const unsigned column = nand->column++;

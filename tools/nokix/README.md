@@ -47,8 +47,10 @@ The patched flash is written to `<input>.patched.fls` (override with
   in the PPM management path; haven't traced it yet.
 - **`link`** is a script-local label, not a primitive — should "just work"
   once the rest does.
-- Only one model seeded (3310).  Adding 8850/7110 etc. needs their task-map
-  addresses + firmware version strings hardcoded in `main()`.
+- Only the NHM-5 v5.79 task map is seeded. The
+  [MCU directory](../../docs/board-profiles.md#how-the-mcu-identifies-itself)
+  provides the version, date and type. A model override never supplies a
+  missing firmware version.
 
 ## Architecture notes
 

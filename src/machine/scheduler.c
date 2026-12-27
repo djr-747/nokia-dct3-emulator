@@ -33,14 +33,18 @@ void machine_observe_joined_dsp_ring(Dct3Machine *mach)
 void machine_write_fiq_mask(Dct3Machine *mach, uint8_t value)
 {
     MbusState *mbus = &mach->mad2.mbus;
-    const ModelProfile *model = mach->mad2.model;
-    /* The stock 3310 unmask kicks off MBUS TX while the transmitter is idle.
-     * Per-byte unmasking must not resend byte zero. MBUS RX uses FIQ2, and
-     * HFU-2 receive keeps the longer timeout until the peer frame finishes. */
-    if ((mach->mad2.fiq_mask & 0x08u) && !(value & 0x08u) && !mbus_tx_enabled(mbus)) {
+    const uint8_t timer = 1u << 3;
+    /* FIQ3 controls MBUS turnaround. The byte interrupts unmask it
+     * briefly with TX active, when FIQ2 still owns the transfer. */
+    if (value & timer) {
+        mach->mad2.fiq3_deadline_cyc = 0;
+    } else if ((mach->mad2.fiq_mask & timer) && !mbus_tx_enabled(mbus)) {
+        const ModelProfile *model = mach->mad2.model;
         const bool receiving = model &&
             model->audio_connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM &&
             mbus_hfu2_receiving(mbus);
+        /* Preserve the existing idle first edge. Its phase relative to
+         * the UART divider has not been measured. */
         mach->mad2.fiq3_deadline_cyc = mach->mad2.rtc_mono + (receiving ? MBUS_TIMER_RTC : 64u);
     }
     mach->mad2.fiq_mask = value;
@@ -388,10 +392,12 @@ bool machine_attach_audio_accessory(Dct3Machine *mach, Dct3AudioAccessory access
     if (machine_audio_accessory(mach) != accessory) {
         const Dct3AudioConnector connector = machine_audio_connector(mach);
         const DspOps *dsp = machine_active_dsp(mach);
-        if (connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET && dsp && dsp->mu4_set_mono) {
+        if (connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET && dsp && dsp->mu4_set_jack) {
             if (dsp_domain_sync(mach) != 0)
                 return false;
-            dsp->mu4_set_mono(machine_dsp_ctx(&mach->mad2, dsp), accessory == DCT3_ACCESSORY_HEADSET);
+            /* The MA4 plug remains usable even when MU4 is absent. */
+            dsp->mu4_set_jack(machine_dsp_ctx(&mach->mad2, dsp), MU4_JACK_MONO,
+                              accessory == DCT3_ACCESSORY_HEADSET);
         }
         machine_update_audio_connector(mach, (uint8_t)accessory);
         if (connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM)
@@ -445,6 +451,7 @@ static bool machine_schedules_rf(const Dct3Machine *mach)
  * the same peripheral edges. SIM and DSP have separate wait policies. */
 static uint64_t peripheral_deadline(Mad2 *m)
 {
+    if (m->t0.dest_pending || m->fiq_enable_steps) return m->rtc_mono;
     uint64_t next = ctsi_t0_deadline(&m->t0);
     deadline_min(&next, m->sleep_next);
     deadline_min(&next, m->rtc.min_next);
@@ -454,6 +461,8 @@ static uint64_t peripheral_deadline(Mad2 *m)
     deadline_min(&next, m->wdt.deadline_cyc);
     deadline_min(&next, m->battery_deadline);
     deadline_min(&next, m->flash.deadline);
+    deadline_min(&next, m->i2c.program.deadline);
+    deadline_min(&next, m->gensio.deadline);
     return next;
 }
 
@@ -477,14 +486,22 @@ uint64_t mad2_next_event_cycle(Mad2* m, const DspOps *dsp) {
 }
 
 void mad2_timers_tick(Mad2* m, const DspOps *dsp, uint32_t cycles) {
+    if (m->fiq_enable_steps && cycles != m->rtc_last_cyc)
+        --m->fiq_enable_steps;
     mad2_advance_clock(m, cycles);
     if (m->rtc_mono >= ctsi_t0_deadline(&m->t0) &&
         ctsi_t0_service(&m->t0, m->rtc_mono)) {
-        ++m->timer0_matches;
         mad2_raise_fiq(m, 4);
     }
+    if (m->t0.dest_pending)
+        ctsi_t0_commit_dest(&m->t0, m->rtc_mono, &m->fiq_pending);
     if (m->flash.deadline && m->rtc_mono >= m->flash.deadline)
         flash_advance_to(&m->flash, m->mem, m->mem_mask, m->rtc_mono);
+    if (m->i2c.program.deadline && m->rtc_mono >= m->i2c.program.deadline)
+        ext_eeprom_advance(m);
+    if (m->gensio.deadline && m->rtc_mono >= m->gensio.deadline)
+        gensio_advance(&m->gensio, &m->ccont, &m->rtc, m->model->gensio.rx_ready,
+                       m->rtc_mono, &m->verbose);
     if (sim_next_wake(m) <= m->rtc_mono)
         sim_advance_to(m, m->rtc_mono);
     if ((m->ccont.adc[5] >= CCONT_CHARGER_PRESENT_ADC) != m->ccont.charger_present ||
@@ -610,8 +627,11 @@ void mad2_timers_tick(Mad2* m, const DspOps *dsp, uint32_t cycles) {
         if (m->power_off_armed) m->power_off_commit = 1;  // flush committed (diagnostic)
     }
     if (m->fiq3_deadline_cyc && m->rtc_mono >= m->fiq3_deadline_cyc) {
-        m->fiq3_deadline_cyc = 0;
-        mad2_raise_fiq(m, 3);                         // MBUS timer event (FIQ3)
+        /* Timer compares keep their phase across a late scheduler tick.
+         * One latch represents any number of elapsed periods. */
+        const uint64_t elapsed = m->rtc_mono - m->fiq3_deadline_cyc;
+        m->fiq3_deadline_cyc = m->rtc_mono + MBUS_TIMER_RTC - elapsed % MBUS_TIMER_RTC;
+        mad2_raise_fiq(m, 3);
     }
     // MBUS transmit engine: when the loaded byte finishes shifting, the TX register
     // goes empty; while the transmitter is enabled this raises FIQ2 (the MBUS event
@@ -759,7 +779,11 @@ uint64_t machine_wait_deadline(Dct3Machine *mach)
         identity_provision_state() == IDPROV_RUNNING)
         return 0;
 
-    deadline_min(&next, peripheral_deadline(&mach->mad2));
+    /* The combined deadline is absolute. A store at cycle zero is
+     * due now, even though individual optional deadlines use zero
+     * for an idle device. */
+    uint64_t peripheral = peripheral_deadline(&mach->mad2);
+    if (peripheral < next) next = peripheral;
     if (mach->mad2.mbus.txe || mach->mad2.mbus.rxdrdy || (mach->mad2.fiq_pending & (1u << 2))) {
         /* The ordinary scheduler stays in its slow body with these levels
          * set. A stationary level still has no per-step MBUS mutation,

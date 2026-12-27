@@ -169,11 +169,21 @@ static void mu4_link_ack(Dsp54Mu4Link *link, const uint8_t ack[MU4_FBUS_ACK_SIZE
     link->reply_end = MU4_FBUS_ACK_WORDS;
 }
 
-static uint8_t mu4_reported_media_route(uint8_t route, bool stereo)
+/* Ten application octets for both a query result (52) and an unsolicited
+ * change (02). U301 overwrites the DSP's reserved words with its audio mode
+ * and four contact levels. The USB cable is disconnected on this board. */
+static size_t mu4_status(const Dsp54Mu4Controller *controller, uint8_t transaction, uint8_t command,
+                         Mu4MediaStatus media, uint8_t *out)
 {
-    /* The stereo plug supplies the FM antenna. Report loss of the radio
-     * route so the handset asks the DSP to switch off the tuner. */
-    return route == 1u && !stereo ? 0 : route;
+    const unsigned pins = mu4_board_pins(controller->board)->jack_reported;
+    const uint8_t status[] = {
+        transaction, command, media.status, mu4_board_audio_mode(controller->board),
+        pins & 1u, (pins >> 1) & 1u, (pins >> 2) & 1u, 0,
+        media.media[0], media.media[1]
+    };
+    for (unsigned i = 0; i < sizeof status; ++i)
+        out[i] = status[i];
+    return sizeof status;
 }
 
 static size_t mu4_controller_payload(const Dsp54Mu4Controller *controller,
@@ -181,36 +191,24 @@ static size_t mu4_controller_payload(const Dsp54Mu4Controller *controller,
 {
     const size_t words = packet->length;
     const uint16_t *payload = packet->words;
-    if (packet->mode_accepted) {
-        /* In modes 0 and 1 the DSP acknowledges 2B at McBSP and applies
-         * its local mode without an application reply. The handset takes
-         * its request semaphore for 2B and releases it on an application
-         * reply. The controller reports accepted mode using the 53 shape
-         * present in the DSP's mode-2 path. */
-        response[0] = (uint8_t)payload[0];
-        response[1] = 0x53;
-        response[2] = 1;
-        response[3] = (uint8_t)payload[1];
-        return 4;
+    if (packet->local) {
+        if (payload[1] == 0x52) {
+            Mu4MediaStatus media = mu4_board_media_status(controller->board);
+            media.status = 1;
+            return mu4_status(controller, (uint8_t)payload[0], 0x52, media, response);
+        }
+        for (size_t i = 0; i < words; ++i)
+            response[i] = (uint8_t)payload[i];
+        return words;
     }
     if (payload[1] == 0x52u || payload[1] == 0x02u) {
-        if (words != 10 || payload[0] > UINT8_MAX || payload[2] > UINT8_MAX ||
-            payload[8] > UINT8_MAX || (payload[9] > UINT8_MAX && payload[9] != 0xbeefu))
+        if (words != 10 || payload[0] > UINT8_MAX || payload[2] > UINT8_MAX)
             return 0;
-        /* R060/R061 leave middle words of these status packets uninitialized.
-         * The CMT reads FBUS bytes 12–13 as connector states and 14–15
-         * as media states. This mapping is inferred from the two handlers.
-         * An untouched second media word carries the resident's BEEF fill. */
-        const bool stereo = mu4_board_stereo_inserted(controller->board);
-        const uint8_t status[] = {
-            (uint8_t)payload[0], (uint8_t)payload[1], (uint8_t)payload[2], 0,
-            mu4_board_mono_inserted(controller->board), stereo,
-            mu4_reported_media_route((uint8_t)payload[8], stereo),
-            payload[9] == 0xbeefu ? 0 : (uint8_t)payload[9],
-        };
-        for (size_t i = 0; i < sizeof status; ++i)
-            response[i] = status[i];
-        return sizeof status;
+        /* McBSP2 clocks only the low octet of each U101 data word. */
+        Mu4MediaStatus media = {.status = (uint8_t)payload[2],
+            .media = {(uint8_t)payload[8], (uint8_t)payload[9]}};
+        return mu4_status(controller, (uint8_t)payload[0], (uint8_t)payload[1],
+                          media, response);
     }
 
     return mu4_fbus_copy_octets(controller->last_request_valid,
@@ -243,7 +241,7 @@ uint64_t dsp54_mu4_rejoin_deadline(const DspFbus *bus)
 void dsp54_mu4_rejoin(Dsp54Mu4Controller *controller, DspFbus *bus,
                       uint64_t now, bool busy, uint32_t wire_delay)
 {
-    if (!bus || !bus->cable_activity)
+    if (!bus || !bus->cable_activity || mu4_board_has_u301(controller->board))
         return;
     if (busy || controller->count || !controller->ready) {
         bus->cable_activity = 0;
@@ -273,21 +271,22 @@ void dsp54_mu4_controller_sync(Dsp54Mu4Controller *controller)
 #endif
 }
 
-bool dsp54_mu4_controller_set_stereo(Dsp54Mu4Controller *controller, bool inserted)
+bool dsp54_mu4_controller_set_jack(Dsp54Mu4Controller *controller, Mu4Jack jack, bool inserted)
 {
     if (!controller->board)
         return false;
     dsp54_mu4_controller_sync(controller);
-    mu4_board_set_stereo(controller->board, inserted);
-    return true;
+    return mu4_board_set_jack(controller->board, jack, inserted);
+}
+
+bool dsp54_mu4_controller_set_stereo(Dsp54Mu4Controller *controller, bool inserted)
+{
+    return dsp54_mu4_controller_set_jack(controller, MU4_JACK_STEREO, inserted);
 }
 
 void dsp54_mu4_controller_set_mono(Dsp54Mu4Controller *controller, bool inserted)
 {
-    if (controller->board) {
-        dsp54_mu4_controller_sync(controller);
-        mu4_board_set_mono(controller->board, inserted);
-    }
+    dsp54_mu4_controller_set_jack(controller, MU4_JACK_MONO, inserted);
 }
 
 void dsp54_mu4_controller_tick(Dsp54Mu4Controller *controller, uint64_t now,
@@ -318,6 +317,22 @@ void dsp54_mu4_controller_service(Dsp54Mu4Controller *controller, uint64_t now)
 {
     if (!controller->board)
         return;
+    if (mu4_board_has_u301(controller->board)) {
+        if (!controller->count) {
+            _Static_assert(sizeof controller->reply == MU4_WIRE_WORDS * sizeof(uint16_t),
+                           "controller must hold the full UART frame");
+            unsigned count = mu4_board_take_wire(controller->board, controller->reply);
+            if (count) {
+                controller->count = (uint8_t)count;
+                controller->next = 0;
+                controller->reply_due = now;
+                if (count == 8 && controller->reply[1] == 0x2800 &&
+                    (controller->reply[4] & 0xff) == 0x77 && controller->reply[5] >> 8 == 1)
+                    controller->ready = true;
+            }
+        }
+        return;
+    }
     dsp54_mu4_controller_queue_jacks(controller, now);
     Mu4Packet packet;
     while (!controller->count && mu4_board_take_packet(controller->board, &packet)) {
@@ -327,7 +342,7 @@ void dsp54_mu4_controller_service(Dsp54Mu4Controller *controller, uint64_t now)
             if (response[0] == 0 && response[1] == 0x02u) {
                 const Mu4MediaStatus media = {
                     .status = response[2],
-                    .media = {response[6], response[7]},
+                    .media = {response[8], response[9]},
                 };
                 const bool changed = mu4_board_update_media_status(controller->board, media);
                 /* Report changes to U301's FBUS peer. Forwarding repeated DSP
@@ -335,48 +350,31 @@ void dsp54_mu4_controller_service(Dsp54Mu4Controller *controller, uint64_t now)
                 if (!changed)
                     continue;
             }
-            /* Controller processing delay estimated from the diagnostic FBUS replay. */
-            mu4_controller_frame(controller, response, length, now + 1300000u);
+            /* Allow 5 ms at 13 MHz for dispatch and the UART handoff.
+             * Keep this above the worker publication interval. */
+            mu4_controller_frame(controller, response, length, now + 65000u);
             controller->processing = true;
             if (length == 3 && response[1] == 0x77u && response[2] == 1u)
                 controller->ready = true;
-            /* U301 drives the source-select pins. Use the DSP's confirmed
-             * radio state to model that GPIO change. */
-            if (length == 5 && response[1] == 0x62u && response[2] == 1u && response[3] <= 1u)
-                mu4_board_select_fm(controller->board, response[3] != 0);
-            /* U602 selects UI_EAR on both channels with ADC_SEL2 high
-             * and ADC_SEL1 low. Infer U301's pins from accepted mode 0.
-             * The DSP still programs bypass, mute and headphone gain. */
-            if (length == 4 && response[1] == 0x53u && response[2] == 1u)
-                mu4_board_select_phone(controller->board, response[3] == 0);
         }
     }
 }
 
 bool dsp54_mu4_controller_jack_pending(const Dsp54Mu4Controller *controller)
 {
-    return controller && controller->ready &&
-           (mu4_board_mono_inserted(controller->board) != controller->mono_reported ||
-            mu4_board_stereo_inserted(controller->board) != controller->stereo_reported);
+    return controller && controller->ready && mu4_board_jacks_pending(controller->board);
 }
 
 void dsp54_mu4_controller_queue_jacks(Dsp54Mu4Controller *controller, uint64_t now)
 {
-    if (!dsp54_mu4_controller_jack_pending(controller) || controller->count)
+    if (!controller || !controller->ready ||
+        !mu4_board_scan_jacks(controller->board, now, controller->count != 0))
         return;
-    const bool mono = mu4_board_mono_inserted(controller->board);
-    const bool stereo = mu4_board_stereo_inserted(controller->board);
     Mu4MediaStatus media = mu4_board_media_status(controller->board);
-    media.media[0] = mu4_reported_media_route(media.media[0], stereo);
-    /* U301 reports HDC5_INT and ST_DET at bytes 12 and 13. Byte 10 is
-     * zero for this local indication, with no DSP result to forward. */
-    const uint8_t indication[] = {
-        0, 2, 0, 0, mono, stereo, media.media[0], media.media[1],
-    };
-    mu4_controller_frame(controller, indication, sizeof indication, now);
-    mu4_board_update_media_status(controller->board, media);
-    controller->mono_reported = mono;
-    controller->stereo_reported = stereo;
+    media.status = 1;
+    uint8_t indication[10];
+    size_t length = mu4_status(controller, 0, 2, media, indication);
+    mu4_controller_frame(controller, indication, length, now);
 }
 
 bool dsp54_mu4_controller_request(Dsp54Mu4Controller *controller, uint64_t now,
@@ -408,6 +406,12 @@ bool dsp54_mu4_controller_request(Dsp54Mu4Controller *controller, uint64_t now,
 void dsp54_mu4_controller_transmitted(Dsp54Mu4Link *link, Dsp54Mu4Controller *controller,
                                       uint64_t now, uint16_t word)
 {
+    if (controller && mu4_board_has_u301(controller->board)) {
+        const uint8_t bytes[] = {(uint8_t)(word >> 8), (uint8_t)word};
+        dsp54_mu4_controller_sync(controller);
+        mu4_board_receive(controller->board, now, bytes, sizeof bytes);
+        return;
+    }
     uint16_t index = link->frame_words;
     if (index == 0u && word >> 8 != 0x1eu)
         return;

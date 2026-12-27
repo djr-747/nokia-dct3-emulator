@@ -172,6 +172,15 @@ static void execute(FlasherPort *p, FlashState *chip, uint8_t *ram, uint64_t cyc
                       (n > 1542 && n <= 4102 && !memcmp(input + 14, "DR34", 4)));
         int writer = n >= 4096 + 16 + 4128 + 6 && count == 24 &&
                      !memcmp(input + 6, "C3OP", 4) && !memcmp(input + 4098, "C3B1", 4);
+        if (writer) {
+            /* The original cable has one fixed pin contract and no way
+             * to express alternate address maps or select new writers. */
+            uint32_t id = ((uint32_t)g->id_manufacturer << 16) | g->id_device;
+            const Dct3FlashPart *part = dct3_flash_part(id);
+            if (!part || part->size != g->size || !part->d3fp1_writer || g->direct_a21) {
+                fail(p, "No D3FP/1 writer for this NOR or address map"); return;
+            }
+        }
         if ((!reader && !writer) || !flasher_bus_load(p->bus, input, n, out + 16, count, r)) {
             fail(p, "RAM transfer or execution failed"); return;
         }

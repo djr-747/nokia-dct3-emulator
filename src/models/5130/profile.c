@@ -1,11 +1,9 @@
 // Nokia 5130 model profile — NSK-1, the 900/1800-band Xpress-on sibling of the 5110 (NSE-1).
 // Same board family: 1 MB flash (MCU+PPM only, NO in-flash EEPROM), external serial 24C16
-// EEPROM + CCONT on the bit-banged serial bus, PCD8544 84x48, 5110 keypad. Clone of
+// EEPROM + CCONT on the early GENSIO port, PCD8544 84x48, 5110 keypad. Clone of
 // src/models/5110/profile.c with per-build differences:
 //
-//   1. Ident "NSK-1" (header not at flash 0x1FC; whole-image string match, like the 5110).
-//      NOTE: the NSK-1 image embeds a stray "NSE-3" string, so this profile MUST be
-//      registered BEFORE the 6110 in model.c (first-match-wins).
+//   1. The MCU directory identifies NSK-1.
 //   2. ROM-4 HLE DSP on BOTH native and web — the C54x co-sim backend loads the *5110's*
 //      recovered DSP image (re/dsp-5110), which is only canonical for the 5110 v5.30 build
 //, so the 5130 uses mad2_dsp_rom4.
@@ -71,7 +69,7 @@ const ModelProfile model_5130 = {
     },
     .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
-    .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
+    .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,
     .asic = {
         .hookdet_mask = 0x02,

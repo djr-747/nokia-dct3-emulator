@@ -17,29 +17,21 @@ bool dsp_cold_mu4_attach(void *context, struct Mu4Board *board)
     if (!boot || boot->version != 6 || !boot->owner->mad2.model->asic.dsp_accif_baud)
         return false;
     dsp54_mu4_controller_bind(&boot->mu4_controller, board);
+    if (mu4_board_has_u301(board))
+        boot->mu4_powerup_due = 0;
     return true;
 }
 
-bool dsp_cold_mu4_stereo(const void *context, bool *inserted)
+bool dsp_cold_mu4_jack(const void *context, Mu4Jack jack, bool *inserted)
 {
     const ColdBoot *boot = context;
-    if (!boot || !boot->mu4_controller.board)
-        return false;
-    *inserted = mu4_board_stereo_inserted(boot->mu4_controller.board);
-    return true;
+    return boot && mu4_board_jack(boot->mu4_controller.board, jack, inserted);
 }
 
-bool dsp_cold_mu4_set_stereo(void *context, bool inserted)
+bool dsp_cold_mu4_set_jack(void *context, Mu4Jack jack, bool inserted)
 {
     ColdBoot *boot = context;
-    return boot && dsp54_mu4_controller_set_stereo(&boot->mu4_controller, inserted);
-}
-
-void dsp_cold_mu4_set_mono(void *context, bool inserted)
-{
-    ColdBoot *boot = context;
-    if (boot)
-        dsp54_mu4_controller_set_mono(&boot->mu4_controller, inserted);
+    return boot && dsp54_mu4_controller_set_jack(&boot->mu4_controller, jack, inserted);
 }
 
 bool dsp_cold_mu4_request(ColdBoot *boot, uint64_t rtc)
@@ -47,6 +39,17 @@ bool dsp_cold_mu4_request(ColdBoot *boot, uint64_t rtc)
     if (boot->version != 6 || !boot->owner->mad2.model->asic.dsp_accif_baud)
         return false;
     ColdState *state = &boot->state;
+    if (mu4_board_has_u301(boot->mu4_controller.board)) {
+        uint8_t wire[2 * MU4_WIRE_WORDS];
+        unsigned count = dsp_boot_rom6_take_mu4_wire(state->shared, wire, sizeof wire);
+        if (!count)
+            return false;
+        dsp54_mu4_controller_sync(&boot->mu4_controller);
+        /* The handset has already committed this frame even if the
+         * receiving UART is disabled or overruns. */
+        mu4_board_receive(boot->mu4_controller.board, rtc, wire, count);
+        return true;
+    }
     uint8_t frame[MU4_FBUS_APP_FRAME_MAX];
     const unsigned length = dsp_boot_rom6_take_mu4_data(state->shared, frame, sizeof frame);
     if (!length)
@@ -73,6 +76,8 @@ bool dsp_cold_mu4_key(void *context, const DspHostServices *svc, uint8_t raw, bo
         return false;
     /* The owner has joined the event worker before queueing physical input. */
     dsp54_mu4_controller_sync(&boot->mu4_controller);
+    if (mu4_board_has_u301(boot->mu4_controller.board))
+        return mu4_board_key(boot->mu4_controller.board, raw, down);
     const uint64_t due = svc->clock.rtc_mono + MU4_FBUS_KEY_WORDS * (uint64_t)wire_word_clocks(boot);
     return mu4_fbus_queue_key(&boot->mu4_keys, due, raw, down);
 }
@@ -105,7 +110,7 @@ uint64_t dsp_cold_mu4_deadline(const ColdBoot *boot)
     if (!boot->mu4_powerup_due && controller->count &&
         (!due || !dsp54_mu4_key_turn(controller, due)))
         due = controller->reply_due;
-    if (!due && boot->fbus && controller->ready)
+    if (!due && boot->fbus && controller->ready && !mu4_board_has_u301(controller->board))
         due = dsp54_mu4_rejoin_deadline(boot->fbus);
     return due && due < service ? due : service;
 }
@@ -138,6 +143,11 @@ void dsp_cold_mu4_receive(ColdBoot *boot, uint64_t rtc)
             controller->processing = false;
             uint8_t frame[MU4_FBUS_APP_FRAME_MAX];
             const unsigned length = 6u + controller->reply[2];
+            if (length > sizeof frame || (length + 1u) / 2u + 1u != controller->count) {
+                controller->count = 0;
+                controller->reply_due = 0;
+                return;
+            }
             for (unsigned i = 0; i < length; ++i) {
                 const uint16_t word = controller->reply[i / 2u];
                 frame[i] = i & 1u ? (uint8_t)word : (uint8_t)(word >> 8);

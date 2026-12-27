@@ -38,6 +38,7 @@ FIRMWARE_MARKERS = frozenset({
     'firmware/3330/NHM-6/v4.50/.gitkeep',
     'firmware/3350/NHM-9/v5.22/.gitkeep',
     'firmware/3390/NPB-1/v7.16/.gitkeep',
+    'firmware/3395/NPB-1BB/v4.03/.gitkeep',
     'firmware/3410/NHM-2/v5.46/.gitkeep',
     'firmware/3610/NAM-1/nvram/.gitkeep',
     'firmware/3610/NAM-1/v5.11/.gitkeep',

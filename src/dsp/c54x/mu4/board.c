@@ -1,87 +1,6 @@
-#include "board.h"
-
-#include "dsp/c54x/chips/vc5416/vc5416.h"
-#include "codec.h"
-#include "nand.h"
-#include "phone.h"
-#include "tuner.h"
-#include "worker.h"
+#include "board_internal.h"
 
 #include <stdlib.h>
-#include <string.h>
-
-enum {
-    GPIOCR = 0x3c, GPIOSR = 0x3d,
-    USB_ADDRESS_MASK = 0xe000, USB_ADDRESS = 0xc000, USB_COMMAND_PIN = 1,
-    USB_SET_DMA = 0xfb, USB_DMA_ENABLE = 4, USB_DMA_AUTORELOAD = 0x10,
-    CODEC_PORT = 1, HOST_PORT = 2,
-    HOST_WAKE = 18, HOST_RINT = 22, HOST_XINT = 23, HOST_TX_REQUEST = 1u << 4,
-    HOST_FRAME = 0x1e, HOST_ACK = 0x7f, HOST_SYNC = 0xaa, HOST_END = 0x55,
-    HOST_WORD_CLOCKS = 768, MU4_CRYSTAL_HZ = 11995200, RTC_SHIFT = 16,
-    PACKET_QUEUE_SIZE = 8, REQUEST_QUEUE_SIZE = 8,
-    HOST_ACK_TIMEOUT_CLOCKS = 25000000, HOST_MAX_ATTEMPTS = 3,
-    MAX_CATCHUP_CLOCKS = 450000000,
-};
-
-typedef struct Mu4HostRequest {
-    uint64_t rtc_fixed;
-    uint8_t bytes[MU4_MCBSP_PAYLOAD_WORDS];
-    uint8_t length;
-} Mu4HostRequest;
-
-typedef struct {
-    uint8_t handset_id, dsp_id, level;
-    bool pending;
-} Mu4Fade;
-
-typedef struct Mu4Serial {
-    uint16_t incoming[MU4_MCBSP_FRAME_WORDS], outgoing[MU4_MCBSP_FRAME_WORDS];
-    Mu4Packet packets[PACKET_QUEUE_SIZE];
-    Mu4HostRequest requests[REQUEST_QUEUE_SIZE];
-    Mu4Fade fade;
-    uint16_t tx_word, ack_sequence;
-    unsigned count, sent, received;
-    uint64_t next_word, request_deadline;
-    uint8_t sequence, request_head, request_count, packet_head, packet_count;
-    uint8_t attempts;
-    bool tx_pending, ack_pending, failed;
-} Mu4Serial;
-
-struct Mu4Board {
-    Mu4BoardPins pins;
-#ifdef DCT3_MU4_WORKER
-    Mu4Worker *worker;
-#endif
-    /* Keep the host's jack and deadline reads out of the worker's hot
-     * register cache line. The ROM is read-only after initialization. */
-    uint16_t rom[0x4000];
-    Vc5416 chip;
-    Mu4Nand nand;
-    Mu4Tuner tuner;
-    Mu4Codec codec;
-    Mu4Serial host;
-    Mu4MediaStatus media_status;
-    uint16_t gpio_outputs;
-    uint64_t codec_ready;
-    Mu4SerialSink serial_sink;
-    void *serial_opaque;
-    Mu4AudioSink audio_sink;
-    void *audio_opaque;
-    uint64_t audio_at;
-    unsigned audio_phase, word_in_frame, samples;
-    int16_t line_input[2], headphone[2];
-    uint8_t usb_command, usb_dma_config;
-    Mu4Xear xear;
-    enum { MU4_LINE, MU4_FM, MU4_PHONE } input;
-    bool media_status_known;
-    bool clock_failed;
-    uint64_t rtc_fixed;
-    uint32_t rtc_service_ticks;
-    /* Eight extra fraction bits keep the accumulated RTC precise across
-     * short and split grants. CLKMD supports rates up to 15 x CLKIN. */
-    uint8_t rtc_fraction;
-    uint64_t rtc_step[4 * 15 + 1];
-};
 
 static bool nand_selected(const Mu4Board *board, uint16_t address)
 {
@@ -158,185 +77,47 @@ static void reg_write(void *opaque, uint16_t address, uint16_t old, uint16_t val
     }
 }
 
-static bool host_publish(Mu4Serial *host, const uint16_t *words, unsigned length, bool mode_accepted)
+/* McBSP2 records are asymmetric. Only the DSP appends 55 to its data
+ * and ACK records. The length excludes sync, sequence and checksum.
+ * The HLE consumes validated records. In firmware mode this same parser
+ * is a passive monitor, never a gate on actual pin transfers. */
+unsigned mu4_mcbsp_accept(Mu4McbspFrame *frame, bool from_dsp, uint16_t word)
 {
-    if (host->packet_count == PACKET_QUEUE_SIZE)
-        return false;
-    const unsigned tail = (host->packet_head + host->packet_count) % PACKET_QUEUE_SIZE;
-    Mu4Packet *packet = &host->packets[tail];
-    memcpy(packet->words, words, length * sizeof *words);
-    /* Translate only the transaction number of a real U101 result.
-     * The serial observer above this layer sees the original words. */
-    if (!mode_accepted && length == 5 && words[1] == 0x54 && host->fade.pending &&
-        words[0] == host->fade.dsp_id) {
-        packet->words[0] = host->fade.handset_id;
-        host->fade.pending = false;
+    if (!frame->used && word != HOST_FRAME && word != HOST_ACK)
+        return 0;
+    uint16_t *packet = frame->words;
+    packet[frame->used++] = word;
+    if (frame->used < 2)
+        return 0;
+    const bool ack = packet[0] == HOST_ACK;
+    unsigned length = packet[1];
+    if (!ack && (length < 2 || length > MU4_MCBSP_PAYLOAD_WORDS ||
+                 (frame->used == 3 && word != HOST_SYNC))) {
+        frame->used = 0;
+        return 0;
     }
-    packet->length = (uint8_t)length;
-    packet->mode_accepted = mode_accepted;
-    ++host->packet_count;
-    return true;
+    const unsigned count = (ack ? 2 : length + 5) + from_dsp;
+    if (frame->used < count)
+        return 0;
+    frame->used = 0;
+    if (from_dsp && word != HOST_END)
+        return 0;
+    if (!ack) {
+        uint16_t checksum = 0;
+        for (unsigned i = 0; i < length + 5; ++i)
+            checksum ^= packet[i];
+        if (checksum)
+            return 0;
+    }
+    return count;
 }
 
-static void observe_serial(const Mu4Board *board, bool from_dsp, const uint16_t *words, unsigned count)
+void mu4_observe_serial(const Mu4Board *board, bool from_dsp, const uint16_t *words, unsigned count)
 {
     if (board->serial_sink)
         board->serial_sink(board->serial_opaque, from_dsp, board->rtc_fixed >> RTC_SHIFT,
                            board->chip.cpu.cycles,
                            dsp_pll_read(&board->chip.pll, board->chip.cpu.cycles), words, count);
-}
-
-static void host_finish_request(Mu4Serial *host)
-{
-    host->request_head = (host->request_head + 1u) % REQUEST_QUEUE_SIZE;
-    --host->request_count;
-    host->attempts = 0;
-    host->request_deadline = 0;
-}
-
-static void host_receive_word(Mu4Board *board, uint16_t word)
-{
-    Mu4Serial *host = &board->host;
-    uint16_t *packet = host->outgoing;
-    if (!host->received && word != HOST_FRAME && word != HOST_ACK)
-        return;
-    packet[host->received++] = word;
-
-    if (packet[0] == HOST_ACK) {
-        if (host->received == 3) {
-            if (host->request_deadline && packet[1] == host->sequence && word == HOST_END) {
-                observe_serial(board, true, packet, 3);
-                const Mu4HostRequest *request = &host->requests[host->request_head];
-                if (request->length == 3u && request->bytes[1] == 0x2bu && request->bytes[2] <= 1u) {
-                    const uint16_t mode[] = {request->bytes[0], request->bytes[2]};
-                    host->failed |= !host_publish(host, mode, 2, true);
-                }
-                if (!host->fade.pending && request->length == 5 && request->bytes[1] == 0x2c &&
-                    request->bytes[3] == 4 && request->bytes[4] == 2) {
-                    const uint8_t id = request->bytes[0];
-                    host->fade = (Mu4Fade){id, id, request->bytes[2], true};
-                }
-                host_finish_request(host);
-            }
-            host->received = 0;
-        }
-        return;
-    }
-    if (host->received < 2)
-        return;
-    const unsigned length = packet[1];
-    if (length < 2 || length > MU4_MCBSP_PAYLOAD_WORDS ||
-        (host->received == 3 && word != HOST_SYNC)) {
-        host->received = 0;
-        return;
-    }
-    if (host->received < length + 6)
-        return;
-    host->received = 0;
-    uint16_t checksum = 0;
-    for (unsigned i = 0; i < length + 5; ++i)
-        checksum ^= packet[i];
-    if (word != HOST_END || checksum)
-        return;
-
-    observe_serial(board, true, packet, length + 6);
-    if (host->ack_pending) {
-        host->failed = true;
-        return;
-    }
-    if (!host_publish(host, packet + 3, length, false))
-        return;
-    /* R060/R061 restart the playback overlay at a new title. This can
-     * cancel a timed fade after the serial ACK and before its 54 result.
-     * U301 recovery is inferred. Resubmit only that absolute target
-     * once. U101 discards a repeated application ID even with a fresh
-     * McBSP sequence. Leave the next handset ID available. */
-    if (!packet[3] && packet[4] == 0x03 && !host->request_count &&
-        host->fade.pending && host->fade.handset_id == host->fade.dsp_id) {
-        Mu4Fade fade = host->fade;
-        fade.dsp_id = fade.handset_id == 0x80 ? 0x40 : fade.handset_id ^ 0x80;
-        const uint8_t retry[] = {fade.dsp_id, 0x2c, fade.level, 4, 2};
-        if (mu4_board_submit(board, board->rtc_fixed >> RTC_SHIFT, retry, sizeof retry))
-            host->fade = fade;
-    }
-    host->ack_sequence = packet[length + 3];
-    host->ack_pending = true;
-}
-
-static void host_start_request(Mu4Serial *host, const Mu4HostRequest *request)
-{
-    unsigned count = 0;
-    host->incoming[count++] = HOST_FRAME;
-    host->incoming[count++] = request->length;
-    host->incoming[count++] = HOST_SYNC;
-    for (unsigned i = 0; i < request->length; ++i)
-        host->incoming[count++] = request->bytes[i];
-    /* Keep this queue entry and its sequence until U101 acknowledges it.
-     * The receiver can consume every word but lose the packet while the
-     * playback overlay restarts. The U301 retry budget is inferred. */
-    if (!host->attempts)
-        host->sequence = (host->sequence + 1u) & 7u;
-    ++host->attempts;
-    host->incoming[count++] = host->sequence;
-    uint16_t checksum = 0;
-    for (unsigned i = 0; i < count; ++i)
-        checksum ^= host->incoming[i];
-    host->incoming[count++] = checksum;
-    host->incoming[count++] = HOST_END;
-    host->count = count;
-    host->sent = 0;
-    host->request_deadline = 0;
-}
-
-static void host_step(Mu4Board *board)
-{
-    C54 *dsp = &board->chip.cpu;
-    Mu4Serial *host = &board->host;
-    if (dsp->cycles < host->next_word || board->samples < 256)
-        return;
-    if (host->tx_pending && (board->chip.data[GPIOSR] & HOST_TX_REQUEST)) {
-        host_receive_word(board, host->tx_word);
-        host->tx_pending = false;
-        vc5416_transmitted(&board->chip, HOST_PORT);
-        c54_interrupt(dsp, 1u << (HOST_XINT - 16u));
-    } else {
-        if (host->ack_pending && host->sent == host->count) {
-            host->incoming[0] = HOST_ACK;
-            host->incoming[1] = host->ack_sequence;
-            host->incoming[2] = HOST_END;
-            host->sent = 0;
-            host->count = 3;
-            host->ack_pending = false;
-        } else if (host->request_count && dsp->cycles >= host->request_deadline &&
-                   !host->received && host->sent == host->count) {
-            if (host->attempts == HOST_MAX_ATTEMPTS) {
-                host_finish_request(host);
-                return;
-            }
-            const Mu4HostRequest *request = &host->requests[host->request_head];
-            if (board->rtc_fixed >= request->rtc_fixed) {
-                /* U301 P4.6 drives UC_DSP_INT into U101 INT2. Wake the
-                 * DSP before clocking McBSP2 words after IDLE3. */
-                if (dsp->idle == 3u) {
-                    c54_interrupt(dsp, 1u << (HOST_WAKE - 16u));
-                    host->next_word = dsp->cycles + HOST_WORD_CLOCKS;
-                    return;
-                }
-                host_start_request(host, request);
-            }
-        }
-        if (host->sent == host->count || !vc5416_rx_enabled(&board->chip, HOST_PORT) ||
-            !(dsp->imr & (1u << (HOST_RINT - 16u))) || (dsp->ifr & (1u << (HOST_RINT - 16u))))
-            return;
-        vc5416_receive(&board->chip, HOST_PORT, host->incoming[host->sent++]);
-        c54_interrupt(dsp, 1u << (HOST_RINT - 16u));
-        if (host->sent == host->count) {
-            if (host->incoming[0] == HOST_FRAME)
-                host->request_deadline = dsp->cycles + HOST_ACK_TIMEOUT_CLOCKS;
-            observe_serial(board, false, host->incoming, host->count);
-        }
-    }
-    host->next_word = dsp->cycles + HOST_WORD_CLOCKS;
 }
 
 static int16_t fm_tone(unsigned sample, unsigned frequency)
@@ -355,6 +136,8 @@ static void board_audio_word(Mu4Board *board)
         const int16_t phone = mu4_xear_read(&board->xear, board->rtc_fixed >> RTC_SHIFT);
         if (board->input == MU4_PHONE) {
             board->line_input[0] = board->line_input[1] = phone;
+        } else if (board->input == MU4_LINE && board->pins.line_inserted && board->line_source) {
+            board->line_source(board->line_opaque, board->line_input);
         } else if (board->input == MU4_FM && board->pins.stereo_inserted && tuner->powered && !tuner->writing &&
             tuner->station && board->chip.cpu.cycles >= tuner->lock_at) {
             /* Synthetic programmes at the tuner's decoded AFLO and AFRO pins. */
@@ -399,7 +182,7 @@ static unsigned service_clocks(const Mu4Board *board, uint64_t rtc_limit, unsign
      * can span that check. A latched, masked request can last millions
      * of clocks while the player switches overlays. */
     if (dsp->nmi ||
-        (dsp->idle && (dsp->ifr & dsp->imr)) || host->tx_pending ||
+        (dsp->idle && (dsp->ifr & dsp->imr)) || (host->tx_pending && !board->u301) ||
         (host->request_count && dsp->cycles >= host->request_deadline) || host->ack_pending ||
         host->sent != host->count)
         return 1;
@@ -432,7 +215,8 @@ static bool board_step(Mu4Board *board, uint64_t rtc_limit, unsigned clock_budge
     const uint64_t before = dsp->cycles;
     const unsigned rate = vc5416_rate_quarters(&board->chip);
     const unsigned clocks = service_clocks(board, rtc_limit, rate, clock_budget);
-    host_step(board);
+    if (!board->u301)
+        mu4_hle_step(board);
     if (board->codec_ready && dsp->cycles >= board->codec_ready) {
         vc5416_transmitted(&board->chip, CODEC_PORT);
         board->codec_ready = 0;
@@ -475,23 +259,48 @@ static bool board_step(Mu4Board *board, uint64_t rtc_limit, unsigned clock_budge
 Mu4Board *mu4_board_create(const uint8_t *resident, size_t resident_size,
                            const uint8_t *nand, size_t nand_size, uint32_t rtc_hz)
 {
-    if (rtc_hz < 1000)
-        return NULL;
-    Mu4Board *board = calloc(1, sizeof *board);
-    if (!board)
-        return NULL;
+    const Mu4Firmware images = {.resident = resident, .resident_size = resident_size};
+    return mu4_board_create_profile(NULL, &images, nand, nand_size, rtc_hz);
+}
+
+bool mu4_dsp_start(Mu4Board *board, const uint8_t *table, size_t length)
+{
     Vc5416Pins pins = {
         .context = board, .read = port_read, .write = port_write,
         .register_write = reg_write, .read_pcr = read_pcr
     };
-    if (!vc5416_boot_serial(&board->chip, pins, board->rom, resident, resident_size) ||
-        !mu4_nand_load(&board->nand, nand, nand_size)) {
+    if (!table)
+        vc5416_init(&board->chip, board->rom, pins);
+    else if (!vc5416_boot_serial(&board->chip, pins, board->rom, table, length))
+        return false;
+    board->host = (Mu4Serial){.sequence = 7}; /* first request uses sequence zero */
+    board->chip.cpu.bio = mu4_nand_ready(&board->nand);
+    board->gpio_outputs = 0;
+    board->samples = board->word_in_frame = 0;
+    board->audio_at = board->codec_ready = 0;
+    board->rtc_fraction = 0;
+    mu4_codec_reset(&board->codec);
+    return true;
+}
+
+Mu4Board *mu4_board_create_profile(const Mu4Profile *profile, const Mu4Firmware *images,
+                                   const uint8_t *nand, size_t nand_size, uint32_t rtc_hz)
+{
+    if (!images || rtc_hz < 1000 || (!!images->u301 != !!images->u301_size) ||
+        (!!images->maskrom != !!images->maskrom_size) || (images->maskrom && !images->u301))
+        return NULL;
+    Mu4Board *board = calloc(1, sizeof *board);
+    if (!board)
+        return NULL;
+    board->rtc_hz = rtc_hz;
+    board->audio_mode = 2;
+    board->input = MU4_PHONE; /* U301 powers up with ADC_SEL2 high. */
+    if (!mu4_nand_load(&board->nand, nand, nand_size) ||
+        !(images->u301 ? mu4_u301_init(board, profile, images)
+                       : images->resident && mu4_dsp_start(board, images->resident, images->resident_size))) {
         mu4_board_destroy(board);
         return NULL;
     }
-    /* The resident polls BIO after NAND commands. */
-    board->chip.cpu.bio = mu4_nand_ready(&board->nand);
-    mu4_codec_reset(&board->codec);
     mu4_xear_init(&board->xear, rtc_hz);
     board->rtc_service_ticks = rtc_hz / 1000u;
     board->pins.device_due = board->rtc_service_ticks;
@@ -534,45 +343,57 @@ void mu4_board_destroy(Mu4Board *board)
 #ifdef DCT3_MU4_WORKER
     mu4_board_stop_worker(board);
 #endif
+    free(board->u301);
     mu4_nand_destroy(&board->nand);
     free(board);
 }
 
+Mu4Input mu4_board_input(const Mu4Board *board)
+{
+    return board->input;
+}
+
+bool mu4_board_jack(const Mu4Board *board, Mu4Jack jack, bool *inserted)
+{
+    if (!board || !inserted)
+        return false;
+    switch (jack) {
+    case MU4_JACK_STEREO: *inserted = board->pins.stereo_inserted; break;
+    case MU4_JACK_MONO: *inserted = board->pins.mono_inserted; break;
+    case MU4_JACK_LINE: *inserted = board->pins.line_inserted; break;
+    default: return false;
+    }
+    return true;
+}
+
+bool mu4_board_set_jack(Mu4Board *board, Mu4Jack jack, bool inserted)
+{
+    if (!board)
+        return false;
+    bool *contact;
+    switch (jack) {
+    case MU4_JACK_STEREO: contact = &board->pins.stereo_inserted; break;
+    case MU4_JACK_MONO: contact = &board->pins.mono_inserted; break;
+    case MU4_JACK_LINE: contact = &board->pins.line_inserted; break;
+    default: return false;
+    }
+    if (*contact == inserted)
+        return true;
+    *contact = inserted;
+    board->pins.jack_due = 0;
+    if (board->u301)
+        mu4_u301_jacks(board);
+    return true;
+}
+
 void mu4_board_set_stereo(Mu4Board *board, bool inserted)
 {
-    board->pins.stereo_inserted = inserted;
+    mu4_board_set_jack(board, MU4_JACK_STEREO, inserted);
 }
 
 void mu4_board_set_mono(Mu4Board *board, bool inserted)
 {
-    board->pins.mono_inserted = inserted;
-}
-
-Mu4MediaStatus mu4_board_media_status(const Mu4Board *board)
-{
-    return board->media_status;
-}
-
-bool mu4_board_update_media_status(Mu4Board *board, Mu4MediaStatus status)
-{
-    const Mu4MediaStatus old = board->media_status;
-    if (board->media_status_known && old.status == status.status &&
-        old.media[0] == status.media[0] && old.media[1] == status.media[1])
-        return false;
-    board->media_status = status;
-    board->media_status_known = true;
-    return true;
-}
-
-void mu4_board_select_fm(Mu4Board *board, bool selected)
-{
-    board->input = selected ? MU4_FM : MU4_LINE;
-}
-
-void mu4_board_select_phone(Mu4Board *board, bool selected)
-{
-    if (selected || board->input == MU4_PHONE)
-        board->input = selected ? MU4_PHONE : MU4_LINE;
+    mu4_board_set_jack(board, MU4_JACK_MONO, inserted);
 }
 
 void mu4_board_xear(Mu4Board *board, uint64_t rtc, int16_t sample)
@@ -588,6 +409,14 @@ void mu4_board_set_serial_sink(Mu4Board *board, Mu4SerialSink sink, void *opaque
     }
 }
 
+void mu4_board_set_line_source(Mu4Board *board, Mu4LineSource source, void *opaque)
+{
+    if (board) {
+        board->line_source = source;
+        board->line_opaque = opaque;
+    }
+}
+
 void mu4_board_set_audio_sink(Mu4Board *board, Mu4AudioSink sink, void *opaque)
 {
     if (board) {
@@ -596,10 +425,8 @@ void mu4_board_set_audio_sink(Mu4Board *board, Mu4AudioSink sink, void *opaque)
     }
 }
 
-bool mu4_board_advance(Mu4Board *board, uint64_t rtc)
+bool mu4_dsp_advance(Mu4Board *board, uint64_t rtc)
 {
-    if (!board || board->clock_failed || rtc > (UINT64_MAX >> RTC_SHIFT))
-        return false;
     const uint64_t start = board->chip.cpu.cycles;
     const uint64_t limit = rtc << RTC_SHIFT;
     while (board->rtc_fixed < limit) {
@@ -612,42 +439,24 @@ bool mu4_board_advance(Mu4Board *board, uint64_t rtc)
             return false;
         }
     }
+    return board->rtc_fixed >= limit;
+}
+
+bool mu4_board_advance(Mu4Board *board, uint64_t rtc)
+{
+    if (!board || board->clock_failed || rtc > (UINT64_MAX >> RTC_SHIFT))
+        return false;
+    const bool reached = board->u301 ? mu4_u301_advance(board, rtc) : mu4_dsp_advance(board, rtc);
+    if (board->clock_failed) {
+        board->pins.device_due = UINT64_MAX;
+        return false;
+    }
     /* U301 polls on the handset clock. The last U101 instruction may
      * cross that clock edge. Keep the overshoot on the DSP timeline,
      * without feeding it back into the next controller deadline. */
-    const bool reached = board->rtc_fixed >= limit;
     const uint64_t serviced = reached ? rtc : board->rtc_fixed >> RTC_SHIFT;
     board->pins.device_due = serviced + board->rtc_service_ticks;
     return reached;
-}
-
-bool mu4_board_submit(Mu4Board *board, uint64_t rtc, const uint8_t *request, size_t length)
-{
-    if (!board || board->clock_failed || rtc > (UINT64_MAX >> RTC_SHIFT) ||
-        !request || length < 2 || length > MU4_MCBSP_PAYLOAD_WORDS)
-        return false;
-    Mu4Serial *host = &board->host;
-    if (host->request_count == REQUEST_QUEUE_SIZE)
-        return false;
-    host->fade.pending = false;
-    const unsigned tail = (host->request_head + host->request_count) % REQUEST_QUEUE_SIZE;
-    Mu4HostRequest *queued = &host->requests[tail];
-    queued->rtc_fixed = rtc << RTC_SHIFT;
-    queued->length = (uint8_t)length;
-    memcpy(queued->bytes, request, length);
-    ++host->request_count;
-    return true;
-}
-
-bool mu4_board_take_packet(Mu4Board *board, Mu4Packet *packet)
-{
-    Mu4Serial *host = &board->host;
-    if (!host->packet_count)
-        return false;
-    *packet = host->packets[host->packet_head];
-    host->packet_head = (host->packet_head + 1u) % PACKET_QUEUE_SIZE;
-    --host->packet_count;
-    return true;
 }
 
 bool mu4_board_nand_dirty(const Mu4Board *board)

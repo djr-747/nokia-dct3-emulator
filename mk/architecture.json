@@ -9,6 +9,7 @@
         "src/core/**/*.h"
       ],
       "exports": [
+        "src/core/dct3_bus.h",
         "src/core/dct3_core.h",
         "src/core/dct3_flash_id.h"
       ],
@@ -22,6 +23,66 @@
         "fopen",
         "printf",
         "fprintf"
+      ]
+    },
+    {
+      "id": "mu4-profile",
+      "paths": [
+        "src/hw/mu4/profile.h"
+      ],
+      "exports": [
+        "src/hw/mu4/profile.h"
+      ],
+      "may_depend_on": [],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    },
+    {
+      "id": "msp430",
+      "paths": [
+        "src/lib/msp430/*.c",
+        "src/lib/msp430/*.h"
+      ],
+      "exports": [
+        "src/lib/msp430/msp430.h"
+      ],
+      "may_depend_on": [],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf",
+        "clock_gettime",
+        "malloc",
+        "calloc",
+        "realloc"
+      ]
+    },
+    {
+      "id": "msp430f135",
+      "paths": [
+        "src/hw/msp430/*.c",
+        "src/hw/msp430/*.h"
+      ],
+      "exports": [
+        "src/hw/msp430/f135.h"
+      ],
+      "may_depend_on": [
+        "msp430"
+      ],
+      "forbidden_identifiers": [],
+      "forbidden_calls": [
+        "getenv",
+        "exit",
+        "fopen",
+        "printf",
+        "fprintf",
+        "clock_gettime",
+        "malloc",
+        "calloc",
+        "realloc"
       ]
     },
     {
@@ -93,6 +154,8 @@
       ],
       "may_depend_on": [
         "c54",
+        "msp430f135",
+        "mu4-profile",
         "dsp-contract",
         "harness",
         "third-party",
@@ -119,6 +182,7 @@
         "src/dsp/host/dsp_driver.h",
         "src/dsp/host/dsp_fbus.h",
         "src/dsp/host/dsp_mu4_fbus.h",
+        "src/dsp/host/dsp_mu4_jacks.h",
         "src/dsp/host/dsp_services.h",
         "src/dsp/host/dsp_hpi.h",
         "src/dsp/host/dsp_comm_trace.h",
@@ -231,6 +295,7 @@
       "id": "frontends",
       "paths": [
         "src/web/main.c",
+        "src/web/accessories.h",
         "src/web/identity.c",
         "src/web/identity.h",
         "src/web/cosim.c",
@@ -675,6 +740,7 @@
         "src/host/rf_sideband_queue.h",
         "src/host/pcm_input.h",
         "src/host/pcm_loopback.h",
+        "src/host/stereo_wave.h",
         "src/host/ppp.h",
         "src/host/rlp.h",
         "src/host/tch_audio_fixture.h",
@@ -843,15 +909,20 @@
       "exports": [
         "src/models/3310/symbols_3310_v579.h",
         "src/models/5510/keymap.h",
+        "src/models/5510/mu4.h",
         "src/models/battery_pack.h",
+        "src/models/board.h",
         "src/models/dsp54_model_contract.h",
         "src/models/dsp_image_catalog.h",
         "src/models/mad2_sigs.h",
+        "src/models/mcu_id.h",
         "src/models/model.h",
         "src/models/model_eeprom.h",
         "src/models/sha1.h"
       ],
-      "may_depend_on": [],
+      "may_depend_on": [
+        "mu4-profile"
+      ],
       "forbidden_identifiers": [],
       "forbidden_calls": [
         "getenv",
@@ -1024,6 +1095,7 @@
         "tools/archive/dsp_romstream.c",
         "tools/archive/dsp_windump.c",
         "tools/eeprom_tool.c",
+        "tools/mcu_names.h",
         "tools/eeprom_rom4_pair.c",
         "tools/eeprom_rom4_pair.h",
         "tools/eeprom_tool_usage.c",
@@ -1038,6 +1110,8 @@
         "tools/nvram/nvram.h",
         "tools/nvram/nvram_pmm.c",
         "tools/nvram/nvram_pmm.h",
+        "tools/nvram/partitions.h",
+        "tools/nvram/test_nvram.c",
         "tools/archive/preloader_run.c",
         "tools/sim_bridge.c",
         "tools/sim_bridge.h",

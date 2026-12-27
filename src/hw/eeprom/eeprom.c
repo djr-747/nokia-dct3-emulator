@@ -1,152 +1,198 @@
-// External 24C16 I2C EEPROM engine (refactor Phase 10: src/hw/eeprom/eeprom.c):
-// the bit-bang FSM (START/STOP, clocked bytes, ACK) + the SDA level the slave
-// presents. File/env loading, provisioning and persistence stay in
-// src/hw/eeprom/ext_eeprom.c, as does the model bus adapter (BusOps mad2_bus_serial).
-// Entry points stay Mad2-based (owned-ctx split deferred, like hw/sim).
-
-#include "hw/mad2/mad2.h"
+/* External 24Cxx on MAD2 GENIO. A page load, its internal programming
+ * interval and the nonvolatile array are three distinct states. */
 #include "hw/eeprom/eeprom.h"
-#include <stdio.h>
-#include <stdlib.h>
+#include "models/board.h"
+#include "gsm/radio/clocks.h"
+#include <string.h>
 
-// Write to GENIO port 0x20 (SCL bit2 / SDA-out bit0) or 0x24 (SDA direction bit0).
-// Runs the 24C16 FSM on the SCL/SDA edges produced by 0x20 writes.
-void ext_eeprom_write(Mad2* m, uint8_t off, uint8_t v) {
-    ext_eeprom_preload(m);
-    // Device geometry from the model: 24C16 (2K, 1 word-address byte, 3 page bits in the device
-    // address) for the 5110; 24C64 (8K, 2 word-address bytes, device-addr bits = chip-select) for
-    // the 6110. addr_mask wraps the auto-increment within the device. Default 24C16 if unset.
-    uint32_t dev_size = (m->model && m->model->i2c_eeprom_size) ? m->model->i2c_eeprom_size : 2048u;
-    if (dev_size > sizeof m->i2c_eeprom) dev_size = sizeof m->i2c_eeprom;
-    uint16_t addr_mask = (uint16_t)(dev_size - 1);
-    int two_byte = dev_size > 2048 || (m->model && m->model->i2c_two_byte_addr);
-                                                         // 24C32/64/128/256 (>2K), OR a small device
-                                                         // the firmware nonetheless addresses with a
-                                                         // 2-byte word address (NSB-1/NSB-3 v6.x)
-    if (off == 0x24) {                                   // SDA direction: bit0 1=drive,0=input
-        m->i2c_drive = v & 1;
-        return;
-    }
-    // off == 0x20
-    // 5110 EL backlight (PUP_GENIO_LED = bit6/0x40) shares this port with the I2C
-    // bit-bang (SDA bit0 / SCL bit2). The bit-bang driver RMWs only bits 0/2 and
-    // preserves the upper bits, so bit6 cleanly reflects the led_set state: lit on
-    // user activity (keypress), off at idle. Memory-mapped models track led_lcd in
-    // mad2_bus case 0x20, but for the serial family that case never runs (this hook
-    // claims 0x20 first), so the backlight must be latched here. (MADos led scheme 2:
-    // PUP_GENIO bit6 = the EL backlight; bit5/0x20 = the LCD-module DISP line, not it.)
-    if (!m->model || !m->model->led.cobba_lcd_mask) {
-        uint8_t lmask = (m->model && m->model->led.lcd_mask) ? m->model->led.lcd_mask : 0x40;
-        m->led_lcd = (v & lmask) ? 1 : 0;
-        if (m->model && m->model->led.single_backlight)
-            m->led_kbd = m->led_lcd;
-    }
-    // I2C SDA/SCL pin positions in I/O 0x20 are per-model (early-MAD2 serial-bus
-    // default SDA=bit0/SCL=bit2; the 3210 oddball drives SCL on bit3). See ModelProfile.i2c_{sda,scl}_bit.
-    uint8_t sda_sh = (m->model) ? m->model->i2c_sda_bit : 0;
-    uint8_t scl_sh = (m->model && m->model->i2c_scl_bit) ? m->model->i2c_scl_bit : 2;
-    uint8_t scl = (v >> scl_sh) & 1;
-    uint8_t sda = (v >> sda_sh) & 1;                     // master-driven SDA level (when driving)
-    uint8_t pscl = m->i2c_scl, psda = m->i2c_sda;
-    int log = getenv("I2CLOG") ? 1 : 0;
+enum { DEVICE, ADDRESS, DATA, ADDRESS_LOW };
 
-    // START / STOP are only meaningful while the MCU is driving SDA (a falling/rising SDA
-    // edge with SCL steady high). When the line is released (input) the EEPROM owns it.
-    if (m->i2c_drive && scl && pscl) {                   // SCL steady high: START / STOP
-        if (psda && !sda) { m->i2c_active = 1; m->i2c_phase = 0; m->i2c_bit = 0;
-                            m->i2c_shift = 0; m->i2c_reading = 0;
-                            if (log) printf("[i2c] START\n"); }
-        else if (!psda && sda) { if (log) printf("[i2c] STOP\n"); m->i2c_active = 0; }
-    }
-    // i2c_dout doubles as the ACK-phase flag (1 = we are in the 9th/ACK clock). The MCU sets
-    // SCL high THEN separately reads SDA, so the ACK level must persist across the whole 9th
-    // clock-high and only resolve on the 9th SCL falling (clearing here would lose the ACK).
-    if (m->i2c_active && scl && !pscl) {                 // SCL rising: clock one bit
-        if (m->i2c_dout) {
-            if (m->i2c_bit == 8) m->i2c_bit = 9;         // 9th (ACK) clock now high
-        } else if (m->i2c_bit < 8) {
-            if (m->i2c_reading && m->i2c_phase == 2) {
-                // EEPROM read: the master raises SCL THEN samples SDA, so present this
-                // clock's data bit using the PRE-increment index (MSB first). Latching
-                // before the i2c_bit++ below fixes a 1-bit read misalignment that left
-                // every sequential read byte shifted left one bit (read = byte<<1 | next>>7),
-                // which corrupted the calibration-record checksum -> false CONTACT SERVICE.
-                m->i2c_rbit = (uint8_t)((m->i2c_eeprom[m->i2c_addr & addr_mask] >> (7 - m->i2c_bit)) & 1);
-            } else {                                     // master-write: sample SDA (MSB first)
-                m->i2c_shift = (uint8_t)((m->i2c_shift << 1) | (sda & 1));
-            }
-            m->i2c_bit++;
-            if (m->i2c_bit == 8) {                       // byte complete -> latch, then ACK clock
-                // Who ACKs this byte? The EEPROM ACKs every byte the MASTER wrote (device
-                // address — read or write — word address, write data). Only the data bytes
-                // the EEPROM CLOCKS OUT in a read are master-ACKed. Capture that BEFORE the
-                // latch flips i2c_reading/i2c_phase (the read device-addr byte is itself
-                // master-written, so it must still get an EEPROM ACK).
-                m->i2c_rdack = (m->i2c_reading && m->i2c_phase == 2);
-                m->i2c_dout = 1;                         // enter ACK phase (held through 9th high)
-                if (!m->i2c_rdack) {
-                    if (m->i2c_phase == 0) {             // device addr: 1010 A2 A1 A0 R/W
-                        m->i2c_page    = (uint8_t)((m->i2c_shift >> 1) & 0x07);
-                        m->i2c_reading = m->i2c_shift & 1;
-                        if (m->i2c_reading) {
-                            // Read: the address was set by the preceding write-mode addressing.
-                            // 24C16 folds the device-addr page bits into the high address bits
-                            // (they can change between the addr-set and the read); 24C64+ device
-                            // bits are chip-select (no address) so leave the full address intact.
-                            if (!two_byte) m->i2c_addr = (uint16_t)((m->i2c_page << 8) | (m->i2c_addr & 0xFF));
-                            m->i2c_phase = 2;
-                        } else m->i2c_phase = 1;
-                        if (log) printf("[i2c] devaddr %02X page=%d %s\n", m->i2c_shift, m->i2c_page,
-                                        m->i2c_reading ? "READ" : "WRITE");
-                    } else if (m->i2c_phase == 1) {      // word address (24C16: low 8 bits; 24C64+: HIGH byte)
-                        if (two_byte) {                  // 24C64+: high byte now, low byte next
-                            m->i2c_addr  = (uint16_t)(m->i2c_shift << 8);
-                            m->i2c_phase = 3;
-                            if (log) printf("[i2c] wordaddr hi -> 0x%02X--\n", m->i2c_shift);
-                        } else {                         // 24C16: page<<8 | byte
-                            m->i2c_addr  = (uint16_t)((m->i2c_page << 8) | m->i2c_shift);
-                            m->i2c_phase = 2;
-                            if (log) printf("[i2c] wordaddr -> 0x%03X\n", m->i2c_addr);
-                        }
-                    } else if (m->i2c_phase == 3) {      // 24C64+ word address LOW byte
-                        m->i2c_addr  = (uint16_t)((m->i2c_addr & 0xFF00) | m->i2c_shift);
-                        m->i2c_phase = 2;
-                        if (log) printf("[i2c] wordaddr -> 0x%04X\n", m->i2c_addr);
-                    } else {                             // data write
-                        m->i2c_eeprom[m->i2c_addr & addr_mask] = m->i2c_shift;
-                        m->i2c_addr = (uint16_t)((m->i2c_addr + 1) & addr_mask);
-                        m->i2c_eeprom_writes++;          // NVRAM-changed signal for web auto-save
-                    }
-                }
-            }
-        }
-    }
-    if (m->i2c_active && !scl && pscl && m->i2c_bit == 9) {   // SCL falling AFTER the 9th (ACK) rising
-        if (m->i2c_rdack) {                              // master's ACK/NACK of a read-data byte
-            if (sda) m->i2c_active = 0;                  // NACK -> end of read
-            else     m->i2c_addr = (uint16_t)((m->i2c_addr + 1) & addr_mask);
-        }
-        m->i2c_dout = 0; m->i2c_bit = 0;                 // leave ACK phase, next byte
-    }
-    m->i2c_scl = scl; m->i2c_sda = sda;
+/* A representative 5 ms tWR, in reference clocks. This is a chip-family
+ * approximation, independent of the CPU speed and of host file I/O. */
+#define WRITE_CYCLES (GSM_MCU_HZ / 200u)
+
+static unsigned sda_mask(const SerialEeprom *s)
+{
+    return 1u << s->chip.sda_bit;
 }
 
-// SDA level the slave presents on a port-0x20 read. Only meaningful when the MCU has
-// released the line (i2c_drive == 0); otherwise the bus reads back the master's own level.
-// EEPROM pulls SDA low to ACK each master-write byte, and clocks out read data MSB-first.
-int ext_eeprom_sda(Mad2* m) {
-    ext_eeprom_preload(m);   // normally already completed by the setup writes; covers read-first paths
-    // SDA is an open-drain wired-AND: the line is low if EITHER side pulls it low. The MCU
-    // pulls low only when it drives a 0; otherwise (driving 1, or released to input) it lets
-    // the EEPROM own the line. So the EEPROM's ACK (low after a write byte) wins even while
-    // the MCU still has the pin configured as a (high) output.
-    int mcu = (m->i2c_drive && !(m->i2c_sda & 1)) ? 0 : 1;
-    int eep = 1;
-    if (m->i2c_active) {
-        if (m->i2c_reading && m->i2c_phase == 2 && m->i2c_bit <= 8)
-            eep = m->i2c_rbit;                           // read-data bit (latched at SCL rising)
-        else if (m->i2c_dout)                            // 9th (ACK) clock: EEPROM ACKs master
-            eep = m->i2c_rdack ? 1 : 0;                  // writes; read-data ACK is master-driven
+static int page_valid(const SerialEepromPage *p, const SerialEepromGeometry *chip)
+{
+    unsigned page = chip->page_bytes;
+    return page && page <= sizeof p->data && !(p->base & (page - 1)) &&
+           p->base + page <= chip->size &&
+           (page == 64 || !(p->valid >> page));
+}
+
+int serial_eeprom_valid(const SerialEeprom *s, const SerialEepromGeometry *expected, uint64_t now)
+{
+    const SerialEepromPage *p = &s->program;
+    const SerialEepromGeometry *chip = &s->chip;
+    if (memcmp(chip, expected, sizeof *chip)) return 0;
+    if (!chip->size) return !p->valid && !p->deadline && !s->active;
+    if (s->addr >= chip->size ||
+        s->phase > ADDRESS_LOW || s->bit > 9 ||
+        s->reading > 1 || s->active > 1 || s->rdack > 1 ||
+        s->sda > 1 || s->scl > 1 || s->rbit > 1) return 0;
+    if (!p->valid) return !p->deadline;
+    if (!page_valid(p, chip)) return 0;
+    if (p->deadline)
+        return p->deadline > now && p->deadline - now <= WRITE_CYCLES &&
+               (!s->active || s->phase == DEVICE);
+    return s->active && s->phase == DATA && !s->reading &&
+           p->base == (s->addr & ~(chip->page_bytes - 1));
+}
+
+unsigned serial_eeprom_advance(SerialEeprom *s, uint8_t *array, uint64_t now)
+{
+    SerialEepromPage *p = &s->program;
+    if (!p->deadline || now < p->deadline) return 0;
+    unsigned count = 0;
+    for (unsigned i = 0; p->valid; ++i, p->valid >>= 1) {
+        if (p->valid & 1) {
+            array[p->base + i] = p->data[i];
+            ++count;
+        }
     }
-    return mcu & eep;
+    *p = (SerialEepromPage){0};
+    return count;
+}
+
+static SerialEepromEvent stop(SerialEeprom *s, uint64_t now)
+{
+    SerialEepromPage *p = &s->program;
+    if (!p->valid || p->deadline) return EE_STOP;
+    const SerialEepromGeometry *chip = &s->chip;
+    /* WP inhibits programming of the selected range. On the ST device
+     * WC has already gated data acknowledgment in receive_byte(). */
+    int wp = !!(s->port & s->drive & chip->control_mask);
+    if (!s->active || s->bit > 1 ||
+        (wp && (chip->control == SERIAL_WP_ALL ||
+                (chip->control == SERIAL_WP_UPPER_QUARTER &&
+                 p->base >= chip->size * 3u / 4u)))) {
+        *p = (SerialEepromPage){0};
+        return EE_DISCARD;
+    }
+    p->deadline = now + WRITE_CYCLES;
+    return EE_PROGRAM;
+}
+
+/* On the falling edge after eight bits, decide whether to drive ACK
+ * through the ninth high clock. The address byte of a read is still a
+ * master write. Only subsequent bytes are acknowledged by the master. */
+static SerialEepromEvent receive_byte(SerialEeprom *s)
+{
+    const SerialEepromGeometry *chip = &s->chip;
+    if (!chip->size) return EE_NACK;
+    unsigned mask = chip->size - 1;
+    uint8_t byte = s->shift;
+    SerialEepromPage *p = &s->program;
+    switch (s->phase) {
+    case DEVICE:
+        /* 24C16 selects blocks with bits 3..1. Two-byte parts on these
+         * boards have select code zero. A busy chip releases SDA. */
+        if ((byte & (chip->address_bytes == 1 ? 0xf0 : 0xfe)) != 0xa0 || p->deadline)
+            return EE_NACK;
+        s->page = (byte >> 1) & 7;
+        s->reading = byte & 1;
+        s->phase = s->reading ? DATA : ADDRESS;
+        return EE_SELECTED;
+    case ADDRESS:
+        if (chip->address_bytes == 2) {
+            s->page = byte;
+            s->phase = ADDRESS_LOW;
+            break;
+        }
+        /* fall through */
+    case ADDRESS_LOW:
+        s->addr = ((s->page << 8) | byte) & mask;
+        s->phase = DATA;
+        return EE_ADDRESS;
+    case DATA: {
+        if (chip->control == SERIAL_WC_ALL && (s->wc & chip->control_mask))
+            return EE_PROTECTED;
+        unsigned page_mask = chip->page_bytes - 1;
+        unsigned slot = s->addr & page_mask;
+        p->base = s->addr & ~page_mask;
+        p->data[slot] = byte;
+        p->valid |= UINT64_C(1) << slot;
+        s->addr = p->base | ((slot + 1) & page_mask);
+        break;
+    }
+    }
+    return EE_NONE;
+}
+
+static void rising(SerialEeprom *s, const uint8_t *array, unsigned sda)
+{
+    if (s->bit == 8) {
+        ++s->bit;
+        if (s->rdack) {
+            /* Even the final byte, followed by NACK, advances the
+             * current-address pointer. Sequential reads cross pages. */
+            s->addr = (s->addr + 1) & (s->chip.size - 1);
+            if (sda) s->active = 0;
+        }
+        return;
+    }
+    if (s->bit >= 8) return;
+    s->rdack = s->reading && s->phase == DATA;
+    if (s->rdack)
+        s->rbit = (array[s->addr] >> (7 - s->bit)) & 1;
+    else
+        s->shift = (uint8_t)((s->shift << 1) | sda);
+    ++s->bit;
+}
+
+SerialEepromEvent serial_eeprom_write(SerialEeprom *s, const uint8_t *array,
+                                      uint64_t now, uint8_t off, uint8_t v)
+{
+    SerialEepromEvent event = EE_NONE;
+    if (off == 0x24) {
+        s->drive = v;
+        if (s->active && s->phase != DATA) s->wc |= s->port & v;
+        return event;
+    }
+    unsigned scl = (v >> s->chip.scl_bit) & 1;
+    unsigned sda = !!(v & sda_mask(s));
+    unsigned driving = s->drive & sda_mask(s);
+    s->port = v;
+    if (s->active && s->phase != DATA) s->wc |= v & s->drive;
+    if (driving && scl && s->scl && s->sda != sda) {
+        if (!sda) {
+            /* A repeated START abandons a page load. A write cycle
+             * already launched by a previous STOP is independent. */
+            if (s->program.valid && !s->program.deadline)
+                s->program = (SerialEepromPage){0};
+            s->active = 1;
+            s->phase = DEVICE;
+            s->bit = s->shift = s->reading = s->rdack = 0;
+            s->wc = v & s->drive;
+            event = EE_START;
+        } else {
+            event = stop(s, now);
+            s->active = 0;
+        }
+    } else if (s->active && scl && !s->scl) {
+        rising(s, array, !driving || sda);
+    } else if (s->active && !scl && s->scl) {
+        if (s->bit == 8 && !s->rdack) {
+            event = receive_byte(s);
+            if (event == EE_NACK || event == EE_PROTECTED) s->active = 0;
+        } else if (s->bit == 9)
+            s->bit = 0;
+    }
+    s->scl = scl;
+    s->sda = sda;
+    return event;
+}
+
+int serial_eeprom_sda(const SerialEeprom *s)
+{
+    /* Open drain. An addressed chip can pull down a released line, or
+     * a master output set high. It never overrides a master's zero. */
+    if ((s->drive & sda_mask(s)) && !s->sda) return 0;
+    if (!s->active) return 1;
+    if (s->bit == 9 || (s->bit == 8 && !s->scl)) return s->rdack;
+    return s->rdack && s->bit ? s->rbit : 1;
 }

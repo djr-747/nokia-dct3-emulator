@@ -31,13 +31,18 @@ DEFS     := -DENABLE_DEBUGGERS          # compile in the vendored disassembler
 # Real C54x interpreter and device bridge shared by native and opt-in web builds.
 DSP_C54X_DIR := src/dsp/c54x
 C54_SRCS := src/lib/c54/run.c
+MSP430_SRCS := src/lib/msp430/cpu.c src/lib/msp430/decode.c
+MSP430_HDRS := src/lib/msp430/msp430.h src/lib/msp430/alu.h
+F135_SRCS := src/hw/msp430/f135.c src/hw/msp430/bus.c src/hw/msp430/clocks.c src/hw/msp430/timer.c $(MSP430_SRCS)
+F135_HDRS := src/hw/msp430/f135.h src/hw/msp430/internal.h $(MSP430_HDRS)
 C54_HDRS := $(wildcard src/lib/c54/*.h src/lib/c54/ops/*.inc src/lib/c54/generated/*.inc)
 VC5416_DIR := $(DSP_C54X_DIR)/chips/vc5416
 VC5416_SRCS := $(VC5416_DIR)/vc5416.c $(VC5416_DIR)/boot.c $(VC5416_DIR)/dma.c
 C54X_DIAGNOSTIC_COMPAT_SRCS := $(DSP_C54X_DIR)/dsp54_diag_tx_ram_oracle.c
 C54X_BRIDGE_DIAG_SRCS := $(DSP_C54X_DIR)/dsp54_bridge_diag.c
 C54X_BRIDGE_REQUESTS_SRC := $(DSP_C54X_DIR)/dsp54_bridge_requests.c
-C54X_MU4_SRCS := $(DSP_C54X_DIR)/mu4/board.c $(DSP_C54X_DIR)/mu4/nand.c $(VC5416_SRCS) $(C54_SRCS)
+C54X_MU4_SRCS := $(DSP_C54X_DIR)/mu4/board.c $(DSP_C54X_DIR)/mu4/nand.c \
+    $(DSP_C54X_DIR)/mu4/u301.c $(DSP_C54X_DIR)/mu4/hle.c $(VC5416_SRCS) $(C54_SRCS) $(F135_SRCS)
 C54X_ACCIF_SRC := $(DSP_C54X_DIR)/dsp54_accif.c $(DSP_C54X_DIR)/dsp54_bridge_accif.c $(C54X_MU4_SRCS)
 C54X_CODED_XCCH_TX_SRC := $(DSP_C54X_DIR)/dsp54_coded_xcch_tx.c
 C54X_PRODUCTION_RF_SRCS := $(C54X_CODED_XCCH_TX_SRC)
@@ -252,15 +257,16 @@ RF_CAPTURE_GEOMETRY_HEADERS := $(DSP_C54X_DIR)/dsp54_rf_edge_contract.h src/gsm/
 NAT_FRONTEND_HEADERS += $(RF_CAPTURE_GEOMETRY_HEADERS) src/harness/arm_boot_image.h src/core/mad_arm_boot.h
 include mk/components/gsm_tests.mk
 _NAT_GLOB := $(sort $(shell find src/mad2 src/lib src/models src/services src/harness src/core src/gsm src/hw src/machine src/host src/dsp/hle src/dsp/mdi src/hw/mbus src/hw/keypad src/hw/flash src/hw/display src/hw/ccont -name '*.c' 2>/dev/null) $(wildcard third_party/gsm610/*.c))
-# The DSP and MU4 targets link the shared C54 engine separately.
-_NAT_GLOB := $(filter-out $(C54_SRCS),$(_NAT_GLOB))
+# The DSP and MU4 targets link their processors separately.
+_NAT_GLOB := $(filter-out $(C54_SRCS) $(F135_SRCS),$(_NAT_GLOB))
 ifneq ($(sort $(NAT_ALL)),$(_NAT_GLOB))
 $(error NAT_ALL drifted from src globs — update mk/components/native.mk; diff: $(filter-out $(sort $(NAT_ALL)),$(_NAT_GLOB)) missing from manifest / $(filter-out $(_NAT_GLOB),$(sort $(NAT_ALL))) removed from tree)
 endif
 APP_HDRS  := $(shell find src -name '*.h' 2>/dev/null)
 APP_HDRS += $(filter %.inc,$(C54_HDRS))
 APP_HDRS += $(wildcard third_party/gsm610/*.h)
-APP_HDRS += third_party/mgba-arm/include/mgba/internal/arm/arm.h third_party/mgba-arm/include/mgba/internal/arm/isa-inlines.h
+ARM_FETCH_HDRS := third_party/mgba-arm/include/mgba/internal/arm/arm.h third_party/mgba-arm/include/mgba/internal/arm/isa-inlines.h
+APP_HDRS += $(ARM_FETCH_HDRS)
 NAT_FRONTEND_HEADERS += $(C54_HDRS)
 CORE_SRCS := $(shell find third_party/mgba-arm/src -name '*.c' 2>/dev/null)
 CORE_OBJS := $(patsubst %.c,$(OBJDIR)/%.o,$(CORE_SRCS))
@@ -468,6 +474,9 @@ TEST_CFLAGS := -std=gnu99 -O1 -g -Wall $(APP_INC) -Itools $(DEFS)   # -Itools: m
 TRACE_CFLAGS := -std=gnu99 -O2 -flto -g -Wall $(APP_INC) -Itools $(DEFS)
 TEST_WR_BIN := build/dct3_test_wr
 TEST_MAD2_BIN := build/dct3_test_mad2
+FLASH_DEVICE_SRCS := src/hw/flash/flash.c src/hw/flash/geometry.c src/hw/flash/jedec.c src/hw/flash/lrs13071.c
+TEST_FLASH_CATALOGUE_BIN := build/dct3_test_flash_catalogue
+TEST_FLASH_JEDEC_BIN := build/dct3_test_flash_jedec
 TEST_FLASH_TIME_BIN := build/dct3_test_flash_time
 TEST_FLASH_FETCH_BIN := build/dct3_test_flash_fetch
 TEST_FLASH_LOCK_BIN := build/dct3_test_flash_lock
@@ -896,12 +905,15 @@ TEST_TARGETS += $(TEST_REGISTRATION_SOURCES_BIN)
 TEST_TARGETS += $(TEST_REGISTRATION_BTS_OBSERVER_BIN)
 TEST_TARGETS += $(TEST_REGISTRATION_BTS_TRACE_BIN)
 TEST_TARGETS += $(TEST_REGISTRATION_RUN_BIN)
+TEST_TARGETS += $(TEST_FLASH_CATALOGUE_BIN)
+TEST_TARGETS += $(TEST_FLASH_JEDEC_BIN)
 TEST_TARGETS += $(TEST_FLASH_TIME_BIN)
 TEST_TARGETS += $(TEST_FLASH_FETCH_BIN)
 TEST_TARGETS += $(TEST_FLASH_LOCK_BIN)
 TEST_TARGETS += $(TEST_FLASH_SHARP_BIN)
 test: $(TEST_TARGETS)
 test: c54-test
+test: msp430-test
 TEST_EXTRA_TARGETS := $(TEST_DSP_IMAGE_CATALOG_BIN) $(TEST_DSP_MDI_TRACE_BIN) $(TEST_DSP54_HPI_TRACE_BIN) $(TEST_DSP54_UPLOAD_TRACE_BIN) $(TEST_DSP54_RESET_TRACE_BIN) $(TEST_DSP54_LIFECYCLE_TRACE_BIN) $(TEST_DSP54_SYNTH_TRACE_BIN) $(TEST_DSP54_RF_SCHEDULE_TRACE_BIN) $(TEST_ROM6_CSD_TRACE_BIN) $(TEST_DSP54_HPI_REPORT_TRACE_BIN) $(TEST_MO_TCH_DIAG_BIN) $(TEST_DSP54_RF_SYNTH_ROUTE_BIN)
 test: $(TEST_EXTRA_TARGETS)
 test: $(TEST_DSP_IMAGE_PAGE1_BIN)
@@ -915,6 +927,8 @@ test: $(TEST_DSP54_RF_COUNTER_BIN) $(TEST_DSP54_TX_RAM_ORACLE_BIN) $(TEST_DSP54_
 	@./$(TEST_DSP54_DIAG_EDGE_IO_BIN)
 	@./$(TEST_WR_BIN)
 	@./$(TEST_MAD2_BIN)
+	@./$(TEST_FLASH_CATALOGUE_BIN)
+	@./$(TEST_FLASH_JEDEC_BIN)
 	@./$(TEST_FLASH_TIME_BIN)
 	@./$(TEST_FLASH_FETCH_BIN)
 	@./$(TEST_FLASH_LOCK_BIN)
@@ -1539,7 +1553,7 @@ guard-rom5: build/dct3_boot_trace $(ROM5_RUNTIME)	# native ROM5 upload and regis
 guard-3210-rom6: build/dct3_boot_trace
 	@GATES="3210rom6" tools/check_guardrails.sh
 guard-rom6: build/dct3_boot_trace	# cosim ROM6 hold pins
-	@GATES="3310cosim 3210rom6 3310reg 3330reg 3350reg 3390reg 3410reg 5510reg 5210reg 2100reg 8210reg 8250reg 8290reg 8850reg 8855reg 8890reg 6210reg 6250reg" tools/check_guardrails.sh
+	@GATES="3310cosim 3210rom6 3310reg 3330reg 3350reg 3390reg 3395reg 3410reg 5510reg 5210reg 2100reg 8210reg 8250reg 8290reg 8850reg 8855reg 8890reg 6210reg 6250reg" tools/check_guardrails.sh
 .PHONY: guard guard-3310 guard-full guard-rom4 guard-rom5 guard-3210-rom6 guard-rom6 archcheck archcheck-public archcheck-test
 
 # Web boot regression test: build the wasm, then boot it headlessly (cycle-paced, like
@@ -1564,7 +1578,7 @@ mad-reset-check:
 mad-bootrom-test: $(TEST_BIN)
 	@./$(TEST_BIN) --boot
 
-$(TEST_BIN): $(TEST_SRCS) src/core/dct3_core.h src/core/mad_arm_boot.h src/harness/arm_boot_image.h
+$(TEST_BIN): $(TEST_SRCS) $(ARM_FETCH_HDRS) src/core/dct3_core.h src/core/dct3_bus.h src/core/mad_arm_boot.h src/harness/arm_boot_image.h
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(TEST_SRCS) -o $@
 
@@ -1591,25 +1605,39 @@ $(TEST_MDI_GSM_STATE_BIN): $(TEST_MDI_GSM_STATE_SRCS) $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_MDI_GSM_STATE_SRCS) $(NAT_MAD2_LIBS) -o $@
 
-$(TEST_MAD2_BIN): $(TEST_MAD2_SRCS) $(APP_HDRS) tests/test_mad2_accessory.h tests/test_mad2_charger.h tests/test_mad2_factory.h tests/test_mad2_timer0.h
+$(TEST_MAD2_BIN): $(TEST_MAD2_SRCS) $(APP_HDRS) tests/test_mad2_accessory.h tests/test_mad2_audio.h tests/test_mad2_charger.h tests/test_mad2_factory.h tests/test_mad2_timer0.h tests/test_mad2_gensio.h
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -DDSP54_TEST_HOOKS $(C54X_INC) $(TEST_MAD2_SRCS) $(NAT_MAD2_LIBS) -o $@
 
-$(TEST_FLASH_TIME_BIN): tests/test_flash_time.c src/hw/flash/flash.c $(APP_HDRS)
+$(TEST_FLASH_JEDEC_BIN): tests/test_flash_jedec.c $(FLASH_DEVICE_SRCS) $(APP_HDRS)
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) tests/test_flash_time.c src/hw/flash/flash.c -o $@
+	$(CC) $(TEST_CFLAGS) tests/test_flash_jedec.c $(FLASH_DEVICE_SRCS) -o $@
 
-$(TEST_FLASH_LOCK_BIN): tests/test_flash_lock.c src/hw/flash/flash.c $(APP_HDRS)
+$(TEST_FLASH_CATALOGUE_BIN): tests/test_flash_catalogue.c $(FLASH_DEVICE_SRCS) $(APP_HDRS)
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) tests/test_flash_lock.c src/hw/flash/flash.c -o $@
+	$(CC) $(TEST_CFLAGS) tests/test_flash_catalogue.c $(FLASH_DEVICE_SRCS) -o $@
 
-$(TEST_FLASH_SHARP_BIN): tests/test_flash_sharp.c src/hw/flash/flash.c $(APP_HDRS)
+$(TEST_FLASH_TIME_BIN): tests/test_flash_time.c $(FLASH_DEVICE_SRCS) $(APP_HDRS)
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) tests/test_flash_sharp.c src/hw/flash/flash.c -o $@
+	$(CC) $(TEST_CFLAGS) tests/test_flash_time.c $(FLASH_DEVICE_SRCS) -o $@
 
-$(TEST_FLASH_FETCH_BIN): tests/test_flash_fetch.c src/core/dct3_core.c src/core/dct3_debug_stub.c src/hw/flash/flash.c $(CORE_SRCS) $(APP_HDRS)
+$(TEST_FLASH_LOCK_BIN): tests/test_flash_lock.c $(FLASH_DEVICE_SRCS) $(APP_HDRS)
 	@mkdir -p build
-	$(CC) $(TEST_CFLAGS) tests/test_flash_fetch.c src/core/dct3_core.c src/core/dct3_debug_stub.c src/hw/flash/flash.c $(CORE_SRCS) -o $@
+	$(CC) $(TEST_CFLAGS) tests/test_flash_lock.c $(FLASH_DEVICE_SRCS) -o $@
+
+$(TEST_FLASH_SHARP_BIN): tests/test_flash_sharp.c $(FLASH_DEVICE_SRCS) $(APP_HDRS)
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) tests/test_flash_sharp.c $(FLASH_DEVICE_SRCS) -o $@
+
+$(TEST_FLASH_FETCH_BIN): tests/test_flash_fetch.c src/core/dct3_core.c src/core/dct3_debug_stub.c $(FLASH_DEVICE_SRCS) $(CORE_SRCS) $(APP_HDRS)
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) tests/test_flash_fetch.c src/core/dct3_core.c src/core/dct3_debug_stub.c $(FLASH_DEVICE_SRCS) $(CORE_SRCS) -o $@
+
+# Optional service integration fixture. tests/flash_writers.py compiles
+# the guest ARM payloads into a private directory and drives this bench.
+build/dct3_test_flash_writer: tests/test_flash_writer.c src/core/dct3_core.c src/core/dct3_debug_stub.c $(FLASH_DEVICE_SRCS) $(CORE_SRCS) $(APP_HDRS)
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) $(filter %.c,$^) -lz -o $@
 
 $(TEST_MACHINE_WARM_RESET_BIN): $(TEST_MACHINE_WARM_RESET_SRCS) $(APP_HDRS)
 	@mkdir -p build
@@ -1857,6 +1885,24 @@ $(TEST_DSP54_TIMED_OUTPUT_BIN): tests/test_dsp54_timed_output.c $(DSP_C54X_DIR)/
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(C54X_INC) tests/test_dsp54_timed_output.c $(DSP_C54X_DIR)/dsp54_bridge_timed_output.c $(DSP_C54X_DIR)/dsp54_rf_counter.c -o $@
 
+# Keep the full 16-bit packed decimal sweep out of the default test run.
+.PHONY: msp430-test msp430-exhaustive
+msp430-test: build/dct3_test_msp430_cpu build/dct3_test_msp430_arithmetic build/dct3_test_msp430_f135
+	@build/dct3_test_msp430_cpu
+	@build/dct3_test_msp430_arithmetic
+	@build/dct3_test_msp430_f135
+
+build/dct3_test_msp430_f135: tests/msp430/test_f135.c $(F135_SRCS) $(F135_HDRS) Makefile
+	@mkdir -p "$(@D)"
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc -UNDEBUG $< $(F135_SRCS) -o "$@"
+
+msp430-exhaustive: build/dct3_test_msp430_arithmetic
+	@$< --exhaustive
+
+build/dct3_test_msp430_%: tests/msp430/test_%.c tests/msp430/fixture.h $(MSP430_SRCS) $(MSP430_HDRS) Makefile
+	@mkdir -p "$(@D)"
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc -UNDEBUG $< $(MSP430_SRCS) -o "$@"
+
 # The outer make invocation owns the build resource guard.
 .PHONY: c54-test c54x-wait-clock-test
 c54-test:
@@ -1887,6 +1933,17 @@ TEST_POSTMORTEM_SRCS := tests/test_postmortem.c src/harness/diagnostics/diag.c
 $(TEST_POSTMORTEM_BIN): $(TEST_POSTMORTEM_SRCS) $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(TEST_POSTMORTEM_SRCS) -o $@
+
+# The final UI exchange is independent of firmware images and physical links.
+build/dct3_test_mbus_settings: tests/test_mbus_settings.c src/services/identity_provision.c src/hw/mbus/mbus.c src/services/dct3_calcul.c $(APP_HDRS)
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) $(C54X_INC) $< src/hw/mbus/mbus.c src/services/dct3_calcul.c -o $@
+
+.PHONY: mbus-settings-test
+mbus-settings-test: build/dct3_test_mbus_settings
+	./$<
+
+test: mbus-settings-test
 
 # SIMlock family provisioning (services-only closure: no machine/DSP linkage).
 TEST_SIMLOCK_PROVISION_SRCS := tests/test_simlock_provision.c src/services/eeprom_provision.c src/services/dct3_calcul.c src/services/cobba_serial.c src/hw/eeprom/ext_eeprom.c src/hw/eeprom/eeprom.c
@@ -1928,7 +1985,7 @@ $(TEST_ROM6_IDENTITY_ORIGIMEI_BIN): $(TEST_ROM6_IDENTITY_ORIGIMEI_SRCS) $(APP_HD
 	$(CC) $(TEST_CFLAGS) $(TEST_ROM6_IDENTITY_ORIGIMEI_SRCS) -o $@
 
 # ROM6 identity profile opt-in (descriptor-only: no registry, no DSP engine).
-TEST_ROM6_IDENTITY_PROFILES_SRCS := tests/test_rom6_identity_profiles.c src/models/3310/profile.c src/models/8210/profile.c src/models/8850/profile.c src/models/3330/profile.c src/models/3350/profile.c src/models/3390/profile.c src/models/3410/profile.c src/models/5210/profile.c src/models/5510/profile.c src/models/8250/profile.c src/models/8855/profile.c src/models/6210/profile.c src/models/6250/profile.c src/models/8890/profile.c src/models/8290/profile.c src/models/2100/profile.c src/models/5130/profile.c src/models/6130/profile.c src/models/6190/profile.c src/models/5110/profile.c src/models/5110i/profile.c src/models/eeprom_blobs.c src/models/mad2_sigs.c src/services/dct3_calcul.c src/services/cobba_serial.c
+TEST_ROM6_IDENTITY_PROFILES_SRCS := tests/test_rom6_identity_profiles.c src/models/3310/profile.c src/models/8210/profile.c src/models/8850/profile.c src/models/3330/profile.c src/models/3350/profile.c src/models/3390/profile.c src/models/3395/profile.c src/models/3410/profile.c src/models/5210/profile.c src/models/5510/profile.c src/models/8250/profile.c src/models/8855/profile.c src/models/6210/profile.c src/models/6250/profile.c src/models/8890/profile.c src/models/8290/profile.c src/models/2100/profile.c src/models/5130/profile.c src/models/6130/profile.c src/models/6190/profile.c src/models/5110/profile.c src/models/5110i/profile.c src/models/eeprom_blobs.c src/models/mad2_sigs.c src/services/dct3_calcul.c src/services/cobba_serial.c
 $(TEST_ROM6_IDENTITY_PROFILES_BIN): $(TEST_ROM6_IDENTITY_PROFILES_SRCS) $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(TEST_ROM6_IDENTITY_PROFILES_SRCS) -o $@
@@ -1997,6 +2054,11 @@ $(TRACE_OBJDIR)/%.o: %.c | $(LINK_NET_DEPS)
 $(TRACE_BIN): $(TRACE_NATIVE_OBJS) $(TRACE_SRCS) $(NAT_FRONTEND_HEADERS) $(LINK_NET_DEPS)
 	@mkdir -p build
 	tools/atomic_link.sh "$@" -- $(CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) $(TRACE_NATIVE_OBJS) $(LINK_NET_LIBS) $(NATIVE_TIMELINE_LDFLAGS)
+
+# Optional stock NOR replay. GNU ld wraps the two MMIO hooks for observation only.
+build/dct3_test_flash_stock: tests/flash_stock_trace.c $(TRACE_NATIVE_OBJS) $(NAT_FRONTEND_HEADERS) $(ROM6_RUNTIME_DEPS) $(LINK_NET_DEPS)
+	@mkdir -p build
+	tools/atomic_link.sh "$@" -- $(CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) $< $(TRACE_NATIVE_OBJS) $(LINK_NET_LIBS) $(NATIVE_TIMELINE_LDFLAGS) -Wl,--wrap=mad2_read,--wrap=mad2_write
 
 # --- Opt-in native PGO builds --------------------------------------------------
 #
@@ -2261,7 +2323,7 @@ $(GUI_BIN): $(GUI_COMPILER_STAMP) Makefile mk/native_platform.mk $(GUI_SRCS) $(A
 # The bridge TUs (sim_bridge/mbus_bridge) stay linked but dormant — their activation
 # knobs are gated out, and they carry no c54x dependency. Same shared core/mad2/harness.
 GUIREL_BIN   := build/dct3-emu
-GUIREL_MODELS := src/models/model.c src/models/battery_pack.c src/models/3310/profile.c src/models/mad2_sigs.c
+GUIREL_MODELS := src/models/model.c src/models/board.c src/models/battery_pack.c src/models/3310/profile.c src/models/mad2_sigs.c
 GUIREL_SRCS  := tools/boot_trace.c tools/sim_store.c tools/sim_host.c tools/boot_trace_config.c tools/gsm_live_peer_pcm.c tools/dsp_sync_stats.c tools/boot_trace_sync_stats.c $(NAT_LIVE_PEER_SCRIPT) tools/gui_sdl.c tools/gui_host_inputs.c tools/gui_mic.c tools/gui_audio_playback.c tools/gui_buzzer_playback.c tools/gui_key_record.c tools/gui_rf_monitor.c tools/gui_rf_monitor_tx.c tools/gui_rf_render.c tools/gui_dsp_render.c tools/gui_rf_fft.c tools/gui_rf_worker.c tools/gui_rf_analysis.c tools/gui_rf_rx_windows.c src/core/dct3_core.c src/core/dct3_debug_stub.c \
                 $(MAD2_SRCS) tools/sim_bridge.c tools/mbus_bridge.c tools/fbus_bridge.c $(GUIREL_MODELS) \
                 $(HARNESS_SRCS) $(MACHINE_SRCS) $(CORE_SRCS)
@@ -2314,7 +2376,7 @@ deb: $(GUIREL_BIN)
 DISFW_BIN  := build/disfw
 DISFW_SRCS := tools/disfw.c src/core/dct3_core.c src/core/dct3_debug_stub.c $(CORE_SRCS)
 disfw: $(DISFW_BIN)
-$(DISFW_BIN): $(DISFW_SRCS)
+$(DISFW_BIN): $(DISFW_SRCS) src/models/mcu_id.h
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(DISFW_SRCS) -o $@
 

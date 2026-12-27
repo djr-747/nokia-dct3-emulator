@@ -1,15 +1,11 @@
 // Nokia 5190 model profile — NSB-1, the US 1900 MHz sibling of the 5110 (NSE-1). Same board
-// family: 1 MB flash (MCU+PPM only, NO in-flash EEPROM), external serial 24C32 EEPROM + CCONT
-// on the bit-banged serial bus, PCD8544 84x48, 5110 keypad. Clone of src/models/5110/profile.c
+// family: 1 MB flash (MCU+PPM only, NO in-flash EEPROM), external AT24C64N EEPROM + CCONT
+// on the early GENSIO port, PCD8544 84x48, 5110 keypad. Clone of src/models/5110/profile.c
 // with per-build differences:
 //
-//   1. Ident "NSB-1" (header not at flash 0x1FC; whole-image string match, like the 5110).
-//      NOTE: the NSB-1 image embeds a stray "NSE-3" string, so this profile MUST be
-//      registered BEFORE the 6110 in model.c (first-match-wins).
-//   2. ROM-4 HLE DSP on BOTH native and web — the C54x co-sim backend loads the *5110's*
-//      recovered DSP image, canonical only for the 5110 v5.30 build, so the 5190 uses
-//      mad2_dsp_rom4.
-//   3. NSB-1 uses a 4 KiB factory image. Records extend to 0xeb8 (exclusive).
+//   1. The MCU directory identifies NSB-1.
+//   2. The ROM4 backend can also run the recovered program under C54x co-simulation.
+//   3. NSB-1 uses a 4 KiB factory image on an 8 KiB part. Records end before 0xeb8.
 //
 // Per-build RAM/code addresses below were gen_sig-ported from 5110 v5.30 to NSB-1 v6.71
 // (firmware/Nokia 5190 NSB-1 v6.71 A.fls) and literal-confirmed in disfw — see .fw comments.
@@ -71,7 +67,7 @@ const ModelProfile model_5190 = {
     },
     .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
-    .gensio = { .ccont_w = 0x2A, .ccont_r = 0x2D, .start = 0 },
+    .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,
     .asic = {
         .hookdet_mask = 0x02,
@@ -114,7 +110,7 @@ const ModelProfile model_5190 = {
         .match = "NSB-1",
         .flash_size = 0,
     },
-    .dsp = &mad2_dsp_rom4,            // ROM-4 HLE on native + web (no 5110-image C54x cosim)
+    .dsp = &mad2_dsp_rom4,            // ROM4 high-level backend
     .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
     .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
@@ -122,7 +118,10 @@ const ModelProfile model_5190 = {
     .rf_synth_model = RF_SYNTH_NSB, // PCS leg N-6704 over [512,810] under C54x cosim.
     .serve_defer = 5,               // strict revalidator like its NSB-3 twin.
     .i2c_eeprom_default = EE_NSB1,
-    .i2c_eeprom_size    = EE_NSB1_LEN,
+    // UR4U 0200962 D230 (4342264). Only the lower half has a factory image.
+    .i2c_eeprom_size    = 8192u,
+    .i2c_eeprom_seed_size = EE_NSB1_LEN,
+    .i2c_eeprom_legacy_size = 2048u,
     // Security-settings provisioning. The original NokiX input carried a real factory identity
     // (EEPROM 0x000C) but a stored security-settings checksum baked for a DIFFERENT handset,
     // so the boot validator rejects it and the phone demands the security code at power-up.
@@ -134,7 +133,7 @@ const ModelProfile model_5190 = {
         .identity_off = 0x000C, .secstate_off = 0x04A8, .seclevel_off = 0x04CF,
     },
     // NSB-1 v6.71 ships {70 16} verbatim (measured: transmit == stored, pad nonzero).
-    .eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 1 },
+    .eeprom_lowrec = &(const EepromLowRec){ .verbatim_simlock = 1, .simlock_pairs = 10 },
     .i2c_two_byte_addr  = 1,
     // NSB calibration-record checksums (RE'd 2026-07-15 against NSB-1 v6.71). Two self-test
     // result items each read an external-EEPROM calibration checksum: item 12 (gate 0x239FF4)

@@ -15,6 +15,7 @@
 #include "hw/mad2/mmio.h"
 #include "hw/mbus/mbus.h"
 #include "models/model.h"   /* BusOps */
+#include "models/mcu_id.h"
 
 /* ExtUiState must fit the opaque MbusState.peer_priv (see mbus.h). */
 _Static_assert(sizeof(ExtUiState) <= 64, "extui state overflow");
@@ -179,15 +180,15 @@ static int shim_image_match(const uint8_t *mem, uint32_t mask, uint32_t fb,
     return mem[(fb + (uint32_t)(len - 1)) & mask] == xor_ck(tpl, len - 1);
 }
 
-/* Build index for the single-bit stage-1 flag: the MCU version header
- * "V 03.5X" sits at extui_mcu_version_base (X=minor digit: '0' v3.50,
- * '3' v3.53). Unparseable header falls back to index 0 (v3.53). */
-static uint32_t shim_build(const uint8_t *mem, uint32_t mask) {
-    static const char want[7] = { 'V', ' ', '0', '3', '.', '5', '0' };
-    for (uint32_t i = 0; i < 7; i++)
-        if (mem[(extui_mcu_version_base + i) & mask] != (uint8_t)want[i])
-            return 0;
-    return 1;
+/* The NPM-5 v3.50 engine has a different stage-1 flag from v3.53. */
+static uint32_t shim_build(const struct Mad2 *m) {
+    Dct3McuId id;
+    if (!m->model || !m->mem) return 0;
+    const MemMap *map = &m->model->mem;
+    return map->flash_base <= m->mem_mask &&
+           map->flash_size <= (size_t)m->mem_mask + 1 - map->flash_base &&
+           dct3_mcu_id(m->mem + map->flash_base, map->flash_size, &id) &&
+           !strcmp(id.type, "NPM-5") && !strcmp(dct3_mcu_release(&id), "3.50");
 }
 
 static void extui_shim_patch(struct Mad2 *m) {
@@ -200,7 +201,7 @@ static void extui_shim_patch(struct Mad2 *m) {
      * engine never kicks, so TX observation alone would never arm. The
      * TX matcher stays as the secondary trigger; first one wins.) */
     if (s->phase == 2 && !s->armed2) {
-        uint32_t fl = extui_shim_st1flag[shim_build(m->mem, m->mem_mask)];
+        uint32_t fl = extui_shim_st1flag[shim_build(m)];
         if (m->mem[fl & m->mem_mask] & 0x04) s->armed2 = 1;
     }
     for (uint32_t c = 0; c < EXTUI_SHIM_NCAND; c++) {
@@ -235,9 +236,6 @@ void extui_key_event(struct Mad2 *m, uint8_t rawkey, int down) {
     s->keyq_n++;
 }
 
-/* Forward: build index for the engine-state probe (defined with the shim). */
-static uint32_t shim_build(const uint8_t *mem, uint32_t mask);
-
 /* Pump: schedule unsolicited POWER_UP_IND, arm the SELFTEST reply, and push
  * pending bytes while the firmware has RX enabled and the FIFO has room.
  * Pacing (DEBT D6): a frame loads only when no frame is outstanding; the
@@ -256,7 +254,7 @@ static void extui_pump(struct Mad2 *m) {
          * probe follows the live build (same selector as the D1 flag). */
         int consumed = 0;
         if (m->mem) {
-            uint32_t st = extui_shim_state[shim_build(m->mem, m->mem_mask)];
+            uint32_t st = extui_shim_state[shim_build(m)];
             consumed = mbus_rx_count(&m->mbus) == 0 &&
                 m->mem[st & m->mem_mask] == 0;
         }

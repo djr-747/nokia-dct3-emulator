@@ -79,7 +79,7 @@ bool dsp_boot_rom6_aux_link_ack(const DspBootRom6AuxSetup *setup, uint8_t *ack)
     return mu4_fbus_request_ack(frame, sizeof frame, ack);
 }
 
-unsigned dsp_boot_rom6_take_mu4_data(uint16_t *shared, uint8_t *frame, unsigned capacity)
+static unsigned take_mu4(uint16_t *shared, uint8_t *frame, unsigned capacity, bool wire)
 {
     const unsigned head = shared[BOOT_MDI_SEND_HEAD];
     const unsigned tail = shared[BOOT_MDI_SEND_TAIL];
@@ -87,23 +87,43 @@ unsigned dsp_boot_rom6_take_mu4_data(uint16_t *shared, uint8_t *frame, unsigned 
         return 0;
     const unsigned bytes = mdi_frame_len(shared[head]);
     const unsigned words = 1u + (bytes + 1u) / 2u;
-    if (mdi_frame_opcode(shared[head]) != 0x05u || bytes < 12u ||
+    if (mdi_frame_opcode(shared[head]) != 0x05u || bytes < MU4_FBUS_ACK_SIZE ||
         bytes > MU4_FBUS_APP_FRAME_MAX + 1u ||
         mdi_ring_avail(tail, head, BOOT_MDI_SEND_TAIL) < words)
         return 0;
     const unsigned length = 6u + ring_word(shared, head, 3);
     /* ROM6 uses the FBUS header's length and discards the spare MDI byte. */
-    if (length < 12u || length > capacity || length > MU4_FBUS_APP_FRAME_MAX ||
-        bytes < length || bytes > length + 1u)
+    if (length < MU4_FBUS_ACK_SIZE || length > MU4_FBUS_APP_FRAME_MAX ||
+        length + (wire ? (length & 1u) + 2u : 0u) > capacity ||
+        bytes < length || bytes > length + 1u || ring_word(shared, head, 1) != 0x1e28u)
         return 0;
     for (unsigned i = 0; i < length; ++i) {
         const uint16_t word = ring_word(shared, head, 1u + i / 2u);
         frame[i] = i & 1u ? (uint8_t)word : (uint8_t)(word >> 8);
     }
-    if (!mu4_fbus_data_frame(frame, length))
+    if (!wire && !mu4_fbus_data_frame(frame, length))
         return 0;
     shared[BOOT_MDI_SEND_HEAD] = (uint16_t)((head + words) % BOOT_MDI_SEND_TAIL);
-    return length;
+    if (!wire)
+        return length;
+    /* Emulate the ROM6 transmitter. U301 handles registration, ACKs and
+     * applications itself. Never forward the unused MDI record byte. */
+    const unsigned padded = length + (length & 1u);
+    for (unsigned i = length; i < padded + 2; ++i)
+        frame[i] = 0;
+    for (unsigned i = 0; i < length; ++i)
+        frame[padded + (i & 1u)] ^= frame[i];
+    return padded + 2;
+}
+
+unsigned dsp_boot_rom6_take_mu4_data(uint16_t *shared, uint8_t *frame, unsigned capacity)
+{
+    return take_mu4(shared, frame, capacity, false);
+}
+
+unsigned dsp_boot_rom6_take_mu4_wire(uint16_t *shared, uint8_t *frame, unsigned capacity)
+{
+    return take_mu4(shared, frame, capacity, true);
 }
 
 bool dsp_boot_rom6_mu4_retire_ack(uint16_t *shared, uint16_t *type_sequence)

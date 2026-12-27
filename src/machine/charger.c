@@ -283,17 +283,17 @@ void machine_pscc_control_changed(Dct3Machine *mach, bool cut_pin, bool high)
 void machine_write_ccont_serial(Dct3Machine *mach, uint8_t value)
 {
     CcontState *cc = &mach->mad2.ccont;
-    const bool sample_ead = cc->have_addr && cc->addr == 0 && (value & 0x78u) == 0x08u;
+    if (cc->have_addr && cc->addr == 0 && (value & 0x78u) == 0x08u)
+        machine_sample_accessory_adc(mach);
     const bool pwm_change = cc->have_addr &&
         ((cc->addr == 0 && ((cc->regs[0] ^ value) & 0x80u)) ||
          (cc->addr == 1 && cc->regs[1] != value));
     CcontPorts ports = { &mach->mad2.irq_pending, &mach->mad2.power_off, &mach->mad2.clk_gates,
-                         &mach->mad2.verbose, mach->mad2.cur_io_pc, mach->mad2.dsp_steps };
+                         &mach->mad2.verbose, mach->mad2.cur_io_pc, mach->mad2.dsp_steps,
+                         mach->mad2.model->adc_route };
     ccont_byte(cc, &mach->mad2.rtc, &mach->mad2.wdt, mach->mad2.rtc_mono, &ports, value);
     if (pwm_change)
         machine_charger_control_changed(mach);
-    if (sample_ead)
-        machine_sample_accessory_adc(mach);
 }
 
 void machine_write_charger_control(Dct3Machine *mach, unsigned port, uint32_t value)

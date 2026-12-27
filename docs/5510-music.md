@@ -2,6 +2,10 @@
 
 For **NPM-5 v3.50** with **MU4 R061** (default) or R060.
 
+The [keypad and audio controller guide](5510-controller.md) covers the
+optional MSP430 program, DSP mask ROM and all three audio sockets.
+The two-file setup below runs with the high-level controller.
+
 ## First boot
 
 Install your own handset firmware and build the native GUI as described

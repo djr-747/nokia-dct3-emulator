@@ -189,7 +189,8 @@
       ramPtr: mod.cwrap("dct3_web_ram_ptr", "number", []),
       eepromOff: mod.cwrap("dct3_web_eeprom_off", "number", []),
       eepromSize: mod.cwrap("dct3_web_eeprom_size", "number", []),
-      eepromWrites: mod.cwrap("dct3_web_eeprom_writes", "number", []), prepareRom6Identity: mod.cwrap("dct3_web_prepare_rom6_identity", "number", ["number"]),
+      eepromGeneration: mod._dct3_web_eeprom_generation || mod.cwrap("dct3_web_eeprom_writes", "number", []),
+      prepareRom6Identity: mod.cwrap("dct3_web_prepare_rom6_identity", "number", ["number"]),
       i2cEepromPtr: mod.cwrap("dct3_web_i2c_eeprom_ptr", "number", []),     // external 24Cxx buffer (5110/…)
       i2cEepromSize: mod.cwrap("dct3_web_i2c_eeprom_size", "number", []),   // 0 = model has no external EEPROM
       i2cEepromWrites: mod.cwrap("dct3_web_i2c_eeprom_writes", "number", []),
@@ -376,7 +377,7 @@
       for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
       return u8;
     }
-    let eeLastWrites = -1;
+    let eeLastGeneration = -1;
     // Set during an explicit reset so the reload's beforeunload/visibility handlers
     // can't immediately re-persist the NVRAM we just wiped (the reset-undo bug).
     let eepromSuppressSave = false;
@@ -420,22 +421,18 @@
       for (let i = 0; i < u8.length; i++) { const x = u8[i]; if (x !== 0 && x !== 0xff) return false; }
       return true;
     }
-    // Returns "saved" | "nochange" | "blank" | "off" | "error". eepromWrites() now
-    // counts programs that landed in the 0x3D0000 NVRAM partition specifically, so
-    // the auto-save fires exactly when the firmware commits a setting to flash (e.g.
-    // a language change writes its record there — verified). `force` bypasses that
-    // gate for a manual Save (snapshots whatever is in the region right now); DCT3
-    // also DEFERS some commits, so force is the fallback when a change is still only
-    // in the working-RAM shadow and hasn't been flushed to the partition yet.
+    // A changed generation means that settings bytes in the NOR array
+    // changed. Manual Save takes the current array, even before the first
+    // change. A word still being programmed will appear after completion.
     function saveEeprom(force) {
       if (eepromSuppressSave) return "off";
       if (!force && !eepromPersist) return "off";   // auto-saves disabled by user
-      if (!force && C.eepromWrites() === 0) return "nochange";  // auto-save: real program only
+      if (!force && C.eepromGeneration() === 0) return "nochange";
       try {
         const slice = eepromSlice();
         if (eepromBlank(slice)) return "blank";  // never persist a blank/erased region
         localStorage.setItem(eeKey(), b64enc(slice));            // per-image key
-        eeLastWrites = C.eepromWrites();
+        eeLastGeneration = C.eepromGeneration();
         return "saved";
       } catch (e) { console.warn("[DCT3] EEPROM save failed:", e); return "error"; }
     }
@@ -497,9 +494,7 @@
         const b64 = localStorage.getItem(i2cKey());
         if (!b64) return false;
         const u8 = b64dec(b64);
-        // Grow old 2 KiB saves on the three corrected chips only.
-        const shortChip = u8.length === 2048 && sz > 2048 && ["5110i", "5190", "6190"].includes(C.model());
-        if (u8.length !== sz && !shortChip) return false;
+        if (u8.length !== sz && !mod._dct3_web_i2c_eeprom_prefix?.(u8.length)) return false;
         if (eepromBlank(u8)) { try { localStorage.removeItem(i2cKey()); } catch (e) {} return false; }
         mod.HEAPU8.set(u8, C.i2cEepromPtr());
         mod._dct3_web_upgrade_saved_eeprom?.();
@@ -522,12 +517,14 @@
       let identityOptOut = false; try { const v = new URLSearchParams(location.search).get("rom6identity"); identityOptOut = v === "0" || v === "off"; } catch (e) {}
       window.DCT3ShellInput.resetForBoot();
       keyMatrix.reset();
+      music.flush();
       pcm.flush();
       clearTimeout(pwrRelTimer);
       pwrDownAt = pwrRelTimer = 0;
       const rc = C.boot();
       if (rc === -1) { status.textContent = "Choose a firmware .fls file to start."; return; }
       if (rc !== 0) { status.textContent = "Boot failed (rc=" + rc + ")"; throw new Error("boot " + rc); }
+      window.DCT3Mu4.refreshJacks?.();
       const nextFwId = window.DCT3FirmwareId.desktop(mod, C);
       if (curFwId && curFwId !== nextFwId && (nextFwId.endsWith("-3315") || curFwId.endsWith("-3315"))) {
         pendingEeprom = null;
@@ -557,19 +554,17 @@
       tray.boot();
       nhm5Booted(curFwId);
       if (C.prepareRom6Identity) C.prepareRom6Identity(identityOptOut ? 1 : 0); // after all NVRAM overlays, before step 1
-      eeLastWrites = C.eepromWrites(); i2cLastWrites = C.i2cEepromWrites();
+      eeLastGeneration = C.eepromGeneration(); i2cLastWrites = C.i2cEepromWrites();
       if (!frameLoopStarted) {
         frameLoopStarted = true;
         requestAnimationFrame(frame);
       }
     }
 
-    // Persist only when the firmware actually PROGRAMMED NVRAM this run (eepromWrites
-    // > 0); a no-change or broken boot then never overwrites a known-good saved state.
-    // Flush on tab-hide / unload too. saveEeprom() self-gates on the suppress flag,
-    // the write count, and the blank check.
+    // Keep the last saved generation until the write succeeds.
+    // A visibility change or unload can also flush the array.
     setInterval(() => {
-      if (C.eepromWrites() !== eeLastWrites) saveEeprom();
+      if (C.eepromGeneration() !== eeLastGeneration) saveEeprom();
       if (C.i2cEepromWrites() !== i2cLastWrites) saveI2cEeprom();
     }, 3000);
     document.addEventListener("visibilitychange", () => { if (document.hidden) saveNvram(); });
@@ -2227,7 +2222,7 @@
     // page reload; dct3ClearFirmware() reverts to the built-in image.
     const fwFile = document.getElementById("fw-file");
     const fwName = document.getElementById("fw-name");
-    window.DCT3Mu4.picker(mod, C.model, boot);
+    window.DCT3Mu4.picker(mod, C.model, boot, inserted => music.setHeadphones(inserted));
     if (fwFile) fwFile.addEventListener("change", async (e) => {
       const f = e.target.files && e.target.files[0];
       if (!f) return;
@@ -2825,6 +2820,7 @@
 
     // Unified PCM audio, vibra, battery/charger and power button.
     const pcm = window.DCT3PCM.create(mod, C);
+    const music = window.DCT3Mu4.stereoOutput(mod, pcm);
     let lastTone = -1;                          // level-change detect for the [tone] log
     let lastBuzz = -1;                          // level-change detect for the [buzz] log
     const BUZZ_CLOCK = 13e6;                    // buzzer freq = 13 MHz / divider (for the log only)
@@ -2844,7 +2840,7 @@
         console.warn("[DCT3] Audio unavailable", error);
       }
     }
-    function disableAudio() { pcm.stop(); }
+    function disableAudio() { music.flush(); pcm.stop(); }
 
     function updatePeripherals() {
       if (mod._dct3_web_call_connected && incomingOut) {
@@ -2868,6 +2864,7 @@
       // The buzzer voice is now PCM (emu_audio.c, onset stamped at the register write):
       // just drain the wasm ring into the play queue. No per-frame oscillator scheduling,
       // no chirp-blip special case — a sub-frame chirp is already in the sample stream.
+      music.drain();
       pcm.drain();
       // DSP tone (keypad beep / DTMF) is ALSO in the unified PCM stream now (emu_audio.c
       // HLE-synthesizes the COBBA tone registers) — drained by the same pcm.drain() above.

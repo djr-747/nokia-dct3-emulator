@@ -57,6 +57,22 @@ static inline uint16_t c54_circular(C54 *cpu, uint16_t address, int32_t step)
     return (uint16_t)((address & ~mask) + next);
 }
 
+/* SPRU131G 7.5.5.1, table 7-9. After a one-clock stack update, a
+ * category I direct operand still sees the SP sampled before the update.
+ * The stack transfer itself always advances the live SP. Extended shifts,
+ * MVKD, MACP, MACD and MVPD form their addresses a clock later (II).
+ * MVDM uses an explicit MMR operand and never comes through this path. */
+static inline uint16_t c54_direct_sp(const C54 *cpu, uint16_t word)
+{
+    const C54Sample *last = &cpu->history[(cpu->cycles ^ 1u) & 1u];
+    if (!cpu->cycles || last->tag != cpu->cycles || cpu->direct_sp == cpu->sp)
+        return cpu->sp;
+    unsigned op = word >> 8;
+    if (op == 0x6f || op == 0x70 || (op >= 0x78 && op <= 0x7c))
+        return cpu->sp;
+    return cpu->direct_sp;
+}
+
 /* Return an effective data address and apply this mode's AR update. */
 static inline uint16_t c54_address(C54 *cpu, uint16_t word,
                                   uint16_t extension, unsigned stride)
@@ -71,7 +87,7 @@ static inline uint16_t c54_address(C54 *cpu, uint16_t word,
     if ((word & 0x0080u) == 0) {
         uint16_t dma = word & 0x007fu;
         if (cpu->st1 & C54_CPL)
-            return (uint16_t)(cpu->sp + dma);
+            return (uint16_t)(c54_direct_sp(cpu, word) + dma);
         return (uint16_t)(((cpu->st0 & C54_DP) << 7) | dma);
     }
 

@@ -102,6 +102,14 @@ typedef struct {
     uint64_t serviced_master_qs;
 } Dsp54CtsiSchPhaseJoin;
 
+/* An explicit 7/2 override has the same numeric defaults as CLKMD.
+ * Keep the selected source on the receiving board across core resets. */
+enum Dsp54ClockSource {
+    DSP54_CLOCK_UNCONFIGURED,
+    DSP54_CLOCK_FIRMWARE,
+    DSP54_CLOCK_FIXED
+};
+
 /* ---- Remaining semantic scalars (Unit 9 bulk migration) ---- */
 typedef struct {
     int b195trace_on;
@@ -115,6 +123,7 @@ typedef struct {
     int log;
     int p27_init;
     int p27_on;
+    uint8_t clock_source;
     uint64_t host_cycle;
     uint64_t dsp_advanced_cycle;
     int hwtrace;
@@ -501,7 +510,6 @@ int c54x_hub_pcm_sample(void *ctx, uint64_t sample_cycle, int16_t *sample);
 int c54x_hub_codec_alaw(void *ctx);
 void c54x_hub_pcm_capture(void *ctx, int pc_on, uint16_t frame_word,
                           uint64_t cycle, uint32_t rate);
-void c54x_hub_lazy_init(void *ctx);
 void c54x_hub_mailbox_tick(void *ctx);
 void c54x_hub_ring_snapshot_sample(void *ctx);
 void c54x_hub_mdi_cosim_poll(void *ctx);

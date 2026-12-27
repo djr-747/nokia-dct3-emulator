@@ -80,7 +80,9 @@ static void *local_sync_release(void *opaque)
  * 7 blocked control read, 8/9 redundant disable writes, 10 partial unmask,
  * 11 first disable from enabled, 12 blocked latch read with unrelated bits;
  * 13 divider change, 14/15/16 half/high/low destination writes,
- * 17 destination->ACK, 18 divider write with only IRQ blocked. */
+ * 17 destination->ACK, 18 divider write with only IRQ blocked,
+ * 19 neutral FIQ command while both fabrics are blocked,
+ * 20 queued FIQ at the measured master-enable boundary. */
 static void test_parallel_local_window(int mode)
 {
     Dct3Machine mach;
@@ -99,7 +101,16 @@ static void test_parallel_local_window(int mode)
     setenv("DSP54_THREAD_WINDOW", "8192", 1);
     unsetenv("DSP54_INITLOG");
     unsetenv("DSP54_WINDOW_PROBE");
-    machine_init(&mach, &model_3310);
+    ModelProfile fit;
+    const ModelProfile *model = &model_3310;
+    if (mode == 20) {
+        const Dct3BoardRequest board = { .id = "8210-r6-intel" };
+        const char *error = dct3_board_resolve(model_by_name("8210"), &board, &fit);
+        CHECK(!error);
+        if (error) return;
+        model = &fit;
+    }
+    machine_init(&mach, model);
     mach.mad2.mem = calloc(0x100000u, 1);
     mach.mad2.mem_mask = 0xFFFFFu;
     CHECK(mach.mad2.mem != NULL);
@@ -114,6 +125,9 @@ static void test_parallel_local_window(int mode)
     mach.mad2.int_ctrl = mode == 12 ? 0x2Au : mode == 11 ? 0u :
                          mode == 5 || mode == 18 ? 0x08u : 0x0Au;
     mad2_write(&mach, 0u, MMIO_BASE + IO_T0_DEST, 2, 0xABCDu);
+    if (mode == 20)
+        for (unsigned i = 0; i < 4; ++i)
+            mach.mad2.mem[DCT3_BUSC + i] = (uint8_t)(fit.board.product->busc >> (24 - 8*i));
     mach.mad2.fiq_mask = mach.mad2.fiq_pending = 0u;
     probe.block = 1u;
     probe.local_returned = !local;
@@ -170,12 +184,21 @@ static void test_parallel_local_window(int mode)
         __atomic_store_n(&probe.local_returned, 1u, __ATOMIC_RELEASE);
         mad2_write(&mach, 0u, MMIO_BASE +
                     (ack ? IO_FIQ_ACT : IO_INT_CTRL), 1,
-                    ack ? 0x02u : 0u);
+                    ack ? 0x02u : 0x05u);
+    } else if (mode == 20) {
+        mad2_write(&mach, 0u, MMIO_BASE + IO_INT_CTRL, 1, 0x49u);
+        CHECK(mach.mad2.int_ctrl == 0x49u && mach.mad2.fiq_enable_steps == 2);
+    } else if (mode == 19) {
+        mad2_write(&mach, 0u, MMIO_BASE + IO_INT_CTRL, 1, 0x48u);
+        CHECK(mach.mad2.int_ctrl == 0x4au);
+        CHECK(mad2_fiq_poll(&mach.mad2) == -1);
+        mad2_write(&mach, 0u, MMIO_BASE + IO_INT_CTRL, 1, 0x49u);
+        CHECK(mad2_fiq_poll(&mach.mad2) == 1);
     } else if (mode == 18) {
         mad2_write(&mach, 0u, MMIO_BASE + IO_T0_DIV, 1, 3u);
         CHECK(mach.mad2.t0.next_divider == 3u);
     } else if (mode == 10 || mode == 11) {
-        unsigned control = mode == 10 ? 0x08u : 0x0Au;
+        unsigned control = mode == 10 ? 0x09u : 0x0Au;
         mad2_write(&mach, 0u, MMIO_BASE + IO_INT_CTRL, 1, control);
         CHECK(mach.mad2.int_ctrl == control);
     } else {
@@ -195,13 +218,24 @@ static void test_parallel_local_window(int mode)
                      !!(mach.mad2.fiq_pending & 2u));
     if ((local && !ack) || mode == 10)
         CHECK(mad2_fiq_poll(&mach.mad2) == 1);
+    if (mode == 20) {
+        int fiq, irq;
+        /* The join has already made the queued source visible. Neither
+         * polling nor repeating a timestamp can advance the gate. */
+        for (unsigned i = 0; i < 3; ++i) {
+            mad2_timers_tick(&mach.mad2, NULL, i == 2 ? 6 : 4);
+            dsp_domain_preempt_poll(&mach, 1, 0, &fiq, &irq);
+            CHECK(fiq == (i == 2 ? 1 : -1));
+            CHECK(mach.mad2.fiq_pending & 2u);
+        }
+    }
     dsp_domain_detach(&mach);
     free(mach.mad2.mem);
 }
 
 static void test_parallel_local_windows(void)
 {
-    for (int mode = 0; mode < 19; ++mode) {
+    for (int mode = 0; mode < 21; ++mode) {
         pid_t pid = fork();
         int status = 0;
         CHECK(pid >= 0);

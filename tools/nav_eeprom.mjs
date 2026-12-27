@@ -49,7 +49,8 @@ export function overlayEeprom(M, C, path) {
       if (address >= base && address < base + size) { dst = address; break; }
     }
   }
-  if (!bytes.length || (chip && bytes.length !== size) || dst - base + bytes.length > size)
+  if (!bytes.length || dst - base + bytes.length > size ||
+      (chip && bytes.length !== size && !M._dct3_web_i2c_eeprom_prefix?.(bytes.length)))
     throw new Error('EEPROM size does not match the handset.');
   const dest = !chip && M._dct3_web_eeprom_overlay && bytes.length === size
     ? M._dct3_web_eeprom_overlay(size) : ptr + (dst - base);

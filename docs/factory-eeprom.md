@@ -2,7 +2,7 @@
 
 The reference builds include the 3210 NSE-8 v6.00, 3310 and 3315 NHM-5
 v5.79, 5510 NPM-5 v3.50 and 8250 NSM-3D v6.02. See the
-[29-model manifest](../tools/factory_eeprom.json) for each product,
+[30-model manifest](../tools/factory_eeprom.json) for each product,
 firmware version, storage type, byte count and SHA-256 digest. The 3310
 and 3315 use the same code image and separate settings.
 
@@ -15,12 +15,13 @@ emulator and the browser. No separate chip file is needed to boot them.
 | Chip size | Handsets |
 | --- | --- |
 | 2 KiB | 5110, 5130 |
-| 4 KiB | 5110i, 5190 |
-| 8 KiB | 6110, 6130, 6190 |
+| 4 KiB | 5110i |
+| 8 KiB | 5190, 6110, 6130, 6190 |
 | 16 KiB | 3210, 6150 |
 | 32 KiB | 8810 |
 
-The other 19 handsets use flash partitions, including the 3390 NPB-1.
+The other 20 handsets use flash partitions. The 3390 NPB-1 uses
+192 KiB and the 3395 NPB-1BB uses 704 KiB. Keep the saves separate.
 For curated firmware, `./run` looks for
 `firmware/<model>/<product>/nvram/factory-default.bin`
 and checks both the settings and the matching firmware before loading
@@ -97,9 +98,15 @@ templates, keyed by model and firmware. An exact match starts from
 the new template. For a used save, the emulator recognises individual
 old welcome fields, graphics and diagnostic display settings before
 instruction one. Personal edits are preserved. The migration skips
-ambiguous or damaged flash records. Old 2 KiB browser saves for the
-5110i, 5190 and 6190 retain their low bank and gain the missing upper
-bank from the appropriate factory chip.
+ambiguous or damaged flash records.
+
+On the 5190 NSB-1 v6.71, a full save covers 8 KiB. The original
+factory image supplies the lower 4 KiB. The upper half starts
+erased unless a saved chip supplies those bytes. Both browsers
+also accept earlier 2 KiB saves on the 5110i, 5190 and 6190.
+A short save replaces only the matching prefix of the initial
+chip. The native reader accepts older captures padded to the
+emulator buffer size. See [serial EEPROM capacity](board-profiles.md#serial-eeprom-capacity).
 
 Phone settings, SIM cards and 5510 music storage are independent.
 Changing phone defaults does not clear a saved SIM or replace music.

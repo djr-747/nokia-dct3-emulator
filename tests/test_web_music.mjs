@@ -78,4 +78,119 @@ for (const stretch of [1, 1.25, 1.55]) {
   assert.ok(Math.abs(output / input - stretch) < .08);
   assert.ok(Math.abs(edges * 44100 / output - 441) < 2);
 }
-console.log("5510 MP3 frames, metadata, atomic import and stereo continuity passed.");
+// Both frontends use this queue. Keep guest timing independent of Web
+// Audio, discard queued output on unplug, and start with a fresh buffer.
+{
+  const started = [];
+  const context = {
+    state: 'running', currentTime: 1, destination: {},
+    createBuffer(channels, n, rate) {
+      assert.equal(channels, 2);
+      assert.equal(rate, 44100);
+      return {duration: n / rate, copyToChannel(data, i) {
+        assert.equal(data.length, n);
+        assert.equal(data[0], i ? -.25 : .25);
+      }};
+    },
+    createBufferSource() {
+      return {
+        connect(out) { assert.equal(out, context.destination); },
+        start(t) { this.at = t; started.push(this); },
+        stop() { this.stopped = true; },
+        disconnect() { this.disconnected = true; }
+      };
+    }
+  };
+  let frames = 0, pins = -1, wave = 0, freed = 0;
+  const mod = {
+    HEAPU8: new Uint8Array(128), _malloc: () => 32, _free() { ++freed; },
+    _dct3_web_mu4_line_wave(p, n) {
+      if (n && this.HEAPU8[p] !== 82) return 0;
+      wave = n;
+      return 1;
+    },
+    HEAP16: Int16Array.from({length:8192}, (_, i) => i % 2 ? -8192 : 8192),
+    _dct3_web_mu4_pcm_read() { const n = frames; frames = 0; return n; },
+    _dct3_web_mu4_pcm_rate: () => 44100, _dct3_web_mu4_pcm_ptr: () => 0,
+    _dct3_web_mu4_stereo(plug) {
+      if (pins < 0) return 0;
+      pins = (pins & ~2) | (plug << 1);
+      return 1;
+    },
+    _dct3_web_mu4_line_in(plug) { pins = (pins & ~4) | (plug << 2); return 1; },
+    _dct3_web_mu4_install() {}, _dct3_web_mu4_jacks: () => pins
+  };
+  const audio = globalThis.DCT3Mu4.stereoOutput(mod, {context});
+  assert.equal(audio.setHeadphones(true), false);
+  const elements = {};
+  const saved = globalThis.document;
+  globalThis.document = {getElementById(id) {
+    return elements[id] ??= {addEventListener(name, fn) { this[name] = fn; }};
+  }};
+  try {
+    globalThis.DCT3Mu4.picker(mod, () => '5510', () => {}, audio.setHeadphones);
+    assert.equal(elements['mu4-jacks'].hidden, true);
+    const mono = elements['chk-headset'];
+    mono.checked = true;
+    globalThis.DCT3Mu4.refreshJacks();
+    assert.equal(mono.checked, true); // no MU4, leave the shared control alone
+    pins = 0;
+    globalThis.DCT3Mu4.refreshJacks();
+    assert.equal(mono.checked, false);
+    pins = 1;
+    globalThis.DCT3Mu4.refreshJacks();
+    assert.equal(mono.checked, true);
+    assert.equal(elements['mu4-jacks'].hidden, false);
+    assert.match(elements['headset-label'].textContent, /Mono/);
+    const stereo = elements['mu4-headphones'], line = elements['mu4-line'];
+    stereo.checked = true;
+    stereo.change();
+    assert.equal(pins, 3);
+    frames = 4096;
+    audio.drain();
+    assert.ok(started.length > 1 && Math.abs(started[0].at - 1.08) < 1e-6);
+    for (let i = 1; i < started.length; ++i)
+      assert.equal(started[i].at, started[i-1].at + started[i-1].buffer.duration);
+    line.checked = true;
+    line.change();
+    assert.equal(pins, 7);
+    const input = elements['mu4-wave'], clear = elements['mu4-wave-clear'];
+    input.files = [file(['RIFF'], 'pair.wav')];
+    await input.change();
+    assert.equal(wave, 4);
+    assert.equal(clear.disabled, false);
+    input.files = [file(['bad'], 'bad.wav')];
+    await input.change();
+    assert.equal(wave, 4);
+    assert.match(elements['mu4-wave-status'].textContent, /Still using pair.wav/);
+    const source = globalThis.DCT3Mu4.setLineSource;
+    await assert.rejects(source(mod, {size: 32 * 1024 * 1024 + 1}), /32 MiB/);
+    await assert.rejects(source(mod, {size: 4, arrayBuffer: () => new ArrayBuffer(3)}), /changed/);
+    assert.equal(wave, 4);
+    assert.equal(freed, 2);
+    clear.click();
+    assert.equal(wave, 0);
+    assert.equal(clear.disabled, true);
+    assert.equal(pins, 7);
+    assert.ok(started.every(source => !source.stopped));
+    frames = 1024;
+    stereo.checked = false;
+    stereo.change();
+    assert.equal(pins, 5);
+    assert.equal(frames, 0);
+    assert.ok(started.every(source => source.stopped && source.disconnected));
+    const count = started.length;
+    assert.equal(audio.setHeadphones(true), true);
+    frames = 1024;
+    audio.drain();
+    assert.equal(started.length, count);
+    frames = 1024;
+    audio.drain();
+    assert.ok(started.length > count);
+    audio.flush();
+  } finally {
+    globalThis.document = saved;
+    delete globalThis.DCT3Mu4.refreshJacks;
+  }
+}
+console.log("5510 MP3 frames, metadata, atomic import, stereo continuity and plug controls passed.");

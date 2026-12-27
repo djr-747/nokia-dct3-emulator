@@ -16,11 +16,13 @@
 
 #include "models/audio_connector.h"
 #include "models/battery_pack.h"
+#include "models/board.h"
 #include <stddef.h>
 #include "core/dct3_flash_id.h"
 #include "dsp/host/dsp_services.h"   // DspHostServices: every hook's second parameter (10C flip)
 #include "models/dsp54_model_contract.h"
 #include "models/model_eeprom.h"
+#include "models/mcu_id.h"
 
 // LCD framebuffer is a static array sized to the largest geometry we support, so a
 // runtime-variable LCD needs no heap. The active region is profile->lcd.{width,banks}.
@@ -465,22 +467,17 @@ typedef struct {
     uint8_t use_board_cobba;  // the device's serial bank derives from the pinned MSID
 } IdentitySpec;
 
-// --- GENSIO / serial-bus transport ports (per-model addressing) ---------------
-// The CCONT chip is reached over the GENSIO bus, but at DIFFERENT I/O ports on
-// MAD2 (memory-mapped GENSIO) vs serial-bus (bit-banged serial). The chip model
-// (mad2_ccont.c) is the same silicon; only WHERE it's addressed varies, so the
-// ports are profile DATA (: addressing as data, principle 3).
-// 0 = the MAD2 default (IO_GENSIO_* in hw/mad2/mmio.h). Collisions across
-// models are resolved by ACCESS DIRECTION: e.g. 0x2D is the MAD2 START (write)
-// but the serial-bus ccont_r (read) — ccont_r is matched on reads, start on writes.
-// (The GENSIO STATUS port stays in the dispatcher: its read VALUE differs per
-// model — serial-bus ORs the ready bits into RAM, MAD2 returns a flat 0x07 — so it is
-// not pure routing.)
+// Both GENSIO layouts use the same CCONT command format. In the
+// early layout 2D is data in and 28 configures the serial port.
+// Zero fields select the later layout, including on the 3210.
 typedef struct {
-    uint8_t ccont_w;   // CCONT write (reg-select / value).  MAD2 0x2C / serial-bus 0x2A
-    uint8_t ccont_r;   // CCONT readback.                    MAD2 0x6C / serial-bus 0x2D
-    uint8_t start;     // begin-transaction (reset addr).    MAD2 0x2D / serial-bus 0 (self-framed)
+    uint8_t ccont_w, ccont_r;
+    uint8_t start, status;
+    uint8_t rx_ready;          // status while the receive latch is full
 } GensioSpec;
+
+#define GENSIO_EARLY { .ccont_w = 0x2A, .ccont_r = 0x2D, \
+                       .start = 0x28, .status = 0x29, .rx_ready = 0x35 }
 
 // --- ASIC variant config (per-model chip values, not behavioural flags) -------
 typedef struct {
@@ -492,6 +489,7 @@ typedef struct {
     uint8_t dsp_reset_running;  // I/O 0x20002 after firmware releases the DSP.
                            // Clock, ready and API bits give 0x53 on a fresh 3310 boot.
                            // Zero retains the legacy RAM-backed release bit alone.
+    uint8_t dsp_reset_held;     // measured input bits during reset, valid even at zero with io2_sampled
     uint8_t dsp_release_mask;   // which [0x20002] bit the firmware sets to release the DSP,
                            // gating the dsp_reset_running status read-back. 3310 releases via
                            // bit0 (0x2BAE22); the 3410 releases via bit2 then polls bit4 for
@@ -506,16 +504,6 @@ typedef struct {
     // (pin_verdict_default REMOVED 2026-07-15 — no image needs the verdict pin;
     // the DSP responder passes the self-test organically on every model.)
 } BootConfig;
-
-// --- Firmware identification (autodetect) -------------------------------------
-typedef struct {
-    const char* match;     // substring to find in the dump (product code / version)
-    const char* match2;    // optional 2nd accepted code (OR'd with match); NULL = unused.
-                           // For a profile that serves more than one product code at the
-                           // same size — e.g. the 3330 (NHM-6) also covers cooked 4 MB
-                           // images that carry the 3310's NHM-5 code.
-    uint32_t    flash_size;// expected dump/flash size (0 = don't care)
-} FwIdent;
 
 // --- Per-model DSP engine selection -----------------------------------------
 // Model profiles choose a DspOps implementation from the host/backend
@@ -553,19 +541,15 @@ void dsp54_install_tick_services(void *ctx, const DspTickServices *svc);
 #endif
 
 // --- Per-model bus transport --------------------------------------------------
-// It is all MAD2 — but the EARLY MAD2 models (5110/6110/3210/…) hang their CCONT
-// and an external 24C16 EEPROM off a BIT-BANGED SERIAL bus instead of the later
-// memory-mapped GENSIO + in-flash EEPROM. That is a genuine BEHAVIOUR difference
-// (transport), so it is a model implementation, NOT a flag the shared dispatcher
-// branches on. A model with `bus` set gets first crack at an
-// MMIO access: read sets *out + returns 1 when it owns the port; write returns 1
-// when handled. `bus == NULL` = the default memory-mapped MAD2 path (most models).
+// An optional board transport can claim a read or write before the
+// general register decoder runs. The external EEPROM drives the two
+// GENIO lines. GENSIO remains separate on all models.
 typedef struct BusOps {
     const char* name;
     int (*read)(struct Mad2* m, uint32_t addr, int size, uint32_t ram_value, uint32_t* out);
     int (*write)(struct Mad2* m, uint32_t addr, int size, uint32_t value);
 } BusOps;
-extern const BusOps mad2_bus_serial;   // early-MAD2 serial-attached EEPROM + bus status
+extern const BusOps mad2_bus_serial;   // external EEPROM on GENIO
 
 typedef struct ModelProfile {
     const char*    name;          // "3310", "8850", "7110"
@@ -575,6 +559,7 @@ typedef struct ModelProfile {
         uint16_t manufacturer; // JEDEC flash ID; zero fields use the shared Intel default
         uint16_t device;
         Dct3FlashProtection protection; // optional C3-compatible PR/OTP register image
+        uint8_t revision;    // Dct3NorRevision where one ID covers multiple dies
     } flash_id;
     struct {
         uint8_t vpp_port, vpp_mask; // board voltage control; zero = unbound compatibility supply
@@ -585,6 +570,9 @@ typedef struct ModelProfile {
     LedSpec        led;           // backlight colours (0 = classic yellow-green)
     GensioSpec     gensio;        // CCONT bus transport ports (0 = MAD2 default)
     IdentitySpec   identity;      // minted MSID/IMEI (all-zero/NULL = none -> DSP seed echo)
+    const IdentitySpec *factory_board; // original virtual board for an exact saved partition
+    uint64_t factory_eeprom_fnv1a;
+    const struct Mu4Profile *mu4;    // separate music board, if fitted
     Dct3AudioConnector audio_connector;  // Modeled physical audio attachment wiring.
     AsicConfig     asic;          // per-model ASIC values (version, DSP-reset readback, IRQ width)
     FwAddrs        fw;            // constant fallbacks for every firmware address
@@ -612,7 +600,8 @@ typedef struct ModelProfile {
     Dsp54ImageId        dsp_image_default;
     Dsp54RfProtocolMask dsp_rf_protocol_mask;
     Dsp54RfTopology      rf_topology;
-    ModelDspBoard        alternate_board;
+    const ModelDspBoard *dsp_variants;  // optional, terminated by UNKNOWN
+    Dct3BoardBinding     board;         // populated only on a resolved instance
     uint8_t              dsp_c54x_capable; // native C54x composition edge (5110)
     // The BTS and HLE use this carrier unless BTS_ARFCN overrides it.
     uint16_t     default_arfcn;   // Zero selects ARFCN 1. DCS and PCS boards specify an in-band channel.
@@ -630,7 +619,9 @@ typedef struct ModelProfile {
     // model has no external I2C EEPROM (in-flash-EEPROM models, e.g. 3310). ext_eeprom.c loads this
     // (or an EE5110 file override) into m->i2c_eeprom; the web build relies on it (no MEMFS file).
     const uint8_t* i2c_eeprom_default;
-    uint32_t       i2c_eeprom_size;
+    uint32_t       i2c_eeprom_size;       // installed chip capacity in bytes
+    uint16_t       i2c_eeprom_seed_size;  // shorter factory image, zero for a full chip
+    uint16_t       i2c_eeprom_legacy_size; // additional prefix saved by older releases
     // FAID / factory-identity provisioning for this model's external EEPROM (see EepromFaid
     // above). NULL = no identity provisioning (the model's other checksum fix-ups still run).
     const EepromFaid* eeprom_faid;
@@ -649,18 +640,11 @@ typedef struct ModelProfile {
     const EepromAudioDefaults* flash_audio_defaults; // NULL: no verified factory audio baseline
     int origimei_journal; // the original-identity checksum follows Store A deltas
     uint32_t ringing_profiles_fnv1a; // zero disables factory profile discovery
-    // DSP HPI bulk code-upload window alias (C54x co-sim only; NATIVE). Most DCT3 map the
-    // DSP DARAM upload window at the SAME MCU base as the control/mailbox cells (0x10000),
-    // so the firmware writes uploaded DSP code into 0x10000-0x10FFF (DSP word = 0x800 + k).
-    // Bulk-upload window alias: on some models the control/mailbox cells stay at
-    // 0x100xx but the BULK code-upload window is aliased 0x1000 higher — the
-    // firmware writes loader1/blocks to 0x11xxx (swept 2026-10-11: every ROM-6
-    // model plus the 3210 lands loader1 at MCU 0x11E00, not 0x10E00; same DSP
-    // word 0xF00).
-    // The cosim's window logic is anchored at 0x10000, so set this to the alias base
-    // (0x11000) and the backend normalises a [base, base+0x1000) access down to the
-    // 0x10000 window before mapping it to the DSP. 0 = no alias (the upload window
-    // already coincides with the control window, so behaviour is unchanged).
+    // DSP HPI window at 10000h..10FFFh. A second 4 KiB view can
+    // reach the same DSP words 0800h..0FFFh. 3210 and ROM6 firmware
+    // upload through 11E00h. The 6110 bench also confirmed both
+    // views of a scratch word while using the lower loader address.
+    // Zero keeps the upper window separate on unconfirmed boards.
     uint32_t       dsp_hpi_alias_base;
     // Early-MAD serial-bus external-EEPROM I2C bit-bang pin positions within I/O 0x20
     // (PUP_GENIO). The early-MAD2 serial-bus default (5110/6110) is SDA=bit0, SCL=bit2. The 3210 (oddball)
@@ -750,9 +734,11 @@ static inline int model_defaults_to_rom6(const ModelProfile *prof) {
 
 static inline ModelDspBoard model_dsp_board(const ModelProfile *prof,
                                            Dsp54RfProtocol protocol) {
-    if (prof && protocol != DSP54_RF_PROTOCOL_UNKNOWN &&
-        prof->alternate_board.protocol == protocol)
-        return prof->alternate_board;
+    if (prof && protocol != DSP54_RF_PROTOCOL_UNKNOWN) {
+        if (prof->board.fitted_dsp.protocol == protocol) return prof->board.fitted_dsp;
+        for (const ModelDspBoard *v = prof->dsp_variants; v && v->protocol; ++v)
+            if (v->protocol == protocol) return *v;
+    }
     ModelDspBoard board = { protocol, DSP54_RF_TOPOLOGY_UNKNOWN, 0, 0 };
     if (prof) {
         board.rf_topology = prof->rf_topology;
@@ -783,7 +769,10 @@ static inline const uint8_t *model_board_cobba_msid(const ModelProfile *model)
 
 const ModelProfile* model_by_name(const char* name);      // NULL if unknown
 const ModelProfile* model_detect(const uint8_t* flash, uint32_t len);  // autodetect, NULL if none
+const ModelProfile* model_detect_mcu(const uint8_t* flash, uint32_t len);  // FIASCO MCU span only
 int                 model_count(void);
+const IdentitySpec *model_boot_identity(const ModelProfile *model,
+                                        const uint8_t *flash, size_t size);
 // Capability query: does this model have logical key `id`? (present in lines[];
 // KK_PWR counts via special-scan). Harnesses render/accept only what exists.
 int                 model_key_present(const ModelProfile* prof, int id);

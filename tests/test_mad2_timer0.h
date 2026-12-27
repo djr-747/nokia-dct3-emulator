@@ -12,6 +12,122 @@ static void timer_pulse(unsigned index) {
     mad2_timers_tick(&g_m, NULL, index * 384u);
 }
 
+/* M3.carry and M3.sleepedge. The caller presents a timestamp at
+ * the first byte. Observe both sides of the boundary without ticking
+ * the rest of the machine as a side effect of the read. */
+static void counter_edge(unsigned port, unsigned edge, uint16_t before, uint16_t after)
+{
+    mad2_timers_tick(&g_m, NULL, edge - 3);
+    CHECK_EQ("both bytes before transition", timer_half(port), before);
+    for (unsigned gap = 2; gap; --gap) {
+        mad2_timers_tick(&g_m, NULL, edge - gap);
+        CHECK_EQ("old high and new low", timer_half(port),
+                 (before & 0xff00u) | (after & 0xffu));
+        CHECK_EQ("byte load remains at current time", timer_byte(port + 1), before & 0xffu);
+        CHECK_EQ("no speculative clock advance", g_m.rtc_mono, edge - gap);
+        if (before == 0xffff)
+            CHECK_EQ("read crossing wrap cannot raise FIQ4", g_m.fiq_pending & 16, 0);
+        g_mem[DCT3_BUSC + 2] ^= 1;
+        CHECK_EQ("other BusC has no split sample", timer_half(port), before);
+        g_mem[DCT3_BUSC + 2] ^= 1;
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        mad2_timers_tick(&g_m, NULL, edge + 9 * i);
+        CHECK_EQ("following reads agree", timer_half(port), after);
+    }
+}
+
+static void test_master_delivery(void)
+{
+    const uint32_t ctrl = MMIO_BASE + IO_INT_CTRL;
+    uint32_t now = g_m.rtc_last_cyc;
+    g_m.fiq_mask = 0xef;
+    mad2_write(&g_tm, 0, ctrl, 1, 0x4a);
+    mad2_raise_fiq(&g_m, 4);
+    mad2_write(&g_tm, 0, ctrl, 1, 0x49);
+    mad2_timers_tick(&g_m, NULL, now += 4);
+    CHECK_EQ("master reads open before FIQ delivery", timer_byte(IO_INT_CTRL), 0x49);
+    CHECK_EQ("no FIQ at end of master store", mad2_fiq_poll(&g_m), -1);
+    mad2_write(&g_tm, 0, MMIO_BASE + IO_FIQ_ACT, 1, 16);
+    mad2_timers_tick(&g_m, NULL, now += 4);
+    CHECK_EQ("W1C during propagation", mad2_fiq_poll(&g_m), -1);
+    mad2_raise_fiq(&g_m, 4);
+    CHECK_EQ("open gate passes new source", mad2_fiq_poll(&g_m), 4);
+    mad2_write(&g_tm, 0, ctrl, 1, 0x4a);
+    mad2_write(&g_tm, 0, ctrl, 1, 0x49);
+    mad2_timers_tick(&g_m, NULL, now += 4);
+    mad2_write(&g_tm, 0, ctrl, 1, 0x4a);
+    mad2_timers_tick(&g_m, NULL, now += 4);
+    CHECK_EQ("a new disable cancels enable", g_m.fiq_enable_steps, 0);
+    CHECK_EQ("pending FIQ stays blocked", mad2_fiq_poll(&g_m), -1);
+    g_mem[DCT3_BUSC + 2] ^= 1;
+    mad2_write(&g_tm, 0, ctrl, 1, 0x49);
+    CHECK_EQ("unchanged timing at other BusC", mad2_fiq_poll(&g_m), 4);
+    g_mem[DCT3_BUSC + 2] ^= 1;
+    mad2_write(&g_tm, 0, ctrl, 1, 0x49);
+    CHECK_EQ("no extra delay on redundant enable", mad2_fiq_poll(&g_m), 4);
+}
+
+static void test_counter_port(void)
+{
+    const char *names[] = {"8210-r6-intel", "8210-r5-sharp", "6110-r4-intel"};
+    for (unsigned b = 0; b < sizeof names / sizeof names[0]; ++b) {
+        fixture();
+        const Dct3BoardRequest request = {.id = names[b]};
+        ModelProfile fit;
+        const char *err = dct3_board_resolve(dct3_board_model(request.id), &request, &fit);
+        CHECK("timer board", !err && fit.board.timing);
+        if (err || !fit.board.timing) continue;
+        mad2_init(&g_m, &fit);
+        g_tm.dsp_selected = machine_select_dsp(&fit);
+        g_m.mem = g_mem;
+        g_m.mem_mask = TEST_RAM_SIZE - 1u;
+        for (unsigned i = 0; i < 4; ++i)
+            g_mem[DCT3_BUSC + i] = (uint8_t)(fit.board.product->busc >> (24 - 8*i));
+        mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DIV, 1, 0);
+        /* Third pulse loads DIV=0. Thereafter each 128 raw pulses
+         * deliver 125 divider clocks. Check an ordinary low-byte
+         * increment and two carries, including a nonzero high byte. */
+        counter_edge(IO_T0_VAL, 134 * 384, 0x007f, 0x0080);
+        counter_edge(IO_T0_VAL, 265 * 384, 0x00ff, 0x0100);
+        counter_edge(IO_T0_VAL, 527 * 384, 0x01ff, 0x0200);
+        counter_edge(IO_SLEEP_CTR, 256 * 12288, 0x00ff, 0x0100);
+        /* At the full wrap the preceding ffff is also DEST.
+         * Pulse 67112 is usable pulse 65539, three after a full count. */
+        counter_edge(IO_T0_VAL, 67112 * 384, 0xffff, 0);
+        CHECK_EQ("FIQ4 latched at rollover", g_m.fiq_pending & 16, 16);
+        counter_edge(IO_SLEEP_CTR, 32768u * 12288, 0x7fff, 0);
+        CHECK_EQ("destination is static", timer_half(IO_T0_DEST), 0xffff);
+        CHECK_EQ("sleep companion is static", timer_half(IO_SLEEP_CTR + 2), 0x7fff);
+
+        /* M3.rearm2. A compare edge five clocks after dispatch
+         * falls inside the store. The following pulse can match. */
+        mad2_init(&g_m, &fit);
+        g_m.mem = g_mem;
+        g_m.mem_mask = TEST_RAM_SIZE - 1u;
+        mad2_timers_tick(&g_m, NULL, 379);
+        mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DEST, 2, 0);
+        CHECK_EQ("no skip over pending write", mad2_next_event_cycle(&g_m, NULL), 379);
+        CHECK_EQ("previous comparator still active", g_m.t0.dest, 0xffff);
+        mad2_timers_tick(&g_m, NULL, 385);
+        CHECK_EQ("new comparator latched", timer_half(IO_T0_DEST), 0);
+        CHECK_EQ("no early match", g_m.t0.matches, 0);
+        CHECK_EQ("no immediate FIQ4", g_m.fiq_pending & 16, 0);
+        timer_pulse(2);
+        CHECK_EQ("match on next pulse", g_m.fiq_pending & 16, 16);
+        mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DEST, 2, 0);
+        CHECK_EQ("ack waits for store", g_m.fiq_pending & 16, 16);
+        mad2_timers_tick(&g_m, NULL, 774);
+        CHECK_EQ("store acknowledges", g_m.fiq_pending & 16, 0);
+        timer_pulse(3);
+        CHECK_EQ("ack requires low sample", g_m.t0.matches, 1);
+        mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DEST + 1, 1, 42);
+        CHECK_EQ("direct byte write", timer_half(IO_T0_DEST), 42);
+        test_master_delivery();
+        fixture();
+    }
+}
+
 static void test_divider_transfer(unsigned divider, unsigned interval) {
     fixture();
     timer_pulse(128);
@@ -34,6 +150,20 @@ static void test_divider_transfer(unsigned divider, unsigned interval) {
 }
 
 static void test_mad2_timer0(void) {
+    test_counter_port();
+    /* Even at time zero a pending store restored from a snapshot
+     * is a deadline. Use the same quiet clock state as the wait tests. */
+    machine_init(&g_tm, model_by_name("3210"));
+    g_tm.dsp_composition = DSP_COMPOSITION_C54X;
+    g_tm.native_d2m.poll_enabled = 0;
+    g_m.sim.present_seen = g_m.sim.present;
+    (void)sim_next_wake(&g_m);
+    CHECK("idle can batch", machine_wait_deadline(&g_tm) > 0);
+    g_m.t0.dest_pending = 1;
+    g_m.t0.next_dest = 7;
+    CHECK_EQ("in-flight store cannot batch at cycle zero", machine_wait_deadline(&g_tm), 0);
+    mad2_timers_tick(&g_m, NULL, 6);
+    CHECK_EQ("commit restored store", g_m.t0.dest, 7);
     printf("[timer] Timer0 prescaler, divider transfer and FIQ4 rearm\n");
     fixture();
     CHECK_EQ("cold countdown", timer_byte(IO_T0_DIV), 31);
@@ -131,11 +261,11 @@ static void test_t0_destination_match(void) {
     const uint32_t due = (25u * 128u + 77u + 1u) * 384u;
     mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DEST, 2, dest);
     mad2_timers_tick(&g_m, NULL, due - 1u);
-    CHECK_EQ("no match before compare", g_m.timer0_matches, 0);
+    CHECK_EQ("no match before compare", g_m.t0.matches, 0);
     CHECK_EQ("no FIQ4 before compare", g_m.fiq_pending & 0x10u, 0);
     mad2_timers_tick(&g_m, NULL, due);
-    CHECK_EQ("one match at compare", g_m.timer0_matches, 1);
+    CHECK_EQ("one match at compare", g_m.t0.matches, 1);
     CHECK_EQ("compare raises FIQ4", g_m.fiq_pending & 0x10u, 0x10u);
     mad2_timers_tick(&g_m, NULL, due + 1u);
-    CHECK_EQ("no duplicate match on next cycle", g_m.timer0_matches, 1);
+    CHECK_EQ("no duplicate match on next cycle", g_m.t0.matches, 1);
 }

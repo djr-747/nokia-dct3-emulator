@@ -90,7 +90,7 @@ static const ModelProfile* fixture(void) {
 // CCONT is a two-byte transaction: an address byte (reg# in bits 7:3) then a value.
 static CcontPorts test_ports(void) {
     CcontPorts p = { &g_m.irq_pending, &g_m.power_off, &g_m.clk_gates, &g_m.verbose,
-                     g_m.cur_io_pc, g_m.dsp_steps };
+                     g_m.cur_io_pc, g_m.dsp_steps, g_m.model->adc_route };
     return p;
 }
 static void ccont_sel(uint8_t reg) {
@@ -98,7 +98,7 @@ static void ccont_sel(uint8_t reg) {
     ccont_byte(&g_m.ccont, &g_m.rtc, &g_m.wdt, g_m.rtc_mono, &p, (uint8_t)(reg << 3));
 }
 static void ccont_write_reg(uint8_t reg, uint8_t v) { ccont_sel(reg); CcontPorts p = test_ports(); ccont_byte(&g_m.ccont, &g_m.rtc, &g_m.wdt, g_m.rtc_mono, &p, v); }
-static uint8_t ccont_read_reg(uint8_t reg)    { ccont_sel(reg); return ccont_read(&g_m.ccont, &g_m.rtc, g_m.rtc_mono, g_m.model->adc_route, g_m.cur_io_pc, &g_m.verbose); }
+static uint8_t ccont_read_reg(uint8_t reg)    { ccont_sel(reg); return ccont_read(&g_m.ccont, &g_m.rtc, g_m.rtc_mono, g_m.cur_io_pc, &g_m.verbose); }
 
 static void test_reset_request_is_fail_closed(void) {
     printf("[reset] firmware request cannot be host-recovered\n");
@@ -335,20 +335,25 @@ static void test_ccont(void) {
     unsetenv("RTC_SYSTEM_TIME_SECONDS");
     fixture();
 
-    // chip-ID self-test: reg3 high bits must satisfy (v & 0xFC) == 0xB0 or boot
-    // shows CONTACT SERVICE.
-    CHECK_EQ("reg3 chip-ID & 0xFC", ccont_read_reg(0x03) & 0xFC, 0xB0);
+    CHECK_EQ("open accessory input", g_m.ccont.adc[0], 0x3ff);
+    CHECK_EQ("cold CCONT chip ID and ADC high bits", ccont_read_reg(3), 0xb0);
+    CHECK_EQ("cold ADC result low byte", ccont_read_reg(2), 0);
 
-    // ADC: reg0 enables A/D + selects a channel; reg2 returns that channel's value.
-    ccont_write_reg(0x00, 0x08 | (2u << 4));      // enable + channel 2 (Vbatt)
+    ccont_write_reg(0, 0x28);
     CHECK_EQ("ADC ch2 low byte matches the pack voltage",
-             ccont_read_reg(0x02), g_m.model->battery.vbatt & 0xFFu);
-
-    CHECK_EQ("headset absent defaults to open-circuit ADC", g_m.ccont.adc[0], 0x03FF);
+             ccont_read_reg(2), g_m.model->battery.vbatt & 0xffu);
+    ccont_write_reg(0, 0x08);
+    CHECK_EQ("ADC ch0 sampled the open input", ccont_read_reg(2), 0xff);
     mad2_set_headset(&g_m, 1);
-    CHECK_EQ("headset connected pulls accessory ADC low", g_m.ccont.adc[0], 0x0000);
+    CHECK_EQ("headset connected pulls accessory ADC low", g_m.ccont.adc[0], 0);
+    CHECK_EQ("high bits belong to the same conversion", ccont_read_reg(3), 0xb3);
+    ccont_write_reg(0, 0x10);
+    CHECK_EQ("no new sample without start", ccont_read_reg(2), 0xff);
+    ccont_write_reg(0, 0x08);
     mad2_set_headset(&g_m, 0);
-    CHECK_EQ("headset disconnect restores open-circuit ADC", g_m.ccont.adc[0], 0x03FF);
+    CHECK_EQ("headset disconnect restores open-circuit ADC", g_m.ccont.adc[0], 0x3ff);
+    CHECK_EQ("new conversion held high byte", ccont_read_reg(3), 0xb0);
+    CHECK_EQ("new conversion held low byte", ccont_read_reg(2), 0);
 
     // RTC per-counter write: writing the DAY counter must NOT zero the minute (the
     // clock-freeze bug — independent free-running counters + sub-second phase).
@@ -526,6 +531,86 @@ static void test_cobba_backlight(void) {
 }
 
 // --- MBUS receive FIFO ------------------------------------------------------
+static void test_mbus_timer(void)
+{
+    printf("[mbus] FIQ3 survives an acknowledged first comparison\n");
+    const uint32_t mask = MMIO_BASE + IO_FIQ_MASK;
+    const uint32_t ack = MMIO_BASE + IO_FIQ_ACT;
+    const uint32_t bit = 1u << 3;
+    /* At startup the 3410, 5210 and 2100 clear the latch again
+     * after unmasking the MBUS timer. No second mask write follows. */
+    const unsigned gaps[] = {37u, 39u, 87u, MBUS_TIMER_RTC + 3u};
+    for (unsigned i = 0; i < sizeof gaps / sizeof gaps[0]; ++i) {
+        fixture();
+        g_m.int_ctrl = 0;
+        mad2_write(&g_tm, 0, mask, 1, 0xff);
+        mad2_write(&g_tm, 0, ack, 1, bit);
+        mad2_write(&g_tm, 0, mask, 1, 0xff ^ bit);
+        const uint32_t first = (uint32_t)g_m.fiq3_deadline_cyc;
+        CHECK("unmask schedules a compare", first && first <= MBUS_TIMER_RTC);
+        mad2_timers_tick(&g_m, NULL, gaps[i]);
+        mad2_write(&g_tm, 0, ack, 1, bit);
+        CHECK_EQ("ack clears the pending bit", g_m.fiq_pending & bit, 0);
+        uint32_t next = first;
+        while (next <= gaps[i]) next += MBUS_TIMER_RTC;
+        CHECK_EQ("ack keeps the following compare", g_m.fiq3_deadline_cyc, next);
+        mad2_write(&g_tm, 0, mask, 1, 0xff ^ bit);
+        CHECK_EQ("same mask preserves timer phase", g_m.fiq3_deadline_cyc, next);
+        mad2_timers_tick(&g_m, NULL, next - 1);
+        CHECK_EQ("no early FIQ3", g_m.fiq_pending & bit, 0);
+        mad2_timers_tick(&g_m, NULL, next);
+        CHECK_EQ("FIQ3 requests the queued transmission", mad2_fiq_poll(&g_m), 3);
+
+        mad2_timers_tick(&g_m, NULL, next + 3 * MBUS_TIMER_RTC + 7);
+        CHECK_EQ("late tick retains timer phase", g_m.fiq3_deadline_cyc, next + 4 * MBUS_TIMER_RTC);
+        mad2_write(&g_tm, 0, mask, 1, 0xff);
+        CHECK_EQ("mask keeps a latched FIQ3", g_m.fiq_pending & bit, bit);
+        CHECK_EQ("masked transmitter no longer needs a timer wake", g_m.fiq3_deadline_cyc, 0);
+        mad2_write(&g_tm, 0, ack, 1, bit);
+        mad2_timers_tick(&g_m, NULL, next + 5 * MBUS_TIMER_RTC);
+        CHECK_EQ("no stale compare after mask and ack", g_m.fiq_pending & bit, 0);
+        mad2_write(&g_tm, 0, MMIO_BASE + 0x18, 1, 0x20);
+        mad2_write(&g_tm, 0, mask, 1, 0xff ^ bit);
+        CHECK_EQ("TX byte service stays on FIQ2", g_m.fiq3_deadline_cyc, 0);
+    }
+}
+
+static void test_mbus_service_peer(void) {
+    MbusState uart = {0};
+    MbusServicePeer peer = {0};
+    uint8_t pending = 0;
+    const uint64_t start = UINT64_C(1) << 32;
+    const uint64_t gap = MBUS_TIMER_RTC + MBUS_CHAR_9600_RTC;
+
+    CHECK("disabled receiver blocks peer", !mbus_service_write(&peer, &uart, start, &pending, 1));
+    mbus_ctrl_write(&uart, 0x40, &pending);
+    CHECK("idle receiver accepts first byte", mbus_service_write(&peer, &uart, start, &pending, 2));
+    CHECK("no overwrite of unread RX", !mbus_service_write(&peer, &uart, start, &pending, 3));
+    CHECK_EQ("first RX byte", mbus_rx_pop(&uart, &pending), 2);
+
+    mbus_ctrl_write(&uart, 0x60, &pending);
+    CHECK("TX owns a shared line", !mbus_service_write(&peer, &uart, start, &pending, 4));
+    mbus_tx_latch(&uart, 0x12, start, &pending);
+    mbus_ctrl_write(&uart, 0x40, &pending);
+    CHECK("TX still shifting", !mbus_service_write(&peer, &uart, start, &pending, 5));
+    mbus_tick(&uart, start + 100, &pending, false);
+    CHECK("undrained output", !mbus_service_write(&peer, &uart, start + 100, &pending, 6));
+    CHECK_EQ("first peer read", mbus_service_read(&peer, &uart, start + 100), 0x12);
+
+    mbus_tx_latch(&uart, 0xff, start + 101, &pending);
+    const uint64_t end = start + 200;
+    mbus_tick(&uart, end, &pending, false);
+    CHECK_EQ("last peer read", mbus_service_read(&peer, &uart, end), 0xff);
+    CHECK_EQ("idle polls leave timer alone", mbus_service_read(&peer, &uart, end + 1), -1);
+    CHECK("last output extends turnaround",
+          !mbus_service_write(&peer, &uart, end + gap - 1, &pending, 7));
+    CHECK_EQ("no phantom RX IRQ", pending & 4u, 0);
+    CHECK("first byte after turnaround", mbus_service_write(&peer, &uart, end + gap, &pending, 8));
+    CHECK_EQ("peer asserts FIQ2", pending & 4u, 4u);
+    CHECK_EQ("after turnaround", mbus_rx_pop(&uart, &pending), 8);
+    CHECK("no delay inside peer frame", mbus_service_write(&peer, &uart, end + gap + 1, &pending, 9));
+}
+
 static void test_mbus(void) {
     printf("[mbus] receive FIFO\n");
     fixture();
@@ -655,6 +740,53 @@ static void test_nested_interrupt_guard(void) {
 }
 
 #include "test_mad2_timer0.h"
+#include "test_mad2_gensio.h"
+
+/* M6.matrix. Inspect the three samples before the final enable as
+ * well as the total. An early handler can also give a total of one. */
+static void test_interrupt_commands(void)
+{
+    const uint32_t ctrl = MMIO_BASE + IO_INT_CTRL;
+    for (int prior_ack = 0; prior_ack < 2; ++prior_ack) {
+        fixture();
+        g_m.fiq_mask = g_m.irq_mask = 0xef;
+        mad2_raise_fiq(&g_m, 1);    /* unrelated, masked */
+        mad2_raise_irq(&g_m, 4);
+        mad2_write(&g_tm, 0, ctrl, 1, 0x4a);
+        mad2_write(&g_tm, 0, ctrl, 1, 0x48);  /* no FIQ command */
+        mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DEST, 2, 3);
+        for (int sample = 0; sample < 3; ++sample) {
+            if (sample) timer_pulse(100u + sample);
+            CHECK_EQ("retain disabled FIQ", timer_byte(IO_INT_CTRL), 0x4a);
+            CHECK_EQ("FIQ4 waits for enable", mad2_fiq_poll(&g_m), -1);
+            CHECK_EQ("IRQ4 remains disabled", mad2_irq_poll(&g_m), -1);
+            CHECK_EQ("pending independent of controller", timer_byte(IO_FIQ_ACT) & 18,
+                     sample ? 18 : 2);
+        }
+        if (prior_ack)
+            mad2_write(&g_tm, 0, MMIO_BASE + IO_FIQ_ACT, 1, 16);
+        mad2_write(&g_tm, 0, ctrl, 1, 0x49);
+        CHECK_EQ("enable FIQ only", timer_byte(IO_INT_CTRL), 0x49);
+        CHECK_EQ("deliver unless acknowledged", mad2_fiq_poll(&g_m), prior_ack ? -1 : 4);
+        CHECK_EQ("IRQ still disabled", mad2_irq_poll(&g_m), -1);
+        mad2_write(&g_tm, 0, MMIO_BASE + IO_FIQ_ACT, 1, 16);
+        CHECK_EQ("acknowledgement preserved FIQ1", timer_byte(IO_FIQ_ACT) & 18, 2);
+        CHECK_EQ("no repeat", mad2_fiq_poll(&g_m), -1);
+    }
+    /* Exercise the two command pairs independently, including a
+     * save and restore of the low nibble by a nested guard. */
+    mad2_write(&g_tm, 0, ctrl, 1, 0x04);
+    CHECK_EQ("only IRQ command, FIQ stays enabled", timer_byte(IO_INT_CTRL), 5);
+    CHECK_EQ("pending IRQ4 delivered", mad2_irq_poll(&g_m), 4);
+    mad2_write(&g_tm, 0, ctrl, 1, 0x42);
+    CHECK_EQ("only FIQ command, IRQ stays enabled", timer_byte(IO_INT_CTRL), 0x46);
+    mad2_write(&g_tm, 0, ctrl, 1, 0x40);
+    CHECK_EQ("no master command", timer_byte(IO_INT_CTRL), 0x46);
+    mad2_write(&g_tm, 0, ctrl, 1, 0x0a);
+    mad2_write(&g_tm, 0, ctrl, 1, 0x06);
+    CHECK_EQ("restore both master gates", timer_byte(IO_INT_CTRL), 6);
+    CHECK_EQ("IRQ enabled independently", mad2_irq_poll(&g_m), 4);
+}
 
 static void test_activity_clock(void) {
     printf("[fiq] masked activity still latches and keeps phase\n");
@@ -710,54 +842,6 @@ static void test_sleep_rollover(void) {
     mad2_write(&g_tm, 0, MMIO_BASE + IO_FIQ_ACT, 1, 32u);
     mad2_timers_tick(&g_m, NULL, rollover + step * 2u);
     CHECK_EQ("sleep W1C leaves other sources", g_m.fiq_pending, retained);
-}
-
-// --- 24C16 bit-bang engine round-trip (refactor Phase 10.9) ------------------
-// Drives the hw/eeprom FSM exactly like the firmware bit-bang does (0x24
-// direction + 0x20 SCL/SDA edges): START, devaddr, wordaddr, data, STOP.
-// Pins the 10.9 split — the engine now lives in src/hw/eeprom/eeprom.c while
-// the loader/BusOps stay in src/hw/eeprom/ext_eeprom.c.
-static void i2c_clock_byte(uint8_t byte) {
-    for (int i = 7; i >= 0; i--) {
-        uint8_t sda = (uint8_t)((byte >> i) & 1);
-        ext_eeprom_write(&g_m, 0x20, sda);          // SCL low, SDA held
-        ext_eeprom_write(&g_m, 0x20, (uint8_t)(sda | 0x04));  // SCL rising clocks it
-    }
-}
-
-// The 9th (ACK) clock: without it the FSM holds dout and swallows the next
-// byte's first edge. Sample ext_eeprom_sda() BEFORE this call (ACK level is
-// only driven while the 9th clock is high).
-static void i2c_ack_clock(void) {
-    ext_eeprom_write(&g_m, 0x20, 0x01);             // SCL low, SDA released
-    ext_eeprom_write(&g_m, 0x20, 0x05);             // 9th rising
-    ext_eeprom_write(&g_m, 0x20, 0x01);             // falling: leave ACK phase
-}
-
-static void test_ext_eeprom_fsm(void) {
-    printf("[eeprom] 24C16 bit-bang write round-trip\n");
-    unsetenv("EE5110");
-    const ModelProfile* p5110 = model_by_name("5110");
-    mad2_init(&g_m, p5110);
-    uint32_t writes_before = g_m.i2c_eeprom_writes;
-    ext_eeprom_write(&g_m, 0x24, 1);                // MCU drives SDA
-    ext_eeprom_write(&g_m, 0x20, 0x05);             // idle: SDA=1, SCL=1
-    ext_eeprom_write(&g_m, 0x20, 0x04);             // SDA falling while SCL high
-    CHECK("START arms the transaction", g_m.i2c_active == 1);
-    i2c_clock_byte(0xA0);                           // devaddr: page 0, WRITE
-    i2c_ack_clock();
-    CHECK("devaddr latches write mode", g_m.i2c_phase == 1 && g_m.i2c_reading == 0);
-    i2c_clock_byte(0x35);                           // word address (ends in 1)
-    CHECK("wordaddr sets the pointer", g_m.i2c_phase == 2 && g_m.i2c_addr == 0x35);
-    CHECK("slave ACKs with SDA high", ext_eeprom_sda(&g_m) == 0);
-    i2c_ack_clock();
-    i2c_clock_byte(0xAB);                           // data byte
-    i2c_ack_clock();
-    CHECK("data byte lands in the buffer", g_m.i2c_eeprom[0x35] == 0xAB);
-    CHECK("write counted for NVRAM auto-save", g_m.i2c_eeprom_writes == writes_before + 1);
-    ext_eeprom_write(&g_m, 0x20, 0x04);             // SDA low while SCL high
-    ext_eeprom_write(&g_m, 0x20, 0x05);             // SDA rising: STOP
-    CHECK("STOP ends the transaction", g_m.i2c_active == 0);
 }
 
 #include "test_mad2_factory.h"
@@ -1184,206 +1268,7 @@ static void test_sim_auth(void) {
     CHECK("challenge affects Kc", memcmp(vector + 4, expected + 4, 8));
 }
 
-// --- Audio: unified buzzer -> PCM mixer (emu_audio.c) -----------------------
-// Capture sink: count total + non-zero (tone) samples and the first tone index.
-static long  g_au_total, g_au_tone, g_au_first = -1;
-static void au_sink(struct Mad2* m, int ch, int16_t s) {
-    (void)m;
-    if (ch != 1) return;
-    if (s != 0 && g_au_first < 0) g_au_first = g_au_total;
-    if (s != 0) g_au_tone++;
-    g_au_total++;
-}
-static unsigned separate_codec_count, separate_side_count, separate_side_nonzero;
-static int separate_codec_changed;
-static unsigned separate_control_count;
-static uint16_t separate_control_divider;
-static uint8_t separate_control_on;
-static void separate_buzzer_control(uint64_t cycle, uint16_t divider, uint8_t enabled)
-{
-    (void)cycle;
-    ++separate_control_count;
-    separate_control_divider = divider;
-    separate_control_on = enabled;
-}
-static void separate_buzzer_sink(Mad2 *m, int channel, int16_t sample)
-{
-    (void)m;
-    if (channel == 1) {
-        ++separate_codec_count;
-        separate_codec_changed |= sample != 1234;
-    } else if (channel == 2) {
-        ++separate_side_count;
-        separate_side_nonzero += sample != 0;
-    }
-}
-static void test_independent_buzzer(void)
-{
-    machine_fixture();
-    Mad2 *m = &g_mach.mad2;
-    emu_set_audio_sink(m, separate_buzzer_sink);
-    emu_set_buzzer_sink(m, separate_buzzer_control);
-    separate_codec_count = separate_side_count = separate_side_nonzero = 0;
-    separate_control_count = 0;
-    separate_codec_changed = 0;
-    mad2_write(&g_mach, 0, MMIO_BASE + 0x1C, 2, 9856);
-    mad2_write(&g_mach, 0, MMIO_BASE + 0x15, 1, 0x20);
-    for (unsigned i = 1; i <= 1000; ++i) {
-        m->rtc_mono = i * 1625u;
-        emu_audio_mix_codec_frame(m, m->rtc_mono, 8000, 1234);
-        emu_audio_render(m, machine_active_dsp(&g_mach));
-    }
-    CHECK_EQ("separate buzzer preserves every codec sample", separate_codec_count, 1000);
-    CHECK_EQ("separate buzzer never adds to codec words", separate_codec_changed, 0);
-    CHECK_EQ("separate buzzer does not use the RF PCM sideband", separate_side_count, 0);
-    CHECK("separate buzzer publishes control writes", separate_control_count >= 2);
-    CHECK_EQ("separate buzzer control retains divider", separate_control_divider, 9856);
-    CHECK_EQ("separate buzzer control retains enable", separate_control_on, 1);
-    CHECK_EQ("separate buzzer preserves the codec rate", (unsigned)m->pcm_rate, 8000);
-    CHECK_EQ("separate buzzer does not rewrite divider", m->buzz_div, 9856);
-    emu_set_buzzer_sink(m, NULL);
-}
-static void test_audio_mixer(void) {
-    printf("[audio] unified buzzer -> PCM mixer (sample-accurate onset)\n");
-    fixture();
-    g_m.pcm_sink = au_sink;
-    g_au_total = g_au_tone = 0; g_au_first = -1;
-
-    // A ~30 ms chirp at divider 13000 (freq = 13 MHz / 13000 = 1 kHz). Timeline in rtc_mono
-    // cycles (13 MHz): boot to 100k, divider set, buzzer ON, +390k cyc (30 ms) ON, then OFF.
-    // The mixer streams CONSTANTLY (idle = silence samples), so the pre-ON span is zeros.
-    const uint64_t ARM = 13000000ull, CODEC = EMU_AUDIO_HZ;   // mixer renders at 48 kHz
-    g_m.rtc_mono = 100000;
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x1C, 2, 13000);   // divider (word write) -> 1 kHz
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x15, 1, 0x20);    // PUP bit5 = buzzer ON (stamps onset here)
-    CHECK_EQ("no tone emitted before the ON edge", g_au_tone, 0);
-    long onset_expect = g_au_total;                    // stream position at the ON write
-
-    uint64_t on_cyc = 390000;                          // ~30 ms
-    g_m.rtc_mono += on_cyc;
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x15, 1, 0x00);    // OFF -> flushes the exact ON span as PCM
-    long want = (long)((on_cyc * CODEC) / ARM);        // 1440 samples @48k
-    long span = g_au_total - onset_expect;             // stream positions are exact (constant stream)
-    CHECK("ON span matches duration on the stream grid (+/-1)",
-          span >= want - 1 && span <= want + 1);
-    // The low-passed square crosses zero, so count nonzero loosely: most of the span voiced.
-    CHECK("waveform present for most of the ON span", g_au_tone > want / 2);
-    CHECK("onset lands exactly at the ON-write stream position", g_au_first == onset_expect);
-
-    // The stream keeps flowing after the OFF edge (constant stream, no stop): a short
-    // release ramp (<= ~64 samples, the anti-click envelope ring-down) then pure silence.
-    g_m.rtc_mono += 400000;
-    long tone_before = g_au_tone, total_before = g_au_total;
-    emu_audio_render(&g_m, mad2_active_dsp(&g_m));
-    CHECK("post-OFF: only the release ramp is non-silent (<= 70 samples)",
-          g_au_tone - tone_before >= 1 && g_au_tone - tone_before <= 70);
-    CHECK("stream continues (silence) after the tone", g_au_total > total_before);
-
-    // REGRESSION (buzzer permanently muted once the DSP codec speaks): the first
-    // ch1 codec sample of a cosim session — DSP boot self-test loopback, long
-    // before any keypress — latches pcm_codec_seen. The HLE *tone* still stands
-    // down under codec ownership (cosim plays tones via the codec DXR; doubling
-    // must be avoided), but the *buzzer* keeps mixing — at codec frame cadence,
-    // saturating-added into each captured ch1 frame (see pcm_capture_codec_frame).
-    // A mixer-grid 48 kHz render post-latch would play ~6x slow and flood the
-    // ring, so the buzzer rides the 8 kHz codec frames instead.
-    fixture();
-    g_m.pcm_sink = au_sink;
-    g_au_total = g_au_tone = 0; g_au_first = -1;
-    // Pre-codec baseline: a 30 ms chirp emits voiced ch1 samples.
-    g_m.rtc_mono = 100000;
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x1C, 2, 13000);   // divider -> 1 kHz
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x15, 1, 0x20);     // ON
-    g_m.rtc_mono += 390000;
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x15, 1, 0x00);     // OFF
-    CHECK("pre-codec buzz emits voiced ch1 samples", g_au_tone > 0);
-    // First codec frame of the session via the production path (c54x DXR tap):
-    // latches codec ownership. Silent frame, so any later nonzero is the buzz.
-    long latched_base = g_au_total;
-    pcm_capture_codec_frame(&g_m, 0x21u, 0, g_m.rtc_mono, DCT3_CODEC_HZ);
-    CHECK_EQ("codec frame reaches the ch1 sink", g_au_total, latched_base + 1);
-    // Buzz again with the codec streaming: 240 silent 8 kHz frames across a
-    // 30 ms ON span (13 MHz / 8000 Hz = 1625 cycles/frame).
-    g_au_tone = 0;
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x1C, 2, 13000);
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x15, 1, 0x20);     // ON
-    for (int i = 0; i < 240; i++) {
-        g_m.rtc_mono += 1625;
-        pcm_capture_codec_frame(&g_m, 0x21u, 0, g_m.rtc_mono, DCT3_CODEC_HZ);
-    }
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x15, 1, 0x00);     // OFF
-    CHECK("post-codec buzz still mixes into codec frames", g_au_tone > 120);
-    // Buzz OFF + codec still streaming: frames return to silence (no stuck
-    // voice). Drain the short release ring-down first, then assert pure silence.
-    for (int i = 0; i < 32; i++) {
-        g_m.rtc_mono += 1625;
-        pcm_capture_codec_frame(&g_m, 0x21u, 0, g_m.rtc_mono, DCT3_CODEC_HZ);
-    }
-    g_au_tone = 0; long silent_base = g_au_total;
-    for (int i = 0; i < 80; i++) {
-        g_m.rtc_mono += 1625;
-        pcm_capture_codec_frame(&g_m, 0x21u, 0, g_m.rtc_mono, DCT3_CODEC_HZ);
-    }
-    CHECK_EQ("buzz-off codec frames are silent again", g_au_tone, 0);
-    CHECK_EQ("codec stream keeps flowing while buzz is off", g_au_total - silent_base, 80);
-
-    // STALE CARRIER (live failure: ring/composer on idle DSP — standby delivers no
-    // codec frames, so the buzz had no carrier and stayed silent despite BZ lit).
-    // With the frame clock gated off, the mixer must drive the 8 kHz voice itself.
-    g_au_tone = 0; long stale_base = g_au_total;
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x1C, 2, 13000);
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x15, 1, 0x20);     // ON (no frames flow)
-    g_m.rtc_mono += 1625u * 240u;                        // 30 ms standby, no capture
-    emu_audio_render(&g_m, mad2_active_dsp(&g_m));
-    mad2_write(&g_tm, 0, MMIO_BASE + 0x15, 1, 0x00);     // OFF
-    // 30 ms at codec cadence = 240 samples (a 48 kHz mixer-grid render would emit
-    // 1440 and play ~6x slow — the count pins the cadence, not just presence).
-    CHECK_EQ("stale carrier: 8 kHz buzz with no codec frames", g_au_total - stale_base, 240);
-    CHECK("stale buzz is voiced", g_au_tone > 120);
-    // Release ring-down through flowing frames again, then silence (as before).
-    for (int i = 0; i < 32; i++) {
-        g_m.rtc_mono += 1625;
-        pcm_capture_codec_frame(&g_m, 0x21u, 0, g_m.rtc_mono, DCT3_CODEC_HZ);
-    }
-    // HLE tone stands down under codec ownership (no double beep): tone regs
-    // set + silent codec frames -> still silence.
-    g_m.mem[DCT3_TONE_AMP]      = 0x00; g_m.mem[DCT3_TONE_AMP + 1]  = 0x40;
-    g_m.mem[DCT3_TONE_OSC1]     = 0x0E; g_m.mem[DCT3_TONE_OSC1 + 1] = 0x10;
-    g_au_tone = 0;
-    for (int i = 0; i < 80; i++) {
-        g_m.rtc_mono += 1625;
-        pcm_capture_codec_frame(&g_m, 0x21u, 0, g_m.rtc_mono, DCT3_CODEC_HZ);
-    }
-    CHECK_EQ("HLE tone stood down while codec owns the sink", g_au_tone, 0);
-
-    // DSP HLE tone producer: writing the COBBA tone registers (amp + osc1 freq in RAM)
-    // makes the mixer synthesize a sine into the same PCM stream — the keypad beep the GUI
-    // previously had no voice for. 900 Hz = reg 0x0E10 (1/4-Hz units) at amp != 0.
-    fixture();
-    g_m.pcm_sink = au_sink;
-    g_au_total = g_au_tone = 0; g_au_first = -1;
-    g_m.mem[DCT3_TONE_AMP]      = 0x00; g_m.mem[DCT3_TONE_AMP + 1]  = 0x40;  // amp != 0 (BE)
-    g_m.mem[DCT3_TONE_OSC1]     = 0x0E; g_m.mem[DCT3_TONE_OSC1 + 1] = 0x10;  // 0x0E10 -> 900 Hz
-    g_m.rtc_mono = 100000;
-    emu_audio_render(&g_m, mad2_active_dsp(&g_m));                            // sync cursor (no output yet)
-    long tone_total0 = g_au_total;
-    g_m.rtc_mono += 390000;                            // ~30 ms of tone
-    emu_audio_render(&g_m, mad2_active_dsp(&g_m));
-    long want_tone = (long)((390000ull * (uint64_t)EMU_AUDIO_HZ) / 13000000ull);
-    CHECK("HLE tone emits PCM for the tone duration",
-          g_au_total - tone_total0 >= want_tone - 2 && g_au_total - tone_total0 <= want_tone + 2);
-    CHECK("HLE tone is a non-trivial waveform (not all zero)", g_au_tone > 0);
-
-    // Amplitude gate: amp == 0 -> the stream is pure silence (samples flow, all zero).
-    fixture();
-    g_m.pcm_sink = au_sink;
-    g_au_total = g_au_tone = 0; g_au_first = -1;
-    g_m.mem[DCT3_TONE_OSC1] = 0x0E; g_m.mem[DCT3_TONE_OSC1 + 1] = 0x10;      // freq set, amp = 0
-    g_m.rtc_mono = 100000; emu_audio_render(&g_m, mad2_active_dsp(&g_m));
-    g_m.rtc_mono += 390000; emu_audio_render(&g_m, mad2_active_dsp(&g_m));
-    CHECK_EQ("HLE tone gated off when amplitude == 0 (silence only)", g_au_tone, 0);
-    CHECK("constant stream still flows while gated", g_au_total > 0);
-}
+#include "test_mad2_audio.h"
 
 // --- dbgcon: emulator-only developer console port ----------------------------
 static void test_dbgcon(void) {
@@ -1524,6 +1409,7 @@ int main(void) {
     test_flash();
     test_flash_board_pins();
     test_ccont();
+    test_gensio();
     test_nhm5_charger();
     test_battery_connectors();
     test_external_power_reset();
@@ -1541,6 +1427,8 @@ int main(void) {
     test_8810_slide();
     test_cobba_backlight();
     test_mbus();
+    test_mbus_timer();
+    test_mbus_service_peer();
     test_profile_hal();
     test_5110_donor_network_record();
     test_activity_clock();
@@ -1549,6 +1437,7 @@ int main(void) {
     test_t0_destination_match();
     test_sleep_rollover();
     test_nested_interrupt_guard();
+    test_interrupt_commands();
     test_empty_accessory_connector();
     test_nse5_accessory_adc();
     test_mad2wd1_connector();

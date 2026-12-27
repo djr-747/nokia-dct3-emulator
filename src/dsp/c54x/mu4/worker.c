@@ -5,12 +5,12 @@
 #include <pthread.h>
 #include <stdlib.h>
 
-/* Only queue elapsed handset time. U301 cannot deliver a new DSP reply
- * for 100 ms. Publish its state well before that, and before any input,
+/* Only queue elapsed handset time. Join the firmware controller on each
+ * board tick. Publish the HLE's state before any input,
  * in-flight serial exchange or already scheduled reply can observe it.
  * The queue length and timestamps, never host thread progress, decide
  * which service boundaries run together. */
-enum { WINDOW_MS = 24 };
+enum { WINDOW_MS = 4 }; /* shorter than the HLE reply delay */
 struct Mu4Worker {
     pthread_t thread;
     pthread_mutex_t lock;
@@ -88,7 +88,8 @@ void mu4_worker_sync(Mu4Worker *w, Dsp54Mu4Controller *controller)
 
 bool mu4_worker_schedule(Mu4Worker *w, Dsp54Mu4Controller *controller, uint64_t now)
 {
-    if (w->issued && (w->issued == WINDOW_MS || now - w->ticks[0] >= WINDOW_MS * w->interval))
+    unsigned window = mu4_board_has_u301(controller->board) ? 1u : WINDOW_MS;
+    if (w->issued && (w->issued == window || now - w->ticks[0] >= window * w->interval))
         mu4_worker_sync(w, controller);
     if (controller->count && controller->reply_due <= now)
         return false;

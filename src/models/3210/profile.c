@@ -9,9 +9,7 @@
 //      NVRAM is the external serial chip. eeprom_base/size stay 0.
 //   2. External 24C128 EEPROM (16 KiB) with two-byte word addressing. EE_NSE8
 //      contains the prepared NSE-8 factory chip. See docs/factory-eeprom.md.
-//   3. Ident "NSE-8" — the MCU version header is NOT at the canonical flash 0x1FC (0x1FC is
-//      code: `b530 1c02…`), so model_detect falls back to a whole-image string search, like
-//      the 5110/6110. "NSE-8" is unambiguous.
+//   3. The MCU directory identifies NSE-8.
 //
 // ROM4 is the default on native and web. The native co-simulator also
 // accepts ROM6 for v5.36 and v6.00. The MCU selects its upload table
@@ -108,13 +106,9 @@ const ModelProfile model_3210 = {
         .charger_circuit = DCT3_CHARGER_PSCC_NSE8,
         .pack = DCT3_BATTERY_PACK_BML3,
     },
-    // CCONT on the MAD2 memory-mapped GENSIO (NOT the 5110's bit-banged serial CCONT). The 3210
-    // is a hybrid: its CCONT driver (0x2AFB94 reg-select->I/O 0x2C, poll status 0x6D bit2, read
-    // data<-0x6C) uses the standard GENSIO ports, so use the MAD2 defaults. The earlier 5110 serial
-    // ports (ccont_w 0x2A / ccont_r 0x2D) meant CCONT reg-selects landed on the LCD-cmd port and
-    // reads fell through to garbage -> CCONT-dependent readiness/init never completed -> the
-    // power-up sequencer (0x2A92D2) spun forever. Only the EXTERNAL EEPROM is serial (mad2_bus_serial
-    // owns I/O 0x20/0x24); CCONT/LCD fall through it to the shared MMIO GENSIO path.
+    // NSE-8 v6.00 has the later GENSIO layout and a separate EEPROM
+    // on GENIO. The CCONT driver writes 2C, polls bit 2 of 6D and
+    // reads 6C. The earlier port at 29 is unrelated to that EEPROM.
     .gensio = { .ccont_w = 0x2C, .ccont_r = 0x6C, .start = 0x2D },
     .bus = &mad2_bus_serial,
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE8_JANETTE,
@@ -184,7 +178,6 @@ const ModelProfile model_3210 = {
     .boot = {
         },
     .ident = {
-        // String-only match: header not at 0x1FC (it's code) -> whole-image search for "NSE-8".
         .match = "NSE-8",
         .flash_size = 0,
     },
@@ -197,12 +190,12 @@ const ModelProfile model_3210 = {
     // v5.36 and v6.00 select their second upload outside ASIC family 6.
     // A2 is a tested emulated revision, not a handset measurement.
     // Retain the external 24C128 layout and the same board serial.
-    .alternate_board = {
+    .dsp_variants = (const ModelDspBoard[]) {{
         .protocol = DSP54_RF_PROTOCOL_ROM6,
         .rf_topology = DSP54_RF_TOPOLOGY_SUMMA_CRFU3,
         .asic_version = 0xA2,
         .external_identity_format = 0x83,
-    },
+    }, {0}},
     .dual_band = 1,                 // NSE-8 dual-band 900/1800: slow initial scan holds service
     .rf_synth_model = RF_SYNTH_DUAL_IF71_187,
     .rf_offchannel_noise = 1,      // NSE-8 scan calibration needs off-channel noise, not the

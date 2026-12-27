@@ -72,6 +72,9 @@ COMP_MAD2 := \
     src/hw/eeprom/eeprom.c \
     src/hw/ccont/ccont.c \
     src/hw/flash/flash.c \
+    src/hw/flash/geometry.c \
+    src/hw/flash/jedec.c \
+    src/hw/flash/lrs13071.c \
     src/hw/keypad/keypad.c \
     src/hw/display/display.c \
     src/hw/mbus/mbus.c \
@@ -122,6 +125,7 @@ COMP_MODELS := \
     src/models/3330/profile.c \
     src/models/3350/profile.c \
     src/models/3390/profile.c \
+    src/models/3395/profile.c \
     src/models/3410/profile.c \
     src/models/3610/profile.c \
     src/models/5110i/profile.c \
@@ -148,6 +152,7 @@ COMP_MODELS := \
     src/models/8890/profile.c \
     src/models/mad2_sigs.c \
     src/models/battery_pack.c \
+    src/models/board.c \
     src/models/model.c
 
 COMP_SERVICES := \

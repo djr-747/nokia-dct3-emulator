@@ -25,6 +25,7 @@ static const char *topology_name(uint8_t topology)
     case DSP54_RF_TOPOLOGY_PLUSSA_CRFU: return "PLUSSA_CRFU";
     case DSP54_RF_TOPOLOGY_HAGAR: return "HAGAR";
     case DSP54_RF_TOPOLOGY_SUMMA_CRFU3: return "SUMMA_CRFU3";
+    case DSP54_RF_TOPOLOGY_SUMMA_ROM4: return "SUMMA_ROM4";
     case DSP54_RF_TOPOLOGY_UNKNOWN:
     default: return "UNKNOWN";
     }

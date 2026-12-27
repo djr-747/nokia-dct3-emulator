@@ -9,8 +9,7 @@
 // phone↔tool framing is half-duplex single-wire, so inbound bytes are echoed back to the
 // tool (the line echo real MBUS tools expect) unless disabled.
 //
-// This is the ONLY host-serial-touching TU for MBUS; it pokes mad2 only via the
-// mbus_rx_push / mbus_tx_out_pop accessors (no I/O-dispatch reimplementation).
+// The host and the built-in client use the same MBUS service peer timing.
 
 #ifndef DCT3_MBUS_BRIDGE_H
 #define DCT3_MBUS_BRIDGE_H
@@ -23,14 +22,12 @@ struct Mad2;
 // back to the tool (single-wire MBUS line echo). Returns the master fd, or -1 on failure.
 int  mbus_bridge_open(const char* port, int echo);
 
-// Per-STEP RX dribble: feed one staged byte to the firmware when its receiver is enabled
-// and its RX FIFO is empty (mirrors the MBUSFRAME idiom exactly). Cheap, no syscalls — call
-// every step so a byte lands the instant the firmware drains the previous one, including
-// across the firmware's brief RX-enable windows that a periodic poll would skip past.
+// Feed one staged byte per empty RX FIFO after the peer turnaround.
+// Call every instruction to catch short receive windows. No system calls.
 void mbus_bridge_feed(struct Mad2* m);
 
-// Periodic fd I/O (call every N steps): read host->staging (+single-wire echo) and forward
-// phone->host TX. Keep this off the hot per-step path so the syscalls stay batched.
+// Poll every 4096 reference cycles by default. Batch host I/O, line echo
+// and handset output separately from per-instruction delivery.
 void mbus_bridge_poll(struct Mad2* m, int fd);
 
 void mbus_bridge_close(int fd);

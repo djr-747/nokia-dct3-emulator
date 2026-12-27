@@ -13,6 +13,7 @@
 #include <stddef.h>
 
 #include <mgba/internal/arm/arm.h>
+#include "core/dct3_bus.h"
 
 // Flat address space for bring-up. 16 MiB comfortably covers the 3310's 2 MB
 // flash plus RAM, and the power-of-two size makes masking a single AND.
@@ -22,6 +23,7 @@
 // One on-chip MAD ARM page repeats across the low 64 KiB at reset.
 #define DCT3_ARM_BOOT_BYTES 256u
 #define DCT3_ARM_BOOT_WINDOW 0x10000u
+#define DCT3_ARM_SRAM_BASE (1u << 20)  // external RAMSelX bank
 
 // Phase 2 I/O hooks. Accesses with io_lo <= addr < io_hi are routed through
 // these while memory stays RAM-backed: io_read returns the value delivered to
@@ -43,6 +45,10 @@ typedef struct DCT3Core {
     struct ARMCore cpu;   // MUST be first: vtable callbacks cast ARMCore* -> DCT3Core*
     uint8_t* ram;         // DCT3_RAM_SIZE bytes, big-endian (BE-32 target)
     bool boot_rom_mapped; // Reset overlay. Independent of the external flash mode.
+    bool sram_mapped;     // Low 64 KiB and its repeat select the start of RAMSelX.
+    bool bus_active;      // Measured setup matches the current BusC word.
+    bool timed_fetch;     // This code region has a calibrated memory path.
+    const Dct3BusTiming *bus_timing; // Immutable board data. Never serialized.
 
     // Bring-up instrumentation, written by the interrupt-handler vtable.
     uint32_t last_swi;      // immediate of the most recent SWI
@@ -65,7 +71,7 @@ typedef struct DCT3Core {
     uint32_t io2_lo, io2_hi;
     void* io2_fetch_ctx;
     dct3_io2_fetch_fn io2_fetch;
-    // Cached device view while the reset overlay owns the ARM fetch hook.
+    // Cached device view while the boot window shares the ARM fetch hook.
     struct {
         const uint32_t* words;
         uint32_t mask;
@@ -91,6 +97,9 @@ typedef struct DCT3Core {
 DCT3Core* dct3_core_create(void);
 void     dct3_core_destroy(DCT3Core* core);
 void     dct3_core_reset(DCT3Core* core);   // ARMReset: PC=0, ARM/SYSTEM mode
+// Call after binding the flash window and after restoring RAM. NULL
+// retains the original, uniform timing for unmeasured hardware.
+void dct3_set_bus_timing(DCT3Core* core, const Dct3BusTiming* timing);
 
 // Host-side memory access (big-endian, bounds-masked, no LDR rotation).
 void     dct3_write_bytes(DCT3Core* core, uint32_t addr, const void* data, size_t len);
@@ -110,7 +119,7 @@ void     dct3_run(DCT3Core* core, int n);  // execute n instructions
  * instruction. Derive the loop and RAM operand from the live code. */
 typedef struct {
     uint32_t spin;
-    uint32_t gate;
+    uint32_t gate; /* physical RAM index of the byte read by the loop */
     unsigned value_register;
     uint16_t ops[4];
 } Dct3ThumbWait;

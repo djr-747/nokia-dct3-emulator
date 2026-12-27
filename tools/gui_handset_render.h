@@ -9,6 +9,7 @@ typedef struct {
     GuiDeviceReadings inputs;
     uint32_t glow, buzzer_div;
     GuiAudioOutput audio_output;
+    GuiMu4Jacks jacks;
     bool lcd_lit, keypad_lit, has_keypad_led, has_vibra;
     bool buzzer_on, vibra_on, qwerty, headset, pph_attached, charger_present;
 } GuiHandsetFrame;
@@ -22,8 +23,8 @@ static void gui_capture_handset(GuiHandsetFrame *frame, struct Dct3Machine *mach
     gui_sim_capture(m);
     const int backlight = emu_led_bits(mach);
     const Dct3AudioAccessory accessory = machine_audio_accessory(mach);
-    bool stereo_inserted;
-    const char *accessory_help = gui_accessory_help(mach, &stereo_inserted);
+    GuiMu4Jacks jacks;
+    const char *accessory_help = gui_accessory_help(mach, &jacks);
     *frame = (GuiHandsetFrame){
         .display = m->display,
         .rtc_mono = m->rtc_mono,
@@ -31,7 +32,8 @@ static void gui_capture_handset(GuiHandsetFrame *frame, struct Dct3Machine *mach
         .irqs_raised = m->irqs_raised,
         .heap_used = heap_shadow_used_d(m),
         .accessory_help = accessory_help,
-        .audio_output = stereo_inserted ? GUI_AUDIO_STEREO :
+        .jacks = jacks,
+        .audio_output = jacks.stereo ? GUI_AUDIO_STEREO :
                         accessory == DCT3_ACCESSORY_HEADSET ? GUI_AUDIO_HEADSET :
                         dct3_audio_accessory_is_handsfree(accessory) ? GUI_AUDIO_HANDSFREE :
                         GUI_AUDIO_HANDSET,
@@ -190,8 +192,36 @@ static void gui_draw_diagnostics(const GuiHandsetFrame *frame, long long step,
         return;
     }
 #endif
-    SDL_SetRenderDrawColor(g_ren, 210, 220, 230, 255);
-    draw_text(g_ren, px0, py, "DCT3 MONITOR", fs); py += lh + 4;
+    /* Use the band below the landscape handset when the shell leaves
+     * room. The schematic keypad uses the monitor column instead. */
+    const bool below = frame->jacks.present && g_shell &&
+                       g_panel_x0 >= 505 && shpx(g_shell->dh) + 116 <= g_win_h;
+    if (frame->jacks.present) {
+        const char *labels[] = {"MONO", "STEREO", "LINE IN"};
+        const char *names[] = {"MONO HEADSET", "HEADPHONES", "LINE IN"};
+        const char *shortcuts[] = {"F10", "Ctrl+F10", "Ctrl+F11"};
+        const bool active[] = {frame->headset, frame->jacks.stereo, frame->jacks.line_in};
+        const int x = below ? MARGIN : px0, y = below ? g_win_h - 109 : py;
+        const int gap = below ? MARGIN : 4;
+        const int width = below ? (g_panel_x0 - 5 * MARGIN) / 3 : (PANEL_W - 2 * gap) / 3;
+        for (unsigned i = 0; i < 3; ++i) {
+            SDL_Rect button = {x + (int)i * (width + gap), y, width, below ? 32 : lh};
+            g_jack_btn[i] = button;
+            gui_control_box(button, below ? names[i] : labels[i], active[i]);
+            if (below)
+                draw_text(g_ren, button.x + width - 35, y + 12, active[i] ? " IN" : "OUT", 1);
+            SDL_SetRenderDrawColor(g_ren, 163, 176, 193, 255);
+            draw_text(g_ren, button.x + 9, y + button.h + 6,
+                      below && !i && frame->headset ? "F10   F11 Hook" : shortcuts[i], 1);
+        }
+    }
+    if (frame->jacks.present && !below) {
+        py += lh + 16;
+    } else {
+        SDL_SetRenderDrawColor(g_ren, 210, 220, 230, 255);
+        draw_text(g_ren, px0, py, "DCT3 MONITOR", fs);
+        py += lh + 4;
+    }
 
     if (g_rtf_smooth >= 0.95)      SDL_SetRenderDrawColor(g_ren, 120, 220, 120, 255);
     else if (g_rtf_smooth >= 0.70) SDL_SetRenderDrawColor(g_ren, 220, 200, 120, 255);
@@ -270,13 +300,32 @@ static void gui_draw_diagnostics(const GuiHandsetFrame *frame, long long step,
         draw_text(g_ren, px0, py, line, fs); py += lh + 4;
     }
 
+    if (below) {
+        const int y = g_win_h - 47;
+        g_dump_btn = (SDL_Rect){MARGIN, y, 134, 24};
+        g_keydump_btn = (SDL_Rect){MARGIN + g_dump_btn.x + g_dump_btn.w, y, 104, 24};
+        gui_control_box(g_dump_btn, "F9 DUMP FLASH", false);
+        gui_control_box(g_keydump_btn, "DUMP KEYS", false);
+        SDL_SetRenderDrawColor(g_ren, 163, 176, 193, 255);
+        draw_text(g_ren, g_keydump_btn.x + g_keydump_btn.w + 12, y + 8,
+                  "F8 Pause  F12 Reset  Esc Quit", 1);
+        if (halt_reason && *halt_reason) {
+            SDL_SetRenderDrawColor(g_ren, 255, 170, 100, 255);
+            snprintf(line, sizeof line, "%.55s", halt_reason);
+        } else {
+            snprintf(line, sizeof line, "%-28.28s %.27s", g_dump_status, g_keydump_status);
+        }
+        draw_text(g_ren, MARGIN, y + 30, line, 1);
+    }
     if (g_paused) {
         SDL_SetRenderDrawColor(g_ren, 255, 220, 80, 255);
         draw_text(g_ren, px0, py, "** PAUSED **", fs);
     } else {
         SDL_SetRenderDrawColor(g_ren, 120, 200, 120, 255);
-        draw_text(g_ren, px0, py, "running", fs);
+        draw_text(g_ren, px0, py, below && halt_reason && *halt_reason ? "stopped" : "running", fs);
     }
+    if (below)
+        return;
     py += lh + 4;
 
     SDL_SetRenderDrawColor(g_ren, 150, 160, 170, 255);
@@ -402,6 +451,7 @@ static void gui_draw_frame(const GuiHandsetFrame *frame, long long step,
     gui_control_box(gui_settings_button(), g_controls.open ? "BACK" : "SETUP", g_controls.open);
     if (g_tray.host)
         gui_control_box(gui_sim_button(), "SIM", g_tray.open);
+    memset(g_jack_btn, 0, sizeof g_jack_btn);
     if (g_tray.open)
         gui_draw_sim();
     else if (g_controls.open)

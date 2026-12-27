@@ -202,6 +202,21 @@ static const char *dsp_rom_tag(const ModelProfile *prof, int is_cosim,
     return tag;
 }
 
+Dsp54ImageResolveError machine_check_dsp_image(const ModelProfile *prof,
+                                               Dsp54ImageSelection *image, int cosim)
+{
+    if (image->error && (cosim || image->has_override || image->has_protocol_override))
+        return image->error;
+    if (cosim) return image->load_error;
+    if ((prof && prof->board.cosim_only) ||
+        (!image->error && image->protocol == DSP54_RF_PROTOCOL_ROM5))
+        return image->error = DSP54_IMAGE_RESOLVE_COSIM_REQUIRED;
+    for (const ModelDspBoard *v = prof ? prof->dsp_variants : NULL; v && v->protocol; ++v)
+        if (image->protocol == v->protocol)
+            return image->error = DSP54_IMAGE_RESOLVE_COSIM_REQUIRED;
+    return DSP54_IMAGE_RESOLVE_OK;
+}
+
 Dsp54ImageResolveError machine_init_with_image_request(
     Dct3Machine *m, const ModelProfile *prof,
     const Dsp54ImageRequest *request) {
@@ -216,31 +231,8 @@ Dsp54ImageResolveError machine_init_with_image_request(
     /* Resolve image identity before device construction; a lazy native
      * backend must observe this same value through the projected services. */
     m->dsp_image = machine_select_dsp_image(prof, request);
-    /* An explicit override is a caller-selected contract.  Do not let a
-     * rejected path fall through to the profile's HLE or native default:
-     * that would make a bad/missing/source-only/unsupported image invisible.
-     * Empty DSP54_IMAGE retains the historical no-override behavior, which
-     * is needed by profiles whose legacy HLE default has no catalog image.
-     * Shells report the typed error at their application edge. */
-    if ((m->dsp_image.has_override || m->dsp_image.has_protocol_override) &&
-        m->dsp_image.error != DSP54_IMAGE_RESOLVE_OK)
-        return m->dsp_image.error;
-    /* The high-level responder implements only the default board. */
-    if (!is_cosim && m->dsp_image.error == DSP54_IMAGE_RESOLVE_OK &&
-        (m->dsp_image.protocol == DSP54_RF_PROTOCOL_ROM5 ||
-         (prof && prof->alternate_board.protocol != DSP54_RF_PROTOCOL_UNKNOWN &&
-          m->dsp_image.protocol == prof->alternate_board.protocol))) {
-        m->dsp_image.error = DSP54_IMAGE_RESOLVE_COSIM_REQUIRED;
-        return m->dsp_image.error;
-    }
-    if (is_cosim && m->dsp_image.load_error != DSP54_IMAGE_RESOLVE_OK)
-        return m->dsp_image.load_error;
-    /* A native C54x composition cannot proceed with an unbound profile
-     * default.  HLE keeps the historical legacy profiles that have no catalog
-     * identity, while COSIM must fail before any backend/device construction
-     * so a rejected selection cannot leave a null DSP behind. */
-    if (is_cosim && m->dsp_image.error != DSP54_IMAGE_RESOLVE_OK)
-        return m->dsp_image.error;
+    Dsp54ImageResolveError error = machine_check_dsp_image(prof, &m->dsp_image, is_cosim);
+    if (error != DSP54_IMAGE_RESOLVE_OK) return error;
     /* The machine owns DSP backend selection: resolve once here ... */
     m->dsp_selected = machine_select_dsp(prof);
     /* DSP54_COSIM is the existing composition edge for the heap-owned native
@@ -383,6 +375,23 @@ static bool embedded_dsp(const DspOps *d) {
     return d == &mad2_dsp_rom4 || d == &mad2_dsp_rom6;
 }
 
+FlashGeometry machine_flash_geometry(const ModelProfile *board)
+{
+    if (!board) return (FlashGeometry){0};
+    return (FlashGeometry){
+        .base = board->mem.flash_base, .size = board->mem.flash_size,
+        .eeprom_base = board->mem.eeprom_base,
+        .param_base = board->mem.param_base, .param_block = board->mem.param_block_size,
+        .id_manufacturer = board->flash_id.manufacturer ? board->flash_id.manufacturer :
+                           DCT3_FLASH_MFR_INTEL,
+        .id_device = board->flash_id.device ? board->flash_id.device :
+                     dct3_flash_b3_top_device(board->mem.flash_size),
+        .direct_a21 = dct3_board_a21(&board->board) == BOARD_A21_DIRECT,
+        .protection = board->flash_id.protection,
+        .revision = board->flash_id.revision
+    };
+}
+
 void mad2_init(Mad2* m, const ModelProfile* prof) {
     // Legacy direct-Mad2 entry (tests, older shells): backend selection still
     // uses the shared policy, but this bare-Mad2 API has no image-selection
@@ -433,6 +442,7 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
     // profile.  Keep the electrical input available on every model even when a
     // particular firmware does not expose a headset UI.
     // Seed the opaque CCONT (ADC defaults + cascade reset, Phase 10).
+    m->gensio.status = GENSIO_IDLE;
     ccont_init(&m->ccont, prof->battery.vbatt, prof->battery.bsi,
                prof->battery.temp, prof->battery.charger, prof->ccont_poweron_int);
     if (prof->battery.charger_circuit == DCT3_CHARGER_PSCC_NSE8)
@@ -446,15 +456,7 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
     m->irq_mask = 0xFF;
     m->reset_ctrl = 0x01; // 0x20001 bit0 = powerup (cold power-on reset latch)
     {   // Seed the opaque flash geometry from the profile (Phase 10).
-        FlashGeometry fgeo = {0};
-        fgeo.base = prof ? prof->mem.flash_base : 0;
-        fgeo.size = prof ? prof->mem.flash_size : 0;
-        fgeo.eeprom_base = prof ? prof->mem.eeprom_base : 0;
-        fgeo.param_base = prof ? prof->mem.param_base : 0;
-        fgeo.param_block = prof ? prof->mem.param_block_size : 0;
-        fgeo.id_manufacturer = prof ? prof->flash_id.manufacturer : 0;
-        fgeo.id_device = prof ? prof->flash_id.device : 0;
-        fgeo.protection = prof ? prof->flash_id.protection : (Dct3FlashProtection){0};
+        FlashGeometry fgeo = machine_flash_geometry(prof);
         flash_init(&m->flash, &fgeo);
         if (prof && prof->flash_pins.vpp_mask)
             flash_set_vpp(&m->flash, NULL, 0, 0, 0); // reset GPIO latch is low
@@ -596,7 +598,10 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
     // calibration is in place before boot AND the web persistence layer can overlay a saved
     // image right after init (a lazy first-access load would race that overlay). No-op for
     // in-flash-EEPROM models (i2c_eeprom_default == NULL), keeping them byte-identical.
-    if (!warm && prof->i2c_eeprom_default) ext_eeprom_init(m);
+    if (prof->i2c_eeprom_default) {
+        Dct3SerialMemory socket = dct3_board_serial(prof);
+        ext_eeprom_init(m, &socket, warm);
+    }
     // Owned-backend lifecycle (dsp54 refactor Unit 2): give the selected DSP
     // backend the chance to allocate its per-instance context.  All current
     // backends leave the hooks NULL, so this is a no-op today; the C54x
@@ -668,7 +673,17 @@ int machine_roller_step(Dct3Machine *mach, uint8_t *phase, int up)
     return 1;
 }
 
-void machine_save_external_eeprom(const Dct3Machine *mach, MachineExternalEepromState *saved) {
+void machine_save_external_eeprom(Dct3Machine *mach, MachineExternalEepromState *saved) {
+    /* Complete due operations at the old clock, then preserve the
+     * address counter and any programming already launched by STOP.
+     * An unfinished bus transfer must never program the array. */
+    ext_eeprom_advance(&mach->mad2);
+    saved->current_address = mach->mad2.i2c.addr;
+    saved->programming = mach->mad2.i2c.program;
+    if (saved->programming.deadline)
+        saved->programming.deadline -= mach->mad2.rtc_mono;
+    else
+        saved->programming = (SerialEepromPage){0};
     memcpy(saved->contents, mach->mad2.i2c_eeprom, sizeof saved->contents);
     saved->loaded = mach->mad2.i2c_loaded;
     saved->source_file = mach->mad2.i2c_src_file;
@@ -682,6 +697,10 @@ void machine_restore_external_eeprom(Dct3Machine *mach, const MachineExternalEep
     mach->mad2.i2c_src_file = saved->source_file;
     mach->mad2.i2c_family_pending = saved->family_pending;
     mach->mad2.i2c_eeprom_writes = saved->writes;
+    mach->mad2.i2c.addr = saved->current_address;
+    mach->mad2.i2c.program = saved->programming;
+    if (mach->mad2.i2c.program.deadline)
+        mach->mad2.i2c.program.deadline += mach->mad2.rtc_mono;
 }
 
 void machine_warm_reset_rebuild(Dct3Machine *mach, void *backend,

@@ -4,8 +4,12 @@
 #include "dsp/c54x/mu4/board.h"
 #include "dsp/c54x/mu4/nand.h"
 #include "gsm/radio/clocks.h"
+#include "host/stereo_wave.h"
 #include "models/sha1.h"
+#include "models/5510/mu4.h"
 #include <emscripten.h>
+#include <inttypes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -13,6 +17,8 @@
  * HLE. Keep the immutable seed separate from imported music. */
 typedef struct {
     uint8_t resident[21578], factory[953344];
+    uint8_t u301[MU4_U301_BYTES], maskrom[MU4_MASKROM_BYTES];
+    size_t u301_size, maskrom_size;
 } WebMu4Seed;
 static WebMu4Seed *mu4_seed;
 static Mu4Board *mu4_board;
@@ -32,6 +38,8 @@ typedef struct {
     size_t bytes;
 } Volume;
 static Volume library;
+/* An explicit import replaces the running board's volume at the next boot. */
+static bool volume_replaced;
 static struct {
     Volume volume;
     uint8_t *fat[2][FAT_USED], *root[DATA - ROOT], *next;
@@ -146,6 +154,7 @@ int dct3_web_mu4_commit(void)
         return 0;
     free(library.image);
     library = batch.volume;
+    volume_replaced = true;
     memset(&batch, 0, sizeof batch);
     return 1;
 }
@@ -153,7 +162,9 @@ int dct3_web_mu4_commit(void)
 /* The headphone jack has its own sample clock, independent of the
  * handset sounder. JS drains both channels after stepping the machine. */
 static Dct3Machine *bound;
-static bool headphones;
+static bool headphones, line_plug;
+static StereoWave line_wave;
+static uint8_t *line_bytes;
 static int16_t stereo[16384][2];
 static unsigned frames;
 
@@ -177,6 +188,57 @@ int dct3_web_mu4_stereo(int inserted)
 }
 
 EMSCRIPTEN_KEEPALIVE
+int dct3_web_mu4_line_in(int inserted)
+{
+    if (!bound || !machine_set_mu4_line_in(bound, inserted != 0))
+        return 0;
+    line_plug = inserted != 0;
+    return 1;
+}
+
+/* Replace the external player independently of the jack contact. A bad
+ * input leaves the old source playing. A null, zero-length input clears it. */
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_mu4_line_wave(const uint8_t *data, size_t bytes)
+{
+    if (!bound || (!!data != !!bytes) || bytes > STEREO_WAVE_LIMIT)
+        return 0;
+    StereoWave next = {0};
+    uint8_t *copy = NULL;
+    if (data) {
+        copy = malloc(bytes);
+        if (!copy)
+            return 0;
+        memcpy(copy, data, bytes);
+        if (!stereo_wave_open(&next, copy, bytes, MU4_AUDIO_SAMPLE_HZ)) {
+            free(copy);
+            return 0;
+        }
+    }
+    if (dsp_domain_sync(bound)) {
+        free(copy);
+        return 0;
+    }
+    free(line_bytes);
+    line_bytes = copy;
+    line_wave = next;
+    mu4_board_set_line_source(mu4_board, copy ? stereo_wave_next : NULL, &line_wave);
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_mu4_jacks(void)
+{
+    if (!bound)
+        return -1;
+    bool stereo_in, line_in;
+    if (!machine_mu4_stereo(bound, &stereo_in) || !machine_mu4_line_in(bound, &line_in))
+        return -1;
+    return (machine_audio_accessory(bound) == DCT3_ACCESSORY_HEADSET ? 1 : 0) |
+           (stereo_in ? 2 : 0) | (line_in ? 4 : 0);
+}
+
+EMSCRIPTEN_KEEPALIVE
 int dct3_web_mu4_pcm_rate(void) { return MU4_AUDIO_SAMPLE_HZ; }
 
 EMSCRIPTEN_KEEPALIVE
@@ -195,13 +257,27 @@ unsigned dct3_web_mu4_pcm_read(void)
 }
 
 EMSCRIPTEN_KEEPALIVE
-int dct3_web_mu4_install(const uint8_t *resident, size_t n, const uint8_t *factory, size_t m)
+int dct3_web_mu4_install_images(const uint8_t *resident, size_t n, const uint8_t *factory, size_t m,
+                               const uint8_t *u301, size_t u, const uint8_t *maskrom, size_t r)
 {
     /* The browser verifies SHA-256 before crossing into WASM. Independently
      * check the stock SHA-1s here, including for direct module callers. */
     if (!resident || !factory || n != sizeof mu4_seed->resident || m != sizeof mu4_seed->factory)
         return 0;
+    if ((u301 ? u != MU4_U301_BYTES : u != 0) ||
+        (maskrom ? !u301 || r != MU4_MASKROM_BYTES : r != 0))
+        return 0;
     char digest[41];
+    if (u301) {
+        dct3_sha1_hex(u301, u, digest);
+        if (strcmp(digest, MU4_U301_SHA1))
+            return 0;
+    }
+    if (maskrom) {
+        dct3_sha1_hex(maskrom, r, digest);
+        if (strcmp(digest, MU4_MASKROM_SHA1))
+            return 0;
+    }
     dct3_sha1_hex(resident, n, digest);
     if (strcmp(digest, "67be8568bcb3e46ed699eb9170607fa2032e942e"))
         return 0;
@@ -217,37 +293,115 @@ int dct3_web_mu4_install(const uint8_t *resident, size_t n, const uint8_t *facto
     dct3_web_mu4_cancel();
     free(library.image);
     library = (Volume){0};
+    volume_replaced = true;
     memcpy(mu4_seed->resident, resident, n);
     memcpy(mu4_seed->factory, factory, m);
+    if (u301)
+        memcpy(mu4_seed->u301, u301, u);
+    if (maskrom)
+        memcpy(mu4_seed->maskrom, maskrom, r);
+    mu4_seed->u301_size = u;
+    mu4_seed->maskrom_size = r;
     return revision;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_mu4_install(const uint8_t *resident, size_t n, const uint8_t *factory, size_t m)
+{
+    return dct3_web_mu4_install_images(resident, n, factory, m, NULL, 0, NULL, 0);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_mu4_controller(void)
+{
+    return mu4_board_has_u301(mu4_board);
+}
+
+/* Inspect only a joined board. The returned buffer lasts until the
+ * next call. Keep the same UART and McBSP counters as the native trace. */
+EMSCRIPTEN_KEEPALIVE
+const char *dct3_web_mu4_status(void)
+{
+    static char json[256];
+    if (!bound || dsp_domain_sync(bound))
+        return "null";
+    Mu4U301Status s = {0};
+    bool firmware = mu4_board_u301_status(mu4_board, &s);
+    snprintf(json, sizeof json, "{\"firmware\":%d,\"jacks\":%d,\"input\":%d,\"tx\":%u,\"rx\":%u,"
+             "\"toDSP\":%u,\"fromDSP\":%u,\"resets\":%u,\"overruns\":%u,"
+             "\"lineFrames\":%" PRIu64 ",\"failed\":%d}",
+             firmware, dct3_web_mu4_jacks(), (int)mu4_board_input(mu4_board),
+             s.tx_bytes, s.rx_bytes, s.to_dsp, s.from_dsp, s.resets, s.overruns,
+             line_wave.frames, mu4_board_next_service(mu4_board) == UINT64_MAX);
+    return json;
+}
+
+/* Retain handset writes, including recordings, for the lifetime of this
+ * module. Keep the existing image until the whole sparse copy succeeds. */
+static bool keep_volume(void)
+{
+    if (volume_replaced || !mu4_board_nand_dirty(mu4_board))
+        return true;
+    const size_t bytes = mu4_board_nand_size(mu4_board);
+    uint8_t *image = malloc(bytes);
+    if (!image || !mu4_board_nand_save(mu4_board, image, bytes)) {
+        free(image);
+        return false;
+    }
+    free(library.image);
+    library = (Volume){image, bytes};
+    return true;
 }
 
 int web_bind_mu4(Dct3Machine *machine)
 {
     /* A cold boot has discarded the previous backend. A warm reset has
      * joined it, so replace its binding before freeing the old board. */
+    const bool attach = mu4_seed && machine->mad2.model && machine->mad2.model->mu4;
+    if ((mu4_board || attach) && dsp_domain_sync(machine))
+        return 0;
+    if (!keep_volume())
+        return 0;
     Mu4Board *next = NULL;
-    if (mu4_seed && machine->mad2.model == model_by_name("5510")) {
+    if (attach) {
         const DspOps *ops = machine_active_dsp(machine);
-        if (!ops || !ops->mu4_attach || dsp_domain_sync(machine))
+        if (!ops || !ops->mu4_attach)
             return 0;
-        next = mu4_board_create(mu4_seed->resident, sizeof mu4_seed->resident,
-                                library.image ? library.image : mu4_seed->factory,
-                                library.image ? library.bytes : sizeof mu4_seed->factory,
-                                GSM_MCU_HZ);
+        const Mu4Firmware images = {
+            .resident = mu4_seed->resident, .resident_size = sizeof mu4_seed->resident,
+            .u301 = mu4_seed->u301_size ? mu4_seed->u301 : NULL,
+            .u301_size = mu4_seed->u301_size,
+            .maskrom = mu4_seed->maskrom_size ? mu4_seed->maskrom : NULL,
+            .maskrom_size = mu4_seed->maskrom_size,
+        };
+        next = mu4_board_create_profile(machine->mad2.model->mu4, &images,
+                                        library.image ? library.image : mu4_seed->factory,
+                                        library.image ? library.bytes : sizeof mu4_seed->factory,
+                                        GSM_MCU_HZ);
         if (!next || !ops->mu4_attach(machine_dsp_ctx(&machine->mad2, ops), next)) {
             mu4_board_destroy(next);
             return 0;
         }
     }
+    /* Rebooting the same handset leaves its physical plugs in place. */
+    const bool mono = mu4_board && mu4_board_mono_inserted(mu4_board);
     mu4_board_destroy(mu4_board);
     mu4_board = next;
+    volume_replaced = false;
     bound = next ? machine : NULL;
     frames = 0;
     if (next) {
         mu4_board_set_audio_sink(next, headphone_sample, NULL);
+        if (line_bytes)
+            mu4_board_set_line_source(next, stereo_wave_next, &line_wave);
         if (headphones && !machine_set_mu4_stereo(machine, true))
             return 0;
+        if (line_plug && !machine_set_mu4_line_in(machine, true))
+            return 0;
+        if (mono && !machine_attach_audio_accessory(machine, DCT3_ACCESSORY_HEADSET))
+            return 0;
+        if (machine_audio_accessory(machine) == DCT3_ACCESSORY_HEADSET)
+            mu4_board_set_mono(next, true);
     }
     return 1;
 }

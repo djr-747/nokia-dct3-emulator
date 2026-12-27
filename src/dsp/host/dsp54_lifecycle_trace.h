@@ -27,6 +27,7 @@ typedef enum Dsp54LifecycleTraceKind {
     DSP54_LIFECYCLE_TRACE_WARMUP,
     DSP54_LIFECYCLE_TRACE_DROM_REJECTED,
     DSP54_LIFECYCLE_TRACE_DROM_LOADED,
+    DSP54_LIFECYCLE_TRACE_FIXED_CLOCK,
 } Dsp54LifecycleTraceKind;
 
 typedef struct Dsp54LifecycleTraceEvent {
@@ -45,6 +46,7 @@ typedef struct Dsp54LifecycleTraceEvent {
     uint32_t drom_expected_words;
     int32_t cosim;
     int32_t ratio;
+    int32_t ratio_den;
     int64_t warmup;
     uint16_t status_pc;
     uint8_t status_intm;

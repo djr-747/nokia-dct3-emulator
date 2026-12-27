@@ -327,7 +327,7 @@
         ramPtr:          optWrap("dct3_web_ram_ptr", "number"),
         eepromOff:       optWrap("dct3_web_eeprom_off", "number"),
         eepromSize:      optWrap("dct3_web_eeprom_size", "number"),
-        eepromWrites:    optWrap("dct3_web_eeprom_writes", "number"),
+        eepromGeneration: mod._dct3_web_eeprom_generation || optWrap("dct3_web_eeprom_writes", "number"),
         i2cEepromPtr:    optWrap("dct3_web_i2c_eeprom_ptr", "number"),
         i2cEepromSize:   optWrap("dct3_web_i2c_eeprom_size", "number"),
         i2cEepromWrites: optWrap("dct3_web_i2c_eeprom_writes", "number"),
@@ -411,7 +411,7 @@
     var nvramPersist = true;
     try { nvramPersist = localStorage.getItem(PERSIST_KEY) !== "0"; } catch (_) {}
     var curFwId = "default";
-    var eeLastWrites = -1, i2cLastWrites = -1;
+    var eeLastGeneration = -1, i2cLastWrites = -1;
     var nvramSuppress = false;      // set during a wipe so unload-save can't undo it
 
     // Backing store is IndexedDB, NOT localStorage: the 3410's partition alone is
@@ -525,20 +525,20 @@
       for (var i = 0; i < u8.length; i++) { var x = u8[i]; if (x !== 0 && x !== 0xff) return false; }
       return true;
     }
-    // Auto-saves only fire when the firmware actually PROGRAMMED the region this
-    // run (writes counter moved), so a broken boot never overwrites a good save.
+    // The generation changes when a program, erase or interrupted
+    // operation changes the bytes in the NOR settings partition.
     // The cache write is synchronous truth; the IDB put trails in the background
     // (failures console.warn — never the error banner, and never a retry storm).
     function saveEeprom(force) {
       if (nvramSuppress) return "off";
       if (!force && !nvramPersist) return "off";
-      if (!C.eepromWrites || (!force && C.eepromWrites() === 0)) return "nochange";
+      if (!C.eepromGeneration || (!force && C.eepromGeneration() === 0)) return "nochange";
       var slice = eepromSlice(); if (!slice) return "off";
       if (eepromBlank(slice)) return "blank";
       var copy = new Uint8Array(slice);       // detach from the wasm heap before async persist
       nvramCache[eeKey()] = copy;
       nvIdbPut(eeKey(), copy);
-      eeLastWrites = C.eepromWrites();
+      eeLastGeneration = C.eepromGeneration();
       return "saved";
     }
     function mountEeprom(bytes) {
@@ -578,10 +578,8 @@
       var sz = (C.i2cEepromSize && C.i2cEepromSize()) || 0; if (!sz) return false;
       var u8 = nvramCache[i2cKey()];
       if (!u8 || originalTemplates.has(u8)) return false;
-      // These three models previously exposed only the low 2 KiB. Overlay
-      // that prefix and leave the new upper bank at its factory contents.
-      var shortChip = u8.length === 2048 && sz > 2048 && ["5110i", "5190", "6190"].includes(C.model());
-      if (u8.length !== sz && !shortChip) return false;
+      if (u8.length !== sz && !(mod._dct3_web_i2c_eeprom_prefix &&
+          mod._dct3_web_i2c_eeprom_prefix(u8.length))) return false;
       if (eepromBlank(u8)) { delete nvramCache[i2cKey()]; nvIdbDel(i2cKey()); return false; }
       mod.HEAPU8.set(u8, C.i2cEepromPtr());
       mod._dct3_web_upgrade_saved_eeprom?.();
@@ -595,7 +593,7 @@
     }
 
     setInterval(function () {
-      if (C.eepromWrites && C.eepromWrites() !== eeLastWrites) saveEeprom();
+      if (C.eepromGeneration && C.eepromGeneration() !== eeLastGeneration) saveEeprom();
       if (C.i2cEepromWrites && C.i2cEepromWrites() !== i2cLastWrites) saveI2cEeprom();
     }, 3000);
     document.addEventListener("visibilitychange", function () { if (document.hidden) saveNvram(); });
@@ -697,9 +695,10 @@
       nhm5Booted(curFwId, () => nvramPersist && saveEeprom(true) === "saved");
       // Restore the selected handset's EEPROM and SIM before the first firmware APDU.
       tray.boot(nvramCache[window.DCT3SimCards.legacyKey], selection);
-      eeLastWrites  = (C.eepromWrites    && C.eepromWrites())    || 0;
+      eeLastGeneration = (C.eepromGeneration && C.eepromGeneration()) || 0;
       i2cLastWrites = (C.i2cEepromWrites && C.i2cEepromWrites()) || 0;
       reapplyPostBoot();
+      window.DCT3Mu4.refreshJacks?.();
       applyModel();
       if (window.DCT3_BOOT_PROGRESS) window.DCT3_BOOT_PROGRESS(0);
       halted = false;
@@ -1018,7 +1017,7 @@
     function frame(now) {
       if (loopStopped) return;
       try {
-        pumpMusic();
+        music.drain();
         // CCONT clean-shutdown detection. The firmware ran its full
         // power-off sequence (animation, NVRAM flush, WDT=0 to CCONT)
         // and mad2 latched power_off. Park the CPU; tap power to reboot.
@@ -1942,7 +1941,7 @@
     // -------------------------------------------------------------
     var fwFile = document.getElementById("fw-file");
     var fwName = document.getElementById("fw-name");
-    window.DCT3Mu4.picker(mod, C.model, doBoot);
+    window.DCT3Mu4.picker(mod, C.model, doBoot, inserted => music.setHeadphones(inserted));
     if (fwFile) fwFile.addEventListener("change", function (e) {
       var f = e.target.files && e.target.files[0];
       if (!f) return;
@@ -2319,54 +2318,10 @@
     var chkAudio = document.getElementById("chk-audio");
     var pcm = window.DCT3PCM.create(mod, C);
 
-    // U101's stereo jack has its own 44.1 kHz crystal. Schedule complete
-    // PCM blocks in order and let Web Audio convert to the device rate. The
-    // original MP3 is never passed to the host's audio decoder.
-    var musicSources = new Set(), musicTime = 0, musicQueue;
-    function flushMusic() {
-      musicTime = 0;
-      musicQueue = null;
-      for (var source of musicSources) {
-        source.onended = null;
-        source.stop();
-        source.disconnect();
-      }
-      musicSources.clear();
-      if (mod._dct3_web_mu4_pcm_read) mod._dct3_web_mu4_pcm_read();
-    }
-    function pumpMusic() {
-      if (!mod._dct3_web_mu4_pcm_read) return;
-      var n = mod._dct3_web_mu4_pcm_read();
-      var audioCtx = pcm.context;
-      if (!n || !audioCtx || audioCtx.state !== "running") return;
-      var now = audioCtx.currentTime;
-      if (musicTime > now + 0.35) return;  // bound latency when fast-forwarding
-      if (!musicQueue) {
-        musicQueue = window.DCT3Mu4.stereoPlayout();
-        musicTime = now + 0.25;
-      }
-      // Use the normal sample stream while the browser keeps up. Only
-      // stretch audio as the device's queued playback falls below 180 ms.
-      var stretch = Math.min(1.65, 1 + Math.max(0, .18 - (musicTime - now)) * 6);
-      var base = mod._dct3_web_mu4_pcm_ptr() >>> 1;
-      var rate = mod._dct3_web_mu4_pcm_rate();
-      musicQueue.push(mod.HEAP16.subarray(base, base + n * 2), stretch, function (left, right) {
-        var block = audioCtx.createBuffer(2, left.length, rate);
-        block.copyToChannel(left, 0);
-        block.copyToChannel(right, 1);
-        var source = audioCtx.createBufferSource();
-        source.buffer = block;
-        source.connect(audioCtx.destination);
-        source.onended = function () { source.disconnect(); musicSources.delete(source); };
-        musicSources.add(source);
-        if (musicTime < now) musicTime = now + 0.045;
-        source.start(musicTime);
-        musicTime += block.duration;
-      });
-    }
+    var music = window.DCT3Mu4.stereoOutput(mod, pcm);
 
     function flushPCM() {
-      flushMusic();
+      music.flush();
       pcm.flush();
     }
     function audioStart() {
@@ -2377,7 +2332,7 @@
       }
     }
     function audioStop() {
-      flushMusic();
+      music.flush();
       pcm.stop();
     }
     if (chkAudio) chkAudio.addEventListener("change", function () {
@@ -2404,11 +2359,7 @@
         if (beforeBoot) beforeBoot();
         doBoot(null, selection);
       });
-    window.dct3.setStereoHeadphones = function (inserted) {
-      if (!mod._dct3_web_mu4_stereo || !mod._dct3_web_mu4_stereo(inserted ? 1 : 0)) return false;
-      flushMusic();
-      return true;
-    };
+    window.dct3.setStereoHeadphones = music.setHeadphones;
     window.dct3.showDev = function () { setDevOpen(true); };
 
   } // start()

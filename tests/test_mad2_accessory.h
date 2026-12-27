@@ -140,9 +140,9 @@ static unsigned sample_accessory_ead(void) {
         g_m.model->gensio.ccont_r : IO_GENSIO_CCONT_R);
     mad2_write(&g_tm, 0, write_port, 1, 0);
     mad2_write(&g_tm, 0, write_port, 1, 0x08);
-    mad2_write(&g_tm, 0, write_port, 1, 2 << 3);
+    mad2_write(&g_tm, 0, write_port, 1, (2 << 3) | 4);
     const uint32_t lo = mad2_read(&g_tm, 0, read_port, 1, 0);
-    mad2_write(&g_tm, 0, write_port, 1, 3 << 3);
+    mad2_write(&g_tm, 0, write_port, 1, (3 << 3) | 4);
     const uint32_t hi = mad2_read(&g_tm, 0, read_port, 1, 0) & 3u;
     return (hi << 8) | lo;
 }

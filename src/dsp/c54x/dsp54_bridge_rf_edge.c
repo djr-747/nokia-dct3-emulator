@@ -319,10 +319,8 @@ static void timed_output_deliver(Dsp54BridgeCtx *ctx,
         dsp54_synth_trace_emit(&event);
         return;
     }
-    /* UNFAITHFULL E2 transport experiment: every complete 0100 tuple is
-     * consumed at the modeled compare expiry and posts one 1000 request.
-     * Payload interpretation is separate: opaque words supply no RF effect;
-     * recognized delivered PLL/configuration updates resolve the chip state. */
+    /* The bench observes PA1 alone. Keep chip delivery
+     * separate from completion reporting, including for opaque words. */
     synth_command = dsp54_rf_synth_timed_output_apply(
         ctx, pending->p30, pending->p31, pending->p32, &resolution);
     if (synth_command < 0) {
@@ -350,7 +348,13 @@ static void timed_output_deliver(Dsp54BridgeCtx *ctx,
     }
     dsp54_rf_synth_trace_resolution(ctx, &event);
     dsp54_synth_trace_emit(&event);
-    dsp54_bridge_requests_timed_output_complete(ctx, now);
+    /* Provisional on HAGAR. All cold NSM-3 M1 pairs left PA1.12 clear.
+     * Stock firmware raises P0C.5 after the first P04 and can lower it
+     * before the last compare. The reset pin is not a return signal.
+     * See docs/board-profiles.md for the missing hardware discriminator. */
+    if (ctx->tick_svc.radio.rf_topology != DSP54_RF_TOPOLOGY_HAGAR ||
+        pending->p0c5)
+        dsp54_bridge_requests_timed_output_complete(ctx, now);
 }
 
 void dsp54_bridge_timed_output_service(Dsp54BridgeCtx *ctx,
@@ -366,6 +370,13 @@ void dsp54_bridge_timed_output_service(Dsp54BridgeCtx *ctx,
         timed_output_deliver(ctx, &pending, host_cycle, now);
 }
 
+static void timed_output_observe_p0c(Dsp54BridgeCtx *ctx, uint16_t value)
+{
+    if (ctx->tick_svc.radio.rf_topology == DSP54_RF_TOPOLOGY_HAGAR &&
+        ctx->timed_output.pending && (value & 0x0020u))
+        ctx->timed_output.pending_p0c5 = 1u;
+}
+
 int dsp54_bridge_timed_output_port_write(Dsp54BridgeCtx *ctx,
                                          uint16_t port, uint16_t value,
                                          Dsp54MachineStamp now,
@@ -375,6 +386,14 @@ int dsp54_bridge_timed_output_port_write(Dsp54BridgeCtx *ctx,
 
     if (!dsp54_bridge_timed_output_selected(ctx))
         return 0;
+    if (port == 0x0Cu) {
+        /* Sample the new level only after the old compare at equality. */
+        if (ctx->tick_svc.radio.rf_topology == DSP54_RF_TOPOLOGY_HAGAR) {
+            dsp54_bridge_timed_output_service(ctx, now, host_cycle);
+            timed_output_observe_p0c(ctx, value);
+        }
+        return 0; /* the regular port handler owns the latch */
+    }
     if (port != 0x0Du && port != 0x0Eu && port != 0x04u &&
         port != 0x30u && port != 0x31u && port != 0x32u)
         return 0;
@@ -403,6 +422,7 @@ int dsp54_bridge_timed_output_port_write(Dsp54BridgeCtx *ctx,
             ? ctx->timed_output.schedule_status : (uint8_t)result;
         timed_output_schedule_fault(ctx, status, host_cycle, now);
     }
+    timed_output_observe_p0c(ctx, ctx->port0c_latch);
     /* Include-current equality may make the target due immediately. */
     dsp54_bridge_timed_output_service(ctx, now, host_cycle);
     return port != 0x04u;

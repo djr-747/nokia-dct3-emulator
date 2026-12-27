@@ -32,9 +32,11 @@
 #include "mad2/cobba.h"        // whole-machine snapshot: RF/BTS statics save/load
 #include "host/audio.h"     // emu_keyline: shared KeyId -> active model's (row,col)
 #include "models/model.h"
+#include "models/mcu_id.h"
 #include "dsp/mdi/mdi_trace.h" // run-origin tags for [mdi]/[send] lines
 #include "harness/harness.h"   // shared fault-detect + reset-recovery (Phase 8 H0)
 #include "harness/dsp_image_request.h"
+#include "harness/dsp_machine_init.h"
 #include "harness/diagnostics/dsp54_a5_p0f_contract.h" // opt-in A5/P0F expiry summary
 #include "dsp/host/dsp54_rx_conjugation_control.h" // one-shot ROM6 RX diagnostic request
 #include "harness/snapshot.h"  // whole-machine SNAPSHOT_OUT/IN serialization (Phase 4)
@@ -443,18 +445,22 @@ static void on_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t v
     if (g_mbus_log_cap > 0 && mbus_log_addr(addr)) {
         provenance_out("[mbus] WR [%05X]=%02X  pc=%06X\n", addr, value & 0xFF, pc); g_mbus_log_cap--;
     }
-    // FLASHLOG=<n>: log the first n writes into the flash region (CFI commands +
-    // program data) with the writing PC — for tracing the NVRAM/record-store commit
-    // path (which settings reach the 0x3D0000 EEPROM partition, and when).
+    // FLASHLOG=<n> records the first n writes in the fitted NOR window.
+    // Keep CPU addresses in the trace, including above the A21 transition.
     { static long fl = -2; static int fln = 0;
       if (fl == -2) fl = g_boot_trace_config.flashlog ? atol(g_boot_trace_config.flashlog) : -1;
-      if (fl > 0 && addr >= 0x200000 && addr < 0x400000 && fln < fl) {
+      const FlashGeometry *geo = &h->mach.mad2.flash.geo;
+      if (fl > 0 && fln < fl && addr - geo->base < geo->size) {
           const char* k = h->mach.mad2.flash.prog ? "PROGDATA" :
                           ((value&0xFF)==0x40||(value&0xFF)==0x10) ? "PROG-SET" :
                           ((value&0xFF)==0x20) ? "ERASE-SET" : ((value&0xFF)==0xD0) ? "CONFIRM" :
                           ((value&0xFF)==0x50) ? "CLR-STAT" : ((value&0xFF)==0x70) ? "RD-STAT" :
                           ((value&0xFF)==0x90) ? "RD-ID" : ((value&0xFF)==0xFF||(value&0xFF)==0xF0) ? "RD-ARR" : "?";
-          provenance_out("[flash] WR%s [%06X]=%04X %-9s pc=%06X (#%d)\n", sz(size), addr, value & 0xFFFF, k, pc, fln); fln++;
+          provenance_out("[flash] WR%s [%06X]=%04X %-9s pc=%06X (#%d)\n",
+                         sz(size), addr, value & 0xFFFF, k, pc, fln++);
+          // Keep the record together and in order with the serial bridges
+          // when a capture collects stdout and stderr in a single file.
+          fflush(stdout);
       } }
     mad2_write(&h->mach, pc, addr, size, value);
     if (h->iohist_on && addr < HIST_SIZE) { h->wr[addr]++; h->last[addr] = value; }
@@ -518,6 +524,11 @@ static long fw_load(DCT3Core* c, const char* path, uint32_t raw_base, bool *spli
         provenance_out("  FIASCO %s: %zu blocks 0x%06X-0x%06X\n", path, span.blocks, span.lo, span.hi);
         loaded = (span.hi > raw_base) ? (long)(span.hi - raw_base) : sz;
     } else {
+        if (raw_base > DCT3_RAM_SIZE || sz <= 0 || (size_t)sz > DCT3_RAM_SIZE - raw_base) {
+            provenance_err("Image does not fit in memory: %s\n", path);
+            free(b);
+            return 0;
+        }
         dct3_write_bytes(c, raw_base, b, (size_t)sz);
         provenance_out("  raw    %s: -> 0x%06X (%ld bytes)\n", path, raw_base, sz);
         loaded = sz;
@@ -528,23 +539,6 @@ static long fw_load(DCT3Core* c, const char* path, uint32_t raw_base, bool *spli
 
 /* Keep the validated replay checkpoint limited to the 3310 v5.79 image. */
 #define REPLAY_3310_V579_BUILD_ID UINT32_C(0xEABB539E)
-
-static uint32_t boot_trace_fnv1a32(const uint8_t *bytes, size_t len)
-{
-    uint32_t hash = UINT32_C(2166136261);
-    for (size_t i = 0; i < len; ++i) {
-        hash ^= bytes[i];
-        hash *= UINT32_C(16777619);
-    }
-    return hash;
-}
-
-static uint32_t boot_trace_fw_build_id(const DCT3Core *c)
-{
-    if (!c || !c->ram)
-        return 0;
-    return boot_trace_fnv1a32(c->ram + FLASH_BASE + 0x1FCu, 32u);
-}
 
 static void boot_trace_checkpoint_child(DCT3Core* c, Dct3Machine* mach,
                                         long max_steps)
@@ -1377,8 +1371,10 @@ typedef struct BootTraceRun {
     Mu4Native *mu4;
 #ifndef DCT3_RELEASE
     FlasherPort *flasher;
-    ModelProfile board;
 #endif
+    ModelProfile board;
+    Dsp54ImageRequest board_image;
+    int board_modeled;
     int fubu;
     const char * path;  /* main @1688 */
     long budget;  /* main @1689 */
@@ -3738,7 +3734,9 @@ static void boot_trace_rom6_identity(const BootTraceConfig* cfg, BootTraceRun* r
     icfg.have_user_regs = (p5 && *p5) || (p6 && *p6);
     icfg.origimei_slot = run->prof->fw.origimei_slot;
     icfg.origimei_journal = run->prof->origimei_journal;
-    cobba_serial_resolve_msid(run->prof->identity.msid, icfg.dsp_key);
+    const IdentitySpec *board = model_boot_identity(run->prof,
+        run->c->ram + FLASH_BASE, (size_t)mcu_sz);
+    cobba_serial_resolve_msid(board->msid, icfg.dsp_key);
     icfg.emit = rom6_identity_sink;
     icfg.emit_ctx = NULL;
     /* Manifest cache (SEARCH path only): the key is the FNV-1a-64 over the
@@ -3799,8 +3797,7 @@ static void boot_trace_rom6_identity(const BootTraceConfig* cfg, BootTraceRun* r
         rom6_identity_sink(NULL, "[audio-provision] unverified ringing profiles; unchanged\n");
     if (ee_len)
         rom6_identity_prepare(run->c->ram + FLASH_BASE, (size_t)mcu_sz,
-            ee_file_off, ee_len, run->prof->identity.msid,
-            run->prof->identity.imei14, &icfg, &rep);
+            ee_file_off, ee_len, board->msid, board->imei14, &icfg, &rep);
     run->rom6_identity = rep;
     run->rom6_identity_resolved = (uint8_t)(
         rep.code == ROM6_ID_CONSISTENT || rep.code == ROM6_ID_BAKED);
@@ -3858,18 +3855,97 @@ static void boot_trace_rom6_identity(const BootTraceConfig* cfg, BootTraceRun* r
 
 #include "boot_trace_flasher.h"
 
-static Dsp54ImageResolveError boot_trace_init_machine(const BootTraceConfig *cfg,
-                                                       BootTraceRun *run, int *modeled)
+static int boot_trace_same_type(const ModelProfile *a, const ModelProfile *b)
 {
-    Dsp54ImageRequest request;
-    dsp54_image_request_from_env(run->prof, &request);
-    *modeled = !cfg->dsp54_cosim && cfg->hle_cold_boot &&
-        strcmp(cfg->hle_cold_boot, "1") == 0 && dsp54_image_request_profile_only(&request);
-    const ModelProfile *board = run->prof;
-#ifndef DCT3_RELEASE
-    if (run->fubu || cfg->flashchip || cfg->flashasic || cfg->flashport) board = &run->board;
-#endif
-    return machine_init_with_image_request(&run->h.mach, board, *modeled ? NULL : &request);
+    if (a == b) return 1;
+    const Dct3BoardProduct *p = dct3_board_product(a->name);
+    const Dct3BoardProduct *q = dct3_board_product(b->name);
+    return p && q && !strcmp(p->type, q->type);
+}
+
+static int boot_trace_resolve_board(const BootTraceConfig *cfg, BootTraceRun *run,
+                                    size_t mcu_size, bool split_mcu)
+{
+    Dct3BoardRequest request = {
+        .id = cfg->board, .chip = cfg->flashchip, .asic = cfg->flashasic,
+        .raw = run->fubu, .cable = cfg->flashport != NULL,
+        .flash = run->c->ram + FLASH_BASE, .length = mcu_size
+    };
+    const ModelProfile *fw = split_mcu ? model_detect_mcu(request.flash, (uint32_t)mcu_size)
+                                       : model_detect(request.flash, (uint32_t)mcu_size);
+    run->prof = cfg->model ? model_by_name(cfg->model)
+              : cfg->board ? dct3_board_model(cfg->board) : fw;
+    if (!run->prof) {
+        provenance_err("[board] %s\n", cfg->model || cfg->board ? "unknown MODEL or BOARD" :
+                       "no supported MCU identification. Select MODEL or BOARD for an unlabelled image.");
+        return 0;
+    }
+    if (fw && !request.raw && !request.cable && !boot_trace_same_type(fw, run->prof)) {
+        provenance_err("[board] %s firmware conflicts with receiving model %s\n",
+                       fw->name, run->prof->name);
+        return 0;
+    }
+    const char *error = dsp54_resolve_board_from_env(run->prof, request, &run->board,
+                                                     &run->board_image);
+    if (error) {
+        provenance_err("[board] %s rejected before boot: %s\n",
+                       run->board_image.has_program_override ? "DSP54_IMAGE" : run->prof->name,
+                       error);
+        return 0;
+    }
+    run->board_modeled = !cfg->dsp54_cosim && cfg->hle_cold_boot &&
+        !strcmp(cfg->hle_cold_boot, "1") && dsp54_image_request_profile_only(&run->board_image);
+    Dsp54ImageSelection selection = machine_select_dsp_image(&run->board,
+        run->board_modeled ? NULL : &run->board_image);
+    Dsp54ImageResolveError check = machine_check_dsp_image(&run->board, &selection,
+        DCT3_HAS_C54X && cfg->dsp54_cosim != NULL);
+    if (check) {
+        provenance_err("[dspb] DSP54_IMAGE rejected before boot: %s\n",
+                       dsp54_image_resolve_error_name(check));
+        return 0;
+    }
+    const Dct3BoardBinding *b = &run->board.board;
+    provenance_out("[board] id=%s type=%s busc=%08X asic=%02X mask=rom%u (%s)\n",
+                   b->id, b->product->type, b->product->busc, b->fitted_dsp.asic_version,
+                   (unsigned)b->fitted_dsp.protocol + 2, b->reason);
+    const FlashGeometry nor = machine_flash_geometry(&run->board);
+    provenance_out("[nor] id=%04X%04X revision=%s capacity=%u a21=%s\n",
+                   nor.id_manufacturer, nor.id_device, dct3_flash_revision_name(nor.revision),
+                   nor.size, nor.direct_a21 ? "direct" :
+                   dct3_board_a21(b) == BOARD_A21_INVERTED ? "inverted" : "linear");
+    if (b->mad || b->assembly) {
+        const Dct3Assembly *a = b->assembly;
+        const Dct3MadPart *mad = b->mad;
+        provenance_out("[mad] family=%s order=%s version=%s code=%s mask=%s source=%s board=%s issue=%s\n",
+                       mad ? mad->family : a->processor, mad ? mad->order : "unknown",
+                       a && *a->version ? a->version : "unknown",
+                       a && *a->component ? a->component : "unknown",
+                       mad && mad->inferred ? "inferred" : "documented",
+                       mad ? mad->source : a->evidence, a && *a->board ? a->board : "unknown",
+                       a && *a->issue ? a->issue : "unknown");
+    }
+    return 1;
+}
+
+static Dsp54ImageResolveError boot_trace_init_machine(BootTraceRun *run, int *modeled)
+{
+    *modeled = run->board_modeled;
+    return machine_init_with_image_request(&run->h.mach, &run->board,
+                                           *modeled ? NULL : &run->board_image);
+}
+
+/* A download can change the MCU routines without changing the receiving
+ * keypad, RF path, display, DSP mask or the fitted memory devices. */
+static void boot_trace_resolve_firmware(BootTraceRun *run)
+{
+    const ModelProfile *fw = model_detect(run->c->ram + FLASH_BASE, run->board.mem.flash_size);
+    if (!fw || boot_trace_same_type(fw, run->prof))
+        fw = run->prof;
+    else
+        provenance_out("[board] firmware=%s receiving=%s\n", fw->name, run->board.board.id);
+    model_resolve(fw, run->c->ram, DCT3_RAM_MASK, &run->h.mach.mad2.fw);
+    gsm_p1_serving_state_bind(fw->name, run->h.mach.mad2.fw.mmi_serving_state,
+                              run->h.mach.mad2.fw.mmi_serving_value);
 }
 
 static int boot_trace_configure_native_dsp(const BootTraceConfig *cfg, BootTraceRun *run,
@@ -3896,7 +3972,7 @@ static int boot_trace_configure_native_dsp(const BootTraceConfig *cfg, BootTrace
     run->fbus_poll = 0;
     if (!fbus_bridge_attach(&run->fbus, mach, cfg->fbusport, cfg->fbuspty, cfg->fbusbridge))
         return -1;
-    if (!mu4_native_attach(&run->mu4, mach, cfg->mu4_dir, cfg->mu4_state, run->gui_on,
+    if (!mu4_native_attach(&run->mu4, mach, cfg, run->gui_on,
                            observation_wants(&run->obs_req, OBS_FEATURE_MDI_TRACE))) {
         provenance_err("[mu4] music DSP assets, NAND state or backend unavailable\n");
         return -1;
@@ -3974,20 +4050,9 @@ static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run
     } else mcu_sz = fw_load(run->c, run->path, FLASH_BASE, &split_mcu);
     if (!mcu_sz) { *status = 2; return BT_EXIT; }
 
-    // Select the model profile from the loaded MCU image: MODEL=<name> override,
-    // else autodetect by product code + real image size, else the 3310 default.
-    run->prof = cfg->model ? model_by_name(cfg->model) : NULL;
-    if (run->fubu && cfg->model && !run->prof) {
-        provenance_err("[fubu] unknown MODEL override\n");
+    if (!boot_trace_resolve_board(cfg, run, (size_t)mcu_sz, split_mcu)) {
         *status = 2; return BT_EXIT;
     }
-    if (!run->prof) run->prof = model_detect(run->c->ram + FLASH_BASE, (uint32_t)mcu_sz);
-    if (run->fubu && (!run->prof || run->prof->mem.flash_size != (uint32_t)mcu_sz ||
-        (!cfg->model && !run->prof->ident.match && !run->prof->ident.match2))) {
-        provenance_err("[fubu] no matching full-size profile. Set MODEL for unlabelled images.\n");
-        *status = 2; return BT_EXIT;
-    }
-    if (!run->prof) run->prof = model_default();
     if (split_mcu && mcu_sz < run->prof->mem.flash_size)
         memset(run->c->ram + FLASH_BASE + mcu_sz, 0xff, run->prof->mem.flash_size - mcu_sz);
     provenance_out("  model  : %s — %s\n", run->prof->name, run->prof->description);
@@ -4050,16 +4115,27 @@ static int boot_trace_phase_config(const BootTraceConfig *cfg, BootTraceRun *run
 #ifndef DCT3_RELEASE
     /* Let the programmer see the fully assembled board. Never apply factory
      * overlays, checksums or provisioning again after a verified download. */
-    if (!boot_trace_board(cfg, run)) { *status = 2; return BT_EXIT; }
+    if (!boot_trace_cable(cfg, run)) { *status = 2; return BT_EXIT; }
+    // A raw backup skips provisioning. Keep the physical serial bank of
+    // its original virtual board when the entire saved partition matches.
+    if (run->fubu && run->prof->factory_board) {
+        const IdentitySpec *board = model_boot_identity(run->prof,
+            run->c->ram + FLASH_BASE, (size_t)mcu_sz);
+        if (board == run->prof->factory_board) {
+            run->board.identity = *board;
+            run->board.identity.use_board_cobba = 1;
+        }
+    }
 #endif
     provenance_out("\n");
 
     run->h = (Harness) {0};
     run->h.replay_build_supported = run->prof == model_by_name("3310") &&
-        boot_trace_fw_build_id(run->c) == REPLAY_3310_V579_BUILD_ID;
+        dct3_mcu_build_id(run->c->ram + FLASH_BASE, run->board.mem.flash_size) ==
+            REPLAY_3310_V579_BUILD_ID;
     {
         int modeled;
-        const Dsp54ImageResolveError image_error = boot_trace_init_machine(cfg, run, &modeled);
+        const Dsp54ImageResolveError image_error = boot_trace_init_machine(run, &modeled);
         if (image_error != DSP54_IMAGE_RESOLVE_OK) {
             provenance_err("[dspb] DSP54_IMAGE rejected before boot: %s\n",
                     dsp54_image_resolve_error_name(image_error));
@@ -4719,14 +4795,14 @@ if (run->gsm_mixed_chain_enabled)
     machine_roller_reset(&run->h.mach, &run->roller_phase);
     // Resolve firmware-build addresses (signatures over the loaded image, profile
     // fallbacks otherwise) into h.mach.mad2.fw.
-    model_resolve(run->prof, run->c->ram, DCT3_RAM_MASK, &run->h.mach.mad2.fw);
-    gsm_p1_serving_state_bind(run->prof->name, run->h.mach.mad2.fw.mmi_serving_state,
-                              run->h.mach.mad2.fw.mmi_serving_value);
+    boot_trace_resolve_firmware(run);
     boot_trace_reg_bind_source(run);
     dct3_set_io_hooks(run->c, &run->h, IO_LO, IO_HI, on_read, on_write);
-    dct3_set_io_range2(run->c, run->prof->mem.flash_base,
-                       run->prof->mem.flash_base + run->prof->mem.flash_size);  // flash chip (device-owned)
+    const ModelProfile *receiver = run->h.mach.mad2.model;
+    dct3_set_io_range2(run->c, receiver->mem.flash_base,
+                       receiver->mem.flash_base + receiver->mem.flash_size);  // flash chip (device-owned)
     dct3_set_io2_fetch_hook(run->c, &run->h.mach, machine_flash_fetch_words);
+    dct3_set_bus_timing(run->c, receiver->board.timing);
 
     return BT_CONTINUE;
 }
@@ -5715,8 +5791,13 @@ static int boot_trace_phase_run(const BootTraceConfig *cfg, BootTraceRun *run, i
             reprov_started = 1;
             // REPROVISION=verify reads the identity back without writing anything.
             const char* rp = cfg->reprovision;
-            int vonly = rp && (!strcmp(rp, "verify") || !strcmp(rp, "2"));
-            if (!identity_provision_run(&run->h.mach.mad2, vonly))
+            const int vonly = rp && (!strcmp(rp, "verify") || !strcmp(rp, "2"));
+            const int ui_reset = rp && !strcmp(rp, "with-ui-reset");
+            if (!rp || (!vonly && !ui_reset && strcmp(rp, "1") != 0)) {
+                reprov_reported = 1;
+                provenance_out("[idprov] not started: use REPROVISION=verify, 1 or with-ui-reset\n");
+            } else if (!(ui_reset ? identity_provision_with_ui_reset(&run->h.mach.mad2)
+                                : identity_provision_run(&run->h.mach.mad2, vonly)))
                 provenance_out("[idprov] not started: %s\n", identity_provision_status());
         }
         if (reprov_started && !reprov_reported) {
@@ -8200,7 +8281,7 @@ static int boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, BootTraceRun
     }
     {
         int modeled;
-        const Dsp54ImageResolveError image_error = boot_trace_init_machine(cfg, run, &modeled);
+        const Dsp54ImageResolveError image_error = boot_trace_init_machine(run, &modeled);
         if (image_error != DSP54_IMAGE_RESOLVE_OK) {
             provenance_err("[dspb] DSP54_IMAGE rejected during warm reboot: %s\n",
                     dsp54_image_resolve_error_name(image_error));
@@ -8243,9 +8324,7 @@ static int boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, BootTraceRun
     machine_restore_power_inputs(&run->h.mach, power_inputs);
     boot_power_resume(&run->power_events, &run->h.mach);
     machine_roller_reset(&run->h.mach, &run->roller_phase);
-    model_resolve(run->prof, run->c->ram, DCT3_RAM_MASK, &run->h.mach.mad2.fw);
-    gsm_p1_serving_state_bind(run->prof->name, run->h.mach.mad2.fw.mmi_serving_state,
-                              run->h.mach.mad2.fw.mmi_serving_value);
+    boot_trace_resolve_firmware(run);
     /* Fresh capture on the GUI reboot path: drop the previous verdict/ledger. */
     run->reg_run_bound = 0;
     run->reg_last_reset_total = 0;
@@ -8447,25 +8526,12 @@ static int boot_trace_main(int argc, char **argv)
     if (rc != BT_CONTINUE) goto done;
     rc = boot_trace_phase_setup(cfg, &run, &status);
     if (rc != BT_CONTINUE) goto done;
-    if (cfg->audio_accessory) {
-        const char *name = cfg->audio_accessory;
-        Dct3AudioAccessory accessory;
-        if (strcmp(name, "none") == 0)
-            accessory = DCT3_ACCESSORY_NONE;
-        else if (strcmp(name, "headset") == 0)
-            accessory = DCT3_ACCESSORY_HEADSET;
-        else if (strcmp(name, "handsfree") == 0)
-            accessory = DCT3_ACCESSORY_HANDSFREE;
-        else {
-            provenance_err("[accessory] AUDIO_ACCESSORY must be none, headset or handsfree\n");
-            status = 2;
-            goto done;
-        }
-        if (!machine_attach_audio_accessory(&run.h.mach, accessory)) {
-            provenance_err("[accessory] the selected model has no configured analog connector\n");
-            status = 2;
-            goto done;
-        }
+    if (cfg->audio_accessory && !boot_trace_attach_audio(&run, cfg->audio_accessory)) {
+        provenance_err("[accessory] unsupported AUDIO_ACCESSORY for this phone. Use none, "
+                       "headset or handsfree. The 5510 with MU4 also accepts stereo and "
+                       "line-in, alone or comma-separated with headset.\n");
+        status = 2;
+        goto done;
     }
     if (run.ramdump_path && atexit(ramdump_on_process_exit) != 0) {
         provenance_err("[ramdump] warning: could not register fault-exit fallback\n");
@@ -8546,6 +8612,12 @@ done:
 int main(int argc, char **argv)
 {
     boot_trace_config_populate();  // one lookup per knob; use sites read cfg
+    /* Service and reset events share the capture with serial chip
+     * diagnostics. Emit complete lines before either worker starts. */
+    if (g_boot_trace_config.i2clog && setvbuf(stdout, NULL, _IOLBF, BUFSIZ)) {
+        provenance_err("[i2c] could not enable line buffering for the trace\n");
+        return 2;
+    }
 #ifdef DCT3_SDL
     const char *worker = g_boot_trace_config.gui_mcu_worker;
     if (worker && !strcmp(worker, "1")) {

@@ -96,6 +96,7 @@ Dsp54BridgeTimedOutputStatus dsp54_bridge_timed_output_program(
      * snapshots their current values, including an incomplete tuple, without
      * consuming or implicitly invalidating the latches. */
     state->pending = 1u;
+    state->pending_p0c5 = 0u;
     state->deadline_valid = 0u;
     state->deadline_rtc_mono = 0u;
     return timed_output_deadline_update(state, counter, rtc_mono);
@@ -121,12 +122,14 @@ int dsp54_bridge_timed_output_take_due(
         .p31 = state->pending_p31,
         .p32 = state->pending_p32,
         .valid_mask = state->pending_valid_mask,
+        .p0c5 = state->pending_p0c5,
         .deadline_rtc_mono = state->deadline_rtc_mono,
         .delivery_rtc_mono = rtc_mono,
         .generation = state->generation,
     };
     /* One-shot branch hypothesis: consume one immutable captured tuple. */
     state->pending = 0u;
+    state->pending_p0c5 = 0u;
     state->deadline_valid = 0u;
     return 1;
 }

@@ -16,7 +16,7 @@ active_deadline(const Dsp54AccessoryPort *port)
         if (frame && frame->start < serial && !port->external->rx_due)
             serial = frame->start;
         const uint64_t rejoin = dsp54_mu4_rejoin_deadline(port->external);
-        if (rejoin < serial)
+        if (rejoin < serial && !mu4_board_has_u301(controller->board))
             serial = rejoin;
     }
     if (controller->board) {
@@ -31,8 +31,11 @@ active_deadline(const Dsp54AccessoryPort *port)
         if (controller->count && (controller->reply_due < powerup ||
             (!link->powerup_due && !dsp54_mu4_key_turn(controller, powerup))))
             powerup = controller->reply_due;
-        else if (!controller->count && dsp54_mu4_controller_jack_pending(controller))
-            powerup = 0;
+        else if (!controller->count && dsp54_mu4_controller_jack_pending(controller)) {
+            const uint64_t scan = mu4_board_pins(controller->board)->jack_due;
+            if (scan < powerup)
+                powerup = scan;
+        }
     }
     return serial < powerup ? serial : powerup;
 }
@@ -74,6 +77,15 @@ bool dsp54_accessory_write(Dsp54AccessoryPort *port, uint32_t baud, uint16_t val
 static void receive_next(Dsp54AccessoryPort *port, uint32_t baud, uint64_t rtc)
 {
     DspFbus *bus = port->external;
+    Dsp54Mu4Controller *controller = &port->controller;
+    /* U301 runs from power-on and may finish a frame while AccIF is
+     * still off. The wire has no flow control. Lose the whole frame
+     * here and let the controller's UART send its ordinary retry. */
+    if (controller->count && mu4_board_has_u301(controller->board) &&
+        !port->serial.rx_started) {
+        controller->count = controller->next = 0;
+        controller->reply_due = 0;
+    }
     /* A second transmitter may start only between frames. Finish a pending
      * U301 reply or key before handing the wire to the service cable. */
     if (baud && (!bus || !bus->rx_offset)) {
@@ -105,7 +117,10 @@ static void receive_next(Dsp54AccessoryPort *port, uint32_t baud, uint64_t rtc)
  * drop words already being shifted or queued. */
 void dsp54_accessory_set_mask(Dsp54AccessoryPort *port, uint16_t mask)
 {
-    if (port->external && !(mask & DSP54_ACCIF_P1_RX))
+    if (mask & DSP54_ACCIF_P1_RX)
+        return;
+    port->serial.rx_started = true;
+    if (port->external)
         atomic_store(&port->external->rx_enabled, true);
 }
 
@@ -120,8 +135,9 @@ void dsp54_accessory_ack_rx(Dsp54AccessoryPort *port, uint32_t baud, uint64_t rt
 
 void dsp54_accessory_power_on(Dsp54AccessoryPort *port, uint32_t baud)
 {
+    port->serial.rx_started = false;
     dsp_fbus_reset_rx(port->external);
-    if (baud) {
+    if (baud && !mu4_board_has_u301(port->controller.board)) {
         port->link.startup_phase = MU4_STARTUP_REGISTRATION;
         port->link.powerup_due = MU4_REGISTRATION_RTC;
     }
