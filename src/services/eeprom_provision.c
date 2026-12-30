@@ -15,6 +15,7 @@
 #include "services/eeprom_provision.h"
 #include "services/dct3_calcul.h"
 #include "services/cobba_serial.h"
+#include "imei14.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -178,7 +179,6 @@ static int nse2_provision_sub14_sub15(struct Mad2* m, int template_src);
 static int rom4_footer_seed(const struct Mad2* m, uint8_t seed[4]);
 static int rom4_plain_digits(const uint8_t* ee, char digits[15]);
 static const char* rom4_fallback_imei(const struct Mad2* m);
-static int rom4_valid_imei14(const char* s);
 static int simlock_provision_family(struct Mad2* m, const char* tag, int verbatim,
                                      int donor_key, unsigned flid_off,
                                      unsigned siml_off);
@@ -319,7 +319,7 @@ static int nse2_provision_sub14_sub15(struct Mad2* m, int template_src) {
     if (!have_digits) {
         if (!template_src) return 0;                    // a user file keeps its genuine state
         const char* fb = rom4_fallback_imei(m);
-        if (!rom4_valid_imei14(fb)) return 0;
+        if (!imei14_valid(fb)) return 0;
         for (int i = 0; i < 7; ++i)
             init_bcd[i] = (uint8_t)(((fb[2 * i] - '0') << 4) | (fb[2 * i + 1] - '0'));
         memcpy(digits, fb, 14);
@@ -593,13 +593,6 @@ static const char* rom4_fallback_imei(const struct Mad2* m) {
     return NULL;
 }
 
-static int rom4_valid_imei14(const char* s) {
-    if (!s) return 0;
-    for (int i = 0; i < 14; ++i)
-        if (s[i] < '0' || s[i] > '9') return 0;
-    return s[14] == '\0';
-}
-
 static void provision_external_lowrec(struct Mad2* m, const EepromLowRec* lr,
                                       int template_src) {
     if (!m->model || !m->model->i2c_eeprom_size || m->model->i2c_eeprom_size < 0x40u)
@@ -632,7 +625,7 @@ static void provision_external_lowrec(struct Mad2* m, const EepromLowRec* lr,
     if (!have_digits) {
         if (!template_src) return;          // a user file keeps its genuine state
         const char* fb = rom4_fallback_imei(m);
-        if (!rom4_valid_imei14(fb)) return;
+        if (!imei14_valid(fb)) return;
         for (int i = 0; i < 7; ++i)
             init_bcd[i] = (uint8_t)(((fb[2 * i] - '0') << 4) | (fb[2 * i + 1] - '0'));
         memcpy(digits, fb, 14);

@@ -15,6 +15,7 @@
 #include "harness/arm_boot_image.h"
 
 #include "core/dct3_core.h"
+#include "core/dct3_clock.h"
 #include <mgba/internal/arm/decoder.h>
 
 static int g_pass, g_fail;
@@ -126,6 +127,81 @@ static void test_ldmstm(void) {
     CHECK_EQ("r9", dct3_reg(c, 9), 0x33);
     CHECK_EQ("r10", dct3_reg(c, 10), 0x44);
     CHECK_EQ("r6 writeback", dct3_reg(c, 6), 0x410);
+    dct3_core_destroy(c);
+}
+
+typedef struct {
+    unsigned writes, reads;
+    uint32_t addr, before, after;
+    int size;
+} TraceProbe;
+
+static void record_transfer(void* ctx, uint32_t pc, uint32_t addr, int size,
+                            uint32_t before, uint32_t after, int write) {
+    TraceProbe* p = ctx;
+    (void)pc;
+    if (write) p->writes++;
+    else p->reads++;
+    p->addr = addr;
+    p->before = before;
+    p->after = after;
+    p->size = size;
+}
+
+static void test_memory_dispatch(void) {
+    printf("[memory] bind observers between instructions\n");
+    DCT3Core* c = dct3_core_create();
+    struct ARMCore* cpu = &c->cpu;
+    struct ARMMemory* m = &cpu->memory;
+    const struct ARMMemory plain = *m;
+    TraceProbe p = {0};
+    int cycles = 0;
+
+    dct3_set_mem_trace(c, &p, record_transfer, 0);
+    CHECK("stores only keep plain loads", m->load8 == plain.load8 &&
+          m->load16 == plain.load16 && m->load32 == plain.load32 &&
+          m->loadMultiple == plain.loadMultiple);
+    CHECK("all stores observed", m->store8 != plain.store8 &&
+          m->store16 != plain.store16 && m->store32 != plain.store32 &&
+          m->storeMultiple != plain.storeMultiple);
+    dct3_write32(c, 0x400, 0x12345678);
+    m->store8(cpu, 0x401, -1, &cycles);
+    CHECK("byte write", p.size == 1 && p.before == 0x34 && p.after == 0xff);
+    m->store16(cpu, 0x402, -2, &cycles);
+    CHECK("halfword write", p.size == 2 && p.before == 0x5678 && p.after == 0xfffe);
+    m->store32(cpu, 0x400, 0x11223344, &cycles);
+    CHECK("word write", p.size == 4 && p.before == 0x12fffffe && p.after == 0x11223344);
+    CHECK_EQ("plain readback", m->load32(cpu, 0x400, &cycles), 0x11223344);
+    CHECK("only three guest writes", p.reads == 0 && p.writes == 3);
+
+    dct3_set_mem_trace(c, &p, record_transfer, 1);
+    dct3_core_reset(c);
+    CHECK("all reads remain observed across reset", m->load8 != plain.load8 &&
+          m->load16 != plain.load16 && m->load32 != plain.load32 &&
+          m->loadMultiple != plain.loadMultiple);
+    CHECK_EQ("byte read", m->load8(cpu, 0x401, NULL), 0x22);
+    CHECK("byte delivered", p.size == 1 && p.after == 0x22);
+    CHECK_EQ("halfword read", m->load16(cpu, 0x402, NULL), 0x3344);
+    CHECK("halfword delivered", p.size == 2 && p.after == 0x3344);
+    CHECK_EQ("unaligned read", m->load32(cpu, 0x401, NULL), 0x44112233);
+    CHECK("rotated word delivered", p.reads == 3 && p.addr == 0x401 &&
+          p.size == 4 && p.before == 0x44112233 && p.after == p.before);
+    cpu->gprs[0] = 0x23456789;
+    cpu->gprs[2] = 0x55667788;
+    CHECK_EQ("STM writeback", m->storeMultiple(cpu, 0x408, 5, LSM_DB, &cycles), 0x400);
+    CHECK("one event per word", p.writes == 5 && p.addr == 0x404 &&
+          p.before == 0 && p.after == 0x55667788 && p.size == 4);
+    CHECK_EQ("STM data", dct3_read32(c, 0x400), 0x23456789);
+
+    dct3_set_mem_trace(c, NULL, NULL, 1);
+    CHECK("detach restores all handlers", m->load8 == plain.load8 &&
+          m->load16 == plain.load16 && m->load32 == plain.load32 &&
+          m->loadMultiple == plain.loadMultiple && m->store8 == plain.store8 &&
+          m->store16 == plain.store16 && m->store32 == plain.store32 &&
+          m->storeMultiple == plain.storeMultiple);
+    m->storeMultiple(cpu, 0x410, 5, LSM_DB, &cycles);
+    CHECK_EQ("plain read after detach", m->load32(cpu, 0x40c, NULL), 0x55667788);
+    CHECK("no stale subscription", p.reads == 3 && p.writes == 5);
     dct3_core_destroy(c);
 }
 
@@ -294,6 +370,29 @@ static void test_psr(void) {
     CHECK_EQ("cpsr after msr 0xDF", dct3_reg(c, 2) & 0xFF, 0xDF);
     CHECK_EQ("SYS sp restored", dct3_reg(c, 3), 0x500);
     CHECK_EQ("final mode SYSTEM", dct3_mode(c), 0x1F);
+    dct3_core_destroy(c);
+}
+
+static void test_event_clock(void) {
+    static const uint32_t loop[] = { 0xEAFFFFFE }; // b .
+    DCT3Core* c = dct3_core_create();
+    load_arm(c, loop, 1, 0);
+    dct3_core_reset(c);
+    const int32_t start = c->cpu.cycles;
+    dct3_step(c);
+    const int32_t cost = c->cpu.cycles - start;
+    CHECK("branch costs cycles", cost > 0);
+    for (int32_t gap = 0; gap <= cost + 1; ++gap) {
+        const int32_t before = DCT3_EVENT_SLICE - gap;
+        c->cpu.cycles = before;
+        c->cpu.nextEvent = DCT3_EVENT_SLICE;
+        dct3_step(c);
+        CHECK_EQ("one branch across event slice",
+                 dct3_elapsed_cycles(before, c->cpu.cycles), cost);
+        CHECK_EQ("retain event overshoot", c->cpu.cycles,
+                 gap <= cost ? cost - gap : before + cost);
+        CHECK("event rescheduled in the future", c->cpu.nextEvent > c->cpu.cycles);
+    }
     dct3_core_destroy(c);
 }
 
@@ -845,7 +944,9 @@ int main(int argc, char **argv) {
     test_ldrstr();
     test_ldmstm();
     test_ldm_io();
+    test_memory_dispatch();
     test_psr();
+    test_event_clock();
     test_irq();
     test_thumb();
     test_software_exception(0, 0);

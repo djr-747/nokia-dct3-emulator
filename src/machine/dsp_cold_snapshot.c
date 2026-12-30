@@ -4,6 +4,7 @@
 #include "dsp/host/dsp_mu4_fbus.h"
 #include "machine/dsp_cold_internal.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 /* The ROM4 decoder selector occupies former neighbour-BCCH padding. */
@@ -121,7 +122,7 @@ enum {
 size_t cold_snapshot_size(void *context)
 {
     const ColdBoot *boot = context;
-    return boot && (boot->mu4_controller.board || boot->fbus) ? 0 : sizeof(ColdSnapshot);
+    return boot && (boot->mu4_controller.board || boot->fbus || boot->irda.wire) ? 0 : sizeof(ColdSnapshot);
 }
 
 static size_t cold_before_voice_replay(void)
@@ -251,8 +252,70 @@ static bool cold_sound_meter_valid(const DspRom6SoundMeterSession *meter, uint16
             (meter->pending_level >= 47u && meter->pending_level <= 119u));
 }
 
-int cold_snapshot_load(void *context, const void *in, size_t size,
-                              const DspHostServices *svc)
+static void cold_snapshot_install(void *context, void *data, const DspHostServices *svc)
+{
+    ColdBoot *boot = context;
+    (void)svc;
+    const ColdSnapshot *snapshot = data;
+    const unsigned format = snapshot->format;
+    const ColdState *state = &snapshot->state;
+    const DspBootSpeechTx *speech_tx = &snapshot->speech_tx;
+    boot->state = *state;
+    boot->resident_bus_quiet = false;
+    boot->tone = snapshot->tone;
+    boot->speech = snapshot->speech;
+    boot->speech_tx = snapshot->speech_tx;
+    boot->speech_wave_due = snapshot->speech_wave_due;
+    boot->csd_rx = snapshot->csd_rx;
+    boot->csd_tx = snapshot->csd_tx;
+    boot->aux_control = snapshot->aux_control;
+    boot->rom4_gain = snapshot->rom4_gain;
+    boot->candidate_tone = snapshot->candidate_tone;
+    boot->mu4_powerup_due = snapshot->mu4_powerup_due;
+    boot->mu4_startup_phase = snapshot->mu4_startup_phase;
+    boot->mu4_keys = snapshot->mu4_keys;
+    if (format < COLD_SNAPSHOT_PRE_MANUAL_DCS && boot->version == 4 && snapshot->speech.next_frame) {
+        /* Base the migrated route on the last saved firmware controls.
+         * Old snapshots cannot restore filter history that was never stored. */
+        dsp_rom4_speech_gain_configure(&boot->rom4_gain,
+            state->shared[ROM4_AUDIO_CONTROL], state->shared[ROM4_AUDIO_ROUTE_VOLUME],
+            (state->receiver.rom4_grant.logical_channel & 0xf8u) == 0xc0u);
+        dsp_rom4_speech_gain_start(&boot->rom4_gain);
+    }
+    boot->aux_parameters = snapshot->aux_parameters;
+    boot->rom6_tx_control = (DspBootRom6TxControl){
+        .access_ramp = snapshot->rom6_access_ramp,
+        .traffic_secondary = snapshot->rom6_traffic_secondary,
+        .traffic_ramp = snapshot->rom6_traffic_ramp,
+    };
+    boot->rom6_short_service_flags = snapshot->rom6_short_service_flags;
+    boot->sound_meter = snapshot->sound_meter;
+    boot->rom6_paging_setup = snapshot->rom6_paging_setup;
+    boot->rom6_aux_setup = snapshot->rom6_aux_setup;
+    if (format <= COLD_SNAPSHOT_PRE_SPEECH_WAVE && speech_tx->edge) {
+        /* The old format stored either a stage or a wave edge in one field. */
+        boot->speech_wave_due = speech_tx->deadline;
+        uint64_t close = speech_tx->deadline;
+        if (speech_tx->edge == 1)
+            (void)dsp_boot_radio_speech_edge(&state->receiver, boot->version, &close, 1);
+        (void)dsp_boot_radio_speech_edge(&state->receiver, boot->version, &close, 2);
+        boot->speech_tx.deadline = close;
+    }
+    boot->voice = snapshot->voice;
+    boot->voice_template = snapshot->voice_template;
+    boot->voice_playback = snapshot->voice_playback;
+    boot->voice_transport = snapshot->voice_transport;
+    boot->voice_recognition = snapshot->voice_recognition;
+    boot->voice_banks = snapshot->voice_banks;
+    boot->voice_scoring = snapshot->voice_scoring;
+    boot->owner->dsp_event_halted = cold_phase_halted(state->phase);
+    boot->hint = false;
+    boot->mdi_consumed = false;
+    boot->mdi_reply = false;
+}
+
+int cold_snapshot_prepare(void *context, const void *in, size_t size,
+                          const DspHostServices *svc, DspSnapshotRestore *out)
 {
     ColdBoot *boot = context;
     (void)svc;
@@ -573,59 +636,18 @@ int cold_snapshot_load(void *context, const void *in, size_t size,
         copy->count > DSP_HPI_WORD_COUNT - copy->source || copy->dest > UINT16_MAX ||
         copy->count > UINT16_MAX + 1u - copy->dest)
         return -1;
-    boot->state = *state;
-    boot->resident_bus_quiet = false;
-    boot->tone = snapshot.tone;
-    boot->speech = snapshot.speech;
-    boot->speech_tx = snapshot.speech_tx;
-    boot->speech_wave_due = snapshot.speech_wave_due;
-    boot->csd_rx = snapshot.csd_rx;
-    boot->csd_tx = snapshot.csd_tx;
-    boot->aux_control = snapshot.aux_control;
-    boot->rom4_gain = snapshot.rom4_gain;
-    boot->candidate_tone = snapshot.candidate_tone;
-    boot->mu4_powerup_due = snapshot.mu4_powerup_due;
-    boot->mu4_startup_phase = snapshot.mu4_startup_phase;
-    boot->mu4_keys = snapshot.mu4_keys;
-    if (format < COLD_SNAPSHOT_PRE_MANUAL_DCS && boot->version == 4 && speech->next_frame) {
-        /* Base the migrated route on the last saved firmware controls.
-         * Old snapshots cannot restore filter history that was never stored. */
-        dsp_rom4_speech_gain_configure(&boot->rom4_gain,
-            state->shared[ROM4_AUDIO_CONTROL], state->shared[ROM4_AUDIO_ROUTE_VOLUME],
-            (grant->logical_channel & 0xf8u) == 0xc0u);
-        dsp_rom4_speech_gain_start(&boot->rom4_gain);
-    }
-    boot->aux_parameters = snapshot.aux_parameters;
-    boot->rom6_tx_control = (DspBootRom6TxControl){
-        .access_ramp = snapshot.rom6_access_ramp,
-        .traffic_secondary = snapshot.rom6_traffic_secondary,
-        .traffic_ramp = snapshot.rom6_traffic_ramp,
-    };
-    boot->rom6_short_service_flags = snapshot.rom6_short_service_flags;
-    boot->sound_meter = snapshot.sound_meter;
-    boot->rom6_paging_setup = snapshot.rom6_paging_setup;
-    boot->rom6_aux_setup = snapshot.rom6_aux_setup;
-    if (format <= COLD_SNAPSHOT_PRE_SPEECH_WAVE && speech_tx->edge) {
-        /* The old format stored either a stage or a wave edge in one field. */
-        boot->speech_wave_due = speech_tx->deadline;
-        uint64_t close = speech_tx->deadline;
-        if (speech_tx->edge == 1)
-            (void)dsp_boot_radio_speech_edge(&state->receiver, boot->version, &close, 1);
-        (void)dsp_boot_radio_speech_edge(&state->receiver, boot->version, &close, 2);
-        boot->speech_tx.deadline = close;
-    }
-    boot->voice = snapshot.voice;
-    boot->voice_template = snapshot.voice_template;
-    boot->voice_playback = snapshot.voice_playback;
-    boot->voice_transport = snapshot.voice_transport;
-    boot->voice_recognition = snapshot.voice_recognition;
-    boot->voice_banks = snapshot.voice_banks;
-    boot->voice_scoring = snapshot.voice_scoring;
-    boot->owner->dsp_event_halted = cold_phase_halted(state->phase);
-    boot->hint = false;
-    boot->mdi_consumed = false;
-    boot->mdi_reply = false;
+    ColdSnapshot *saved = malloc(sizeof *saved);
+    if (!saved)
+        return -1;
+    *saved = snapshot;
+    *out = (DspSnapshotRestore){saved, cold_snapshot_install, free};
     return 0;
+}
+
+int cold_snapshot_load(void *context, const void *in, size_t size,
+                       const DspHostServices *svc)
+{
+    return dsp_snapshot_load_now(cold_snapshot_prepare, context, in, size, svc);
 }
 
 #endif

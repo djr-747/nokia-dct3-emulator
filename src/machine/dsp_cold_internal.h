@@ -81,6 +81,16 @@ typedef struct DspBootSpeechTx {
     uint8_t edge;
 } DspBootSpeechTx;
 
+/* Only an attached peer needs shift and de-framing state. The mode
+ * itself is kept in PA36, including across a disconnected checkpoint. */
+typedef struct {
+    struct DspIrda *wire;
+    uint64_t rx_due, tx_due, report_due;
+    unsigned length;
+    bool collecting, escaped, pending;
+    uint8_t bytes[DSP_BOOT_SWEEP_REPORT_BYTES + 2];
+} DspColdIrda;
+
 typedef struct ColdBoot {
     DspEventWorker *worker;
     Dct3Machine *owner;
@@ -129,7 +139,14 @@ typedef struct ColdBoot {
     Mu4FbusKeys mu4_keys;
     Dsp54Mu4Controller mu4_controller;
     struct DspFbus *fbus;
+    DspColdIrda irda;
+    bool irda_vr1_on;
 } ColdBoot;
+
+static inline bool dsp_cold_sir(const ColdBoot *boot)
+{
+    return (boot->state.mdi.parallel.latch[DSP54_ACCIF_CONTROL - 0x30] & DSP54_ACCIF_SIR) != 0;
+}
 
 static inline bool dsp_boot_traffic_logical(uint8_t logical)
 {
@@ -168,6 +185,15 @@ void dsp_cold_rom4_report(ColdBoot *boot, uint64_t now);
 void dsp_cold_rom6_serving_report(ColdBoot *boot, uint64_t now);
 bool dsp_cold_mu4_key(void *context, const DspHostServices *svc, uint8_t raw, bool down);
 bool dsp_cold_mu4_attach(void *context, struct Mu4Board *board);
+bool dsp_cold_serial_control(ColdBoot *boot, uint64_t due);
+void dsp_cold_serial_receive(ColdBoot *boot, uint64_t now);
+uint64_t dsp_cold_serial_deadline(const ColdBoot *boot);
+void dsp_cold_irda_power(void *context, bool on);
+bool dsp_cold_irda_attach(void *context, struct DspIrda *wire);
+void dsp_cold_irda_off(ColdBoot *boot);
+bool dsp_cold_irda_take(ColdBoot *boot, uint64_t now);
+uint64_t dsp_cold_irda_deadline(const DspColdIrda *ir);
+void dsp_cold_irda_receive(ColdBoot *boot, uint64_t now);
 bool dsp_cold_fbus_attach(void *context, struct DspFbus *bus);
 bool dsp_cold_fbus_take(uint16_t *shared);
 void dsp_cold_fbus_transmit(ColdBoot *boot, unsigned head, uint64_t now);
@@ -201,6 +227,8 @@ void dsp_cold_submit(ColdBoot *boot, const DspHostServices *svc, ColdEventKind k
 size_t cold_snapshot_size(void *context);
 bool cold_snapshot_accepts_size(void *context, size_t size);
 int cold_snapshot_save(void *context, void *out, size_t size);
+int cold_snapshot_prepare(void *context, const void *in, size_t size,
+                           const DspHostServices *svc, DspSnapshotRestore *out);
 int cold_snapshot_load(void *context, const void *in, size_t size,
                         const DspHostServices *svc);
 

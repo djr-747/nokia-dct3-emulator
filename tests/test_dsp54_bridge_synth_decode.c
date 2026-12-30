@@ -8,21 +8,32 @@ static int failures;
 
 static char scan_clock_last_burst(Dsp54BridgeCtx *c, uint16_t arfcn)
 {
-    CobbaRfState *rf = c->tick_svc.radio.rf;
-    char tag = '-';
-    unsigned guard = 0u;
-    dsp54_bridge_rf_produce_window(
-        rf, arfcn, 0u, DSP54_RF_PRODUCER_TRIGGER_FRAME_EDGE);
-    /* Drain the whole FIFO and report the newest word: a single sample would
-     * still observe the previous window's not-yet-consumed words. */
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
-    CHECK(cobba_rf_fifo_count(&cobba_owner) == 32u);
-    while (cobba_rf_fifo_count(&cobba_owner) > 0u && guard++ < 128u) {
-        CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(rf);
-        (void)cobba_rf_sample(&cobba_owner2, arfcn);
-        tag = rf->handset.last_sample_src_burst;
-    }
+    char tag;
+    int peak;
+    CHECK(bridge_test_read_window(c, arfcn, &tag, &peak));
     return tag;
+}
+
+/* NSE-1 v5.30 writes the low divider word at P31 and the 0030 tag at
+ * P32. The legacy IF offset is 5030. Exercise the decoder that actually
+ * drives the receiver, including both edges of its 10-bit channel range. */
+static void test_legacy_synth_pair(void)
+{
+    uint16_t channel = UINT16_MAX;
+    CHECK(!dsp54_rf_synth_decode(RF_SYNTH_LEGACY, 0, 0x2A04u, 0x0006u, &channel));
+    CHECK(!dsp54_rf_synth_decode(RF_SYNTH_LEGACY, 0, 0x2727u, 0x0020u, &channel));
+    CHECK(!dsp54_rf_synth_decode(RF_SYNTH_LEGACY, 0, 0x2725u, 0x0030u, &channel));
+    CHECK(channel == UINT16_MAX);
+    CHECK(dsp54_rf_synth_decode(RF_SYNTH_LEGACY, 0, 0x2726u, 0x0030u, &channel));
+    CHECK(channel == 0u);
+    CHECK(dsp54_rf_synth_decode(RF_SYNTH_LEGACY, 0, 0x2727u, 0x0030u, &channel));
+    CHECK(channel == 1u);
+    CHECK(dsp54_rf_synth_decode(RF_SYNTH_LEGACY, 0, 0x2728u, 0x0030u, &channel));
+    CHECK(channel == 2u);
+    CHECK(dsp54_rf_synth_decode(RF_SYNTH_LEGACY, 0, 0x2F25u, 0x0030u, &channel));
+    CHECK(channel == 1023u);
+    CHECK(!dsp54_rf_synth_decode(RF_SYNTH_LEGACY, 0, 0x2F26u, 0x0030u, &channel));
+    CHECK(channel == 1023u);
 }
 
 static void test_port3_readback_latch(void)
@@ -87,23 +98,6 @@ static void test_port3_readback_latch(void)
     c54x_port_write(c, 0x03u, 0x0001u);
     c54x_port_write(c, 0x03u, 0x0000u);
     CHECK(c->port4_latch == 0u);
-
-    /* The external P31/P32 divider pair identifies receiver channels without
-     * consulting DSP-private state. Unrelated shared-port words are rejected. */
-    {
-        uint16_t channel = UINT16_MAX;
-        CHECK(!mad2_dsp_c54x_test_synth_pair_channel(
-                  0x2A04u, 0x0006u, &channel));
-        CHECK(channel == UINT16_MAX);
-        CHECK(mad2_dsp_c54x_test_synth_pair_channel(
-                  0x2727u, 0x0030u, &channel));
-        CHECK(channel == 1u);
-        CHECK(mad2_dsp_c54x_test_synth_pair_channel(
-                  0x2728u, 0x0030u, &channel));
-        CHECK(channel == 2u);
-        CHECK(!mad2_dsp_c54x_test_synth_pair_channel(
-                  0x2727u, 0x0020u, &channel));
-    }
 
     machine_dsp_backend_reset(&mach, mad2_active_dsp(m));
     /* Reset zeroes the ctx envelope including the services cache; dispatch
@@ -185,7 +179,6 @@ static void test_dualband_synth_port_ordering(void)
     Dct3Machine mach;
     Mad2 *m = &mach.mad2;
     Dsp54BridgeCtx *c;
-    DspHostServices svc;
     CobbaRfState *rf;
 
     setenv("DSP54_COSIM", "1", 1);
@@ -193,10 +186,9 @@ static void test_dualband_synth_port_ordering(void)
     c = (Dsp54BridgeCtx *)m->dsp_backend;
     dsp54_bridge_bind_synthetic_rom4_contract(&mach, c);
     c->tick_svc = machine_dsp_tick_services(&mach);
-    svc = machine_dsp_services(&mach);
-    rf = svc.radio.rf;
-    CHECK(c != NULL && rf != NULL);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
+    rf = &mach.cobba_rf;
+    CobbaRfOwner cobba_owner = cobba_rf_owner_from_radio(&c->tick_svc.radio);
+    CHECK(cobba_owner.state == rf);
     CHECK(cobba_rf_enabled(&cobba_owner));
     rf->radio.on = 1;
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
@@ -240,7 +232,6 @@ static void test_synth_tx_selector_pair_skips_rx_retune(void)
     Dct3Machine mach;
     Mad2 *m = &mach.mad2;
     Dsp54BridgeCtx *c;
-    DspHostServices svc;
     CobbaRfState *rf;
     uint16_t save1931, save194a, save194b, save216c;
     Dsp54 *savedsp;
@@ -254,10 +245,9 @@ static void test_synth_tx_selector_pair_skips_rx_retune(void)
     if (!c || !c->dsp)
         return;
     c->tick_svc = machine_dsp_tick_services(&mach);
-    svc = machine_dsp_services(&mach);
-    rf = svc.radio.rf;
-    CHECK(rf != NULL);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
+    rf = &mach.cobba_rf;
+    CobbaRfOwner cobba_owner = cobba_rf_owner_from_radio(&c->tick_svc.radio);
+    CHECK(cobba_owner.state == rf);
     CHECK(cobba_rf_enabled(&cobba_owner));
     rf->radio.on = 1;
     CHECK(!dsp54_rf_synth_port_write(c, 0x0Cu, 0x0010u));
@@ -325,10 +315,10 @@ static void test_synth_tx_selector_pair_skips_rx_retune(void)
     if (!c || !c->dsp)
         return;
     c->tick_svc = machine_dsp_tick_services(&mach);
-    svc = machine_dsp_services(&mach);
-    rf = svc.radio.rf;
-    CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(rf);
-    CHECK(rf != NULL && cobba_rf_enabled(&cobba_owner2));
+    rf = &mach.cobba_rf;
+    CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_radio(&c->tick_svc.radio);
+    CHECK(cobba_owner2.state == rf);
+    CHECK(cobba_rf_enabled(&cobba_owner2));
     rf->radio.on = 1;
     save1931 = dsp54_data_peek(c->dsp, 0x1931u);
     save194a = dsp54_data_peek(c->dsp, 0x194Au);
@@ -356,7 +346,6 @@ static void test_legacy_synth_camped_tx_swallow(void)
     Dct3Machine mach;
     Mad2 *m = &mach.mad2;
     Dsp54BridgeCtx *c;
-    DspHostServices svc;
     CobbaRfState *rf;
     uint16_t save1931, save194a, save194b, save216c;
 
@@ -368,10 +357,9 @@ static void test_legacy_synth_camped_tx_swallow(void)
     if (!c || !c->dsp)
         return;
     c->tick_svc = machine_dsp_tick_services(&mach);
-    svc = machine_dsp_services(&mach);
-    rf = svc.radio.rf;
-    CHECK(rf != NULL);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
+    rf = &mach.cobba_rf;
+    CobbaRfOwner cobba_owner = cobba_rf_owner_from_radio(&c->tick_svc.radio);
+    CHECK(cobba_owner.state == rf);
     CHECK(cobba_rf_enabled(&cobba_owner));
     rf->radio.on = 1;
     save1931 = dsp54_data_peek(c->dsp, 0x1931u);
@@ -435,7 +423,6 @@ static void test_dualband_synth_tx_pair_swallow_on_invalid_decode(void)
     Dct3Machine mach;
     Mad2 *m = &mach.mad2;
     Dsp54BridgeCtx *c;
-    DspHostServices svc;
     CobbaRfState *rf;
     uint16_t save1931, save194a, save194b, save216c;
 
@@ -448,10 +435,9 @@ static void test_dualband_synth_tx_pair_swallow_on_invalid_decode(void)
     if (!c || !c->dsp)
         return;
     c->tick_svc = machine_dsp_tick_services(&mach);
-    svc = machine_dsp_services(&mach);
-    rf = svc.radio.rf;
-    CHECK(rf != NULL);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
+    rf = &mach.cobba_rf;
+    CobbaRfOwner cobba_owner = cobba_rf_owner_from_radio(&c->tick_svc.radio);
+    CHECK(cobba_owner.state == rf);
     CHECK(cobba_rf_enabled(&cobba_owner));
     rf->radio.on = 1;
     /* TCH band state: P0C bit4 clear while TX pairs program. */
@@ -628,7 +614,6 @@ static void test_nsk_nsb_synth_tx_swallow(void)
     Dct3Machine mach;
     Mad2 *m = &mach.mad2;
     Dsp54BridgeCtx *c;
-    DspHostServices svc;
     CobbaRfState *rf;
     uint16_t save1931, save194a, save194b, save216c;
     Dsp54 *savedsp;
@@ -642,10 +627,9 @@ static void test_nsk_nsb_synth_tx_swallow(void)
     if (!c || !c->dsp)
         return;
     c->tick_svc = machine_dsp_tick_services(&mach);
-    svc = machine_dsp_services(&mach);
-    rf = svc.radio.rf;
-    CHECK(rf != NULL);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
+    rf = &mach.cobba_rf;
+    CobbaRfOwner cobba_owner = cobba_rf_owner_from_radio(&c->tick_svc.radio);
+    CHECK(cobba_owner.state == rf);
     CHECK(cobba_rf_enabled(&cobba_owner));
     rf->radio.on = 1;
     /* Capture P0C as the ROM holds it during the DCS scan (bit4 clear). */
@@ -716,10 +700,10 @@ static void test_nsk_nsb_synth_tx_swallow(void)
     if (!c || !c->dsp)
         return;
     c->tick_svc = machine_dsp_tick_services(&mach);
-    svc = machine_dsp_services(&mach);
-    rf = svc.radio.rf;
-    CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(rf);
-    CHECK(rf != NULL && cobba_rf_enabled(&cobba_owner2));
+    rf = &mach.cobba_rf;
+    CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_radio(&c->tick_svc.radio);
+    CHECK(cobba_owner2.state == rf);
+    CHECK(cobba_rf_enabled(&cobba_owner2));
     rf->radio.on = 1;
     CHECK(!dsp54_rf_synth_port_write(c, 0x0Cu, 0x0021u));
     save1931 = dsp54_data_peek(c->dsp, 0x1931u);
@@ -766,7 +750,6 @@ static void test_synth_tx_lock_only_releases_stale_lock(void)
     Dct3Machine mach;
     Mad2 *m = &mach.mad2;
     Dsp54BridgeCtx *c;
-    DspHostServices svc;
     CobbaRfState *rf;
     uint16_t save1931, save194a, save194b, save216c;
     uint16_t meas_a, meas_b, agc, status, reg5, reg6, done195d;
@@ -780,10 +763,9 @@ static void test_synth_tx_lock_only_releases_stale_lock(void)
     if (!c || !c->dsp)
         return;
     c->tick_svc = machine_dsp_tick_services(&mach);
-    svc = machine_dsp_services(&mach);
-    rf = svc.radio.rf;
-    CHECK(rf != NULL);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
+    rf = &mach.cobba_rf;
+    CobbaRfOwner cobba_owner = cobba_rf_owner_from_radio(&c->tick_svc.radio);
+    CHECK(cobba_owner.state == rf);
     CHECK(cobba_rf_enabled(&cobba_owner));
     rf->radio.on = 1;
     CHECK(!dsp54_rf_synth_port_write(c, 0x0Cu, 0x0010u));
@@ -900,7 +882,6 @@ static void test_synth_tune_reseeds_with_mapping(void)
     Dct3Machine mach;
     Mad2 *m = &mach.mad2;
     Dsp54BridgeCtx *c;
-    DspHostServices svc;
     CobbaRfState *rf;
     RfSynthModel model;
     uint16_t lo_a, lo_b, ch_a, ch_b;
@@ -910,10 +891,9 @@ static void test_synth_tune_reseeds_with_mapping(void)
     c = (Dsp54BridgeCtx *)m->dsp_backend;
     dsp54_bridge_bind_synthetic_rom4_contract(&mach, c);
     c->tick_svc = machine_dsp_tick_services(&mach);
-    svc = machine_dsp_services(&mach);
-    rf = svc.radio.rf;
-    CHECK(c != NULL && rf != NULL);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
+    rf = &mach.cobba_rf;
+    CobbaRfOwner cobba_owner = cobba_rf_owner_from_radio(&c->tick_svc.radio);
+    CHECK(cobba_owner.state == rf);
     CHECK(cobba_rf_enabled(&cobba_owner));
     rf->radio.on = 1;
     rf->radio.rx_assignment.valid = 0u;
@@ -944,7 +924,6 @@ static void test_synth_tune_skips_install_without_mapping(void)
     Dct3Machine mach;
     Mad2 *m = &mach.mad2;
     Dsp54BridgeCtx *c;
-    DspHostServices svc;
     CobbaRfState *rf;
     RfSynthModel model;
     uint16_t lo_a, lo_b, ch_a, ch_b;
@@ -954,10 +933,9 @@ static void test_synth_tune_skips_install_without_mapping(void)
     c = (Dsp54BridgeCtx *)m->dsp_backend;
     dsp54_bridge_bind_synthetic_rom4_contract(&mach, c);
     c->tick_svc = machine_dsp_tick_services(&mach);
-    svc = machine_dsp_services(&mach);
-    rf = svc.radio.rf;
-    CHECK(c != NULL && rf != NULL);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
+    rf = &mach.cobba_rf;
+    CobbaRfOwner cobba_owner = cobba_rf_owner_from_radio(&c->tick_svc.radio);
+    CHECK(cobba_owner.state == rf);
     CHECK(cobba_rf_enabled(&cobba_owner));
     rf->radio.on = 1;
     rf->radio.rx_assignment.valid = 0u;
@@ -983,6 +961,7 @@ static void test_synth_tune_skips_install_without_mapping(void)
 
 int dsp54_bridge_synth_decode_contract_tests(void)
 {
+    test_legacy_synth_pair();
     test_port3_readback_latch();
     test_dualband_synth_decode();
     test_dualband_synth_port_ordering();

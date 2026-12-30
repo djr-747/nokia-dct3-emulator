@@ -209,7 +209,7 @@ void cobba_rf_contract_state(CobbaRfOwner *o, CobbaRfContractState *out)
     CobbaRfState *rf = o->state;
     CobbaRfContractSource src;
 
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (!out)
         return;
     rf_refresh_air_cursor(&rf->bts, &rf->radio, rf->bts_on, rf->bts_phase_qs);

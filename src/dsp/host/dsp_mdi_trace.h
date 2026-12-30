@@ -3,6 +3,19 @@
 
 #include <stdint.h>
 
+/* One coherent read of the four hardware ring cursors.  The values are
+ * absolute word indices (MDISND tail/head, then MDIRCV tail/head).  A bridge
+ * may acquire this once at its host-tick boundary and let several observers
+ * consume the same sample; this keeps diagnostic and production edge logic
+ * from issuing duplicate HPI reads. */
+typedef struct MdiCursorSnapshot {
+    uint16_t snd_tail;
+    uint16_t snd_head;
+    uint16_t rcv_tail;
+    uint16_t rcv_head;
+    uint8_t valid;
+} MdiCursorSnapshot;
+
 /* Value-only records for the shared MDI transport observer.  The DSP/MDI
  * sampler owns cursor arithmetic and ring reads; this port carries a copied
  * record to the harness formatter without exposing ring memory or machine

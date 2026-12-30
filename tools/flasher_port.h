@@ -12,6 +12,7 @@ enum FlasherAction { FLASHER_FAILED = -1, FLASHER_CONTINUE, FLASHER_HOLD, FLASHE
 FlasherPort *flasher_port_open(const char *number, const char *model, uint8_t asic,
                               int external_vpp, int hold);
 int flasher_port_held(const FlasherPort *port);
+int flasher_port_take_watchdog(FlasherPort *port);
 const char *flasher_port_status(const FlasherPort *port);
 int flasher_port_release_idle(FlasherPort *port);
 enum FlasherAction flasher_port_step(FlasherPort *port, FlashState *chip, uint8_t *ram,

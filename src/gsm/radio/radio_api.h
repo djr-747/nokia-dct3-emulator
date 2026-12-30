@@ -43,15 +43,19 @@ void cobba_rf_tx_lanes_shared_data_write(GsmBtsState *bts,
                                          uint16_t addr,
                                          uint16_t old_val,
                                          uint16_t new_val);
-/* Publish one complete, already-coded xCCH block through the same typed lane
- * FIFO used by native P39 output.  The stamped entry is the production seam:
- * its immutable P39 candidate stamp carries the local-to-air origin. */
+/* Compatibility fixtures can publish with only the host cycle. */
 int cobba_rf_tx_lanes_publish_coded_xcch(
     CobbaRfOwner *owner,
     const uint8_t lanes[COBBA_RF_TX_LANES][114], uint64_t generation,
     uint32_t assignment_generation, uint32_t assignment_config_epoch,
     uint32_t native_config_epoch, uint64_t host_cycle);
-/* Compatibility fixture seam; production must use the stamped entry above. */
+/* Check the assignment before taking a producer's pending block.
+ * Zero means eligible. A failure is a COBBA_RF_TX_CODED_DROP_* reason. */
+unsigned cobba_rf_coded_assignment_issue(const GsmBtsRxAssignment *a);
+void cobba_rf_reject_coded_block(CobbaRfOwner *owner, const GsmBtsRxAssignment *a,
+                                 const CobbaRfTxCandidateStamp *stamp, uint32_t generation,
+                                 unsigned kind, unsigned reason, unsigned peek_status);
+/* Publish an xCCH block with its original local-to-air timing. */
 int cobba_rf_tx_lanes_publish_coded_xcch_stamped(
     CobbaRfOwner *owner,
     const uint8_t lanes[COBBA_RF_TX_LANES][114], uint64_t generation,

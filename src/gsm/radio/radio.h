@@ -105,8 +105,8 @@ struct CobbaRadio {
     /* PLUSSA/CRFU receiver window opens 56 QS after TS0 origin; HAGAR opens
      * at zero. Projected from ModelProfile.rf_topology at machine setup. */
     uint8_t legacy_rf_rx_window;
-    /* Off-channel dwells hear noise instead of the exact-zero floor.
-     * Projected from ModelProfile.rf_offchannel_noise at machine setup. */
+    /* Supply the receiver floor for vacant channels during timed dwells.
+     * The board projection sets this before lazy RF initialization. */
     uint8_t rf_offchannel_noise;
     /* Independent scheduled CCCH remains on air before receiver lock. */
     uint8_t independent_ccch;
@@ -337,18 +337,17 @@ struct CobbaHandset {
     uint32_t last_sample_capture_epoch, last_sample_capture_index;
     int last_sample_from_capture;
     char last_sample_src_burst, last_sample_src_lane;
-    unsigned last_sample_prov_index;
+    unsigned reserved_prov_index;  /* Reserved until the MCORE layout change. */
     uint32_t fifo_block_generation;
-    /* Synthesizer tap: the ARFCN the RF PLL was last programmed to
-     * (0xFFFF = never). `synthtap` (DSP54_RF_CHTAP=synth) makes it
-     * authoritative; OFF (default) the bridge's cell tap still supplies
-     * the channel. Plus carrier/assign policy knobs, the CHFORCE override,
-     * synth event counters, and the capture setup swap image (Phase 9.7b);
-     * transient, never serialized. */
+    /* Last programmed RX channel (0xFFFF before the first tune).
+     * DSP54_RF_CHTAP=synth selects this over the bridge tap. The tap,
+     * policy, counters and capture swap image are transient. */
     uint16_t synth_arfcn;
     /* ADC gain defaults to unity and applies to future samples. */
     uint32_t rx_gain_q15;
     uint8_t rx_gain_valid;
+    /* A decoded receiver PLL must select a channel before it can hear a cell. */
+    uint8_t rx_requires_tune;
     int synthtap;
     int synth_discriminator;
     int continuous_carrier;

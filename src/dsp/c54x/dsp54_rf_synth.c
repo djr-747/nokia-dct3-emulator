@@ -236,6 +236,26 @@ static Dsp54Rom6RxPath rom6_rx_path_from_config(uint16_t config)
     }
 }
 
+int dsp54_rf_synth_rom6_profile_valid(Dsp54Rom6RxProfile profile)
+{
+    return (profile.high_base == DSP54_HAGAR_XD4 || profile.high_base == DSP54_HAGAR_PCS_BASE) &&
+           rom6_rx_path_from_config(profile.gsm_path) == DSP54_ROM6_RX_GSM900 &&
+           rom6_rx_path_from_config(profile.high_path) == DSP54_ROM6_RX_DCS1800;
+}
+
+Dsp54Rom6RxProfile dsp54_rf_synth_rom6_profile(const uint16_t *data, unsigned words)
+{
+    /* Resident block 2 signature in DSP data space. The 4A80 switch
+     * settings alone cannot distinguish PCS from DCS. Check the two
+     * divider bases and the direction of both receive paths together. */
+    enum { GSM_BASE = 0x3e7f, HIGH_BASE = 0x3ed4, GSM_PATH = 0x3f0f, HIGH_PATH = 0x3f10 };
+    if (!data || words <= HIGH_PATH || data[GSM_BASE] != DSP54_HAGAR_X7F)
+        return (Dsp54Rom6RxProfile){0};
+
+    const Dsp54Rom6RxProfile profile = {data[HIGH_BASE], data[GSM_PATH], data[HIGH_PATH]};
+    return dsp54_rf_synth_rom6_profile_valid(profile) ? profile : (Dsp54Rom6RxProfile){0};
+}
+
 Dsp54Rom6SynthResult dsp54_rf_synth_rom6_resolve(
     const Dsp54Rom6SynthState *state)
 {
@@ -343,26 +363,26 @@ int dsp54_rf_synth_rom6_deliver(Dsp54Rom6SynthState *state,
     return 1;
 }
 
-Dsp54Rom6RxEffect dsp54_rf_synth_pll_effect(const Dsp54Rom6SynthResult *result)
+DspRadioRxEffect dsp54_rf_synth_pll_effect(const Dsp54Rom6SynthResult *result)
 {
     if (result->status == DSP54_ROM6_SYNTH_RESOLVED)
-        return (Dsp54Rom6RxEffect){
-            .kind = DSP54_ROM6_RX_EFFECT_TUNE, .channel = result->channel,
+        return (DspRadioRxEffect){
+            .kind = DSP_RADIO_RX_TUNE, .channel = result->channel,
         };
     if (result->status == DSP54_ROM6_SYNTH_NO_MATCH)
-        return (Dsp54Rom6RxEffect){ .kind = DSP54_ROM6_RX_EFFECT_NO_CARRIER };
-    return (Dsp54Rom6RxEffect){ .kind = DSP54_ROM6_RX_EFFECT_UNTUNE };
+        return (DspRadioRxEffect){ .kind = DSP_RADIO_RX_NO_CARRIER };
+    return (DspRadioRxEffect){ .kind = DSP_RADIO_RX_UNTUNE };
 }
 
-Dsp54Rom6RxEffect dsp54_rf_synth_rom6_rx_effect(
+DspRadioRxEffect dsp54_rf_synth_rom6_rx_effect(
     const Dsp54Rom6SynthState *state, uint16_t hi,
     const Dsp54Rom6SynthResult *result)
 {
     switch (hi) {
     case 0x4680u:
         if (dsp54_rf_synth_rom6_gain_phase(state) == DSP54_ROM6_GAIN_ORDINAL)
-            return (Dsp54Rom6RxEffect){
-                .kind = DSP54_ROM6_RX_EFFECT_GAIN, .gain_q15 = state->gain_q15,
+            return (DspRadioRxEffect){
+                .kind = DSP_RADIO_RX_GAIN, .gain_q15 = state->gain_q15,
             };
         break;
     case 0x4400u:
@@ -370,7 +390,7 @@ Dsp54Rom6RxEffect dsp54_rf_synth_rom6_rx_effect(
     case 0x4a80u:
         return dsp54_rf_synth_pll_effect(result);
     }
-    return (Dsp54Rom6RxEffect){0};
+    return (DspRadioRxEffect){0};
 }
 
 int dsp54_rf_synth_decode(RfSynthModel model, uint16_t p0c,

@@ -2,6 +2,7 @@
 #include "harness/scenarios/gsm_call_lifecycle.h"
 #include "mad2/cobba.h"
 #include "gsm/l2/gsm_ua.h"
+#include "gsm/radio/clocks.h"
 #include "gsm/radio/radio_ports.h"
 /* Consolidated seams (RACH ledger/schedule, P1 stream/generation) resolve
  * through these shared non-weak declarations; unit-test binaries link
@@ -397,19 +398,6 @@ static uint32_t evidence_block_fn(const GsmCallP1Evidence *e)
     if (e->ul.meta.block_fn < GSM_UA_FN_MODULUS)
         return e->ul.meta.block_fn;
     return GSM_UA_FN_MODULUS;
-}
-
-/* Air-order comparison on the wrapping FN wheel.  The P1 stream can deliver
- * a retry SABM before the BTS UA marker that already answers the superseded
- * SABM on air; stream order is not causal order.  Air FNs decide which
- * observation is newer. */
-static int fn_strictly_after(uint32_t newer, uint32_t older)
-{
-    uint32_t delta;
-    if (newer >= GSM_UA_FN_MODULUS || older >= GSM_UA_FN_MODULUS)
-        return 0;
-    delta = (newer + GSM_UA_FN_MODULUS - older) % GSM_UA_FN_MODULUS;
-    return delta != 0u && delta < GSM_UA_FN_MODULUS / 2u;
 }
 
 static uint64_t next_tx_source_sequence(const GsmCallP1Adapter *a)
@@ -900,7 +888,7 @@ static int originated_facch_downlink(GsmCallP1Adapter *a,
     if (originated_facch_walk(a, l2, anchor_fn, provenance, downlink_fn))
         return 1;
     if (!a || !live_air_fn(a, &live_fn) ||
-        !fn_strictly_after(live_fn, anchor_fn))
+        !gsm_fn_strictly_after(live_fn, anchor_fn))
         return 0;
     return originated_facch_walk(a, l2, live_fn, provenance, downlink_fn);
 }
@@ -1552,8 +1540,8 @@ static int handle(GsmCallP1Adapter *a, const GsmCallP1Evidence *e)
                 uint8_t prev_l2[GSM_MT_CALL_FRAME_BYTES];
                 uint8_t keep_pending =
                     (uint8_t)(a->native_ua_pending &&
-                              fn_strictly_after(a->native_ua_pending_fn,
-                                                block_fn));
+                              gsm_fn_strictly_after(a->native_ua_pending_fn,
+                                                    block_fn));
                 uint8_t pending_l2[GSM_MT_CALL_FRAME_BYTES];
                 memcpy(prev_l2, a->sabm_l2, sizeof prev_l2);
                 memcpy(pending_l2, a->native_ua_pending_l2,

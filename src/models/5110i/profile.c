@@ -50,7 +50,7 @@ const ModelProfile model_5110i = {
     },
     .keypad = {
         // Serial-bus keypad ports + Family-B matrix, all == 5110 (same board family).
-        .power_special_cols = 0x02,
+        .power_special_cols = NSE1_POWER_MASK,
         .family  = KP_FAMILY_3310,
         .lines   = keylines_5110,
         .n_lines = (int)(sizeof(keylines_5110) / sizeof(keylines_5110[0])),
@@ -75,7 +75,7 @@ const ModelProfile model_5110i = {
         .charger_circuit = DCT3_CHARGER_CHAPS_GENOUT,
         .pack = DCT3_BATTERY_PACK_BLS2_900,
     },
-    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX,
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
     .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,

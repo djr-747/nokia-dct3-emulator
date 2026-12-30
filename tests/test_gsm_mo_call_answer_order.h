@@ -68,3 +68,35 @@ static void test_answer_waits_for_rr_delivery(const GsmMoCallP1Adapter *seed,
     facch_queue_attempts = saved_attempts;
     puts("mo-adapter: remote answer waits for genuine held-RR delivery PASS");
 }
+
+/* Use the actual promoted target, then compare each CC message type to
+ * the equivalent held link on the original channel. */
+static void test_held_disconnect_forms(const GsmMoCall *promoted)
+{
+    GsmMoCall original = *promoted;
+    GsmMoCallTarget stale = promoted->target;
+    GsmMoCallResult a, b;
+    uint8_t frame[GSM_MO_CALL_FRAME_BYTES];
+    original.target_stage = GSM_MO_CALL_TARGET_STAGE_NONE;
+    ++stale.transaction_seq;
+    assert(gsm_mo_call_target_valid(&promoted->target));
+    for (unsigned pf = 0; pf <= 1u; ++pf) {
+        disconnect_frame(frame, (uint8_t)(0x02u | (pf << 4)));
+        for (unsigned type = 0; type <= 255u; ++type) {
+            frame[4] = (uint8_t)type;
+            int accepted = type == 0x25u || type == 0x65u;
+            assert(gsm_mo_call_prepare(&original, frame, &a) == accepted);
+            assert(gsm_mo_call_prepare_target_held_uplink(
+                promoted, frame, &promoted->target, &b) == accepted);
+            assert(!memcmp(&a, &b, sizeof a));
+            if (accepted) {
+                assert(b.delivery == GSM_MO_CALL_DELIVERY_RELEASE);
+                assert(b.outbound[1] == (0x40u | (pf << 4)));
+                assert(b.outbound[3] == 0x13u && b.outbound[4] == 0x2du);
+                assert(!gsm_mo_call_prepare_target_held_uplink(
+                    promoted, frame, &stale, &b));
+                assert(b.reason == GSM_MO_CALL_REASON_OUT_OF_ORDER && !b.outbound_valid);
+            }
+        }
+    }
+}

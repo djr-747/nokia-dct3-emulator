@@ -50,6 +50,7 @@ Dsp54 *dsp54_open_image(const Dsp54ImageSpec *spec, const uint8_t *program,
     dct3_sha1_update(&id, &image.overlay_end, sizeof image.overlay_end);
     dct3_sha1_update(&id, &image.die, sizeof image.die);
     dct3_sha1_final(&id, d->image_id);
+    d->mdi_pending = true;
     return d;
 }
 
@@ -88,6 +89,15 @@ void dsp54_destroy(Dsp54 *d)
     free(d);
 }
 
+void dsp54_power_cycle(Dsp54 *d)
+{
+    mad2_dsp_power_cycle(&d->chip);
+    d->stop = C54_STOP_DEADLINE;
+    dsp54_invalidate_ring(d);
+    d->mdi_trace = (MdiCursorSnapshot){0};
+    d->mdi_pending = true;
+}
+
 void dsp54_warm_reset(Dsp54 *d, uint16_t pc)
 {
     mad2_dsp_reset(&d->chip);
@@ -113,21 +123,30 @@ Dsp54ClockState dsp54_clock_state(const Dsp54 *d)
 {
     const Mad2Dsp *m = &d->chip;
     return (Dsp54ClockState){
-        .elapsed = m->cpu.cycles, .mode = m->pll.mode,
-        .lock_at = m->pll.lock_at, .divider_at = m->pll.divider_at,
+        .elapsed = m->cpu.cycles, .edge = dsp_pll_edge(&m->pll),
         .pll_rate = mad2_dsp_pll_rate(m), .enabled = d->clocked,
     };
 }
 
-bool dsp54_clock_divider_due(const Dsp54 *d)
+bool dsp54_clock_edge_due(const Dsp54 *d)
 {
     const Mad2Dsp *m = &d->chip;
-    return d->clocked && m->pll.divider_at && m->pll.divider_at == m->cpu.cycles;
+    const uint64_t edge = dsp_pll_edge(&m->pll);
+    return d->clocked && edge && edge == m->cpu.cycles;
 }
 
 uint64_t dsp54_elapsed_cycles(const Dsp54 *d)
 {
     return d ? d->chip.cpu.cycles : 0;
+}
+
+bool dsp54_port_transfer_clock(const Dsp54 *d, bool write, uint64_t *clock)
+{
+    if (!d || !d->running || !d->clocked)
+        return false;
+    const Mad2Dsp *chip = &d->chip;
+    *clock = write ? chip->bus.io_write_at : chip->cpu.cycles + chip->cpu.remaining;
+    return true;
 }
 
 unsigned dsp54_quiet_clocks(const Dsp54 *d, uint64_t host_clocks)
@@ -154,7 +173,7 @@ int dsp54_step_cycles_until_port_deadline(Dsp54 *d, int clocks,
     d->running = true;
     do {
         d->stop = mad2_dsp_run_until(m, end);
-        if (d->stop != C54_STOP_EVENT || dsp54_clock_divider_due(d))
+        if (d->stop != C54_STOP_EVENT || dsp54_clock_edge_due(d))
             break;
         if (port_deadline && *port_deadline && m->cpu.cycles >= *port_deadline)
             break;
@@ -222,6 +241,7 @@ void dsp54_hpi_write_origin(Dsp54 *d, uint32_t address, uint16_t value, int orig
     if (!d || !dsp_hpi_host_contains(address))
         return;
     dsp54_invalidate_ring(d);
+    dsp54_note_mdi_write(d, DSP_HPI_DATA_BASE + dsp_hpi_host_index(address));
     mad2_dsp_host_write(&d->chip, address, value, origin == DSP54_HPI_ORIGIN_HOST);
 }
 
@@ -246,6 +266,7 @@ int dsp54_hpi_shared_read(const Dsp54 *d, uint16_t address, uint16_t *value)
 void dsp54_daram_set_bits(Dsp54 *d, uint16_t address, uint16_t bits)
 {
     d->chip.data[address] |= bits;
+    dsp54_note_mdi_write(d, address);
 }
 
 uint16_t dsp54_data_peek(const Dsp54 *d, uint16_t address)

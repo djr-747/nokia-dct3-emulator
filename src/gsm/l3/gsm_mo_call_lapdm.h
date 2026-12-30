@@ -9,6 +9,17 @@
 void gsm_mo_lapdm_channel_release(unsigned ns, unsigned nr, unsigned pf,
                                   uint8_t *frame);
 
+static inline int gsm_mo_lapdm_traffic_sabm_valid(const uint8_t *frame)
+{
+    if (!frame || frame[0] != 0x01u || frame[1] != 0x3fu || frame[2] != 0x01u)
+        return 0;
+    for (unsigned i = 3u; i < GSM_MO_CALL_FRAME_BYTES; ++i) {
+        if (frame[i] != GSM_MO_CALL_FILL)
+            return 0;
+    }
+    return 1;
+}
+
 static inline GsmMoCallReason gsm_mo_lapdm_parse_i_segment(
     const uint8_t *frame, unsigned *ns, unsigned *nr, unsigned *length,
     unsigned *pf, unsigned *more)
@@ -94,9 +105,9 @@ static inline GsmMoCallReason gsm_mo_lapdm_ack_rr_i(const GsmMoCall *call,
     return GSM_MO_CALL_REASON_NONE;
 }
 
-/* Bare mobile RR can acknowledge RELEASE while its physical report or CC
- * reply is still pending. It advances V(A), never the CC receive frontier. */
-static inline GsmMoCallReason gsm_mo_lapdm_release_rr(const GsmMoCall *call,
+/* A bare mobile RR acknowledges the current send sequence during answer
+ * hold or clearing. It consumes no receive slot or source sequence. */
+static inline GsmMoCallReason gsm_mo_lapdm_supervisory_rr(const GsmMoCall *call,
     const uint8_t *uplink, GsmMoCallResult *result)
 {
     unsigned nr, pf;

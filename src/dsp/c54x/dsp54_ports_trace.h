@@ -314,17 +314,6 @@ static inline void dsp54_ports_trace_port040b(
             ifr, ifr_known, imr);
 }
 
-static inline void dsp54_ports_trace_ctsi_p29_sweep(
-    unsigned edge, uint64_t host, uint64_t dsp,
-    unsigned p03, unsigned p04)
-{
-    fprintf(stderr,
-            "[dsp54] CTSI-P29-SWEEP terminal edge=p29-%04x "
-            "host=%llu dsp=%llu p03=%04x p04=%04x\n",
-            edge, (unsigned long long)host,
-            (unsigned long long)dsp, p03, p04);
-}
-
 static inline void dsp54_ports_trace_setup32_arm(
     uint64_t host, uint64_t dsp, uint64_t rtc, unsigned stage)
 {

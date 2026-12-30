@@ -18,7 +18,7 @@ const char *dsp_sync_reason_name(DspSyncReason reason)
 {
     static const char *const names[DSP_SYNC_REASON_COUNT] = {
         "unclassified", "bus-read", "bus-write", "window-limit", "exact-mode",
-        "observer-exact", "unsafe-memory", "pcm-input", "legacy-service",
+        "core-bind", "pcm-input", "legacy-service",
         "gui-presentation", "monitor-attach", "snapshot", "warm-reset",
         "shutdown", "execution-transfer", "backend-rebind", "service-configuration",
         "interrupt-poll"

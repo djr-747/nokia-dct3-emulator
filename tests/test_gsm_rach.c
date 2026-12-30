@@ -85,6 +85,15 @@ static void test_round_trip_and_soft_path(void)
                GSM_RACH_DECODE_OK);
         assert(decoded == ras[i]);
         assert(sync_errors == 0 && bit_errors == 0);
+
+        // One erasure and one weak wrong sign amid full-range samples.
+        for (unsigned j = GSM_RACH_CODE_OFFSET; j < GSM_RACH_TAIL_OFFSET; ++j)
+            soft[j] = burst[j] ? INT8_MIN : INT8_MAX;
+        soft[GSM_RACH_CODE_OFFSET + 3u] = 0;
+        soft[GSM_RACH_CODE_OFFSET + 17u] = burst[GSM_RACH_CODE_OFFSET + 17u] ? 1 : -1;
+        assert(gsm_rach_decode_soft(soft, bsics[i], &decoded,
+                                    &sync_errors, &bit_errors) == GSM_RACH_DECODE_OK);
+        assert(decoded == ras[i] && sync_errors == 0u);
     }
 }
 

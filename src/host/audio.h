@@ -105,6 +105,7 @@ void emu_audio_render(Mad2* m, const struct DspOps *dsp);
 // Post-takeover buzzer voice: advance by one codec frame and return the current
 // low-passed buzzer output for saturating-add into the captured ch1 frame.
 int16_t emu_audio_buzz_codec_step(Mad2* m);
+void emu_audio_deliver_codec_frame(Mad2 *m, uint64_t cycle, int16_t sample);
 void emu_audio_mix_codec_frame(Mad2 *m, uint64_t cycle, uint32_t rate, int16_t sample);
 
 // Optional nearby-speaker GSM RF pickup. `strength` is the peak signed-PCM

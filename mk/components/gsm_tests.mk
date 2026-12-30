@@ -1,7 +1,6 @@
 # Focused GSM/COBBA test closures - explicit component manifest (refactor Phase 3).
 # Each var is the FULL prerequisite list (sources + headers + fixtures);
 # recipes compile $(filter %.c,...). Content-identical to the former inline lists.
-# TEST_COBBA_SDCCH_DL stays inline (extra -DCOBBA_RF_TEST_HOOKS flag).
 
 GSM_CLOCKS_TEST := \
     tests/test_gsm_clocks.c \
@@ -49,9 +48,11 @@ GSM_BTS_HLE_TEST := \
 
 GSM_MT_SMS_ADAPTER_TEST := \
     tests/test_gsm_mt_sms_adapter.c \
+    tests/test_gsm_sms_assignment.h \
     tests/test_mt_sms_expiry.h \
     tests/test_mt_sms_cancel.h \
     src/harness/scenarios/gsm_mt_sms_adapter.c \
+    src/harness/scenarios/gsm_p1_assignment.h \
     src/harness/scenarios/gsm_mt_sms_expiry.c \
     src/gsm/bts/gsm_bts_withdraw.c \
     src/harness/scenarios/gsm_mt_sms_adapter_init.c \
@@ -97,8 +98,11 @@ GSM_MM_TEST := \
 
 GSM_MO_SMS_ADAPTER_TEST := \
     tests/test_gsm_mo_sms_adapter.c \
+    tests/test_gsm_sms_assignment.h \
     src/gsm/bts/gsm_bts_withdraw.c \
     src/harness/scenarios/gsm_mo_sms_adapter.c \
+    src/gsm/l3/gsm_mm.h \
+    src/harness/scenarios/gsm_p1_assignment.h \
     src/harness/scenarios/gsm_mo_sms_native.c \
     src/harness/scenarios/gsm_mo_sms_adapter.h \
     src/harness/scenarios/gsm_mo_sms_native.h \
@@ -180,6 +184,7 @@ GSM_GMSK_TEST := \
     src/gsm/radio/gsm_radio_tx_wave.h \
     src/gsm/radio/radio_tx.h \
     src/gsm/l1/gsm_ul.h \
+    src/gsm/l1/gsm_softbit.h \
     src/gsm/l1/gsm_rach.c \
     src/gsm/l1/gsm_rach.h
 
@@ -198,8 +203,6 @@ COBBA_RF_FCCH_TEST := \
     src/hw/cobba/cobba.h \
     src/hw/cobba/cobba_rf_phase_contract.c \
     src/hw/cobba/cobba_rf_phase_contract.h \
-    src/harness/diagnostics/dsp54_rf_signal_join.c \
-    src/harness/diagnostics/dsp54_rf_signal_join.h \
     src/gsm/radio/radio_acquisition.h \
     src/gsm/radio/gsm_radio_fcch_detector.c \
     src/gsm/radio/gsm_radio_fcch_detector.h
@@ -213,6 +216,7 @@ COBBA_RF_SCH_TEST := \
     src/gsm/l1/gsm_gmsk.h \
     src/gsm/l1/gsm_dl.c \
     src/gsm/l1/gsm_dl.h \
+    src/gsm/l1/gsm_softbit.h \
     src/gsm/l1/gsm_ul.c \
     src/gsm/l1/gsm_ul.h
 
@@ -224,8 +228,7 @@ COBBA_LAURENT_ROUNDTRIP_TEST := \
     src/gsm/l1/gsm_gmsk.h
 
 # Shared production FCCH closure for tests that exercise COBBA sample
-# completion.  The signal-join support is already supplied separately by
-# DSP54_RF_SIGNAL_JOIN_SUPPORT below; keep this list source-unique.
+# completion.
 COBBA_RF_FCCH_SUPPORT := \
     src/hw/cobba/cobba_rf_fcch.c \
     src/hw/cobba/cobba_rf_fcch_blocks.c \
@@ -245,16 +248,6 @@ GSM_FCCH_SIGNAL_OBSERVER_TEST := \
     src/gsm/radio/gsm_radio_fcch_detector.c \
     src/gsm/radio/gsm_radio_fcch_detector.h
 
-DSP54_RF_SIGNAL_JOIN_SRC := \
-    src/harness/diagnostics/dsp54_rf_signal_join.c
-DSP54_RF_SIGNAL_JOIN_HDR := \
-    src/harness/diagnostics/dsp54_rf_signal_join.h
-DSP54_RF_SIGNAL_JOIN_SUPPORT := \
-    $(DSP54_RF_SIGNAL_JOIN_SRC) $(DSP54_RF_SIGNAL_JOIN_HDR)
-DSP54_RF_SIGNAL_JOIN_TEST := \
-    tests/test_dsp54_rf_signal_join.c \
-    $(DSP54_RF_SIGNAL_JOIN_SUPPORT)
-
 COBBA_RF_PHASE_CONTRACT_TEST := \
     tests/test_cobba_rf_phase_contract.c \
     src/hw/cobba/cobba_rf_phase_contract.c \
@@ -262,6 +255,7 @@ COBBA_RF_PHASE_CONTRACT_TEST := \
 
 GSM_RACH_TEST := \
     tests/test_gsm_rach.c \
+    src/gsm/l1/gsm_softbit.h \
     src/gsm/l1/gsm_rach.c \
     src/gsm/l1/gsm_rach.h
 
@@ -273,6 +267,7 @@ GSM_AGCH_TEST := \
 GSM_UL_TEST := \
     tests/test_gsm_ul.c \
     tests/fixtures/xcch_si3.h \
+    src/gsm/l1/gsm_softbit.h \
     src/gsm/l1/gsm_ul.c \
     src/gsm/l1/gsm_ul.h \
     src/gsm/l1/gsm_dl.c \
@@ -301,7 +296,9 @@ GSM_CALL_ADAPTER_TEST := \
     tests/test_gsm_call_adapter.c \
     tests/test_gsm_call_target.c \
     src/harness/scenarios/gsm_call_adapter.c \
+    src/gsm/radio/clocks.h \
     src/harness/scenarios/gsm_call_lifecycle.c \
+    src/harness/scenarios/gsm_p1_assignment.h \
     src/harness/scenarios/gsm_call_target_adapter.c \
     src/harness/scenarios/gsm_call_adapter.h \
     src/harness/scenarios/gsm_call_caller_id.c \
@@ -313,6 +310,7 @@ GSM_CALL_ADAPTER_TEST := \
     src/gsm/l3/gsm_mt_call.h \
     src/gsm/l2/gsm_ua.c \
     src/gsm/l2/gsm_ua.h \
+    src/gsm/l1/gsm_softbit.h \
     src/gsm/l1/gsm_ul.c \
     src/gsm/l1/gsm_ul.h \
     src/gsm/l1/gsm_dl.c \
@@ -323,7 +321,9 @@ GSM_CALL_ADAPTER_TEST := \
 GSM_CALL_P1_RETRY_TEST := \
     tests/test_gsm_call_p1_retry.c \
     src/harness/scenarios/gsm_call_adapter.c \
+    src/gsm/radio/clocks.h \
     src/harness/scenarios/gsm_call_lifecycle.c \
+    src/harness/scenarios/gsm_p1_assignment.h \
     src/harness/scenarios/gsm_call_target_adapter.c \
     src/harness/scenarios/gsm_call_adapter.h \
     src/harness/scenarios/gsm_call_p1_retry.c \
@@ -336,6 +336,7 @@ GSM_CALL_P1_RETRY_TEST := \
     src/gsm/l3/gsm_mt_call.h \
     src/gsm/l2/gsm_ua.c \
     src/gsm/l2/gsm_ua.h \
+    src/gsm/l1/gsm_softbit.h \
     src/gsm/l1/gsm_ul.c \
     src/gsm/l1/gsm_ul.h \
     src/gsm/l1/gsm_dl.c \
@@ -346,9 +347,11 @@ GSM_CALL_P1_RETRY_TEST := \
 GSM_MO_CALL_TEST := \
     tests/test_gsm_mo_call.c \
     src/gsm/l3/gsm_mo_call.c \
+    src/gsm/l3/gsm_mo_call_internal.h \
     src/gsm/l3/gsm_mo_call_timeout.c \
     src/gsm/l3/gsm_mo_call_link.c \
     src/gsm/l3/gsm_mo_call_setup.c \
+    src/gsm/l3/gsm_mm.h \
     src/gsm/l3/gsm_mo_call_setup.h \
     src/gsm/l3/gsm_mo_call_target.c \
     src/gsm/l3/gsm_mo_call.h \
@@ -458,6 +461,7 @@ GSM_LINK_MT_TEST := \
     src/gsm/bts/gsm_bts_withdraw.c \
     src/harness/scenarios/gsm_live_peer.c \
     src/gsm/l3/gsm_mo_call_setup.c \
+    src/gsm/l3/gsm_mm.h \
     src/gsm/l3/gsm_mo_call_setup.h \
     src/harness/scenarios/gsm_live_peer_sms_requests.c \
     src/harness/scenarios/gsm_live_peer_sms_mo.c \
@@ -468,6 +472,7 @@ GSM_LINK_MT_TEST := \
     src/harness/scenarios/gsm_live_peer_link.h \
     src/harness/scenarios/gsm_call_target_adapter.c \
     src/harness/scenarios/gsm_live_peer_prelude.c \
+    src/gsm/radio/clocks.h \
     src/harness/scenarios/gsm_live_peer_prelude.h \
     src/harness/scenarios/gsm_live_peer_retry.h \
     src/harness/scenarios/gsm_live_peer_status.c \
@@ -476,6 +481,7 @@ GSM_LINK_MT_TEST := \
     src/harness/scenarios/gsm_call_adapter.h \
     src/harness/scenarios/gsm_mo_call_adapter.h \
     src/harness/scenarios/gsm_mo_sms_adapter.c \
+    src/harness/scenarios/gsm_p1_assignment.h \
     src/harness/scenarios/gsm_mo_sms_native.c \
     src/harness/scenarios/gsm_mo_sms_adapter.h \
     src/harness/scenarios/gsm_mo_sms_native.h \
@@ -505,20 +511,25 @@ GSM_LINK_MT_TEST := \
 GSM_MO_CALL_ADAPTER_TEST := \
     tests/test_gsm_mo_call_adapter.c \
     src/harness/scenarios/gsm_mo_call_adapter.c \
+    src/gsm/radio/clocks.h \
+    src/harness/scenarios/gsm_p1_assignment.h \
     src/harness/scenarios/gsm_mo_call_lifecycle.c \
     src/harness/scenarios/gsm_mo_call_target_adapter.c \
     src/harness/scenarios/gsm_mo_call_rf.c \
     src/harness/scenarios/gsm_call_target_adapter.c \
     src/harness/scenarios/gsm_mo_call_adapter.h \
     src/gsm/l3/gsm_mo_call.c \
+    src/gsm/l3/gsm_mo_call_internal.h \
     src/gsm/l3/gsm_mo_call_timeout.c \
     src/gsm/l3/gsm_mo_call_link.c \
     src/gsm/l3/gsm_mo_call_setup.c \
+    src/gsm/l3/gsm_mm.h \
     src/gsm/l3/gsm_mo_call_setup.h \
     src/gsm/l3/gsm_mo_call_target.c \
     src/gsm/l3/gsm_mo_call.h \
     src/gsm/l2/gsm_ua.c \
     src/gsm/l2/gsm_ua.h \
+    src/gsm/l1/gsm_softbit.h \
     src/gsm/l1/gsm_ul.c \
     src/gsm/l1/gsm_ul.h \
     src/gsm/l1/gsm_dl.c \
@@ -581,6 +592,7 @@ COBBA_RACH_TEST := \
     src/gsm/bts/gsm_bts_si.h \
     src/gsm/l1/gsm_dl.c \
     src/gsm/l1/gsm_dl.h \
+    src/gsm/l1/gsm_softbit.h \
     src/gsm/l1/gsm_ul.c \
     src/gsm/l1/gsm_ul.h \
     src/gsm/l1/gsm_rach.c \
@@ -592,8 +604,7 @@ COBBA_RACH_TEST := \
     src/gsm/l1/gsm_pch.c \
     src/gsm/l1/gsm_pch.h \
     src/hw/cobba/cobba_rf_owner.c \
-    $(COBBA_RF_FCCH_SUPPORT) \
-    $(DSP54_RF_SIGNAL_JOIN_SUPPORT)
+    $(COBBA_RF_FCCH_SUPPORT)
 
 # Keep immutable P1 done-queue lifecycle checks in a focused translation unit.
 COBBA_P1_DONE_TEST := \
@@ -622,6 +633,7 @@ COBBA_TX_TEST := \
     src/gsm/bts/gsm_bts_si.h \
     src/gsm/l1/gsm_dl.c \
     src/gsm/l1/gsm_dl.h \
+    src/gsm/l1/gsm_softbit.h \
     src/gsm/l1/gsm_ul.c \
     src/gsm/l1/gsm_ul.h \
     src/gsm/l1/gsm_rach.c \
@@ -633,8 +645,7 @@ COBBA_TX_TEST := \
     src/gsm/l1/gsm_pch.c \
     src/gsm/l1/gsm_pch.h \
     src/hw/cobba/cobba_rf_owner.c \
-    $(COBBA_RF_FCCH_SUPPORT) \
-    $(DSP54_RF_SIGNAL_JOIN_SUPPORT)
+    $(COBBA_RF_FCCH_SUPPORT)
 
 # RX P27 and TX air-event monitor contract tests.  Reuse the complete COBBA
 # support closure, but remove the existing bridge test's main translation unit.
@@ -687,6 +698,7 @@ COSIM_RF_SPECTRUM_TEST := \
 # radio binding plus the playlist adapter, without pulling the full RF bridge.
 GSM_LIVE_PEER_AUDIO_TEST := \
     tests/test_gsm_live_peer_audio.c \
+    src/gsm/l1/gsm_dl.h \
     src/gsm/radio/gsm_radio_tch_audio.c \
     src/gsm/radio/gsm_radio_tch_audio.h \
     src/gsm/radio/gsm_radio_tch_audio_state.h \
@@ -718,6 +730,7 @@ GSM_LIVE_PEER_PCM_TEST := \
 # existing bridge/serve suites; disabled ports keep legacy behavior exact.
 GSM_LINK_PORTS_TEST := \
     tests/test_gsm_link_ports.c \
+    src/gsm/l1/gsm_dl.h \
     src/gsm/bts/gsm_link_endpoint.c \
     src/gsm/bts/gsm_link_endpoint.h src/gsm/bts/gsm_link_sms_port.h \
     src/gsm/bts/gsm_bts.h \
@@ -726,6 +739,8 @@ GSM_LINK_PORTS_TEST := \
 # GUI action bridge coverage uses the production live-peer coordinator with
 # protocol/RF seams stubbed in the test, so it remains a small native closure.
 COSIM_LIVE_PEER_ACTIONS_TEST := \
+    src/gsm/l3/gsm_mo_call_lapdm.h \
+    src/gsm/l3/gsm_sms.h \
     src/harness/scenarios/gsm_live_peer_wait.h \
     src/harness/scenarios/gsm_live_peer_sms_wait.h \
     src/gsm/bts/gsm_bts_clock.c \
@@ -743,7 +758,9 @@ COSIM_LIVE_PEER_ACTIONS_TEST := \
     src/harness/scenarios/gsm_live_peer_sms_mo.c \
     src/harness/scenarios/gsm_live_peer_sms_mt.c \
     src/gsm/l3/gsm_mo_call.c \
+    src/gsm/l3/gsm_mo_call_internal.h \
     src/gsm/l3/gsm_mo_call_setup.c \
+    src/gsm/l3/gsm_mm.h \
     src/gsm/l3/gsm_mo_call_setup.h \
     src/gsm/l3/gsm_sms.c \
     src/gsm/l3/gsm_sms_rp_result.c src/gsm/l3/gsm_sms_status_report.c \
@@ -753,6 +770,7 @@ COSIM_LIVE_PEER_ACTIONS_TEST := \
     src/harness/scenarios/gsm_live_peer_link.h \
     src/harness/scenarios/gsm_call_target_adapter.c \
     src/harness/scenarios/gsm_live_peer_prelude.c \
+    src/gsm/radio/clocks.h \
     src/harness/scenarios/gsm_live_peer_prelude.h \
     src/harness/scenarios/gsm_live_peer_retry.c \
     src/harness/scenarios/gsm_live_peer_retry.h \
@@ -785,6 +803,7 @@ COSIM_LIVE_PEER_MO_PRELUDE_TEST := \
     tests/test_live_peer_sms_mt.h \
     src/harness/scenarios/gsm_live_peer.c \
     src/gsm/l3/gsm_mo_call_setup.c \
+    src/gsm/l3/gsm_mm.h \
     src/gsm/l3/gsm_mo_call_setup.h \
     src/harness/scenarios/gsm_live_peer_sms_requests.c \
     src/harness/scenarios/gsm_live_peer_sms_mo.c \
@@ -799,6 +818,7 @@ COSIM_LIVE_PEER_MO_PRELUDE_TEST := \
     src/harness/scenarios/gsm_live_peer_link.h \
     src/harness/scenarios/gsm_call_target_adapter.c \
     src/harness/scenarios/gsm_live_peer_prelude.c \
+    src/gsm/radio/clocks.h \
     src/harness/scenarios/gsm_live_peer_prelude.h \
     src/harness/scenarios/gsm_live_peer.h \
     src/harness/scenarios/gsm_live_peer_sms_state.h \
@@ -807,6 +827,7 @@ COSIM_LIVE_PEER_MO_PRELUDE_TEST := \
     src/harness/scenarios/gsm_call_adapter.h \
     src/harness/scenarios/gsm_mo_call_adapter.h \
     src/harness/scenarios/gsm_mo_sms_adapter.c \
+    src/harness/scenarios/gsm_p1_assignment.h \
     src/harness/scenarios/gsm_mo_sms_native.c \
     src/harness/scenarios/gsm_mo_sms_adapter.h \
     src/harness/scenarios/gsm_mo_sms_native.h \
@@ -847,6 +868,7 @@ COBBA_UA_TEST := \
     src/gsm/bts/gsm_bts_si.h \
     src/gsm/l1/gsm_dl.c \
     src/gsm/l1/gsm_dl.h \
+    src/gsm/l1/gsm_softbit.h \
     src/gsm/l1/gsm_ul.c \
     src/gsm/l1/gsm_ul.h \
     src/gsm/l1/gsm_rach.c \
@@ -858,8 +880,7 @@ COBBA_UA_TEST := \
     src/gsm/l1/gsm_pch.c \
     src/gsm/l1/gsm_pch.h \
     src/hw/cobba/cobba_rf_owner.c \
-    $(COBBA_RF_FCCH_SUPPORT) \
-    $(DSP54_RF_SIGNAL_JOIN_SUPPORT)
+    $(COBBA_RF_FCCH_SUPPORT)
 
 # Target TCH/F capture-arm fixture is isolated from the broader UA suite so
 # its cookie/phase rejection cases do not grow the ratcheted UA translation
@@ -910,6 +931,7 @@ COBBA_CONTRACT_TEST := \
     src/gsm/bts/gsm_bts_si.h \
     src/gsm/l1/gsm_dl.c \
     src/gsm/l1/gsm_dl.h \
+    src/gsm/l1/gsm_softbit.h \
     src/gsm/l1/gsm_ul.c \
     src/gsm/l1/gsm_ul.h \
     src/gsm/l1/gsm_rach.c \
@@ -921,8 +943,7 @@ COBBA_CONTRACT_TEST := \
     src/gsm/l1/gsm_pch.c \
     src/gsm/l1/gsm_pch.h \
     src/hw/cobba/cobba_rf_owner.c \
-    $(COBBA_RF_FCCH_SUPPORT) \
-    $(DSP54_RF_SIGNAL_JOIN_SUPPORT)
+    $(COBBA_RF_FCCH_SUPPORT)
 
 
 # These bundles contain the native network owner (or exercise its client over

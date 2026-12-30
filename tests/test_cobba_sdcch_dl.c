@@ -135,7 +135,7 @@ static void test_authentication_after_contention_resolution(void)
     bts->registration_auth.phase = GSM_BTS_AUTH_WAIT_SRES;
     bts->ua.pending = 0;
     bts->ua.delivered = bts->ua.history_valid = 1;
-    cobba_rf_master_cycle(&owner, (start - *owner.bts_phase_qs) * 12, NULL);
+    cobba_rf_master_cycle(&owner, (start - *owner.bts_phase_qs) * 12);
     assert(cobba_rf_sdcch_dl_sample(&owner, start, 102, 625, 1, &sample));
 }
 
@@ -249,8 +249,7 @@ static void test_tmsi_realloc_dl_carriage(void)
     assert(cobba_rf_bts_queue_sdcch_dl(&queue_owner, &r) == 1);
 
     CobbaRfOwner emit_owner = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_master_cycle(&emit_owner, (uint64_t)51 * 5000u * 12u + 625u * 12u,
-                          &g_test_rf_state.rf_master_service_count);
+    cobba_rf_master_cycle(&emit_owner, (uint64_t)51 * 5000u * 12u + 625u * 12u);
     CobbaRfOwner emit_ledger_owner =
         cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_sdcch_dl_ledger(&emit_ledger_owner, &l);
@@ -258,8 +257,7 @@ static void test_tmsi_realloc_dl_carriage(void)
 
     CobbaRfOwner deliver_owner = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_master_cycle(&deliver_owner,
-        (uint64_t)(51u * 5000u + 3u * 5000u + 625u + RF_GMSK_WAVE_QS) * 12u,
-        &g_test_rf_state.rf_master_service_count);
+        (uint64_t)(51u * 5000u + 3u * 5000u + 625u + RF_GMSK_WAVE_QS) * 12u);
     CobbaRfOwner deliver_ledger_owner =
         cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_sdcch_dl_ledger(&deliver_ledger_owner, &l);
@@ -316,7 +314,7 @@ static void test_plussa_sdcch_wave_origin(void)
         CobbaRfOwner master_owner =
             cobba_rf_owner_from_state(&g_test_rf_state);
         cobba_rf_master_cycle(&master_owner,
-                              (start_qs + offset) * 12u, NULL);
+                              (start_qs + offset) * 12u);
         CobbaRfOwner sample_owner =
             cobba_rf_owner_from_state(&g_test_rf_state);
         assert(cobba_rf_sdcch_dl_sample(
@@ -333,7 +331,7 @@ static void test_plussa_sdcch_wave_origin(void)
     CobbaRfOwner end_master_owner =
         cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_master_cycle(&end_master_owner,
-                          (start_qs + 728u) * 12u, NULL);
+                          (start_qs + 728u) * 12u);
     CobbaRfOwner end_sample_owner =
         cobba_rf_owner_from_state(&g_test_rf_state);
     assert(cobba_rf_sdcch_dl_sample(
@@ -399,7 +397,7 @@ static void test_hagar_sdcch_wave_odd_start(void)
         CobbaRfOwner master_owner =
             cobba_rf_owner_from_state(&g_test_rf_state);
         cobba_rf_master_cycle(&master_owner,
-                              (start_qs + offset) * 12u, NULL);
+                              (start_qs + offset) * 12u);
         CobbaRfOwner sample_owner =
             cobba_rf_owner_from_state(&g_test_rf_state);
         assert(cobba_rf_sdcch_dl_sample(
@@ -462,28 +460,11 @@ static void test_dedicated_burst_adc_level_programmed_gain(void)
      * cursor at the same air position, then serve one full burst through
      * the production sample path (gain latch included). */
     owner = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_master_cycle(&owner, ((uint64_t)51u * 5000u + 625u) * 12u,
-                          NULL);
+    cobba_rf_master_cycle(&owner, ((uint64_t)51u * 5000u + 625u) * 12u);
     target = (uint64_t)51u * 5000u + 625u;
     g_test_rf_state.bts_emit_qs = target - g_test_rf_state.bts_phase_qs;
     for (unsigned i = 0u; i < 156u; ++i) {
-        uint16_t word = rf_generate_sample(&g_test_rf_state.bts,
-            &g_test_rf_state.radio, &g_test_rf_state.handset,
-            &g_test_rf_state.observer, &g_test_rf_state.bts_on,
-            &g_test_rf_state.bts_phase_qs, &g_test_rf_state.ctsi_oracle,
-            &g_test_rf_state.ctsi_bcch_sch, &g_test_rf_state.log_on,
-            &g_test_rf_state.lcg, &g_test_rf_state.bts_locked,
-            &g_test_rf_state.bts_emit_qs,
-            &g_test_rf_state.ctsi_sync_pending,
-            g_test_rf_state.ctsi_release_resync,
-            g_test_rf_state.bts_lock_fn, g_test_rf_state.bts_lock_read,
-            &g_test_rf_state.rf_master_service_dirty,
-            &g_test_rf_state.rf_master_service_qs,
-            &g_test_rf_state.rf_master_service_valid,
-            &g_test_rf_state.transport_seq,
-            &g_test_rf_state.transport_last_seq, &g_test_rf_state.lastch,
-            &g_test_rf_state.phase, &g_test_rf_state.parity,
-            &g_test_rf_state.nlog, 1u, NULL, NULL);
+        uint16_t word = rf_generate_sample(&owner, 1u, NULL, NULL);
         int v = (int16_t)word;
         if (v < 0)
             v = -v;
@@ -541,13 +522,11 @@ static void test_ciphering_tmsi_followup_chain(void)
     CobbaRfOwner ciph_emit_owner =
         cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_master_cycle(&ciph_emit_owner,
-        (uint64_t)102 * 5000u * 12u + 625u * 12u,
-        &g_test_rf_state.rf_master_service_count);
+        (uint64_t)102 * 5000u * 12u + 625u * 12u);
     CobbaRfOwner ciph_deliver_owner =
         cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_master_cycle(&ciph_deliver_owner,
-        (uint64_t)(102u * 5000u + 3u * 5000u + 625u + RF_GMSK_WAVE_QS) * 12u,
-        &g_test_rf_state.rf_master_service_count);
+        (uint64_t)(102u * 5000u + 3u * 5000u + 625u + RF_GMSK_WAVE_QS) * 12u);
     CobbaRfOwner ciph_ledger_owner =
         cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_sdcch_dl_ledger(&ciph_ledger_owner, &l);
@@ -587,13 +566,11 @@ static void test_ciphering_tmsi_followup_chain(void)
     CobbaRfOwner tmsi_emit_owner =
         cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_master_cycle(&tmsi_emit_owner,
-        (uint64_t)153 * 5000u * 12u + 625u * 12u,
-        &g_test_rf_state.rf_master_service_count);
+        (uint64_t)153 * 5000u * 12u + 625u * 12u);
     CobbaRfOwner tmsi_deliver_owner =
         cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_master_cycle(&tmsi_deliver_owner,
-        (uint64_t)(153u * 5000u + 3u * 5000u + 625u + RF_GMSK_WAVE_QS) * 12u,
-        &g_test_rf_state.rf_master_service_count);
+        (uint64_t)(153u * 5000u + 3u * 5000u + 625u + RF_GMSK_WAVE_QS) * 12u);
     CobbaRfOwner tmsi_ledger_owner =
         cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_sdcch_dl_ledger(&tmsi_ledger_owner, &l);
@@ -635,8 +612,7 @@ static void test_sdcch_dl_kill_trace(void)
     /* Advance the BTS air clock so the kill cursor below is real. */
     CobbaRfOwner advance_owner =
         cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_master_cycle(&advance_owner, 120u,
-        &g_test_rf_state.rf_master_service_count);
+    cobba_rf_master_cycle(&advance_owner, 120u);
 
     r = request(78u, 51u);
     r.meta.cfg_epoch = a.config_epoch;
@@ -718,8 +694,7 @@ static void test_lu_accept_enqueue_captured_5110i(void)
     /* BTS air just past the UL block: the accept schedules one SDCCH/8
      * period after the delivered UA. */
     CobbaRfOwner air_owner = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_master_cycle(&air_owner, (uint64_t)1905u * 5000u * 12u,
-        &g_test_rf_state.rf_master_service_count);
+    cobba_rf_master_cycle(&air_owner, (uint64_t)1905u * 5000u * 12u);
 
     memset(&decoded, 0, sizeof decoded);
     memcpy(decoded.l2, lu_l2, sizeof lu_l2);
@@ -767,7 +742,6 @@ int main(void)
     CobbaRfNativeChannelState native;
     CobbaRfBtsConfig c;
     uint8_t saved[23], next_saved[23], bits[4][114], burst[148], peeked[148];
-    unsigned service_count;
 
     c = cfg();
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -781,37 +755,25 @@ int main(void)
            a.native_config_epoch == 0u &&
            a.config_epoch == g_test_rf_state.bts.epoch);
 
-    /* Exercise distinct cycles in one quarter-symbol.  The test-only counter
-     * is compiled only for this target, so production builds pay no counter
-     * or accessor cost. */
-    service_count = cobba_rf_test_master_service_count(g_test_rf_state.rf_master_service_count);
-    CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner4, 120u, &g_test_rf_state.rf_master_service_count);
-    assert(cobba_rf_test_master_service_count(g_test_rf_state.rf_master_service_count) == service_count + 1u);
-    CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner5, 121u, &g_test_rf_state.rf_master_service_count); /* same qs (10), service must be suppressed */
-    assert(cobba_rf_test_master_service_count(g_test_rf_state.rf_master_service_count) == service_count + 1u);
-    CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner6, 132u, &g_test_rf_state.rf_master_service_count); /* next qs (11), exactly one service */
-    assert(cobba_rf_test_master_service_count(g_test_rf_state.rf_master_service_count) == service_count + 2u);
+    /* A clean repeat updates the clock without serving the same slot twice. */
+    CobbaRfOwner master = cobba_rf_owner_from_state(&g_test_rf_state);
+    assert(cobba_rf_master_cycle(&master, 120u));
+    assert(!cobba_rf_master_cycle(&master, 121u));
+    assert(g_test_rf_state.bts.clock.cycle == 121u);
+    assert(!cobba_rf_master_cycle(&master, 119u));
+    assert(g_test_rf_state.bts.clock.cycle == 121u);
+    assert(cobba_rf_master_cycle(&master, 132u));
 
     r = request(7, 51);
     r.meta.cfg_epoch = a.config_epoch;
     r.assignment_generation = a.generation;
     r.native_config_epoch = a.native_config_epoch;
     memcpy(saved, r.l2, 23);
-    CobbaRfOwner cobba_owner7 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    assert(cobba_rf_bts_queue_sdcch_dl(&cobba_owner7, &r) == 1);
-    /* Queueing marks the timeline dirty even though this request's immutable
-     * start is in the future.  A same-qs callback must perform that one
-     * producer-aware service pass; the following repeat is suppressed. */
-    service_count = cobba_rf_test_master_service_count(g_test_rf_state.rf_master_service_count);
-    CobbaRfOwner cobba_owner8 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner8, 133u, &g_test_rf_state.rf_master_service_count); /* still qs 11 */
-    assert(cobba_rf_test_master_service_count(g_test_rf_state.rf_master_service_count) == service_count + 1u);
-    CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner9, 134u, &g_test_rf_state.rf_master_service_count); /* still qs 11 */
-    assert(cobba_rf_test_master_service_count(g_test_rf_state.rf_master_service_count) == service_count + 1u);
+    assert(cobba_rf_bts_queue_sdcch_dl(&master, &r) == 1);
+    /* Even a future request makes the current quarter-symbol dirty once. */
+    assert(cobba_rf_master_cycle_after_init(&master, 133u));
+    assert(!cobba_rf_master_cycle(&master, 134u));
+    assert(g_test_rf_state.bts.clock.cycle == 134u);
     memset(r.l2, 0, 23);
     CobbaRfOwner cobba_owner10 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_sdcch_dl_ledger(&cobba_owner10, &l);
@@ -831,14 +793,13 @@ int main(void)
     assert(l.duplicate || l.rejected);
 
     CobbaRfOwner cobba_owner14 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner14, (uint64_t)51 * 5000u * 12u + 625u * 12u, &g_test_rf_state.rf_master_service_count);
+    cobba_rf_master_cycle(&cobba_owner14, (uint64_t)51 * 5000u * 12u + 625u * 12u);
     CobbaRfOwner cobba_owner15 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_sdcch_dl_ledger(&cobba_owner15, &l);
     assert(l.emitted == 1 && l.activated == 1);
     CobbaRfOwner cobba_owner16 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_master_cycle(&cobba_owner16,
-        (uint64_t)(51u * 5000u + 3u * 5000u + 625u + RF_GMSK_WAVE_QS) * 12u,
-        &g_test_rf_state.rf_master_service_count);
+        (uint64_t)(51u * 5000u + 3u * 5000u + 625u + RF_GMSK_WAVE_QS) * 12u);
     CobbaRfOwner cobba_owner17 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_sdcch_dl_ledger(&cobba_owner17, &l);
     assert(l.delivered == 1 && l.history_valid == 1);
@@ -883,11 +844,10 @@ int main(void)
     assert(l.pending == 1 && l.air_pending == 0 && l.overflow == 1);
 
     CobbaRfOwner cobba_owner23 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner23, (uint64_t)102 * 5000u * 12u + 625u * 12u, &g_test_rf_state.rf_master_service_count);
+    cobba_rf_master_cycle(&cobba_owner23, (uint64_t)102 * 5000u * 12u + 625u * 12u);
     CobbaRfOwner cobba_owner24 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_master_cycle(&cobba_owner24,
-        (uint64_t)(102u * 5000u + 3u * 5000u + 625u + RF_GMSK_WAVE_QS) * 12u,
-        &g_test_rf_state.rf_master_service_count);
+        (uint64_t)(102u * 5000u + 3u * 5000u + 625u + RF_GMSK_WAVE_QS) * 12u);
     CobbaRfOwner cobba_owner25 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_sdcch_dl_ledger(&cobba_owner25, &l);
     assert(l.pending == 0 && l.air_pending == 0 && l.delivered == 2 &&
@@ -957,8 +917,7 @@ int main(void)
      * the immutable block missed. */
     CobbaRfOwner cobba_owner28 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_master_cycle(&cobba_owner28,
-        (uint64_t)(153u * 5000u + 3u * 5000u + 625u + RF_GMSK_WAVE_QS) * 12u,
-        &g_test_rf_state.rf_master_service_count);
+        (uint64_t)(153u * 5000u + 3u * 5000u + 625u + RF_GMSK_WAVE_QS) * 12u);
     CobbaRfOwner cobba_owner29 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_traffic_assignment_ledger(&cobba_owner29, &traffic);
     assert(traffic.pending == 1 && traffic.physically_delivered == 1 &&
@@ -1085,7 +1044,7 @@ int main(void)
         assert(cobba_rf_bts_queue_sdcch_dl(&cobba_owner36, &cr) == 1);
         /* Advance BTS air to FN 50: before block start, past queue time. */
         CobbaRfOwner cobba_owner37 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner37, (uint64_t)50 * 5000u * 12u, &g_test_rf_state.rf_master_service_count);
+        cobba_rf_master_cycle(&cobba_owner37, (uint64_t)50 * 5000u * 12u);
         bts_air = g_test_rf_state.bts.clock.qs + (uint64_t)g_test_rf_state.bts_phase_qs;
         assert(bts_air >= g_test_rf_state.bts.sdcch_dl.last_qs);
         assert(bts_air < g_test_rf_state.bts.sdcch_dl.start_qs);
@@ -1128,7 +1087,7 @@ int main(void)
                 unsigned offset = offsets[i];
 
                 cobba_rf_master_cycle(&sample_owner,
-                    (start_qs + offset) * 12u, NULL);
+                    (start_qs + offset) * 12u);
                 assert(cobba_rf_sdcch_dl_sample(
                     &sample_owner, start_qs + offset, 51u,
                     625u + offset, 1u, &ds) == 1);
@@ -1136,7 +1095,7 @@ int main(void)
                                              start_qs + offset));
             }
             cobba_rf_master_cycle(&sample_owner,
-                (start_qs + RF_GMSK_WAVE_QS) * 12u, NULL);
+                (start_qs + RF_GMSK_WAVE_QS) * 12u);
             assert(cobba_rf_sdcch_dl_sample(
                 &sample_owner, start_qs + RF_GMSK_WAVE_QS, 51u,
                 625u + RF_GMSK_WAVE_QS, 1u, &ds) == 0);

@@ -6,6 +6,8 @@
  */
 #include "flasher_port.h"
 #include "flasher_bus.h"
+#include "hw/ccont/ccont.h"
+#include "models/model.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +28,8 @@ struct FlasherPort {
     const char *model;
     char waiting[32], connected[32];
     struct timespec last;
+    uint64_t wait_epoch;
+    int watchdog_reset, reported;
     uint8_t in[FRAME + REQUEST_MAX], out[FRAME + 16 + REPLY_MAX];
     size_t have, want, pos, length;
     FlasherBus *bus;
@@ -116,6 +120,26 @@ static void fail(FlasherPort *p, const char *message) {
     memcpy(p->out + FRAME, message, n);
     respond(p, 1, (uint32_t)n);
 }
+static const char *service_stop(FlasherPort *p) {
+    const char *reason = flasher_bus_error(p->bus);
+    if (reason && !p->reported) {
+        p->reported = 1;
+        if (p->report.watchdog_reset) p->watchdog_reset = 1;
+        fprintf(stderr, "[flasher] %s at MCU cycle %u\n", reason, p->report.stopped);
+    }
+    return reason;
+}
+
+static void service_failure(FlasherPort *p, const char *fallback) {
+    const char *reason = service_stop(p);
+    fail(p, reason ? reason : fallback);
+}
+
+static uint64_t cable_cycles(struct timespec time) {
+    return (uint64_t)time.tv_sec * DCT3_ARM_HZ +
+           (uint64_t)time.tv_nsec * DCT3_ARM_HZ / 1000000000u;
+}
+
 static void execute(FlasherPort *p, FlashState *chip, uint8_t *ram, uint64_t cycle,
                     DisplayState *display) {
     uint32_t cmd = get32(p->in + 4), n = get32(p->in + 8), count = get32(p->in + 12);
@@ -148,10 +172,14 @@ static void execute(FlasherPort *p, FlashState *chip, uint8_t *ram, uint64_t cyc
         }
         flasher_bus_close(p->bus);
         if (strcmp(p->model, "8210")) display = NULL;
+        p->reported = 0;
         p->bus = flasher_bus_open(chip, ram + g->base, p->asic, p->external_vpp, display);
-        if (!p->bus || !flasher_bus_boot(p->bus, input, n, r)) {
-            fail(p, "ROM or secondary failed"); return;
+        if (!p->bus || !flasher_bus_boot(p->bus, model_by_name(p->model), input, n, r)) {
+            service_failure(p, "ROM or secondary failed"); return;
         }
+        struct timespec ready;
+        clock_gettime(CLOCK_MONOTONIC, &ready);
+        p->wait_epoch = cable_cycles(ready);
         if (display && !p->saved_valid) {
             p->saved = *display;
             p->saved_valid = 1;
@@ -182,7 +210,7 @@ static void execute(FlasherPort *p, FlashState *chip, uint8_t *ram, uint64_t cyc
             }
         }
         if ((!reader && !writer) || !flasher_bus_load(p->bus, input, n, out + 16, count, r)) {
-            fail(p, "RAM transfer or execution failed"); return;
+            service_failure(p, "RAM transfer or execution failed"); return;
         }
         const uint8_t *image = flasher_bus_array(p->bus);
         if (reader && (r->program_words || r->erases || memcmp(image, ram + g->base, g->size))) {
@@ -209,6 +237,14 @@ static void execute(FlasherPort *p, FlashState *chip, uint8_t *ram, uint64_t cyc
     fail(p, "Unknown request or missing ROM exchange");
 }
 
+/* The parked CPU must never resume an instruction from before watchdog
+ * expiry, even when no changes to the NOR array have been accepted. */
+int flasher_port_take_watchdog(FlasherPort *p) {
+    if (!p || !p->watchdog_reset) return 0;
+    p->watchdog_reset = 0;
+    return 1;
+}
+
 int flasher_port_release_idle(FlasherPort *p) {
     if (!p || p->client >= 0) return 0;
     p->dirty = p->held = p->saved_valid = 0;
@@ -223,6 +259,11 @@ enum FlasherAction flasher_port_step(FlasherPort *p, FlashState *chip, uint8_t *
     if (rc < 0 && errno != EINTR) return FLASHER_FAILED;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
+    /* Only a live secondary executes between the identification and
+     * loader requests. The parked handset has its own stopped clock.
+     * Keep any reset for the next request, never send an unsolicited frame. */
+    if (p->bus && !p->reported && !flasher_bus_wait(p->bus, cable_cycles(ts) - p->wait_epoch))
+        service_stop(p);
     if (rc > 0 && !connected) {
         int c = accept(p->server, NULL, NULL);
         if (c >= 0) {
@@ -274,8 +315,10 @@ done:
         }
         p->saved_valid = 0;
         p->dirty = 0;
+        if (p->watchdog_reset) return FLASHER_REBOOT;
         fprintf(stderr, "[flasher] %s\n", changed ? "reboot from programmed NOR" : "handset resumed");
         return changed ? FLASHER_REBOOT : FLASHER_CONTINUE;
     }
+    if (p->watchdog_reset && !p->held && !p->length) return FLASHER_REBOOT;
     return p->held ? FLASHER_HOLD : FLASHER_CONTINUE;
 }

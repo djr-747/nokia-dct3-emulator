@@ -1,6 +1,7 @@
 #include "harness/scenarios/gsm_mt_sms_adapter.h"
 #include "gsm/l2/gsm_ua.h"
 #include "gsm/radio/clocks.h"
+#include "test_gsm_sms_assignment.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -204,7 +205,7 @@ static void handset_rp_ack(uint8_t f[GSM_UA_L2_BYTES], uint8_t ns,
                            uint8_t nr, uint8_t ti, uint8_t mr)
 {
     uint8_t rp[2], cp[8]; size_t n, cn;
-    GsmSmsRpAck ack = { 0x02u, mr };
+    GsmSmsRpAck ack = { .mti = 0x02u, .mr = mr };
     assert(gsm_sms_rp_ack_encode(&ack, rp, sizeof rp, &n) == GSM_SMS_OK);
     assert(gsm_sms_cp_data_encode_ex(ti, rp, n, 1u, cp, sizeof cp, &cn) == GSM_SMS_OK);
     memset(f, 0x2b, GSM_UA_L2_BYTES);
@@ -293,7 +294,9 @@ static void handset_error_tail(const GsmMtSmsAdapter *parked, unsigned *sequence
     const uint8_t causes[] = {22u, 0u, 111u};
     for (unsigned i = 0; i < sizeof causes; ++i) {
         GsmMtSmsAdapter a = *parked;
-        GsmSmsRpError error = {0x04u, a.sms.rp_mr, causes[i]};
+        GsmSmsRpError error = {
+            .mti = 0x04u, .mr = a.sms.rp_mr, .cause = causes[i]
+        };
         uint8_t rp[4], cp[12], f[GSM_UA_L2_BYTES], observed = 0xffu;
         size_t n, cn;
         assert(gsm_sms_rp_error_encode(&error, rp, sizeof rp, &n) == GSM_SMS_OK);
@@ -431,7 +434,15 @@ int main(int argc,char **argv)
       bad_sabm[19] = 0x00u;
       e = ul_event(seq++, 199u, GSM_UL_LAPDM_SABM, 0u, bad_sabm);
       assert(!gsm_mt_sms_adapter_service_event(&a, &e)); }
-    e = ul_event(seq++, 200u, GSM_UL_LAPDM_SABM, 0u, sabm);
+    e = ul_event(seq, 200u, GSM_UL_LAPDM_SABM, 0u, sabm);
+    for (unsigned i = 0; ; i++) {
+        CobbaRfP1Event bad = e;
+        if (!vary_sms_uplink(&bad, i)) break;
+        bad.sequence = seq++;
+        assert(!gsm_mt_sms_adapter_service_event(&a, &bad));
+        assert(a.state == GSM_MT_SMS_ADAPTER_WAIT_PAGING_RESPONSE);
+    }
+    e.sequence = seq++;
     assert(gsm_mt_sms_adapter_service_event(&a, &e));
     n = native_ua(ua, 1u, 207u);
     { NativeD2mReport bad = n; bad.body[5] ^= 1u;
@@ -450,6 +461,19 @@ int main(int argc,char **argv)
       e.delivery_fn = 250u; (void)gsm_mt_sms_adapter_service_event(&a, &e);
       assert(a.state == GSM_MT_SMS_ADAPTER_WAIT_UA && queues == 0u);
       e.sequence = seq++; e.delivery_fn = 207u; }
+    for (unsigned i = 0; ; i++) {
+        CobbaRfP1Event bad = e;
+        if (!vary_sms_assignment(&bad, i)) break;
+        bad.sequence = seq++;
+        assert(!gsm_mt_sms_adapter_service_event(&a, &bad));
+        assert(a.state == GSM_MT_SMS_ADAPTER_WAIT_UA && !a.contention_ua_delivered);
+    }
+    a.assigned = 0;
+    e.sequence = seq++;
+    assert(!gsm_mt_sms_adapter_service_event(&a, &e));
+    assert(a.state == GSM_MT_SMS_ADAPTER_WAIT_UA && !a.contention_ua_delivered);
+    a.assigned = 1;
+    e.sequence = seq++;
     queue_ok = 0;
     assert(gsm_mt_sms_adapter_service_event(&a, &e));
     assert(a.state == GSM_MT_SMS_ADAPTER_WAIT_UA && queues == 0u);

@@ -298,11 +298,23 @@ typedef struct Dsp54Pa09ProbeEvent {
     char air_burst;
 } Dsp54Pa09ProbeEvent;
 
-/* Compatibility query for snapshot preflight only; actual scheduler mode is
- * stored in the bridge context and derived from its RF topology. */
-Dsp54Pa09ProbeMode dsp54_diag_pa09_probe_mode(void);
-void dsp54_diag_pa09_probe_configuration_fault(const char *reason);
-int dsp54_diag_pa09_probe_context_enabled(void);
-void dsp54_diag_pa09_probe_observe(const Dsp54Pa09ProbeEvent *event);
+/* One live receiver owns its quota and any selected generation. No host
+ * filter or counter is part of the guest snapshot. */
+typedef struct Dsp54Pa09TraceSelection {
+    uint64_t generation, omitted_events, omitted_misses;
+    uint64_t after_host, until_host;
+    uint64_t max_events;
+    uint16_t target;
+    unsigned emitted, successes;
+    uint8_t configured, target_set, selected, retired, all_events;
+    uint8_t until_host_set;
+    uint8_t due_seen, failure_seen, reprogram_seen;
+} Dsp54Pa09TraceSelection;
+
+/* Reserve an output row before reading diagnostic DSP or radio state. */
+int dsp54_diag_pa09_probe_admit(Dsp54Pa09TraceSelection *selection,
+                                const Dsp54Pa09ProbeEvent *event);
+void dsp54_diag_pa09_probe_emit(const Dsp54Pa09TraceSelection *selection,
+                                const Dsp54Pa09ProbeEvent *event);
 
 #endif /* DSP_HOST_DSP54_RF_SCHEDULE_TRACE_H */

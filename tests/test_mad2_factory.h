@@ -94,6 +94,7 @@ static void test_ext_eeprom_fsm(void)
         unsigned len = p->i2c_eeprom_size;
         unsigned page = len == 2048 ? 16 : len < 16384 ? 32 : 64;
         memset(data, 0xea, len);
+        mad2_timers_tick(&g_m, NULL, 0);
         ee_begin();
         CHECK("other slave does not respond", !ee_send(0x90));
         ee_stop();
@@ -120,6 +121,7 @@ static void test_ext_eeprom_fsm(void)
               data[len - 1] == 0xea && !g_m.i2c_eeprom_writes && serial_eeprom_valid(&g_m.i2c, &g_m.i2c.chip, g_m.rtc_mono));
         uint64_t deadline = g_m.i2c.program.deadline;
         CHECK_EQ("nominal tWR in reference cycles", deadline, 65000u);
+        CHECK_EQ("EEPROM STOP advances the next wake", g_m.peripherals.next, deadline);
         ee_begin();
         CHECK("busy chip NACKs write poll", !ee_send(0xa0));
         ee_stop();

@@ -386,20 +386,25 @@ static void rf_facch_dl_trace_queue(CobbaObserverState *ob, const GsmBtsFacchDlS
 }
 
 static int rf_bts_queue_facch_dl_with_assignment(
-    GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset,
-    CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs,
-    int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg,
-    const int *bts_locked, int *master_dirty,
-    const CobbaRfFacchDlRequest *request,
+    CobbaRfOwner *owner, const CobbaRfFacchDlRequest *request,
     const GsmBtsRxAssignment *assignment,
     const CobbaRfTxTargetStamp *cookie, int service_active)
 {
+    GsmBtsState *bts = owner->bts;
+    CobbaRadio *radio = owner->radio;
+    CobbaHandset *handset = owner->handset;
+    CobbaObserverState *obs = owner->observer;
+    int *bts_on = owner->bts_on;
+    uint32_t *bts_phase_qs = owner->bts_phase_qs;
+    const int *bts_locked = owner->bts_locked;
+    int *master_dirty = owner->rf_master_service_dirty;
+
     GsmBtsFacchDlState *s = &bts->facch_dl;
     GsmBtsFacchDlState next;
     GsmBtsFacchDl counters;
     uint64_t now_s;
 
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(owner);
     now_s = cobba_rf_rach_scheduled_qs(bts, *bts_phase_qs);
     if (service_active)
         rf_facch_dl_service(bts, radio, obs, *bts_on, *bts_locked, now_s);
@@ -476,46 +481,19 @@ static int rf_bts_queue_facch_dl_with_assignment(
 
 int cobba_rf_bts_queue_facch_dl(CobbaRfOwner *o, const CobbaRfFacchDlRequest *request)
 {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    const int *bts_locked = o->bts_locked;
-    int *master_dirty = o->rf_master_service_dirty;
     return rf_bts_queue_facch_dl_with_assignment(
-        bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle,
-        ctsi_bcch_sch, log_on, lcg, bts_locked, master_dirty, request,
-        radio ? &radio->rx_assignment : NULL, NULL, 1);
+        o, request, radio ? &radio->rx_assignment : NULL, NULL, 1);
 }
 
 int cobba_rf_bts_queue_facch_dl_assignment(CobbaRfOwner *o, const CobbaRfFacchDlRequest *request, const GsmBtsRxAssignment *assignment, const CobbaRfTxTargetStamp *cookie)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    const int *bts_locked = o->bts_locked;
-    int *master_dirty = o->rf_master_service_dirty;
     if (!assignment || !cookie)
         return 0;
     /* The target path intentionally leaves the serving radio assignment
      * untouched and does not run the legacy service pass against it. */
     return rf_bts_queue_facch_dl_with_assignment(
-        bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle,
-        ctsi_bcch_sch, log_on, lcg, bts_locked, master_dirty, request,
-        assignment, cookie, 0);
+        o, request, assignment, cookie, 0);
 }
 
 static void rf_facch_dl_target_drop(GsmBtsFacchDlState *s)
@@ -682,10 +660,6 @@ int cobba_rf_bts_queue_facch_dl_chained(CobbaRfOwner *o, const CobbaRfFacchDlReq
     CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
     uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     const int *bts_locked = o->bts_locked;
     int *master_dirty = o->rf_master_service_dirty;
     GsmBtsFacchDlState next;
@@ -695,7 +669,7 @@ int cobba_rf_bts_queue_facch_dl_chained(CobbaRfOwner *o, const CobbaRfFacchDlReq
     uint64_t staged_start_qs;
     uint32_t staged_block_fn;
 
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     now_s = cobba_rf_rach_scheduled_qs(bts, *bts_phase_qs);
     rf_facch_dl_service(bts, radio, obs, *bts_on, *bts_locked, now_s);
     /* Same BTS-side readiness rule as the with_assignment queue gate. */

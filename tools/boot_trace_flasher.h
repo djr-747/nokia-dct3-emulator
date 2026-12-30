@@ -42,6 +42,7 @@ static int boot_trace_cable(const BootTraceConfig *cfg, BootTraceRun *run)
             if (flasher_port_step(run->flasher, &device, run->c->ram, 0, NULL) == FLASHER_FAILED)
                 return 0;
         }
+        run->watchdog_reset = flasher_port_take_watchdog(run->flasher);
         flasher_port_close(run->flasher);
         run->flasher = NULL;
     }

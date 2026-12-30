@@ -18,6 +18,8 @@ bool dsp_cold_fbus_attach(void *context, DspFbus *bus)
     ColdBoot *boot = context;
     if (!boot || boot->version != 6)
         return false;
+    if (bus && dsp_cold_sir(boot))
+        dsp_fbus_reset_rx(bus);
     boot->fbus = bus;
     return true;
 }

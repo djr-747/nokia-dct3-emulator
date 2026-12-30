@@ -15,8 +15,9 @@
 // machine maps at init and asserts the match, so this package stays fact-free.
 enum {
     KEYPAD_SCAN_PLAIN = 0,   // 3310-class: 0xE0 = power special-scan; no row isolation
-    KEYPAD_SCAN_DIR_AWARE,   // 8850-class: 0xE0 = power special-scan; row isolated by DIR
-    KEYPAD_SCAN_SERIAL,      // early-MAD2 serial keypad (5110): 0xE0 is an upper-row phase
+    KEYPAD_SCAN_DIR_AWARE,   // isolate matrix rows by direction
+    KEYPAD_SCAN_SERIAL,      // serial port, five matrix rows plus upper strobes
+    KEYPAD_SCAN_DIR_AWARE_ROW0, // special scan with row zero driven low
 };
 
 enum {
@@ -48,17 +49,12 @@ typedef struct KeypadState {
     int      scan;
     uint8_t  reg33_im_c, uif_irq, irq_src34, has_slide;
     uint8_t  row_sig;         // 0x28 last write (active-low row select)
-    uint8_t  row_dir;         // 0xA8 last write (0xE0 = special-key scan)
+    uint8_t  row_dir;         // 0xA8 last write (output enable for each row)
     uint8_t  special_cols;    // columns (bit0..4) pressed in the special scan
     uint8_t  power_mask;      // copy of power_special_cols (which col is PWR)
-    uint8_t  boot_power_hold; // 1 until the first matrix edge: cold boot = user
-                             // holding PWR, so the special scan reports power
-                             // held for the firmware power-on reason. A real
-                             // session releases it via keypad input after the
-                             // boot debounce; stale holds (native shells never
-                             // drive special_cols) otherwise phantom-press PWR
-                             // on every keypad IRQ (3310 Menu -> "Switch off!"
-                             // -> serving cleared, blank LCD, no reset).
+    uint8_t  boot_power_hold; // Cold-start hold on driven E0/E1 scans until
+                              // the first key edge. Serial and floating
+                              // scans use only the live Power contact.
     uint8_t  norm_cols[8];    // per-row columns pressed in the normal scan
     uint32_t reads;           // count of keypad column-port reads (scan activity)
     uint8_t  im_status;       // 8850-class UIF interrupt-source status (I/O 0x2B bit4)

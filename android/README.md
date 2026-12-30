@@ -122,3 +122,30 @@ Copying that line verbatim into a real-device driver (an early mistake here) mea
 phone shows "Insert SIM card" forever and is unusable — `machine_init()`'s real default
 (`sim_present = 1`, synthetic ISO-7816/GSM-11.11 SIM, no PIN) is what a real-device
 build should leave in place.
+
+## Battery clock and repeatable starts
+
+The 3410 NHM-2 engine keeps its RTC while the handset is off.
+With the app running, each batch advances the battery clock until
+a power key or an unmasked alarm starts the phone. Pausing the app
+pauses emulated time. Loading a new image starts a new clock.
+F12 drives the power key. On a handset without function keys, press
+the D-pad centre while the emulated phone is off to wake it. The
+centre key still sends Call when the phone is running.
+
+For a repeatable cold start, supply `rtcSeconds` as an integer from
+0 to 86,399. The optional long integer `powerOnAfterMs` schedules a
+single press after the next firmware shutdown. A pending alarm at
+or before that instant wakes the handset without a key. For example,
+with the firmware already selected, start a new activity at 12:34:56
+and request one second off with the following command.
+
+```sh
+adb shell am start -S -n com.example.dct3nokia/.MainActivity \
+    --ei rtcSeconds 45296 --el powerOnAfterMs 1000
+```
+
+On Linux, `python3 android/check_android_closure.py` checks the
+portable build and the battery clock. The test uses serial CCONT
+writes with the 3410 profile and needs no handset image. The app
+still needs an Android build and device test for these controls.

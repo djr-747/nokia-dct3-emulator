@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare 5110 GUI-off/on runs under the same snapshot contract.
+"""Compare headless and GUI runs under the same snapshot contract.
 
 Host-only MCORE and RF fields are normalised. The DSP writer must zero
 its own borrowed pointers and reserved slots. Compare all DSP bytes and
@@ -22,10 +22,9 @@ from typing import Dict, Iterable, Mapping, MutableSequence, Sequence, Tuple
 
 PROFILE_NAME = os.environ.get("COSIM_MONITOR_PROFILE", "5110").lower()
 PROFILE_DEFAULTS = {
-    # Snapshot before HAGAR's PA09 scheduler becomes active: the current
-    # snapshot codec rejects that mode. Continue both observers through
-    # the normal 100M setup budget and compare the complete native MDI
-    # transcript as well. The separate setup-chain gate checks admission.
+    # The canonical checkpoint covers pre-radio boot. Continue both
+    # observers through normal setup and compare the complete native MDI
+    # transcript. The separate setup-chain test checks admission.
     "3310": {
         "firmware": "firmware/3310/NHM-5/v5.79/Factory Reset 3310 NR1 v5.79.fls",
         "step": 5000000,
@@ -64,14 +63,14 @@ PROFILE_DEFAULTS = {
         "firmware": "firmware/6150/NSM-1/v5.23/Nokia 6150 NSM-1 v5.23 A.fls",
         "step": 60000000,
         "physical": True,
-        # NSM-1 v5.23, native C54x. Polling the serial EEPROM through
-        # 29 page writes changes the scan phase and two earlier reports.
-        # Both monitor modes deliver the same LU frames and ACK payload.
-        # The two cursor reads are still 297 instructions apart.
-        "lu_consumes": [(147, 148, 59394452), (148, 165, 59394749)],
+        # NSM-1 v5.23, native C54x, factory serial EEPROM, normal
+        # receiver noise floor and CCONT ready at power-on. The two
+        # mailbox reads stay 297 instructions apart. The LU frames
+        # and acknowledgement bytes are unchanged.
+        "lu_consumes": [(147, 148, 59395071), (148, 165, 59395368)],
         "lu_block_fn": 2754,
         "lu_delivery_fn": 2757,
-        "ack_step": 59577187,
+        "ack_step": 59577490,
         "ack_data": "00800321012B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B",
     },
 }
@@ -95,7 +94,7 @@ LIVE_PEER_SCRIPT = OUTDIR / "live-peer-status.script"
 # Current live-layout contracts, checked against the bytes written by the
 # snapshot producers.  These are offsets in the payload, not file offsets.
 # Flash protection geometry adds 24 bytes to the embedded Mad2 FlashState;
-# fields after flash and sizeof(Dct3Machine) move together. The COBBA snapshot's
+# fields after flash and the MCORE boundary move together. The COBBA snapshot's
 # internal fish pointer offset is independent of the machine payload layout.
 # Persisted COBBA growth is 568 bytes: the production FCCH signal adds 448
 # bytes, its physical-consumption ledger and reset generation add 56 bytes,
@@ -172,22 +171,28 @@ LIVE_PEER_SCRIPT = OUTDIR / "live-peer-status.script"
 # The extra 16 bytes stay in the comparison before these host fields.
 # MAD2 v13 moves these fields by 96 bytes on the measured ABI. Keep
 # the serial EEPROM geometry, page latch and deadline in the comparison.
-MCORE_LEN = 515400
-MCORE_COBBA_RF = (254800, 506416)       # reserved; authoritative COBBA follows
+# Machine v23 / MAD2 v16. The serial binding, removal of the LCD ring
+# and independent watchdogs shifted audio and RF by +8, -131056 and
+# -32 bytes. Moving the register audit out of MachineDiag removed a
+# further 4352 bytes before the DSP cache. All mask widths are unchanged.
+MACHINE_VERSION = 23
+MAD2_VERSION = 16
+MCORE_LEN = 379968
+MCORE_COBBA_RF = (123720, 375336)       # reserved; authoritative COBBA follows
 # Exact host-only Mad2 audio fields that differ when the SDL sink is attached.
 # Keep the surrounding mixer/RF/audio state in the comparison.
 MCORE_AUDIO_HOST_FIELDS = [
-    (248792, 248800),                    # pcm_rate (double)
-    (248800, 248808),                    # audio_last_cyc
-    (248808, 248816),                    # audio_last_codec_cyc (stale-carrier cursor)
-    (248816, 248824),                    # audio_rf_last_cyc
-    (248860, 248861),                    # pcm_codec_seen
+    (117712, 117720),                    # pcm_rate (double)
+    (117720, 117728),                    # audio_last_cyc
+    (117728, 117736),                    # audio_last_codec_cyc (stale-carrier cursor)
+    (117736, 117744),                    # audio_rf_last_cyc
+    (117780, 117781),                    # pcm_codec_seen
 ]
-MCORE_PCM_SOURCE = (250752, 250768)    # Mad2 host input callback/latch
-MCORE_DSP_SELECT = (250768, 250776)    # DspOps host function-table pointer
-MCORE_DSP_CACHE = (512904, 515384)      # derived DspHostServices cache/pointers
-MCORE_BUZZER_SINK = (515384, 515392)
-MCORE_CODEC_SINK = (515392, 515400)
+MCORE_PCM_SOURCE = (119672, 119688)    # Mad2 host input callback/latch
+MCORE_DSP_SELECT = (119688, 119696)    # DspOps host function-table pointer
+MCORE_DSP_CACHE = (377472, 379952)      # derived DspHostServices cache/pointers
+MCORE_BUZZER_SINK = (379952, 379960)
+MCORE_CODEC_SINK = (379960, 379968)
 COBBA_FISH_FRAMES_PTR = (112608, 112616)  # tch_audio.fish_frames host pointer
 
 DSP_HEADER = 16
@@ -206,10 +211,13 @@ DSP_HEADER = 16
 # before comparing architectural state, just as for the MU4 board.
 # v61 replaces the old nested interpreter dump with a pointer-free
 # device image. v62 includes ROM4 PRAM. v63 removes retired host slots.
-# v76 records the board clock source in the bridge, followed by the
-# coded xCCH collector and the device as before.
-DSP_VERSION = 76
-MCORE_RUNTIME_IDENTITY = (250780, 250799)  # current typed 19-byte member
+# v77 writes the bridge through the acquisition window. Process-local
+# trace settings and counts follow that boundary in memory only.
+# v78 adds AccIF infrared timing and a borrowed infrared endpoint.
+# Compare the timing bytes and reject a non-null endpoint.
+# v79 stores the P09 match separately from receive bank availability.
+DSP_VERSION = 79
+MCORE_RUNTIME_IDENTITY = (119700, 119719)  # current typed 19-byte member
 
 # These host wiring fields must be zero in the image. Their offsets and
 # widths are compiler-derived from production structures, not snapshots.
@@ -218,11 +226,10 @@ DSP_CTX_HOST_FIELDS = (
     'dsp',
     'p39.block_commit_cb',
     'p39.block_commit_opaque',
-    'tick_svc.mem.base',
     'tick_svc.irq.raise_irq',
     'tick_svc.irq.raise_fiq',
     'tick_svc.irq.ctx',
-    'tick_svc.radio.rf',
+    'tick_svc.radio.rf_endpoint',
     'rach_service.bts',
     'rach_service.radio',
     'rach_service.handset',
@@ -242,7 +249,7 @@ DSP_CTX_HOST_FIELDS = (
     'rach_service.tx_iq_observer',
 )
 DSP_CTX_ZERO_FIELDS = ('sem.rf_runtime', 'accessory.controller.board',
-                       'accessory.external')
+                       'accessory.external', 'accessory.infrared')
 DSP_LAYOUT: Dict[str, int] = {}
 
 # The MCORE pod omits the card and reader. The COBBA payload starts with
@@ -267,7 +274,7 @@ int main(void)
     const size_t hole = sim_end - offsetof(Dct3Machine, mad2.sim.card);
 #define CORE_AT(member) (offsetof(Dct3Machine, member) - \
         (offsetof(Dct3Machine, member) >= sim_end ? hole : 0))
-    printf("mcore_len=%zu\n", sizeof(Dct3Machine) - hole);
+    printf("mcore_len=%zu\n", offsetof(Dct3Machine, mcu_mdi_trace) - hole);
     printf("cobba_start=%zu cobba_end=%zu\n",
            CORE_AT(cobba_rf),
            CORE_AT(cobba_rf) +
@@ -352,7 +359,9 @@ int main(void)
                sizeof(((CobbaRfState *)0)->radio.tch_audio.fish_frames),
            cobba_rf_snapshot_size());
     printf("dsp_ctx_len=%zu dsp_tx_len=%zu device_len=%zu pointer_bytes=%zu "
-           "little_endian=%u\n", sizeof(Dsp54BridgeCtx), sizeof(Dsp54CodedXcchTxRuntime),
+           "little_endian=%u\n", offsetof(Dsp54BridgeCtx, trace),
+           /* v77 omits native alignment after the collector and stamp. */
+           (size_t)(71u + 30u),
            dsp54_device_state_size(), sizeof(void *),
            (unsigned)(*(const uint8_t *)&(const uint16_t){1}));
 #define HOST_SLOT(type, label, member) do { \
@@ -529,7 +538,7 @@ def section_map(blob: bytes) -> Dict[str, Tuple[int, int, int]]:
     if len(blob) < 36 or blob[:8] != b"DCT3MACH":
         fail("bad machine snapshot header")
     version, nsec, flags = struct.unpack_from("<III", blob, 8)
-    if version == 0 or flags != 0:
+    if version != MACHINE_VERSION or flags != 0:
         fail(f"unsupported machine header version={version} flags={flags}")
     pos = 36
     out: Dict[str, Tuple[int, int, int]] = {}
@@ -538,6 +547,8 @@ def section_map(blob: bytes) -> Dict[str, Tuple[int, int, int]]:
             fail("truncated machine section header")
         tag = blob[pos:pos + 8].rstrip(b"\0").decode("ascii", "replace")
         ver, length = struct.unpack_from("<II", blob, pos + 8)
+        if tag == "MAD2" and ver != MAD2_VERSION:
+            fail(f"unsupported MAD2 section version {ver}")
         start = pos + 16
         end = start + length
         if end > len(blob) or tag in out:

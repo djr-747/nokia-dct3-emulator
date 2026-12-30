@@ -41,7 +41,7 @@ void gsm_bts_si2_l2(const GsmBtsConfig *cfg, uint8_t out[GSM_BTS_SI_L2_BYTES]) {
     if (!cfg || !out)
         return;
     memcpy(out, tpl, sizeof tpl);
-    memcpy(out + 20, cfg->rach, 3);
+    memcpy(out + GSM_BTS_SI2_RACH_OFFSET, cfg->rach, 3);
 }
 
 void gsm_bts_si3_l2(const GsmBtsConfig *cfg, uint8_t out[GSM_BTS_SI_L2_BYTES]) {

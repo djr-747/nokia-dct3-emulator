@@ -3,7 +3,10 @@
  * algorithm over the serial register. No direct PC changes or RAM injection. */
 #include "flasher_bus.h"
 #include "core/dct3_core.h"
+#include "core/dct3_clock.h"
+#include "hw/ccont/ccont.h"
 #include "harness/arm_boot_image.h"
+#include "hw/mad2/mmio.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,10 +26,50 @@ struct FlasherBus {
     unsigned clocks, levels, bits;
     uint8_t shift, high, asic, external_vpp;
     int invalid, lcd_reader, busy;
+    WdtState watchdog;
+    CcontState ccont;
+    RtcState rtc;
+    GensioSpec serial;
+    const uint8_t *adc_route;
+    uint8_t irq, power_off, reset_ctrl;
+    uint32_t epoch, wait_start;
+    const char *error;
 };
 
-static uint32_t cycles(FlasherBus *b) {
-    return (uint32_t)b->cpu->cpu.cycles;
+/* The service core uses the same rebasing ARM counter as the handset.
+ * D3FP/1 reports 32-bit cycle stamps. Bound a live exchange below wrap,
+ * allowing even the longest single MAD interval to complete. */
+#define CABLE_CYCLE_LIMIT (300u * DCT3_ARM_HZ)
+
+static uint32_t cycles(const FlasherBus *b) {
+    return b->epoch + (uint32_t)b->cpu->cpu.cycles;
+}
+
+static void power_init(FlasherBus *b, const ModelProfile *profile) {
+    const GensioSpec *g = &profile->gensio;
+    b->serial = *g;
+    if (!g->start) b->serial.start = IO_GENSIO_START;
+    if (!g->ccont_w) b->serial.ccont_w = IO_GENSIO_CCONT_W;
+    if (!g->ccont_r) b->serial.ccont_r = IO_GENSIO_CCONT_R;
+    b->adc_route = profile->adc_route;
+    ccont_init(&b->ccont, profile->battery.vbatt, profile->battery.bsi,
+               profile->battery.temp, profile->battery.charger, profile->ccont_poweron_int);
+    b->reset_ctrl = MAD2_RESET_COLD;
+    wdt_init(&b->watchdog, 0, false);
+}
+
+static void power_write(FlasherBus *b, uint32_t pc, uint32_t offset, uint8_t value) {
+    if (offset == IO_CTSI_WDT) {
+        wdt_write_mad(&b->watchdog, cycles(b), value);
+    } else if (offset == b->serial.start) {
+        b->ccont.have_addr = 0;
+    } else if (offset == b->serial.ccont_w) {
+        const CcontPorts ports = {
+            .irq_pending = &b->irq, .power_off = &b->power_off,
+            .io_pc = pc, .adc_route = b->adc_route,
+        };
+        ccont_byte(&b->ccont, &b->rtc, &b->watchdog, cycles(b), &ports, value);
+    }
 }
 
 /* The power-on diagnosis on NSM-3 can see a mirror before DR33 changes
@@ -47,6 +90,10 @@ static uint32_t serial_read(void *ctx, uint32_t pc, uint32_t addr, int size, uin
         return flash_read_at(&b->flash, b->cpu->ram, DCT3_RAM_MASK, cycles(b), a, size);
     }
     if (addr == MAD2_ID) return b->asic;
+    if (addr == MAD2_ID + 1) return b->reset_ctrl;
+    if (addr == MAD2_ID + IO_CTSI_WDT) return wdt_read_mad(&b->watchdog, cycles(b));
+    if (addr == MAD2_ID + b->serial.ccont_r)
+        return ccont_read(&b->ccont, &b->rtc, cycles(b));
     if (addr == 0x2006d) return 7; /* MAD2 GENSIO ready, as on the normal machine */
     if (addr == PUP_STATUS) {
         if (size != 1) b->invalid = 1;
@@ -85,7 +132,6 @@ static uint32_t serial_read(void *ctx, uint32_t pc, uint32_t addr, int size, uin
 }
 
 static void serial_write(void *ctx, uint32_t pc, uint32_t addr, int size, uint32_t value) {
-    (void)pc;
     FlasherBus *b = ctx;
     if (addr >= b->flash.geo.base) {
         if (addr - b->flash.geo.base >= b->flash.geo.size) return;
@@ -93,6 +139,7 @@ static void serial_write(void *ctx, uint32_t pc, uint32_t addr, int size, uint32
         flash_write(&b->flash, b->cpu->ram, DCT3_RAM_MASK, flash_address(b, addr), value, size);
         return;
     }
+    if (size == 1) power_write(b, pc, addr - MAD2_ID, (uint8_t)value);
     if (addr == UIF_CTRL3 && !b->external_vpp)
         flash_set_vpp(&b->flash, b->cpu->ram, DCT3_RAM_MASK, cycles(b), value & 1);
     if (b->display && size == 1) {
@@ -177,30 +224,92 @@ void flasher_bus_close(FlasherBus *b) {
     dct3_core_destroy(b->cpu);
     free(b);
 }
-static int valid(FlasherBus *b) {
-    b->report->pc = dct3_reg(b->cpu, 15) - (b->cpu->cpu.cpsr.t ? 2 : 4);
-    return !b->invalid && !b->cpu->illegal_count && !b->cpu->stub_count &&
-           !b->cpu->swi_count && cycles(b) < 26000000u * 13u;
+const char *flasher_bus_error(const FlasherBus *b) {
+    return b ? b->error : NULL;
 }
-int flasher_bus_boot(FlasherBus *b, const uint8_t *wire, size_t bytes, FlasherReport *r) {
-    if (!b || b->report || !r || !wire || bytes < 4 || bytes > 4098 || (bytes & 1) ||
+
+/* A reset loses the serial exchange and the volatile processor state.
+ * The caller retains only batches that completed before this exchange. */
+static void watchdog_restart(FlasherBus *b, uint32_t now, WatchdogSource source) {
+    DCT3Core *cpu = b->cpu;
+    b->error = source == WDT_CCONT ? "CCONT watchdog reset" : "MAD watchdog reset";
+    b->report->stopped = now;
+    if (flash_set_reset(&b->flash, cpu->ram, DCT3_RAM_MASK, now, 1) ||
+        flash_rebase_time(&b->flash, 0) ||
+        flash_set_reset(&b->flash, cpu->ram, DCT3_RAM_MASK, 0, 0)) {
+        b->error = "NOR reset failed";
+        return;
+    }
+    flash_set_vpp(&b->flash, cpu->ram, DCT3_RAM_MASK, 0, 0);
+    memset(cpu->ram, 0, b->flash.geo.base);
+    cpu->ram[MUX] = 0x2f;
+    b->phase = ROM_IN;
+    b->report->watchdog_reset = 1;
+    b->epoch = 0;
+    b->reset_ctrl = MAD2_RESET_WATCHDOG;
+    wdt_init(&b->watchdog, 0, false);
+    dct3_boot_at(cpu, b->flash.geo.base + 0x40);
+}
+
+/* Check the edge after every retired instruction, including self-branches.
+ * A guest is free to reload or disable either counter during the wait. */
+static int service_step(FlasherBus *b) {
+    DCT3Core *cpu = b->cpu;
+    uint32_t before = (uint32_t)cpu->cpu.cycles;
+    dct3_step(cpu);
+    if ((uint32_t)cpu->cpu.cycles < before) b->epoch += DCT3_EVENT_SLICE;
+    const uint32_t now = cycles(b);
+    if (b->power_off) {
+        b->error = "CCONT power-off";
+    } else if (b->watchdog.tripped ||
+               (b->watchdog.deadline_cyc && now >= b->watchdog.deadline_cyc)) {
+        watchdog_restart(b, now, wdt_advance(&b->watchdog, now));
+        return 0;
+    } else if (now >= CABLE_CYCLE_LIMIT) {
+        b->error = "Cable cycle limit";
+    } else if (!b->invalid && !cpu->illegal_count && !cpu->stub_count && !cpu->swi_count) {
+        return 1;
+    } else {
+        b->error = "Invalid service instruction or serial exchange";
+    }
+    b->report->stopped = now;
+    return 0;
+}
+
+static void sample_pc(FlasherBus *b) {
+    b->report->pc = dct3_reg(b->cpu, 15) - (b->cpu->cpu.cpsr.t ? 2 : 4);
+}
+
+int flasher_bus_boot(FlasherBus *b, const ModelProfile *profile,
+                     const uint8_t *wire, size_t bytes, FlasherReport *r) {
+    if (!b || !profile || b->report || !r || !wire || bytes < 4 || bytes > 4098 || (bytes & 1) ||
         ((wire[0] << 8) | wire[1]) != (int)bytes - 2) return 0;
+    power_init(b, profile);
     memset(r, 0, sizeof *r);
     b->report = r;
     b->in = wire;
     b->length = bytes;
     b->out = r->id;
     b->limit = sizeof r->id;
-    for (int n = 0; n < 512 && b->phase != LOADER_IN; ++n) {
-        dct3_run(b->cpu, 1024);
-        if (!valid(b)) return 0;
-    }
+    while (b->phase != LOADER_IN)
+        if (!service_step(b)) return 0;
+    b->wait_start = cycles(b);
+    sample_pc(b);
     return b->phase == LOADER_IN && r->id_size >= 46 && !b->cpu->boot_rom_mapped &&
            !b->flash.programs && !b->flash.erases;
 }
+
+int flasher_bus_wait(FlasherBus *b, uint64_t elapsed) {
+    if (!b || b->error || b->phase != LOADER_IN) return 0;
+    while (cycles(b) - b->wait_start < elapsed)
+        if (!service_step(b)) return 0;
+    sample_pc(b);
+    return 1;
+}
+
 int flasher_bus_load(FlasherBus *b, const uint8_t *wire, size_t bytes,
                      uint8_t *reply, size_t count, FlasherReport *r) {
-    if (!b || !r || b->report != r || b->phase != LOADER_IN || !wire || !reply ||
+    if (!b || b->error || !r || b->report != r || b->phase != LOADER_IN || !wire || !reply ||
         !count || count > 4 + 32 * 4104 || bytes < 12 || bytes > 32768 || (bytes & 1) ||
         ((wire[0] << 8) | wire[1]) != (int)bytes - 2) return 0;
     b->in = wire;
@@ -209,10 +318,9 @@ int flasher_bus_load(FlasherBus *b, const uint8_t *wire, size_t bytes,
     b->length = bytes;
     b->out = reply;
     b->limit = count;
-    while (b->tx < count) {
-        dct3_run(b->cpu, 8192);
-        if (!valid(b)) return 0;
-    }
+    while (b->tx < count)
+        if (!service_step(b)) return 0;
+    sample_pc(b);
     r->program_words = (uint32_t)b->flash.programs;
     r->erases = (uint32_t)b->flash.erases;
     return b->phase == ALGO_OUT && b->rx == bytes && b->tx == count &&

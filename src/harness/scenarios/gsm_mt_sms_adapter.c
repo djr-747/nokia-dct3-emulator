@@ -2,6 +2,7 @@
 #include "harness/scenarios/gsm_mt_sms_internal.h"
 #include "harness/scenarios/gsm_mt_sms_link.h"
 #include "harness/scenarios/gsm_mt_sms_native.h"
+#include "harness/scenarios/gsm_p1_assignment.h"
 #include "mad2/cobba.h"
 
 /* NOTE: the exact-fn +17 DL->UL offsets below are measured
@@ -54,39 +55,17 @@ enum {
     TX_PROV_SMS_DISC_UA = 0x73u,
 };
 
-static int tuple_valid(const CobbaRfP1Event *e)
-{
-    return e && e->assignment_valid && e->config_valid &&
-           e->assignment_generation && e->config_epoch && e->arfcn_valid &&
-           e->bsic_valid && e->channel_type_valid && e->tn_valid &&
-           e->subslot_valid && e->tsc_valid && e->arfcn <= 1023u &&
-           e->bsic < 64u && e->channel_type == 8u && e->tn < 8u &&
-           e->subslot == 0u && e->tsc < 8u && e->arfcn != 0u;
-}
-
 static int assignment_match(const GsmMtSmsAdapter *a,
                             const CobbaRfP1Event *e)
 {
-    return a && e && a->assigned && tuple_valid(e) &&
-           e->assignment_generation == a->assignment_generation &&
-           e->config_epoch == a->config_epoch &&
-           e->arfcn == a->arfcn && e->bsic == a->bsic &&
-           e->channel_type == a->channel_type && e->tn == a->tn &&
-           e->subslot == a->subslot && e->tsc == a->tsc;
+    return a && a->assigned && gsm_p1_sms_assignment_matches(e, (GsmP1AssignmentId){
+               a->assignment_generation, a->config_epoch, a->arfcn, a->bsic,
+               a->channel_type, a->tn, a->subslot, a->tsc});
 }
 
 static int ul_valid(const GsmMtSmsAdapter *a, const CobbaRfP1Event *e)
 {
-    const GsmUlBlockMeta *m;
-    if (!assignment_match(a, e) || e->ul.decode_result != GSM_UL_DECODE_OK ||
-        !e->ul.meta.source_seq || e->ul.meta.cfg_epoch != a->assignment_generation ||
-        e->ul.meta.block_fn >= GSM_UA_FN_MODULUS ||
-        e->ul.meta.arfcn != a->arfcn || e->ul.meta.bsic != a->bsic ||
-        e->ul.meta.tn != a->tn || e->ul.meta.subslot != a->subslot ||
-        e->ul.meta.tsc != a->tsc)
-        return 0;
-    m = &e->ul.meta;
-    return e->block_fn == m->block_fn;
+    return assignment_match(a, e) && gsm_p1_sms_uplink_matches(e);
 }
 
 static int pending_ledger_match(const GsmMtSmsAdapter *a)
@@ -844,7 +823,7 @@ int gsm_mt_sms_adapter_service_event(GsmMtSmsAdapter *a,
         a->agch_seen = 1u; a->state = GSM_MT_SMS_ADAPTER_WAIT_ASSIGNMENT; return 1;
     }
     if (a->state == GSM_MT_SMS_ADAPTER_WAIT_ASSIGNMENT &&
-        e->type == COBBA_RF_P1_ASSIGNMENT && tuple_valid(e)) {
+        e->type == COBBA_RF_P1_ASSIGNMENT && gsm_p1_sms_assignment_valid(e)) {
         a->assigned = 1u;
         a->assignment_generation = e->assignment_generation;
         a->config_epoch = e->config_epoch;
@@ -921,7 +900,7 @@ int gsm_mt_sms_adapter_service_event(GsmMtSmsAdapter *a,
     if (a->state == GSM_MT_SMS_ADAPTER_WAIT_CIPHER_COMPLETE &&
         e->type == COBBA_RF_P1_UL_BLOCK && ul_valid(a, e) &&
         e->ul.lapdm.kind == GSM_UL_LAPDM_I && e->ul.lapdm.sapi == 0u &&
-        gsm_mt_sms_link_cipher_complete_valid(e->ul.l2) && !a->cipher_complete_seen &&
+        gsm_ua_sms_ciphering_complete_valid(e->ul.l2) && !a->cipher_complete_seen &&
         !a->cipher_complete_pending) {
         a->cipher_complete_pending = 1u;
         a->cipher_complete_final = e->ul.l2[1] & 0x10u;

@@ -262,9 +262,6 @@ struct CobbaRfState {
     uint64_t rf_master_service_qs;
     int rf_master_service_valid;
     int rf_master_service_dirty;
-#ifdef COBBA_RF_TEST_HOOKS
-    unsigned rf_master_service_count;
-#endif
     /* Capture setup swap image lives in the handset context (Phase 9.7b:
      * CobbaHandset capture_swap/capture_shifted_drain); transient, never
      * serialized. */

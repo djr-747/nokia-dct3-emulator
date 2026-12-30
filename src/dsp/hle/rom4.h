@@ -9,11 +9,9 @@
 #define MAD2_DSP_ROM4_H
 
 #include <stdint.h>
+#include "dsp/hle/handset.h"
 #include "dsp/host/dsp_driver.h"
 #include "dsp/mdi/mdi_queue.h"
-
-struct Mad2;
-struct DspOps;
 
 // Top bring-up phases — mirror the real DSP boot order.
 enum {
@@ -131,13 +129,6 @@ typedef struct Rom4Dsp {
 
 // Single build/destroy point — called from the mad2 boot/reset path.
 void rom4_reset(void* ctx, const DspHostServices* svc);
-
-// Queue one standards-shaped network page at the ROM-4 common-control boundary. The page is
-// emitted only after an organic registration/release has left the receiver in serving IDLE_RA,
-// and only through a monitored PCH opportunity; no MCU RAM or mailbox record is synthesized by
-// this API. It intentionally stops after Paging Response + RR release/deconfigure and return to
-// PCH: call-control/audio needs a separately evidenced Layer-3 stimulus.
-int rom4_queue_incoming_page(struct Mad2* m, const struct DspOps *dsp);
 
 // The engine vtable (src/dsp/hle/rom4.c) — the ROM-4 profiles' .dsp.
 extern const struct DspOps mad2_dsp_rom4;

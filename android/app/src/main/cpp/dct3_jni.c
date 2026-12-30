@@ -8,11 +8,12 @@
 #include "dct3_engine.h"
 
 JNIEXPORT jint JNICALL
-Java_com_example_dct3nokia_Dct3Engine_nativeBoot(JNIEnv* env, jobject thiz, jstring jpath) {
+Java_com_example_dct3nokia_Dct3Engine_nativeBoot(
+        JNIEnv* env, jobject thiz, jstring jpath, jint seconds, jlong delay_ms) {
     (void)thiz;
     const char* path = (*env)->GetStringUTFChars(env, jpath, NULL);
     if (!path) return -1;
-    int rc = dct3and_boot(path);
+    int rc = dct3and_boot_with_clock(path, seconds, delay_ms);
     (*env)->ReleaseStringUTFChars(env, jpath, path);
     return (jint)rc;
 }

@@ -33,6 +33,8 @@ static int rf_tx_target_stamp_equal(const CobbaRfTxTargetStamp *a,
     return a && b && memcmp(a, b, sizeof *a) == 0;
 }
 
+/* P39 publication, scheduling and service all use the serving assignment
+ * for this BTS generation. The handset's MDI mirror is observation only. */
 const GsmBtsRxAssignment *rf_tx_active_assignment(
     const GsmBtsState *bts, const CobbaRadio *radio)
 {

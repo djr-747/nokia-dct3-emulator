@@ -31,6 +31,36 @@
 #include "dsp54_rf_edge_contract.h"
 #include "dsp/host/dsp54_rf_edge_trace.h"
 
+/* These fixtures deliberately prepare the hardware behind a live port.
+ * A synthetic dwell may bind a receiver other than the machine default. */
+static inline CobbaRfState *bridge_test_radio(const Dsp54BridgeCtx *bridge)
+{
+    return bridge ? cobba_rf_owner_from_radio(&bridge->tick_svc.radio).state : NULL;
+}
+
+#if defined(DSP54_TEST_HOOKS)
+/* Drain one physical window. Reading just the first word could report
+ * the tail of the previous dwell instead of the newest burst. */
+static inline bool bridge_test_read_window(Dsp54BridgeCtx *bridge, uint16_t arfcn,
+                                           char *tag, int *peak)
+{
+    CobbaRfOwner owner = cobba_rf_owner_from_radio(&bridge->tick_svc.radio);
+    *tag = '-';
+    *peak = 0;
+    if (!owner.handset || dsp54_bridge_rf_produce_window(
+            &owner, arfcn, 0u, DSP54_RF_PRODUCER_TRIGGER_FRAME_EDGE) !=
+            DSP54_RF_PRODUCER_PHYSICAL || cobba_rf_fifo_count(&owner) != 32u)
+        return false;
+    for (unsigned i = 0u; i < 32u; ++i) {
+        int amplitude = abs((int16_t)cobba_rf_sample(&owner, arfcn));
+        if (amplitude > *peak)
+            *peak = amplitude;
+    }
+    *tag = owner.handset->last_sample_src_burst;
+    return cobba_rf_fifo_count(&owner) == 0u;
+}
+#endif
+
 /* The bridge fixtures name the handset. Production passes the selected
  * backend context at the machine boundary. */
 static inline void mad2_dsp_c54x_ensure_init(Mad2 *m)
@@ -139,11 +169,6 @@ void timed_output_test_clock(Dsp54BridgeCtx *c, uint64_t rtc_mono);
 extern const ModelProfile model_5110;
 extern const ModelProfile model_6110;
 extern const ModelProfile model_6150;
-
-/* Tick-owned McBSP hold predicate (defined in dsp54_bridge_tick.c next to
- * its sole caller; declared here for the contract test only). */
-extern int ctsi_frame_serial_hold(uint64_t period, int rx_enabled,
-                                  uint64_t cycles_per_qs, int serial_rx);
 extern const ModelProfile model_7110;
 extern const ModelProfile model_5130;
 extern const ModelProfile model_3210;
@@ -163,37 +188,9 @@ extern int dsp54_rf_edge_faults_test(void);
 extern int cobba_serial_contract_test(void);
 extern int cobba_meas_join_contract_test(void);
 extern int cobba_meas_engine_contract_test(void);
-extern int ctsi_frame_terminal_deliverable(uint64_t period,
-                                            int rx_enabled,
-                                            uint64_t cycles_per_qs);
-extern int ctsi_rx_frame_hold_begin(uint16_t port4_latch,
-                                    uint16_t active_port0f_value,
-                                    int rx_selected);
-extern int mad2_dsp_c54x_test_synth_pair_channel(uint16_t lo, uint16_t hi,
-                                                 uint16_t *channel);
-extern uint16_t mad2_dsp_c54x_test_codec_adc_word(int16_t sample);
-extern uint16_t mad2_dsp_c54x_test_codec_frame_rx_word(int have_pcm,
-                                                       int16_t sample);
-extern uint64_t mad2_dsp_c54x_test_cobba_arm_next(uint64_t rtc_now,
-                                                  uint64_t period);
-extern int mad2_dsp_c54x_test_native_tx_timing(Dsp54BridgeCtx *bridge,
-                                               uint64_t mono_cycles,
-                                               uint64_t dsp_steps,
-                                               CobbaRfTxTiming *out);
-extern uint64_t mad2_dsp_c54x_test_next_due_mono(Dsp54BridgeCtx *bridge,
-                                                 uint64_t mono_cycles,
-                                                 uint64_t dsp_steps);
-extern uint16_t mad2_dsp_c54x_test_p03_compare_completion(
-    uint16_t port3_latch, uint16_t active_port0f_value,
-    int rx_selected);
 extern int mad2_dsp_c54x_test_rx_short_block_profile(uint16_t port4_latch,
                                                      int p29_transaction_pending);
 extern int mad2_dsp_c54x_test_rx_immediate_block_profile(
     uint16_t port4_latch, int p29_transaction_pending,
     uint16_t active_port0f_value, int rx_selected);
-extern int mad2_dsp_c54x_test_fcch_sweep_origin(uint64_t close_qs,
-                                                int sweep_complete,
-                                                uint64_t *origin_qs);
-
-
 #endif

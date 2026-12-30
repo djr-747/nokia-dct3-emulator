@@ -18,13 +18,11 @@
 #define MAD2_DSP_ROM6_H
 
 #include <stdint.h>
+#include "dsp/hle/handset.h"
 #include "dsp/host/dsp_driver.h"
 #include "dsp/mdi/mdi_queue.h"
 #include "host/rlp.h"
 #include "host/ppp.h"
-
-struct Mad2;
-struct DspOps;
 
 // Top bring-up phases — mirror the real DSP boot order.
 enum {
@@ -212,16 +210,6 @@ typedef struct Rom6Dsp {
     // --- MDIRCV egress software queues ---
     MdiQueue q;                  // shared d2m egress queues (mdi_queue.h)
 } Rom6Dsp;
-
-// Single build/destroy point — called from the mad2 boot/reset path.
-void rom6_reset(struct Mad2* m);
-int rom6_queue_incoming_call(struct Mad2* m, const struct DspOps *dsp, const char* calling_number);
-int rom6_queue_incoming_sms(struct Mad2* m, const struct DspOps *dsp, const char* originator, const char* text);
-// Binary SMS to an application port (8-bit data + port-addressing UDH): the
-// envelope operator settings, ringtones and logos arrived in.
-int rom6_queue_incoming_sms_bin(struct Mad2* m, const struct DspOps *dsp, const char* originator,
-                                  const uint8_t* data, unsigned len,
-                                  uint16_t destPort, uint16_t srcPort);
 
 // The engine vtable (src/dsp/hle/rom6.c). ROM6NEW_REF-gated; default off.
 extern const struct DspOps mad2_dsp_rom6;

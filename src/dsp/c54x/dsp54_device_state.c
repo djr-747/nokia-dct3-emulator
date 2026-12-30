@@ -76,24 +76,37 @@ static int valid(const Dsp54 *d, const DeviceImage *v, const C54 *cpu)
     return 1;
 }
 
-int dsp54_device_restore(Dsp54 *d, const void *input, size_t length)
+struct Dsp54DeviceRestore {
+    DeviceImage image;
+    C54 cpu;
+};
+
+Dsp54DeviceRestore *dsp54_device_prepare_restore(const Dsp54 *d, const void *input,
+                                               size_t length)
 {
     if (!d || d->running || !input || length != sizeof(DeviceImage))
-        return -1;
-    DeviceImage *v = malloc(sizeof *v);
-    if (!v)
-        return -1;
+        return NULL;
+    Dsp54DeviceRestore *restore = calloc(1, sizeof *restore);
+    if (!restore)
+        return NULL;
+    DeviceImage *v = &restore->image;
+    C54 *cpu = &restore->cpu;
     memcpy(v, input, sizeof *v);
-    C54 cpu = {0};
-    memcpy(&cpu, v->cpu, sizeof v->cpu);
-    if (!valid(d, v, &cpu)) {
-        free(v);
-        return -1;
+    memcpy(cpu, v->cpu, sizeof v->cpu);
+    if (!valid(d, v, cpu)) {
+        free(restore);
+        return NULL;
     }
+    cpu->direct_sp = (uint16_t)(cpu->sp + v->sp_adjust);
+    memcpy(cpu->history, v->history, sizeof cpu->history);
+    return restore;
+}
+
+void dsp54_device_install_restore(Dsp54 *d, const Dsp54DeviceRestore *restore)
+{
+    const DeviceImage *v = &restore->image;
     Mad2Dsp *m = &d->chip;
-    cpu.direct_sp = (uint16_t)(cpu.sp + v->sp_adjust);
-    memcpy(cpu.history, v->history, sizeof cpu.history);
-    m->cpu = cpu;
+    m->cpu = restore->cpu;
     d->stop = (C54Stop)v->stop;
     m->bus.io_read_at = v->io_read_at;
     m->bus.io_write_at = v->io_write_at;
@@ -106,8 +119,18 @@ int dsp54_device_restore(Dsp54 *d, const void *input, size_t length)
     memcpy(m->serial, v->serial, sizeof m->serial);
     memcpy(m->data, v->data, sizeof m->data);
     memcpy(m->pram, v->pram, sizeof m->pram);
-    free(v);
     mad2_dsp_rebind(m);
     dsp54_invalidate_ring(d);
+    d->mdi_trace.valid = 0;
+    d->mdi_pending = true;
+}
+
+int dsp54_device_restore(Dsp54 *d, const void *input, size_t length)
+{
+    Dsp54DeviceRestore *restore = dsp54_device_prepare_restore(d, input, length);
+    if (!restore)
+        return -1;
+    dsp54_device_install_restore(d, restore);
+    free(restore);
     return 0;
 }

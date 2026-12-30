@@ -4,7 +4,7 @@
 //
 // The no-reimplementation rule (memory: feedback-shared-core-no-reimplementation):
 // the per-step reboot/fatal/assert/stage/heap-fail snapshots and the wild-PC /
-// spin / CCONT-reset / power-off classification used to be
+// spin / power-off classification used to be
 // DUPLICATED + drifted across the two drivers. They now live here once. A driver
 // becomes a thin input(keypad/replay) + output(PNG/stdout/framebuffer) shell that
 // calls harness_observe() once per step BEFORE dct3_step, harness_post_step()
@@ -26,11 +26,23 @@
 typedef struct Dct3Machine Dct3Machine;
 #endif
 
+// The reset vector can initially expose a de-piped PC below zero.
+// Measure the grace period from the first step of the new boot.
+#define HARNESS_WILD_PC_GRACE_STEPS 16LL
+
+/* Bring-up only. An ordinary wait ends at a hardware event or a
+ * firmware decision. An instruction count has no hardware meaning. */
+#if C54X_DIAGNOSTIC_BUILD && !defined(DCT3_RELEASE)
+#define HARNESS_SPIN_DIAGNOSTICS 1
+#else
+#define HARNESS_SPIN_DIAGNOSTICS 0
+#endif
+
 // Per-step verdict returned by harness_observe(). The driver acts on it:
 //   HARNESS_CONTINUE   — healthy step, keep running.
-//   HARNESS_FAULT_HALT — a fault was detected (wild-PC / spin /
-//                        CCONT-reset = WDT starvation lapse). The
-//                        driver should call harness_fault_report() then stop.
+//   HARNESS_FAULT_HALT — wild PC or an explicit spin diagnostic.
+//                        Call harness_fault_report() and stop.
+//   Watchdog expiry requests a machine reset outside fault handling.
 //   HARNESS_POWERED_OFF — a deliberate clean power-off (WDT=0 write) was latched.
 //                        Graceful run-end — NO fault dump.
 typedef enum {
@@ -55,19 +67,33 @@ typedef struct {
     // --- wild-PC detector (D-11) ---
     int      wild_pc_armed;     // fire immediately on a fetch above the model's flash
     int64_t  wild_pc_after;     // only arm at/after this step (0 = always)
-    // --- spin detector (D-11, sample-gated) ---
+    // --- optional diagnostic limit on a 64-byte block ---
     uint32_t spin_anchor;       // 64-byte block anchor of the current basic block
     long     spin_count;        // consecutive steps inside spin_anchor
-    long     spin_limit;        // trip threshold (SPINLIMIT env, default 2,000,000)
+    long     spin_limit;        // zero leaves the detector off
     // --- fault reporting ---
     const char* fault_reason;   // set by fault.c when a FAULT_HALT is returned
 } HarnessConfig;
+
+static inline bool harness_spin_enabled(const HarnessConfig *cfg) {
+    return HARNESS_SPIN_DIAGNOSTICS && cfg->spin_limit > 0;
+}
+
+static inline void harness_reset_spin(HarnessConfig *cfg) {
+    cfg->spin_anchor = UINT32_MAX;
+    cfg->spin_count = 0;
+}
 
 // Initialise the harness config from the live model + driver policy. `recovery` is a
 // legacy compatibility argument and is ignored; firmware reset requests always proceed
 // to the machine lifecycle. `spin_limit` and `wild_pc_after` come from driver policy.
 void harness_init(HarnessConfig* cfg, Dct3Machine* mach, int recovery,
                   long spin_limit, int64_t wild_pc_after);
+
+// Record the firmware entry hooks and return the de-piped PC. A forked
+// replay uses just this part of the pre-step observation, without changing
+// the live MCU step stamp, invoking optional probes or classifying a stop.
+uint32_t harness_observe_firmware(Dct3Machine *mach, const struct ARMCore *cpu);
 
 // Called ONCE per step, BEFORE dct3_step. Runs the pre-step de-pipe, the reboot-
 // entry snapshot + the four model-record hooks (gated on m->fw.<addr> != 0), and
@@ -91,7 +117,7 @@ void harness_fault_report(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core,
 // --- fault.c internal classify (exposed for runloop.c) -----------------------
 // Classify the current pre-step CPU state into a HarnessStatus. `pc` is the de-
 // piped PC. Sets cfg->fault_reason on a non-CONTINUE verdict.
-HarnessStatus harness_classify(HarnessConfig* cfg, Mad2* m, DCT3Core* core,
+HarnessStatus harness_classify(HarnessConfig* cfg, Mad2* m,
                                uint32_t pc, int64_t step);
 
 // --- D-06 instruments (heap_shadow.c + telemetry.c) --------------------------

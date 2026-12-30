@@ -1,29 +1,24 @@
+/* C54x backend lifetime, active handset and startup configuration. */
 #include "dsp54_descriptor_oracle.h"
-/* dsp54_bridge_lifecycle: backend ownership and shared env config (Unit 11
- * final slice). Owns the active-context
- * pointer (dsp54_bridge_active_ctx), Dsp54HotEnv, c54x_lazy_init, the
- * owned-backend init/reset/destroy trio. The versioned D54SNAP envelope is
- * owned by dsp54_bridge_snapshot.c. */
-#include "dsp54_bridge_internal.h"
+#include "dsp54_bridge_prelude.h"
+#include "dsp54_bridge_tick.h"
+#include "dsp54_bridge_stores.h"
 #include "dsp54_bridge_ports_internal.h"
 #include "mu4/board.h"
 #include "mad2_dsp_c54x.h"
 #include "dsp54_bridge_rf_edge.h"
-#include "dsp54_trace_range.h"
 #include "hw/mad2/mad2.h"
 #include "machine/machine.h"
 #include "dsp54_bridge_image.h"
 #include "dsp/host/dsp54_lifecycle_trace.h"
-#include "harness/d2m_observe.h"
-#include "dsp/mdi/mdi_trace.h"
 #include "dsp/host/dsp54_tx_ram_oracle_observer.h"
 #include "mad2/cobba.h"
 #include "gsm/l1/gsm_dl.h"
 #include "dct3_dsp54.h"
 #include "dsp54_bridge_diag.h"
 #include "dsp54_coded_xcch_tx.h"
-#include "harness/diagnostics/dsp54_sync_probe.h"
 #include "dsp54_rf_monitor_binding.h"
+#include "dsp54_rf_monitor_bridge.h"
 #include <stddef.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -72,7 +67,7 @@ static void rf_runtime_bind(Dsp54BridgeCtx *ctx,
     runtime->tx_lane_base = dsp54_bridge_tx_lane_base(
         loaded && loaded->image ? loaded->image->protocol
                                 : DSP54_RF_PROTOCOL_UNKNOWN);
-    dsp54_coded_xcch_tx_enable(&runtime->coded_xcch_tx.collector);
+    dsp54_coded_xcch_tx_enable(&runtime->coded_xcch_tx);
     ctx->sem.rf_runtime = runtime;
 }
 
@@ -141,7 +136,6 @@ int dsp54_faithful(const char *name)
 // freshly allocated context as the single live bridge. Destroy deactivates
 // (see c54x_backend_destroy above).
 void dsp54_bridge_activate_ctx(Dsp54BridgeCtx *c) {
-    dsp54_sync_probe_reset();
     g_bc_live = c ? c : &g_bc_default;
 }
 
@@ -152,14 +146,7 @@ void dsp54_bridge_snapshot_set_active_ctx(Dsp54BridgeCtx *ctx)
     g_bc_live = ctx;
 }
 
-extern void mad2_dsp_data_write(void *opaque, uint16_t addr,
-                                uint16_t old_val, uint16_t new_val);
-#include "dsp54_bridge_prelude.h"
-
-/* Knobs consulted from the per-tick host pump or the HPI write path. Resolve
- * them once: getenv() already memoizes the underlying process lookup, but
- * keeping the hot-path decision in integers/pointers avoids even that cache
- * probe on every MCU step. The environment is intentionally run-stable. */
+/* The native host samples settings once at startup. */
 Dsp54HotEnv g_hot_env;
 
 /* The observer binding is deliberately outside Dsp54BridgeCtx snapshots, so
@@ -184,261 +171,12 @@ void hot_env_lazy(void)
 {
     if (g_hot_env.init)
         return;
+    g_hot_env = dsp54_bridge_inputs();
+    g_hot_env.cobba = dsp54_faithful("DSP54_COBBA");
+    g_hot_env.rf_capture_setup32 = dsp54_faithful("DSP54_RF_CAPTURE_SETUP32");
+    g_hot_env.rf_capture_p03_pipeline =
+        dsp54_cosim_subknob_enabled("DSP54_RF_CAPTURE_P03_PIPELINE");
     g_hot_env.init = 1;
-    g_hot_env.hiwin = getenv("DSP54_HIWIN") ? 1 : 0;
-    g_hot_env.xcchcap = getenv("DSP54_XCCHCAP") ? 1 : 0;
-    g_hot_env.schtask2 = getenv("DSP54_SCHTASK2") ? 1 : 0;
-    g_hot_env.rf_reset_bcchphase = getenv("DSP54_RF_RESET_BCCHPHASE") ? 1 : 0;
-    g_hot_env.eqclear1984 = getenv("DSP54_EQCLEAR1984") ? 1 : 0;
-    g_hot_env.ctsi_ledger = getenv("DSP54_CTSILEDGER") ? 1 : 0;
-    g_hot_env.ctsi_ledger_legacy = getenv("DSP54_CTSILEDGER_LEGACY") ? 1 : 0;
-    g_hot_env.ctsi_ledger_eventonly = getenv("DSP54_CTSILEDGER_EVENTONLY") ? 1 : 0;
-    g_hot_env.ctsi_int2_window_lo = 0u;
-    g_hot_env.ctsi_int2_window_hi = 0u;
-    {
-        /* Syntax is `lo,hi` (a hyphen is accepted for shell-friendly
-         * handoff notes). Resolve the window once at startup. */
-        const char *e = getenv("DSP54_CTSI_INT2_WINDOW");
-        if (e && *e) {
-            char *end;
-            unsigned long lo = strtoul(e, &end, 0);
-            if (end != e && (*end == ',' || *end == '-')) {
-                const char *rest = end + 1;
-                unsigned long hi = strtoul(rest, &end, 0);
-                if (end != rest && *end == '\0' && lo <= hi) {
-                    g_hot_env.ctsi_int2_window_on = 1;
-                    g_hot_env.ctsi_int2_window_lo = (uint32_t)lo;
-                    g_hot_env.ctsi_int2_window_hi = (uint32_t)hi;
-                }
-            }
-        }
-    }
-    g_hot_env.ctsi_port10_trace = getenv("DSP54_CTSI_PORT10TRACE") ? 1 : 0;
-    g_hot_env.ctsi_port1315_trace =
-        getenv("DSP54_CTSI_PORT1315TRACE") ? 1 : 0;
-    /* Read-only port-0x0D/0x9934 observer.  This is the AGC/measurement
-     * input used to choose the initial 4210-versus-500 port-0x0F arm.  Keep
-     * it opt-in and capped so it cannot enter the RF/sample hot path. */
-    g_hot_env.ctsi_port0d_trace =
-        getenv("DSP54_CTSI_PORT0DTRACE") ? 1 : 0;
-    /* Read-only port-0x0E observer.  The op=02 install caller uses this
-     * surface under INTM, so record its value and prior bridge state before
-     * treating it as a mere frame-length reload. */
-    g_hot_env.ctsi_port0e_trace = getenv("DSP54_CTSI_PORT0ETRACE") ? 1 : 0;
-    g_hot_env.ctsi_p03_close_trace =
-        getenv("DSP54_P03_CLOSE_TRACE") ? 1 : 0;
-    g_hot_env.ctsi_p03_completion_trace =
-        getenv("DSP54_P03_COMPLETION_TRACE") ? 1 : 0;
-    g_hot_env.ctsi_p29_sweep_trace =
-        getenv("DSP54_CTSI_P29_SWEEP_TRACE") ? 1 : 0;
-    g_hot_env.ctsi_p03_capture_hold_trace =
-        getenv("DSP54_CTSI_P03_CAPTURE_HOLD_TRACE") ? 1 : 0;
-    g_hot_env.rx_admission_trace =
-        getenv("DSP54_RX_ADMISSION_TRACE") ? 1 : 0;
-    g_hot_env.rach_tx_timing_trace =
-        getenv("DSP54_RACH_TX_TIMING_TRACE") ? 1 : 0;
-    g_hot_env.ctsi_p03_close_trace_max = 512u;
-    {
-        const char *e = getenv("DSP54_P03_CLOSE_TRACE_AFTER");
-        if (e && *e)
-            g_hot_env.ctsi_p03_close_trace_after = strtoull(e, NULL, 0);
-        e = getenv("DSP54_P03_CLOSE_TRACE_MAX");
-        if (e && *e) {
-            unsigned long n = strtoul(e, NULL, 0);
-            if (n >= 1u && n <= 100000u)
-                g_hot_env.ctsi_p03_close_trace_max = (unsigned)n;
-        }
-    }
-    g_hot_env.ctsi_fcch_epoch_trace =
-        getenv("DSP54_FCCH_EPOCH_TRACE") ? 1 : 0;
-    /* Read-only port-0x0F lifecycle observer.  Keep this separate from the
-     * CTSI arm ledger: the latter is acquisition-gated, while this trace is
-     * useful for seeing the pre-lock compare that survives into mode 2. */
-    g_hot_env.ctsi_port0f_trace = getenv("DSP54_CTSI_PORT0FTRACE") ? 1 : 0;
-#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
-    g_hot_env.ctsi_58e0_frame_lo = 0u;
-    g_hot_env.ctsi_58e0_frame_hi = 0xffffffffu;
-    {
-        const char *e = getenv("DSP54_CTSI_58E0TRACE");
-        g_hot_env.ctsi_58e0_trace = (e && *e) ? 1 : 0;
-        if (e && *e && strcmp(e, "1") != 0) {
-            char *end;
-            unsigned long lo = strtoul(e, &end, 0);
-            if (end != e && *end == ',') {
-                unsigned long hi = strtoul(end + 1, &end, 0);
-                if (*end == '\0') {
-                    g_hot_env.ctsi_58e0_frame_lo = (uint32_t)lo;
-                    g_hot_env.ctsi_58e0_frame_hi = (uint32_t)hi;
-                }
-            }
-        }
-    }
-#endif
-
-    g_hot_env.ctsi_port12_trace = getenv("DSP54_CTSI_PORT12TRACE") ? 1 : 0;
-    g_hot_env.rf_capture_setup32 = rf_capture_setup32_resolve();
-    g_hot_env.rf_capture_setup32_trace = rf_capture_setup32_trace_enabled();
-    g_hot_env.rf_capture_setup32_trace_after = 0u;
-    g_hot_env.rf_capture_setup32_trace_max = 256u;
-    g_hot_env.rf_capture_setup32_trace_n = 0u;
-    g_hot_env.rf_capture_p03_assigned_handoff =
-        getenv("DSP54_RF_CAPTURE_P03_ASSIGNED_HANDOFF") ? 1 : 0;
-    /* Standard co-sim sub-knob: default ON with DSP54_COSIM present, while an
-     * explicit non-empty value (=0/=1) wins.  COBBA's capture_pipeline_on uses
-     * the same header-local resolver, so the bridge and peripheral cannot
-     * silently diverge when one side is initialized first. */
-    g_hot_env.rf_capture_p03_pipeline = dsp54_cosim_subknob_enabled(
-        "DSP54_RF_CAPTURE_P03_PIPELINE");
-    g_hot_env.rf_capture_p03_setup_image =
-        getenv("DSP54_RF_CAPTURE_P03_SETUP_IMAGE") ? 1 : 0;
-    {
-        const char *e = getenv("DSP54_RF_CAPTURE_SETUP32_TRACE_AFTER");
-        if (e && *e)
-            g_hot_env.rf_capture_setup32_trace_after = strtoull(e, NULL, 0);
-        e = getenv("DSP54_RF_CAPTURE_SETUP32_TRACE_MAX");
-        if (e && *e) {
-            unsigned long n = strtoul(e, NULL, 0);
-            if (n)
-                g_hot_env.rf_capture_setup32_trace_max =
-                    n > 4096u ? 4096u : (unsigned)n;
-        }
-    }
-    g_hot_env.ctsi_int0_source_trace =
-        getenv("DSP54_CTSI_INT0_SOURCE_TRACE") ? 1 : 0;
-    {
-        const char *e = getenv("DSP54_CTSI_INT0_SOURCE_TRACE_AFTER");
-        if (e && *e)
-            g_hot_env.ctsi_int0_source_trace_after = strtoull(e, NULL, 0);
-    }
-    g_hot_env.fcch_inject_at = 0u;
-    g_hot_env.fcch_inject_qs = 1024u;
-    g_hot_env.fcch_inject_every = 0u;
-    g_hot_env.fcch_inject_next = 0u;
-    g_hot_env.fcch_inject_structured = 0;
-    {
-        /* One var, at[:qs[:every[:struct_at]]]:
-         * DSP54_FCCH_INJECT=44000000:420000:0:20000 starts the structured
-         * cycle after 20000 held tone reads (0/absent = pure tone).
-         * Single getenv keeps the diagnostic-policy count flat. */
-        const char *e = getenv("DSP54_FCCH_INJECT");
-        if (e && *e) {
-            char *sep;
-            g_hot_env.fcch_inject_at = strtoull(e, NULL, 0);
-            g_hot_env.fcch_inject_next = g_hot_env.fcch_inject_at;
-            sep = strchr(e, ':');
-            if (sep && sep[1])
-                g_hot_env.fcch_inject_qs =
-                    (uint32_t)strtoul(sep + 1, NULL, 0);
-            if (sep) {
-                sep = strchr(sep + 1, ':');
-                if (sep && sep[1])
-                    g_hot_env.fcch_inject_every =
-                        strtoull(sep + 1, NULL, 0);
-                if (sep) {
-                    sep = strchr(sep + 1, ':');
-                    if (sep && sep[1])
-                        g_hot_env.fcch_inject_structured =
-                            (uint32_t)strtoul(sep + 1, NULL, 0);
-                }
-            }
-        }
-    }
-    g_hot_env.port_audit_stop_bad_xcch =
-        getenv("DSP54_PORTAUDIT_STOP_ON_FIRST_BAD_XCCH") ? 1 : 0;
-    {
-        const char *e = getenv("DSP54_PORT040BTRACE");
-        g_hot_env.port040b_trace = e && *e;
-        /* `post0050` is an observation filter, not a scheduling model. It
-         * makes the legacy positive-control ledger compact enough to retain
-         * the first real BCCH setup without spending its bounded quota during
-         * acquisition. */
-        g_hot_env.port040b_trace_post0050 =
-            e && !strcmp(e, "post0050");
-    }
-    g_hot_env.p03schedtrace_left = 2048u;
-    {
-        const char *e = getenv("DSP54_P03SCHEDTRACE");
-        if (e && *e) {
-            char *end;
-            unsigned long lo = strtoul(e, &end, 0);
-            if (end != e) {
-                g_hot_env.p03schedtrace_lo = (uint32_t)lo;
-                g_hot_env.p03schedtrace_hi = (uint32_t)lo;
-                if (*end == ',') {
-                    const char *rest = end + 1;
-                    unsigned long hi = strtoul(rest, &end, 0);
-                    if (end != rest)
-                        g_hot_env.p03schedtrace_hi = (uint32_t)hi;
-                }
-                g_hot_env.p03schedtrace_on = 1;
-            }
-        }
-    }
-    {
-        const char *e = getenv("DSP54_RSSI_SWEEP_TRACE");
-        if (e && *e) {
-            char *end;
-            unsigned long limit = strtoul(e, &end, 0);
-            if (end != e && *end == '\0' && limit != 0u)
-                g_hot_env.rssi_sweep_trace_limit =
-                    limit > 1u ? (unsigned)limit : 256u;
-        }
-    }
-    dsp54_portledger_env_lazy();
-    /* Bounded P39/P3C observer. PORTLEDGER is independently bounded by its
-     * explicit host-cycle range; this trace instead keys on the DSP's local
-     * tuple frame at DARAM[0x0913]. Parsing is process-local and done once
-     * here so no getenv/strtoul work reaches the P39 port hot path. */
-    g_hot_env.p39trace_left = 1024u;
-    {
-        const char *e = getenv("DSP54_P39TRACE_FN");
-        const char *host = getenv("DSP54_P39TRACE_HOST");
-        const char *max = getenv("DSP54_P39TRACE_MAX");
-        if (max && *max) {
-            unsigned long n = strtoul(max, NULL, 0);
-            if (n >= 1u && n <= 100000u)
-                g_hot_env.p39trace_left = (unsigned)n;
-        }
-        if (e && *e) {
-            char *end;
-            unsigned long lo = strtoul(e, &end, 0);
-            if (end != e && (*end == ',' || *end == '-')) {
-                const char *rest = end + 1;
-                unsigned long hi = strtoul(rest, &end, 0);
-                if (end != rest && *end == '\0' && lo <= hi) {
-                    g_hot_env.p39trace_on = 1;
-                    g_hot_env.p39trace_lo = (uint32_t)lo;
-                    g_hot_env.p39trace_hi = (uint32_t)hi;
-                }
-            } else if (end != e && *end == '\0') {
-                g_hot_env.p39trace_on = 1;
-                g_hot_env.p39trace_lo = g_hot_env.p39trace_hi = (uint32_t)lo;
-            }
-        }
-        if (host && *host) {
-            char *end;
-            unsigned long long lo = strtoull(host, &end, 0);
-            if (end != host && (*end == ',' || *end == '-')) {
-                const char *rest = end + 1;
-                unsigned long long hi = strtoull(rest, &end, 0);
-                if (end != rest && *end == '\0' && lo <= hi) {
-                    g_hot_env.p39trace_host_on = 1;
-                    g_hot_env.p39trace_host_lo = (uint64_t)lo;
-                    g_hot_env.p39trace_host_hi = (uint64_t)hi;
-                }
-            } else if (end != host && *end == '\0') {
-                g_hot_env.p39trace_host_on = 1;
-                g_hot_env.p39trace_host_lo = g_hot_env.p39trace_host_hi =
-                    (uint64_t)lo;
-            }
-        }
-    }
-    {
-        const char *e = getenv("DSP54_195BTRACE");
-        if (e && *e) { /* parsed by dsp54_bridge_diag */ }
-    }
-    g_hot_env.eqclear_n = getenv("DSP54_EQCLEAR_N");
-    g_hot_env.eqset1987 = getenv("DSP54_EQSET1987");
 }
 
 int dsp54_fcch_inject_due(const Dsp54HotEnv *env, uint64_t dsp_steps)
@@ -453,18 +191,35 @@ void dsp54_fcch_inject_fired(Dsp54HotEnv *env, uint64_t dsp_steps)
         dsp_steps + env->fcch_inject_every : 0u;
 }
 
+/* Monitor attach and detach preserve the original port subscriptions. */
+void dsp54_bridge_connect_ports(Dsp54 *core, const Dsp54BridgeCtx *bridge, void *token)
+{
+    const Dsp54PortTrace *trace = &g_hot_env.port_trace;
+    const Dsp54PortLog log = bridge->trace.policy.ports;
+    const bool common = log.log || log.cobbalog ||
+        dsp54_diag_commlog_level() || trace->remaining;
+    const bool reads = common || (trace->p29 && !trace->writes_only) ||
+        g_hot_env.ctsi_port10_trace || g_hot_env.ctsi_port0e_trace ||
+        g_hot_env.ctsi_p03_completion_trace || g_hot_env.ctsi_port1315_trace;
+    const bool writes = common || g_hot_env.p39trace_on ||
+        trace->p29 || trace->p27_write || trace->setup ||
+        g_hot_env.ctsi_port0e_trace || g_hot_env.ctsi_port0f_trace ||
+        g_hot_env.ctsi_port12_trace || g_hot_env.ctsi_port1315_trace;
+    dsp54_set_port_io_with_pc(core, reads ? dsp54_observed_port_read : c54x_port_read,
+                              writes ? dsp54_observed_port_write : c54x_port_write_with_pc,
+                              token);
+}
+
 void c54x_lazy_init(Mad2 *m) {
     const Dsp54ImageSpec *image = NULL;
     Dsp54Sem *sem = &g_bc->sem;
 
     /* The board retains startup policy when a reset replaces its DSP. */
     if (g_state) return;
-    dsp54_sync_probe_reset();
     dsp54_diag_private_observation_audit_init();
     if (sem->clock_source == DSP54_CLOCK_UNCONFIGURED) {
         sem->clock_source = DSP54_CLOCK_FIRMWARE;
         g_cosim = getenv("DSP54_COSIM") ? 1 : 0;
-        g_log   = getenv("DSP54_LOG") ? 1 : 0;
         /* DSP54_REALUP knob REMOVED: reset-gating is unconditional (the DSP only
          * steps under cosim, held until the firmware's 0x20002 release edge). */
         const char *r = getenv("DSP54_RATIO");
@@ -544,12 +299,7 @@ void c54x_lazy_init(Mad2 *m) {
             g_bc->selected_image_protocol = (uint8_t)loaded.image->protocol;
             g_bc->selected_image_protocol_valid = 1u;
             dsp54_bridge_counter_power_on(g_bc, 0u);
-            dsp54_accessory_power_on(&g_bc->accessory, dsp54_bridge_accif_baud(g_bc));
-            if (dsp54_bridge_request_ports_independent(g_bc)) {
-                dsp54_bridge_requests_power_on(&g_bc->requests,
-                    dsp54_bridge_pa2_mask(g_bc));
-                dsp54_accessory_set_mask(&g_bc->accessory, g_bc->requests.mask);
-            }
+            dsp54_bridge_accif_start(g_bc);
         }
     }
     /* Bind the selected RF endpoints before any DSP execution. */
@@ -559,108 +309,17 @@ void c54x_lazy_init(Mad2 *m) {
             ? write_ctx->sem.rf_runtime : NULL;
         mad2_dsp_data_write_observers_init(g_dsp, rf_runtime);
     }
-    dsp54_set_data_write_cb(g_dsp, mad2_dsp_data_write, m->dsp_backend);
+    dsp54_bridge_bind_writer(g_dsp, m->dsp_backend);
     /* 9A-11: port callbacks take the bridge ctx as opaque (9A-10 data_write
      * precedent); host state resolves via the dispatch-fresh tick view. */
-    dsp54_set_port_io_with_pc(g_dsp, c54x_port_read,
-                              c54x_port_write_with_pc, m->dsp_backend);
+    dsp54_bridge_connect_ports(g_dsp, g_bc, m->dsp_backend);
     g_state = 1;
 }
 
-// DSP-region READ. In pass-through, delegate entirely to the legacy model. In co-sim, the
-// boot/upload handshake is served by the legacy model (so the firmware uploads its blocks);
-// only after upload completes — and only with DSP54_LIVE=1 — do HPI reads reflect the live
-// C54x data RAM (where the real DSP posts its replies).
-
-void c54x_reset_ctx(void *ctx, const DspHostServices *svc)
+bool c54x_core_bound(const void *ctx)
 {
-    Dsp54BridgeCtx *c = ctx;
-    const struct Dct3Machine *mach = svc ? svc->observer.mach : NULL;
-    Dsp54Sem startup;
-    int startup_cosim;
-    int startup_commlog;
-    uint32_t startup_rf_epoch;
-    struct Mad2* m;
-    if (!c)
-        return;
-    dsp54_sync_probe_reset();
-    m = c->owner;
-    dsp54_ring_snapshot_invalidate();
-    native_d2m_observer_invalidate_snapshot(mach);
-    /* Re-arm lifecycle state.  A reset retires the old core immediately so no
-     * asynchronous producer can observe its HPI/DARAM or pending callbacks
-     * while the owning Mad2 instance is being rebuilt. */
-    if (c->dsp)
-        mad2_dsp_data_write_observers_init(c->dsp, NULL);
-    free(c->sem.rf_runtime);
-    c->sem.rf_runtime = NULL;
-    startup = c->sem;
-    startup_cosim = c->cosim_active;
-    startup_commlog = c->commlog;
-    startup_rf_epoch = c->rf_frame_counter.counter.epoch_generation;
-    if (c->dsp) {
-        dsp54_descriptor_oracle_retire(c);
-        dsp54_rf_monitor_invalidate_core_binding(c);
-        dsp54_destroy(c->dsp);
-        c->dsp = NULL;
-    }
-    /* Clear the whole execution/producer envelope, then restore only startup
-     * policy caches.  This prevents a newly reset Mad2 from inheriting RF,
-     * CTSI, COBBA, transaction, timer, or HPI state from the prior boot. */
-    dsp54_bridge_pa09_probe_cancel(c,
-        (Dsp54MachineStamp){c->tick_svc.clock.rtc_mono, c->tick_svc.clock.dsp_steps},
-        c->sem.host_cycle, DSP54_PA09_CANCEL_RESET);
-    dsp54_bridge_rf_schedule_boundary(c, DSP54_RF_SCHEDULE_EVENT_RESET, DSP54_RF_SCHEDULE_REASON_RESET);
-    struct Mu4Board *music_board = c->accessory.controller.board;
-    struct DspFbus *external = c->accessory.external;
-    memset(c, 0, sizeof *c);
-    mad2_dsp_c54x_bind_mu4(c, music_board);
-    c->accessory.external = external;
-    dsp54_bridge_rf_counter_init(&c->rf_frame_counter);
-    if (startup_rf_epoch)
-        c->rf_frame_counter.counter.epoch_generation =
-            startup_rf_epoch == UINT32_MAX ? 1u : startup_rf_epoch + 1u;
-    dsp54_bridge_timed_output_init(&c->timed_output);
-    dsp54_bridge_requests_init(&c->requests);
-    c->owner = m;
-    c->state = 0;
-    c->cosim_active = startup_cosim;
-    c->commlog = startup_commlog;
-    c54x_backend_warm_reset_bind_p39_from_machine(c, mach);
-    dsp54_ring_snapshot_invalidate();
-    native_d2m_observer_invalidate_snapshot(mach);
-
-    /* Preserve immutable startup policy already resolved for this context.
-     * The remaining fields are execution/producer state and intentionally
-     * remain zeroed. */
-    c->sem.b195trace_on = startup.b195trace_on;
-    c->sem.b195trace_lo = startup.b195trace_lo;
-    c->sem.b195trace_hi = startup.b195trace_hi;
-    c->sem.daramtrace_init = startup.daramtrace_init;
-    c->sem.daramtrace_on = startup.daramtrace_on;
-    c->sem.daramtrace_lo = startup.daramtrace_lo;
-    c->sem.daramtrace_hi = startup.daramtrace_hi;
-    c->sem.ratio_num = startup.ratio_num;
-    c->sem.ratio_den = startup.ratio_den;
-    c->sem.clock_source = startup.clock_source;
-    c->sem.log = startup.log;
-    c->sem.p27_init = startup.p27_init;
-    c->sem.p27_on = startup.p27_on;
-    c->sem.p27_val = startup.p27_val;
-    c->sem.hwtrace = startup.hwtrace;
-    c->sem.hwtrace_max = startup.hwtrace_max;
-    c->sem.hwtrace_report_max = startup.hwtrace_report_max;
-    c->sem.port1_addr = startup.port1_addr;
-    c->sem.port1_waddr = startup.port1_waddr;
-    c->sem.port2_addr = startup.port2_addr;
-    c->sem.port2_waddr = startup.port2_waddr;
-    c->sem.port_init = startup.port_init;
-    c->sem.rflog = startup.rflog;
-    c->sem.rfprodtrace = startup.rfprodtrace;
-    c->sem.fcchpairtrace = startup.fcchpairtrace;
-    c->sem.rf_nobcchalign = startup.rf_nobcchalign;
-    c->sem.cobbalog = startup.cobbalog;
-    c->sem.rf_windowtrace = startup.rf_windowtrace;
+    const Dsp54BridgeCtx *bridge = ctx;
+    return bridge && bridge->dsp;
 }
 
 int c54x_backend_can_warm_reset(const Dsp54BridgeCtx *c)
@@ -668,13 +327,10 @@ int c54x_backend_can_warm_reset(const Dsp54BridgeCtx *c)
     return c && c->state == 1 && c->dsp != NULL;
 }
 
-void c54x_backend_warm_reset_bind_p39(Dsp54BridgeCtx *c,
-                                      const DspTickServices *tick_services)
+void c54x_backend_bind_p39(Dsp54BridgeCtx *c)
 {
-    if (!c) return;
     c->p39.block_commit_cb = cobba_p39_block_commit;
-    c->p39.block_commit_opaque = tick_services
-        ? tick_services->radio.rf : NULL;
+    c->p39.block_commit_opaque = &c->tick_svc.radio;
 }
 
 void c54x_backend_warm_reset_rebind_oracle(Dsp54BridgeCtx *c, Dsp54 *dsp)
@@ -696,7 +352,6 @@ void c54x_backend_destroy(void *ctx)
         g_oracle_program_bytes = 0u;
         g_oracle_selected_rom6 = 0;
     }
-    dsp54_sync_probe_reset();
     dsp54_bridge_pa09_probe_cancel(c,
         (Dsp54MachineStamp){c->tick_svc.clock.rtc_mono, c->tick_svc.clock.dsp_steps},
         c->sem.host_cycle, DSP54_PA09_CANCEL_DESTROY);

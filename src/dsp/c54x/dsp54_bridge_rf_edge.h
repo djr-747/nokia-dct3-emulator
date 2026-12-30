@@ -40,11 +40,11 @@ Dsp54RfProducerOwnership dsp54_bridge_rf_produce_window_with_gates(
     Dsp54RfRxBlockGateVector producer_gates, Dsp54MachineStamp now,
     const struct Dsp54RfBlockAdvance *advance);
 
-/* HAGAR PA09 compare cadence is available only after the handset RF counter
- * has been loaded. PLUSSA retains its separate legacy timer ownership. */
+/* The P09 block clock uses the running handset counter. */
 typedef struct Dsp54Pa09CompareState {
     uint64_t generation;
-    uint64_t deadline_rtc_mono;
+    uint64_t match_rtc_mono;    /* P09 match, independent of bank readiness. */
+    uint64_t deadline_rtc_mono; /* Next readable block. */
     uint64_t opportunity_index; /* Actual attempts in this PA09 generation. */
     uint64_t skipped_opportunities; /* Missed slots, including rejected attempts. */
     uint16_t target;
@@ -77,19 +77,6 @@ typedef struct Dsp54Pa09CompareState {
      * it out of the guest FIFO.  The scheduled producer consumes this before
      * deciding whether to request INT0. */
     uint8_t live_edge_block_hidden;
-    /* Default-off phase-trace payload for the last P03 live-edge decision. */
-    uint8_t live_edge_trace_reason;
-    uint64_t live_edge_trace_host_cycle;
-    uint64_t live_edge_trace_mono_cycles;
-    uint64_t live_edge_trace_dsp_steps;
-    uint64_t live_edge_trace_staged_first_qs;
-    uint32_t live_edge_trace_staged_generation;
-    uint32_t live_edge_trace_fifo_count_before;
-    uint32_t live_edge_trace_fifo_count_after;
-    uint32_t live_edge_trace_fifo_dropped_before;
-    uint32_t live_edge_trace_fifo_dropped_after;
-    uint32_t live_edge_trace_fifo_underruns_before;
-    uint32_t live_edge_trace_fifo_underruns_after;
 
     /* One P03 receive lifetime owns one immutable acquisition origin.  The
      * origin is latched from the first ordinary physical producer block, not
@@ -126,22 +113,28 @@ enum {
     DSP54_PA09_ACQUISITION_P09_REARMED = 2u
 };
 
-typedef enum Dsp54Pa09LiveEdgeTraceReason {
-    DSP54_PA09_LIVE_EDGE_TRACE_NONE = 0,
-    DSP54_PA09_LIVE_EDGE_TRACE_CONTINUITY,
-    DSP54_PA09_LIVE_EDGE_TRACE_IDENTITY,
-    DSP54_PA09_LIVE_EDGE_TRACE_RESET,
-    DSP54_PA09_LIVE_EDGE_TRACE_OVERRUN,
-    DSP54_PA09_LIVE_EDGE_TRACE_FEED,
-    DSP54_PA09_LIVE_EDGE_TRACE_CLOSE,
-    DSP54_PA09_LIVE_EDGE_TRACE_RELEASE
-} Dsp54Pa09LiveEdgeTraceReason;
-
 typedef enum Dsp54Pa09LiveEdgeState {
     DSP54_PA09_LIVE_EDGE_NONE = 0,
     DSP54_PA09_LIVE_EDGE_WAITING,
     DSP54_PA09_LIVE_EDGE_ARMED
 } Dsp54Pa09LiveEdgeState;
+
+/* A pending timer alone is safe up to its deadline. An active transfer
+ * or phase search requires full service even before the next compare. */
+static inline bool dsp54_pa09_busy(const Dsp54Pa09CompareState *pa)
+{
+    return pa->inflight || pa->phase_capture_pending ||
+           pa->phase_deferred || pa->phase_queued ||
+           pa->acquisition_origin_pending || pa->acquisition_origin_valid ||
+           pa->acquisition_replay_active ||
+           pa->live_edge_state != DSP54_PA09_LIVE_EDGE_NONE;
+}
+
+static inline bool dsp54_pa09_due(const Dsp54Pa09CompareState *pa,
+                                  uint64_t mono_cycles)
+{
+    return pa->pending && pa->deadline_rtc_mono <= mono_cycles;
+}
 
 /* A physical producer block is 32 qS.  Phase correction may hold only the
  * residual part of one such block; a measured-period target beyond that is a
@@ -155,8 +148,8 @@ int dsp54_bridge_pa09_live_edge_reachable_target(
     uint64_t current_window_qs, uint64_t valid_until_qs,
     uint64_t *target_qs);
 
-/* Only loaded HAGAR hardware owns PA09 cadence; unknown/unloaded and PLUSSA
- * topologies remain on their existing block/timed-output paths. */
+/* Receiver topology and the loaded clock select P09 cadence independently
+ * of the transmit path. Early receivers require a confirmed ROM4 profile. */
 void dsp54_bridge_pa09_probe_configure(struct Dsp54BridgeCtx *ctx,
                                        Dsp54RfTopology topology);
 int dsp54_bridge_pa09_scheduler_owned(const struct Dsp54BridgeCtx *ctx);
@@ -177,7 +170,7 @@ void dsp54_bridge_pa09_probe_finish(
     struct Dsp54BridgeCtx *ctx, Dsp54MachineStamp now, uint64_t host_cycle,
     Dsp54RfProducerResult result);
 /* Tick adapter owns the existing physical producer and normal INT0 request.
- * It returns NOT_DUE without touching hardware when no compare is due. */
+ * A detached receiver leaves the compare pending until it can be served. */
 Dsp54RfProducerResult dsp54_bridge_pa09_probe_service(
     struct Dsp54BridgeCtx *ctx, Dsp54MachineStamp now, uint64_t host_cycle,
     struct CobbaRfOwner *owner);
@@ -233,60 +226,13 @@ void dsp54_bridge_pa09_test_load_sch_window(const int16_t *window,
                                             unsigned count);
 void dsp54_bridge_pa09_test_clear_sch_window(void);
 void dsp54_bridge_test_rf_fifo_source_gap(void);
-void dsp54_bridge_pa09_origin_lifecycle_trace_test_reset(void);
 #endif
 
-/* Default-off, capped observability for the PA09 SCH-window collector and
- * replay admission. Emission is routed through the diagnostic edge. */
-void dsp54_bridge_pa09_acquisition_trace(
-    const Dsp54Pa09CompareState *state, const char *event,
-    uint16_t count, uint64_t first_qs, uint64_t last_qs,
-    int classifier_result, uint32_t classifier_offset,
-    uint16_t confidence_q15, uint16_t margin_q15,
-    uint8_t orientation, uint8_t sample_phase,
-    uint32_t reject_mask, uint16_t fifo_before, uint16_t fifo_after);
 void dsp54_bridge_pa09_probe_phase_clear(Dsp54Pa09CompareState *state);
 
 /* Acquisition-origin lifecycle.  P03 open only arms the pending latch;
  * the first physical producer block supplies the absolute source coordinate.
  * All functions are state-only and never clock, rewind, or relabel RF. */
-typedef enum Dsp54Pa09OriginLifecycleReason {
-    DSP54_PA09_ORIGIN_LIFECYCLE_REOPEN = 1,
-    DSP54_PA09_ORIGIN_LIFECYCLE_CLOSE,
-    DSP54_PA09_ORIGIN_LIFECYCLE_EXPLICIT_INVALIDATE,
-    DSP54_PA09_ORIGIN_LIFECYCLE_DRAIN_WRAP,
-    DSP54_PA09_ORIGIN_LIFECYCLE_DRAIN_COMPLETE,
-    DSP54_PA09_ORIGIN_LIFECYCLE_BLOCK_PROVENANCE,
-    DSP54_PA09_ORIGIN_LIFECYCLE_BLOCK_CAPTURE,
-    DSP54_PA09_ORIGIN_LIFECYCLE_BLOCK_DIAGNOSTIC,
-    DSP54_PA09_ORIGIN_LIFECYCLE_FIFO_ACCOUNTING,
-    DSP54_PA09_ORIGIN_LIFECYCLE_SOURCE_OVERFLOW,
-    DSP54_PA09_ORIGIN_LIFECYCLE_OWNER_IDENTITY,
-    DSP54_PA09_ORIGIN_LIFECYCLE_COUNTER_IDENTITY,
-    DSP54_PA09_ORIGIN_LIFECYCLE_STREAM_IDENTITY,
-    DSP54_PA09_ORIGIN_LIFECYCLE_RESET_IDENTITY,
-    DSP54_PA09_ORIGIN_LIFECYCLE_ARFCN_IDENTITY,
-    DSP54_PA09_ORIGIN_LIFECYCLE_NO_PERIOD,
-    DSP54_PA09_ORIGIN_LIFECYCLE_SOURCE_CONTINUITY,
-    DSP54_PA09_ORIGIN_LIFECYCLE_GENERATION_CONTINUITY,
-    DSP54_PA09_ORIGIN_LIFECYCLE_PHASE_REQUEST_IDENTITY,
-    DSP54_PA09_ORIGIN_LIFECYCLE_CAPTURE_SERVICE_IDENTITY,
-    DSP54_PA09_ORIGIN_LIFECYCLE_LIVE_EDGE_ADMISSION,
-    DSP54_PA09_ORIGIN_LIFECYCLE_TARGET,
-    DSP54_PA09_ORIGIN_LIFECYCLE_EXPIRY,
-    DSP54_PA09_ORIGIN_LIFECYCLE_OVERRUN,
-    DSP54_PA09_ORIGIN_LIFECYCLE_P03_SERVICE_FAILURE,
-    DSP54_PA09_ORIGIN_LIFECYCLE_PA09_SERVICE_FAILURE,
-    DSP54_PA09_ORIGIN_LIFECYCLE_DIAGNOSTIC_CLAIM,
-    DSP54_PA09_ORIGIN_LIFECYCLE_HIDDEN_FEED_FAILURE
-} Dsp54Pa09OriginLifecycleReason;
-void dsp54_bridge_pa09_origin_lifecycle_trace(
-    const Dsp54Pa09CompareState *state,
-    Dsp54Pa09OriginLifecycleReason reason);
-#if defined(DSP54_TEST_HOOKS)
-const char *dsp54_bridge_pa09_origin_lifecycle_reason_name_test(
-    Dsp54Pa09OriginLifecycleReason reason);
-#endif
 void dsp54_bridge_pa09_probe_acquisition_open(
     struct Dsp54BridgeCtx *ctx, const struct CobbaRfOwner *owner);
 int dsp54_bridge_pa09_probe_acquisition_identity_sync(
@@ -300,8 +246,7 @@ void dsp54_bridge_pa09_probe_guest_arm(
     struct Dsp54BridgeCtx *ctx, const struct CobbaRfOwner *owner,
     int p03_open);
 void dsp54_bridge_pa09_probe_acquisition_invalidate(
-    struct Dsp54BridgeCtx *ctx,
-    Dsp54Pa09OriginLifecycleReason reason);
+    struct Dsp54BridgeCtx *ctx);
 typedef struct Dsp54Pa09AcquisitionBlock {
     uint64_t source_qs;
     uint16_t source_arfcn;
@@ -325,7 +270,6 @@ typedef enum Dsp54Pa09AcquisitionBlockResult {
     DSP54_PA09_ACQUISITION_BLOCK_INACTIVE = 0,
     DSP54_PA09_ACQUISITION_BLOCK_ORIGIN_LATCHED,
     DSP54_PA09_ACQUISITION_BLOCK_CONTINUED,
-    DSP54_PA09_ACQUISITION_BLOCK_SKIP_CAPTURE_PENDING,
     DSP54_PA09_ACQUISITION_BLOCK_SKIP_TRIGGER,
     DSP54_PA09_ACQUISITION_BLOCK_REJECT_PHYSICAL,
     DSP54_PA09_ACQUISITION_BLOCK_REJECT_CAPTURE,
@@ -373,20 +317,9 @@ void dsp54_bridge_pa09_live_edge_fifo_snapshot(
     const struct Dsp54BridgeCtx *ctx, const struct CobbaRfOwner *owner,
     Dsp54Pa09LiveEdgeFifoState *snapshot);
 int dsp54_bridge_pa09_live_edge_admit_block(
-    struct Dsp54BridgeCtx *ctx, Dsp54MachineStamp now, uint64_t host_cycle,
-    struct CobbaRfOwner *owner, uint16_t channel,
+    struct Dsp54BridgeCtx *ctx, struct CobbaRfOwner *owner, uint16_t channel,
     const Dsp54Pa09LiveEdgeFifoState *before,
     Dsp54RfProducerResult *result);
-void dsp54_bridge_pa09_live_edge_trace_event(
-    struct Dsp54BridgeCtx *bridge, Dsp54MachineStamp now,
-    uint64_t host_cycle, struct CobbaRfOwner *owner,
-    const Dsp54Pa09LiveEdgeFifoState *before,
-    uint64_t staged_first_qs, uint32_t staged_generation,
-    const char *reason, int committed);
-void dsp54_bridge_pa09_live_edge_transition_trace(
-    struct Dsp54BridgeCtx *ctx, uint64_t host_cycle, uint64_t window_qs,
-    uint8_t old_state, uint8_t new_state, uint64_t old_target_qs,
-    uint64_t new_target_qs, const char *reason);
 
 Dsp54Pa09AcquisitionBlockResult dsp54_bridge_pa09_probe_acquisition_block(
     struct Dsp54BridgeCtx *ctx, const struct CobbaRfOwner *owner,
@@ -466,9 +399,13 @@ typedef enum Dsp54RfEdgeEntry {
     DSP54_RF_EDGE_TICK,
 } Dsp54RfEdgeEntry;
 
-void dsp54_bridge_rf_edge_p03_transition(
-    struct Dsp54BridgeCtx *bc, DspClock svc_clk, Dsp54MachineStamp now,
-    DspRadioPort svc_radio, uint16_t old_rxstream);
+void dsp54_bridge_rf_write_p09(struct Dsp54BridgeCtx *bc, struct CobbaRfOwner *owner,
+                               Dsp54MachineStamp now, uint16_t value);
+void dsp54_bridge_rf_frame_top(struct Dsp54BridgeCtx *bc, struct CobbaRfOwner *owner,
+                               Dsp54MachineStamp now, uint16_t value);
+/* Returns whether this write cleared the pending INT0 flag. */
+bool dsp54_bridge_rf_write_p03(struct Dsp54BridgeCtx *bc, struct CobbaRfOwner *owner,
+                               Dsp54MachineStamp now, uint16_t value);
 
 /* Returns handled after a fault, including when a test termination hook
  * returns.  Supported edges have no diagnostic or hardware side effects. */
@@ -485,6 +422,11 @@ int dsp54_bridge_rf_edge_preflight_with_pc(
 /* Private write body; the public wrapper resolves identity and rejects the
  * unsupported edge before this dispatcher can mutate peripheral state. */
 void dsp54_bridge_port_write_dispatch(void *opaque,
+                                      struct Dsp54BridgeCtx *bridge,
+                                      uint16_t port, uint16_t value,
+                                      int writer_pc_available,
+                                      uint16_t writer_pc);
+void dsp54_bridge_port_write_observed(void *opaque,
                                       struct Dsp54BridgeCtx *bridge,
                                       uint16_t port, uint16_t value,
                                       int writer_pc_available,

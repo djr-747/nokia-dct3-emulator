@@ -24,16 +24,7 @@
 void cobba_rf_rach_ledger(CobbaRfOwner *o, GsmBtsRach *out)
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (out)
         memcpy(out, &bts->rach, sizeof *out);
 }
@@ -41,16 +32,7 @@ void cobba_rf_rach_ledger(CobbaRfOwner *o, GsmBtsRach *out)
 void cobba_rf_agch_ledger(CobbaRfOwner *o, GsmBtsAgch *out)
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (out)
         memcpy(out, &bts->agch, sizeof *out);
 }
@@ -58,16 +40,7 @@ void cobba_rf_agch_ledger(CobbaRfOwner *o, GsmBtsAgch *out)
 void cobba_rf_ua_ledger(CobbaRfOwner *o, GsmBtsUa *out)
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (out)
         memcpy(out, &bts->ua, sizeof *out);
 }
@@ -75,16 +48,7 @@ void cobba_rf_ua_ledger(CobbaRfOwner *o, GsmBtsUa *out)
 void cobba_rf_facch_dl_ledger(CobbaRfOwner *o, GsmBtsFacchDl *out)
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (out)
         *out = bts->facch_dl.pub;
 }
@@ -92,16 +56,7 @@ void cobba_rf_facch_dl_ledger(CobbaRfOwner *o, GsmBtsFacchDl *out)
 void cobba_rf_lu_accept_ledger(CobbaRfOwner *o, GsmBtsLuAccept *out)
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (out)
         memcpy(out, &bts->lu_accept, sizeof *out);
 }
@@ -109,40 +64,19 @@ void cobba_rf_lu_accept_ledger(CobbaRfOwner *o, GsmBtsLuAccept *out)
 void cobba_rf_release_ledger(CobbaRfOwner *o, GsmBtsRelease *out)
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (out)
         memcpy(out, &bts->release, sizeof *out);
 }
 
-/* Registration-ledger snapshot shape (perf: Callgrind showed this snapshot
- * at ~28% of a 20M-step boot — the LU/release/DISC burst-bit arrays are
- * ~2KB of every 2.4KB snapshot and NO consumer reads them). Only the
- * reactive prefix of each record is copied (everything before the L2
- * array, which starts the air-image tail); the L2/burst tails are neither
- * copied nor zeroed (the memset covered them and cost ~300 iterations per
- * snapshot for bytes no consumer reads — Callgrind showed the clone at
- * ~735 iterations/step). Copy coverage must stay in sync with the
- * consumers:
- *  - every field of snapshot_fingerprint() in
- *    src/harness/provenance/registration_bts_observer.c (observer stage
- *    machine + trace delta),
- *  - the extra fields of ledgers_cleared_after_disc() there (emitted /
- *    wave_valid / native_config_epoch on release+DISC, deferred teardown —
- *    the DISC token lives AFTER its burst array and is copied explicitly),
- *  - the whole cell (observer identity, served-cell evidence,
- *    cell_matches, latch_completion).
- * The _Static_asserts below fail the build on any record layout change so
- * a new field forces a conscious snapshot review. If you start reading an
- * L2/burst array from the ledger, add it to the copy list. */
+/* Registration uses the cell, assignment and record prefixes before the
+ * L2 and burst arrays. The deferred DISC token is after those arrays.
+ * Use the same boundaries for snapshots and change detection. */
+enum {
+    LU_PREFIX = offsetof(GsmBtsLuAccept, l2),
+    RELEASE_PREFIX = offsetof(GsmBtsRelease, l2),
+    DISC_PREFIX = offsetof(GsmBtsDisc, l2),
+};
 _Static_assert(sizeof(GsmBtsLuAccept) == 744u,
                "registration snapshot: lu layout changed, review prefix");
 _Static_assert(sizeof(GsmBtsRelease) == 768u,
@@ -185,27 +119,34 @@ void cobba_rf_registration_ledger(const CobbaRfOwner *o,
                sizeof out->assignment);
     else
         memset(&out->assignment, 0, sizeof out->assignment);
-    memcpy(&out->lu_accept, &bts->lu_accept,
-           __builtin_offsetof(GsmBtsLuAccept, l2));
-    memcpy(&out->release, &bts->release,
-           __builtin_offsetof(GsmBtsRelease, l2));
-    memcpy(&out->disc, &bts->disc, __builtin_offsetof(GsmBtsDisc, l2));
+    memcpy(&out->lu_accept, &bts->lu_accept, LU_PREFIX);
+    memcpy(&out->release, &bts->release, RELEASE_PREFIX);
+    memcpy(&out->disc, &bts->disc, DISC_PREFIX);
     out->disc.deferred_teardown_seq = bts->disc.deferred_teardown_seq;
+}
+
+bool cobba_rf_registration_matches(const CobbaRfOwner *o,
+                                   const GsmBtsRegistrationLedger *last)
+{
+    if (!o || !o->bts || !o->radio || !last)
+        return false;
+    const GsmBtsState *bts = o->bts;
+    return last->config_epoch == bts->epoch &&
+           last->bts_timeline == (o->bts_on && *o->bts_on) &&
+           last->bts_locked == (o->bts_locked && *o->bts_locked) &&
+           last->bts_cfg_frozen == !!bts->frozen &&
+           last->disc.deferred_teardown_seq == bts->disc.deferred_teardown_seq &&
+           !memcmp(&last->cell, &bts->cfg, sizeof last->cell) &&
+           !memcmp(&last->assignment, &o->radio->rx_assignment, sizeof last->assignment) &&
+           !memcmp(&last->lu_accept, &bts->lu_accept, LU_PREFIX) &&
+           !memcmp(&last->release, &bts->release, RELEASE_PREFIX) &&
+           !memcmp(&last->disc, &bts->disc, DISC_PREFIX);
 }
 
 void cobba_rf_disc_ledger(CobbaRfOwner *o, GsmBtsDisc *out)
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (out)
         memcpy(out, &bts->disc, sizeof *out);
 }
@@ -229,18 +170,11 @@ void cobba_rf_traffic_service_note(CobbaRfOwner *o)
 {
     GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int bts_locked = *o->bts_locked;
     const GsmBtsRxAssignment *a = &radio->rx_assignment;
 
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     /* P03 is the observed hardware service edge. Bind it to the active
      * frozen BTS TCH/F assignment; handset descriptor state is not RF identity. */
     if (!bts_on || !rf_bts_tch_assignment_active(bts, a, *bts_on,
@@ -260,16 +194,7 @@ void cobba_rf_traffic_service_note(CobbaRfOwner *o)
 void cobba_rf_traffic_svc_ledger(CobbaRfOwner *o, GsmBtsTrafficSvc *out)
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (out)
         memcpy(out, &bts->traffic_svc, sizeof *out);
 }
@@ -278,18 +203,11 @@ void cobba_rf_codec_frame_note(CobbaRfOwner *o, uint64_t deadline)
 {
     GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int bts_locked = *o->bts_locked;
     const GsmBtsRxAssignment *a = &radio->rx_assignment;
 
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (!deadline || !bts_on ||
         !rf_bts_tch_assignment_active(bts, a, *bts_on, bts_locked))
         return;
@@ -313,16 +231,7 @@ void cobba_rf_codec_frame_note(CobbaRfOwner *o, uint64_t deadline)
 void cobba_rf_codec_frame_ledger(CobbaRfOwner *o, GsmBtsCodecFrame *out)
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (out)
         memcpy(out, &bts->codec_frame, sizeof *out);
 }

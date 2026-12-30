@@ -263,6 +263,27 @@ static void test_enable_lifecycle(void)
     assert(!gsm_link_endpoint_enabled(&ep));
 }
 
+/* Count usable bursts rather than deriving groups from the frame label.
+ * Only the fifth label supplies the link timestamp. */
+static void test_ul_speech_groups(void)
+{
+    GsmLinkEndpoint ep;
+    GsmLinkVoiceFrame out;
+    unsigned bursts = 0;
+    gsm_link_endpoint_init(&ep);
+    gsm_link_endpoint_set_enabled(&ep, 1);
+    for (unsigned fn = 0; fn < 3u * 26u; ++fn) {
+        if (fn % 26u == 12u || fn % 26u == 25u) continue;
+        GsmBtsTchFsUlFrame frame = make_ul_frame(fn + 1u, 0u, 11u, 7u, 0x21u);
+        frame.burst_fn[4] = fn;
+        gsm_link_ul_publish(&ep, &frame);
+        assert(gsm_link_ul_take(&ep, &out));
+        assert(out.media_ts == (bursts / 4u) * 160u);
+        ++bursts;
+    }
+    assert(bursts == 72u);
+}
+
 static void test_ul_publish_take_order(void)
 {
     GsmLinkEndpoint ep;
@@ -1001,6 +1022,7 @@ int main(void)
     test_live_playout_jitter_and_recovery();
     test_disabled_by_default();
     test_enable_lifecycle();
+    test_ul_speech_groups();
     test_ul_publish_take_order();
     test_ul_drop_newest_on_full();
     test_publish_inert_when_disabled();

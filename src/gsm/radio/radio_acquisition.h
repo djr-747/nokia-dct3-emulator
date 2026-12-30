@@ -37,11 +37,9 @@ int cobba_rf_normal_read_qs(const int16_t *samples, size_t count, unsigned tsc,
 int cobba_rf_normal_read_stealing_qs(const int16_t *samples, size_t count,
                                      unsigned tsc, int8_t soft[114], uint8_t *steal);
 
-/* Begin a fresh tuner/acquisition run while retaining any confirmed physical
- * FCCH lattice as holdover.  The generic radio layer supplies only its live
- * host/air coordinates; the production detector owns the reset details. */
-void gsm_radio_fcch_tune_reset(struct CobbaRadioAcquisition *acquisition,
-                               uint64_t host_cycle, uint64_t air_qs);
+/* A retune retains a confirmed FCCH lattice until the receiver can
+ * validate the physical source in the new acquisition. */
+void gsm_radio_fcch_tune_reset(struct CobbaRadioAcquisition *acquisition);
 
 /* Production-owned signal detector state.  This is deliberately separate
  * from the host/diagnostic observer contexts: the latter may be absent,

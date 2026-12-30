@@ -144,10 +144,6 @@ void rf_trace_page_reject_missed_crossing(unsigned long long seq,
                                           unsigned long long prev_qs,
                                           unsigned long long now_qs);
 void rf_trace_page_delivery(unsigned long long seq, uint32_t block_fn);
-/* MDI FIQ census. Call sites stay lexical-fprintf-free; all print policy
- * lives here. */
-void rf_trace_mdi_fiq(const char *label, const char *field, unsigned byte,
-                      const char *origin, unsigned long long dsp_ksteps);
 void rf_trace_facch_dl_burst(unsigned long long seq, uint32_t fn,
                              unsigned burst, unsigned hl, unsigned hu,
                              int from_capture, unsigned long long air_qs,
@@ -277,9 +273,6 @@ void rf_trace_sacch_dl_drop_late_arm(unsigned long long seq,
                                      unsigned long long first_end_qs);
 void rf_trace_sacch_dl_complete(unsigned long long seq, uint32_t block_fn,
                                 unsigned mask, unsigned long long now_qs);
-void rf_trace_sacch_dl_drop_incomplete(unsigned long long seq,
-                                       uint32_t block_fn, unsigned mask,
-                                       unsigned long long now_qs);
 void rf_trace_tx_sacch_measurement(uint32_t block_fn,
                                    unsigned long long cycle);
 void rf_trace_sacch_dl_queue(unsigned long long seq, uint32_t block_fn,
@@ -352,10 +345,6 @@ void rf_trace_schprov_corr(unsigned n, const char *event, uint32_t event_fn,
                            unsigned long long last_air_qs,
                            unsigned long long last_master_qs,
                            long long delta_fn, long long delta_qs);
-/* TEMP-DIAG MDI ring-cursor write history (remove with verdict): every
- * write to the MDIRCV head/tail ptr slots. Bounded (cap in .c). */
-void rf_trace_mdi_ptr(unsigned long long rtc, uint32_t pc, unsigned head,
-                      unsigned tail, unsigned val, const char *who);
 void rf_trace_ua_enqueue(const char *bearer, const char *result,
                          int accepted, int queue_changed,
                          unsigned long long source_seq,

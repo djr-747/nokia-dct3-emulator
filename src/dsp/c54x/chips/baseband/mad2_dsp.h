@@ -63,6 +63,8 @@ typedef struct {
 /* The chip borrows word-order images. Reset retains the uploaded DARAM. */
 bool mad2_dsp_init(Mad2Dsp *chip, const Mad2DspImage *image);
 void mad2_dsp_reset(Mad2Dsp *chip);
+/* Reapply power to a configured chip, retaining only the image and wiring. */
+void mad2_dsp_power_cycle(Mad2Dsp *chip);
 void mad2_dsp_rebind(Mad2Dsp *chip);
 bool mad2_dsp_hint(const Mad2Dsp *chip);
 uint16_t *mad2_dsp_host_window(Mad2Dsp *chip);
@@ -92,13 +94,23 @@ static inline unsigned mad2_dsp_quiet_clocks(const Mad2Dsp *m, uint64_t host_clo
     if (c->idle ? c->remaining != 0 : !c54_in_stable_poll(c))
         return 0;
     unsigned rate = mad2_dsp_pll_rate(m);
-    if (!rate || host_clocks > INT_MAX / rate)
+    if (!rate || host_clocks > INT_MAX)
         return 0;
     uint64_t elapsed = rate * host_clocks;
     uint64_t edge = dsp_pll_next(&m->pll, c->cycles);
     uint64_t timer = dsp_timer_deadline(&m->timer, c->idle > 1);
     uint64_t until = edge < timer ? edge : timer;
-    return until > c->cycles && elapsed < until - c->cycles ? (unsigned)elapsed : 0;
+    return elapsed <= INT_MAX && until > c->cycles && elapsed < until - c->cycles
+        ? (unsigned)elapsed : 0;
+}
+
+/* IDLE has retired, and mad2_dsp_quiet_clocks excludes an interrupt,
+ * a settling timer write and a clock transition. Keep the timer phase
+ * and the same execution limit as a normal grant ending in IDLE. */
+static inline void mad2_dsp_advance_idle(Mad2Dsp *m, unsigned clocks)
+{
+    mad2_dsp_stall(m, clocks);
+    m->cpu.limit = m->cpu.cycles;
 }
 
 #endif

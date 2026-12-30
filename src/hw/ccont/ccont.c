@@ -7,8 +7,7 @@
 
 #include <math.h>
 #include <stdbool.h>
-#include <stdio.h>
-#include <stdlib.h>
+#include <string.h>
 
 enum {
     CHAPS_STARTUP = 1, CHARGER_OVERVOLTAGE = 2, PSCC_CLOSED = 4, PSCC_CUT = 8,
@@ -27,8 +26,10 @@ void ccont_init(CcontState *st, uint16_t vbatt, uint16_t bsi, uint16_t temp,
     st->have_addr = 0;
     st->addr = 0;
     st->battery_removed = 0;
-    for (int r = 0; r < 16; ++r) { st->regs[r] = 0; st->ccw_count[r] = 0; st->ccw_last[r] = 0; }
+    memset(st->regs, 0, sizeof st->regs);
+    memset(st->reserved_ccw, 0, sizeof st->reserved_ccw);
     for (int c = 0; c < 8; ++c) st->adc[c] = 0;
+    st->regs[5] = CCONT_WDT_POWER_UP;
     st->adc[2] = vbatt;      // battery voltage: good (~3.7 V)
     st->adc[3] = bsi;        // battery type (BSI): genuine pack -> normal path
     st->adc[4] = temp;       // battery temperature: nominal (in the charge window)
@@ -36,16 +37,11 @@ void ccont_init(CcontState *st, uint16_t vbatt, uint16_t bsi, uint16_t temp,
     st->adc_result = 0;
     st->adc_channel = 0;
     st->int_mask = 0xFF;     // cascade powers up all-masked; fw writes 0xF0 (CHARGER/INT3)
-    st->int_lines = poweron_int;   // cold power-on cause (PWR held); 0 for keypad models
+    st->int_lines = poweron_int;   // Board supplies status and the startup cause separately.
     st->charger_present = 0;
     st->charger_flags = CHAPS_STARTUP;
     st->reads = 0;
     st->writes = 0;
-}
-
-void wdt_init(WdtState *st, int service_mode, int reset_armed) {
-    st->service_mode = (uint8_t)(service_mode ? 1 : 0);
-    st->reset_armed = (uint8_t)(reset_armed ? 1 : 0);
 }
 
 // --- CCONT (power/RTC controller on the GENSIO bus) --------------------------
@@ -278,38 +274,47 @@ static uint16_t ccont_adc_sample(const CcontState *st, uint8_t channel, uint64_t
     return st->adc[channel];
 }
 
-// --- Watchdog (CCONT WDT) ----------------------------------------------------
-// The firmware kicks the watchdog regularly (ccont_reset_wdt writes a non-zero value
-// to BOTH IO_CTSI_WDT(0x20003) and CCONT reg 0x05). A value of 0x00 = power-off, not
-// a kick. We model the register state + a kick timestamp; the real time-out reset is
-// gated OFF by default (see mad2_init / WDTRESET). `cc` distinguishes the CCONT-reg
-// path (reg 0x05) from the CTSI shadow (I/O 0x03) for accurate register readback.
-void wdt_kick(WdtState *wdt, uint64_t mono, uint8_t value, int cc) {
-    if (cc) wdt->cc = value; else wdt->reg = value;
-    // CCONT reg-0x05 / CTSI watchdog value table (MAME-confirmed; RE shows v5.79 writes 0x20
-    // then 0x31): 0x20 = arm/enable, 0x31 = load/kick, 0x3F = DISABLE (dog off), 0x00 = power-off.
-    // 0x3F is how the firmware legitimately stops the dog (e.g. before a path that can't kick /
-    // deep sleep) — it must PAUSE the starvation timer, not read as a feed, or we'd false-trip.
-    if (value == 0x3F) {                        // disable: pause the starvation window
-        wdt->disabled = 1;
-        wdt->deadline_cyc = 0;
-    } else if (value != 0x00) {                 // arm (0x20=32s) / kick (0x31=49s) / any other feed
-        wdt->disabled = 0;
-        wdt->kicks++;
-        wdt->last_kick_cyc = mono;     // reset the starvation window
-        // Value-driven window: WDReg is denominated in seconds (RE: 0x20=32s arm, 0x31=49s kick),
-        // so the timeout is the written byte x the ARM clock — honor whatever value is loaded
-        // instead of a hardcoded constant (matches the real reload-from-register behaviour).
-        wdt->window_cyc = (uint64_t)value * DCT3_ARM_HZ;
-        wdt->deadline_cyc = mono + wdt->window_cyc;
-    } else {
-        wdt->deadline_cyc = 0;
-    }
-    // value == 0x00 falls through: power-off, latched by the power_off path elsewhere.
+uint32_t ccont_rtc_seconds(const RtcState *rtc, uint64_t mono)
+{
+    return rtc->base_sec + (uint32_t)((mono - rtc->base_cyc) / DCT3_ARM_HZ);
 }
 
-uint8_t ccont_read(CcontState *st, const RtcState *rtc, uint64_t mono,
-                   uint32_t io_pc, int *verbose) {
+uint64_t ccont_rtc_next_second(const RtcState *rtc, uint64_t mono)
+{
+    return mono + DCT3_ARM_HZ - (mono - rtc->base_cyc) % DCT3_ARM_HZ;
+}
+
+// Compare on the seconds counter's 59 -> 0 carry. Programming the current
+// minute waits until tomorrow. A large time step can cross the whole match.
+uint64_t ccont_rtc_alarm_cycle(const RtcState *rtc)
+{
+    if (!rtc->alr_armed || rtc->alr_fired || rtc->alr_hr >= 24 || rtc->alr_min >= 60)
+        return UINT64_MAX;
+    const uint32_t next = ccont_rtc_seconds(rtc, rtc->min_next) / 60u % 1440u;
+    const uint32_t target = rtc->alr_hr * 60u + rtc->alr_min;
+    return rtc->min_next + (target + 1440u - next) % 1440u * (60ull * DCT3_ARM_HZ);
+}
+
+uint64_t ccont_rtc_advance(CcontState *st, RtcState *rtc, uint64_t mono,
+                           uint8_t *irq_pending)
+{
+    if (mono < rtc->min_next) return 0;
+    const uint64_t match = ccont_rtc_alarm_cycle(rtc);
+    const uint64_t period = 60ull * DCT3_ARM_HZ;
+    const uint64_t due = 1u + (mono - rtc->min_next) / period;
+    rtc->min_next += due * period;
+    st->int_lines |= CCONT_INT_MINUTE;
+    if (match != UINT64_MAX && mono >= match) {
+        rtc->alr_fired = 1;
+        rtc->alr_edges++;
+        rtc->alr_assert_cyc = match;
+        st->int_lines |= CCONT_INT_ALARM;
+    }
+    cc_int_update(st, irq_pending);
+    return due;
+}
+
+uint8_t ccont_read(CcontState *st, const RtcState *rtc, uint64_t mono) {
     uint8_t reg = st->addr & 0x0F;
     uint8_t v;
     // Both registers belong to one conversion, even if the voltage
@@ -317,7 +322,7 @@ uint8_t ccont_read(CcontState *st, const RtcState *rtc, uint64_t mono,
     if (reg == 0x02)      v = (uint8_t)st->adc_result;
     else if (reg == 0x03) v = (uint8_t)(0xb0u | (st->adc_result >> 8));
     else if (reg >= 0x07 && reg <= 0x0A) {   // RTC: base time + elapsed seconds (13 MHz clock)
-        uint32_t now = rtc->base_sec + (uint32_t)((mono - rtc->base_cyc) / 13000000u);
+        uint32_t now = ccont_rtc_seconds(rtc, mono);
         switch (reg) {
             // Bit 7 is RTC-ready. SET_TIMESTAMP's hardware setter (v5.79
             // 0x2E9B10) explicitly requires it before programming hour/minute;
@@ -331,19 +336,31 @@ uint8_t ccont_read(CcontState *st, const RtcState *rtc, uint64_t mono,
     else if (reg == 0x0E) v = st->int_lines;   // pending interrupt lines (cascade source)
     else if (reg == 0x0F) v = st->int_mask;    // interrupt mask
     else                  v = st->regs[reg];
-    // log who reads the CCONT pending-int register (reg 0x0E) — that's
-    // the IRQ2 CCONT-cascade ISR sampling which INT fired.
-    {
-        static int cclog = -1;
-        if (cclog < 0) cclog = getenv("CCLOG") ? 1 : 0;
-        if (cclog && reg == 0x0E)
-            printf("[cclog] RD  reg0E -> %02X  pc=%06X mono=%llu\n",
-                   v, io_pc & 0xFFFFFFu, (unsigned long long)mono);
-    }
     st->reads++;
     st->have_addr = 0;   // read completes the transaction
-    if (*verbose > 0) { (*verbose)--; printf("    [ccont] rd  reg %02X -> %02X\n", reg, v); }
     return v;
+}
+
+// The serial address selects different functions on read and write.
+// Firmware reads seconds, minutes and hours at 07..09. The ADC driver
+// writes 07 for TX-triggered conversions. None of these writes sets time.
+// Day and hour/minute loads preserve the running seconds divider, so the
+// next minute interrupt remains on the same cycle.
+static void rtc_load(CcontState *st, RtcState *rtc, uint64_t mono, uint32_t pc)
+{
+    const uint32_t now = ccont_rtc_seconds(rtc, mono);
+    if (st->addr == 0x0A) {
+        rtc->base_sec = st->regs[0x0A] * 86400u + now % 86400u;
+    } else {
+        // Bit 7 commits the staged minute and hour, then self-clears.
+        const uint32_t minute = st->regs[0x0B] & 0x3Fu;
+        const uint32_t hour = st->regs[0x0C] & 0x1Fu;
+        st->regs[0x0C] = (uint8_t)hour;
+        rtc->base_sec = now / 86400u * 86400u + hour * 3600u + minute * 60u + now % 60u;
+    }
+    rtc->base_cyc = mono - (mono - rtc->base_cyc) % DCT3_ARM_HZ;
+    rtc->writes++;
+    rtc->wr_pc = pc;
 }
 
 void ccont_byte(CcontState *st, RtcState *rtc, WdtState *wdt, uint64_t mono,
@@ -353,108 +370,34 @@ void ccont_byte(CcontState *st, RtcState *rtc, WdtState *wdt, uint64_t mono,
         st->have_addr = 1;
     } else {
         uint8_t reg = st->addr & 0x0F;
-        st->ccw_count[reg]++; st->ccw_last[reg] = b;   // per-reg write tracker
         if (reg == 0x00 && (b & 0x08)) {
             st->adc_channel = (b >> 4) & 0x07;
             const uint8_t route = ports->adc_route[st->adc_channel];
             const uint8_t input = route ? route & 7u : st->adc_channel;
             st->adc_result = ccont_adc_sample(st, input, mono) & 0x3ffu;
         }
-        // Reg 0x0E ack: write-1-to-release, EXCEPT bit0 — that is the persistent
-        // CCONT-ready device status (not a latched cause), so an ack-all write must
-        // not drop it; the 3210 startup readiness check re-reads it after the boot
-        // code has already acked the power-on cause bits.
-        if (reg == 0x0E) { st->int_lines &= (uint8_t)~(b & 0xFEu); if (b & 0x80) rtc->alr_assert_cyc = 0; cc_int_update(st, ports->irq_pending);
-            // log the ISR's INT ack (which line it cleared).
-            static int cclogw = -1;
-            if (cclogw < 0) cclogw = getenv("CCLOG") ? 1 : 0;
-            if (cclogw) printf("[cclog] ACK reg0E &= ~%02X  pc=%06X mono=%llu\n",
-                               b, ports->io_pc & 0xFFFFFFu, (unsigned long long)mono);
+        // Write one to release each cause. Status bit 0 stays visible
+        // when firmware checks the clock after acknowledging the source.
+        if (reg == 0x0E) {
+            st->int_lines &= (uint8_t)~(b & 0xFEu);
+            if (b & CCONT_INT_ALARM) rtc->alr_assert_cyc = 0;
+            cc_int_update(st, ports->irq_pending);
         }
         else if (reg == 0x0F) { st->int_mask = b; cc_int_update(st, ports->irq_pending); }         // interrupt mask
         else st->regs[reg] = b;   // second byte = value
-        if (reg >= 0x07 && reg <= 0x0A) {    // RTC counter write (sec/min/hr/day)
-            // The CCONT RTC is four INDEPENDENT free-running counters (sec 0x07, min 0x08,
-            // hr 0x09, day 0x0A) that cascade. Writing ONE counter sets only that counter;
-            // the others keep running. Minute/hour/day preserve the sub-second phase, while
-            // a seconds load restarts its divider. The firmware
-            // relies on this: it keeps wall-time in a software base and uses the CCONT RTC as
-            // an elapsed counter, periodically resetting just the DAY counter (reg 0x0A=0)
-            // after folding whole days into the base — WITHOUT ever writing min/hr. A naive
-            // "rebase rtc_base_sec from all four ccont[] shadows + rtc_base_cyc=now" zeroes the
-            // never-written min/hr (stale 0 shadows) AND discards the sub-second phase, so a
-            // periodic day-reset (~2/s) pins the whole clock at 0 → the on-screen clock freezes.
-            // Fix: read-modify-write — capture the current running time and replace only the
-            // written counter, preserving phase except where the seconds load resets it.
-            uint64_t el_cyc  = mono - rtc->base_cyc;
-            uint32_t el_sec  = (uint32_t)(el_cyc / 13000000u);
-            uint64_t sub_cyc = el_cyc - (uint64_t)el_sec * 13000000u;   // sub-second remainder
-            uint32_t cur = rtc->base_sec + el_sec;
-            uint32_t s = cur % 60u, mi = (cur / 60u) % 60u, h = (cur / 3600u) % 24u, d = cur / 86400u;
-            if      (reg == 0x07) s  = b;
-            else if (reg == 0x08) mi = b;
-            else if (reg == 0x09) h  = b;
-            else /* 0x0A */       d  = b;
-            rtc->base_sec = d * 86400u + h * 3600u + mi * 60u + s;
-            // Loading the seconds counter also clears/restarts its divider. This matters
-            // to SET_TIMESTAMP: task 1 polls once per second until HW elapsed-seconds % 60
-            // is zero, then leaves cached-time mode. Keeping the pre-load divider phase can
-            // put that poll permanently just outside the zero-second window.
-            rtc->base_cyc = reg == 0x07 ? mono : mono - sub_cyc;
-            // RTC-MIN is a counter-cascade event: it occurs when the seconds counter
-            // rolls 59 -> 0, not at an arbitrary minute boundary measured from power-on.
-            // Setting the seconds counter therefore re-phases the next INT5 deadline.
-            // (Minute/hour/day writes do not affect the seconds-counter phase.)
-            if (reg == 0x07) {
-                uint64_t to_rollover = (uint64_t)(60u - (s % 60u)) * DCT3_ARM_HZ;
-                rtc->min_next = mono + to_rollover;
-            }
-            rtc->writes++;
-            rtc->wr_pc = ports->io_pc;
-        }
-        // CCONT reg 0x05 = watchdog (CCONT side of ccont_reset_wdt). 0x00 = power-off
-        // request (ccont_poweroff), non-zero = a kick. Mirror it through wdt_kick so a
-        // CCONT-only kick (without the I/O-0x03 shadow) still feeds the dog.
-        if (reg == 0x05) {
-            wdt_kick(wdt, mono, b, /*cc=*/1);
-            if (b == 0x00) {
-                if (wdt->service_mode) {
-                    wdt->inhibited_count++;    // service mode: ignore the shutdown request
-                    if ((*ports->verbose) > 0) { ((*ports->verbose))--; printf("    [wdt] CCONT WDT=0 inhibited by service mode (#%llu)\n", (unsigned long long)wdt->inhibited_count); }
-                } else {
-                    (*ports->power_off) = 1;            // ccont_poweroff cleared the WDT -> clean shutdown
-                }
-            }
-        }
-        // Minute/hour load pair. Firmware writes minute to 0x0B and then
-        // hour|0x80 to 0x0C; bit 7 commits the pair and self-clears. Preserve
-        // seconds/day and the seconds-divider phase.
-        if (reg == 0x0B) rtc->alr_min = b & 0x3F;
-        if (reg == 0x0C && (b & 0x80u)) {
-            uint64_t el_cyc = mono - rtc->base_cyc;
-            uint32_t el_sec = (uint32_t)(el_cyc / DCT3_ARM_HZ);
-            uint64_t sub_cyc = el_cyc - (uint64_t)el_sec * DCT3_ARM_HZ;
-            uint32_t cur = rtc->base_sec + el_sec;
-            uint32_t s = cur % 60u, d = cur / 86400u;
-            uint32_t mi = st->regs[0x0B] & 0x3Fu, h = b & 0x1Fu;
-            rtc->base_sec = d * 86400u + h * 3600u + mi * 60u + s;
-            rtc->base_cyc = mono - sub_cyc;
-            st->regs[0x0C] = (uint8_t)h;
+        if (reg == 0x05 && wdt_write_ccont(wdt, mono, b))
+            *ports->power_off = 1;
+        if (reg == 0x0A || (reg == 0x0C && (b & 0x80u))) {
+            rtc_load(st, rtc, mono, ports->io_pc);
         } else if (reg == 0x0C) {
+            // The ordinary hour write commits the wake pair. The 3310
+            // parks it at 30:00 when cancelling or servicing an alarm.
+            rtc->alr_min = st->regs[0x0B] & 0x3F;
             rtc->alr_hr = b & 0x1F;
-            rtc->alr_armed = 1;
+            rtc->alr_armed = rtc->alr_hr < 24 && rtc->alr_min < 60;
             rtc->alr_fired = 0;
         }
-        // CCONT reg 0x0D = clock gates (sleep / peripheral-clock control). Shadow only.
-        if (reg == 0x0D) (*ports->clk_gates) = b;
         st->have_addr = 0;
         st->writes++;
-        if ((*ports->verbose) > 0) { ((*ports->verbose))--; printf("    [ccont] wr  reg %02X = %02X\n", st->addr & 0x0F, b); }
-        // CCLOG=1: every CCONT write with the MCU PC + step, so a register change can be
-        // correlated against DSP/run-mode events (e.g. "which write turns the frame clock on").
-        { static int cw = -1; if (cw < 0) cw = getenv("CCLOG") ? 1 : 0;
-          if (cw) printf("[cclog] WR  reg%02X = %02X  pc=%06X step=%llu\n",
-                         st->addr & 0x0F, b, ports->io_pc,
-                         (unsigned long long)ports->dsp_steps); }
     }
 }

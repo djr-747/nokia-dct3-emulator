@@ -42,11 +42,11 @@ static void test_codec_adc_word(void)
     /* NSE-1 System Module p3-32 and NHM-5NX Fig16: PCM has payload
      * bits12..0, sign-extended through15..13. The 12-bit parallel RFI
      * bus is a separate interface; firmware's LD shift is not its width. */
-    CHECK(mad2_dsp_c54x_test_codec_adc_word(32767) == 0x0fffu);
-    CHECK(mad2_dsp_c54x_test_codec_adc_word(-32768) == 0xf000u);
-    CHECK(mad2_dsp_c54x_test_codec_adc_word(12000) == 0x05dcu);
-    CHECK(mad2_dsp_c54x_test_codec_adc_word(-12000) == 0xfa24u);
-    CHECK(mad2_dsp_c54x_test_codec_adc_word(0) == 0u);
+    CHECK(cobba_audio_adc_word(32767) == 0x0fffu);
+    CHECK(cobba_audio_adc_word(-32768) == 0xf000u);
+    CHECK(cobba_audio_adc_word(12000) == 0x05dcu);
+    CHECK(cobba_audio_adc_word(-12000) == 0xfa24u);
+    CHECK(cobba_audio_adc_word(0) == 0u);
     /* ROM4's alternate serial path uses the low byte, independent of
      * the upper bits that the DSP retains in the transmit register. */
     CHECK(cobba_audio_alaw_sample(0xffeau) == 2016);
@@ -61,11 +61,11 @@ static void test_codec_adc_word(void)
     for (int code = -4096; code <= 4095; ++code) {
         int16_t host = cobba_audio_dac_sample((uint16_t)code);
         CHECK(host == code * 8);
-        CHECK(mad2_dsp_c54x_test_codec_adc_word(host) == (uint16_t)code);
+        CHECK(cobba_audio_adc_word(host) == (uint16_t)code);
     }
     /* Quantization discards at most the host's three extra precision bits. */
     for (int host = -32768; host <= 32767; ++host) {
-        uint16_t word = mad2_dsp_c54x_test_codec_adc_word((int16_t)host);
+        uint16_t word = cobba_audio_adc_word((int16_t)host);
         int delta = host - cobba_audio_dac_sample(word);
         CHECK(delta >= -7 && delta <= 7);
     }
@@ -79,11 +79,54 @@ static void test_codec_frame_rx_word_sourceless(void)
      * (silent-line conversion = zero code), so BDRR0/data[0x20] never
      * freezes at stale residue.  A sourced frame passes the live sample
      * through the ADC quantizer unchanged. */
-    CHECK(mad2_dsp_c54x_test_codec_frame_rx_word(0, 0) == 0u);
-    CHECK(mad2_dsp_c54x_test_codec_frame_rx_word(0, 12000) == 0u);
-    CHECK(mad2_dsp_c54x_test_codec_frame_rx_word(1, 12000) == 0x05dcu);
-    CHECK(mad2_dsp_c54x_test_codec_frame_rx_word(1, -12000) == 0xfa24u);
-    CHECK(mad2_dsp_c54x_test_codec_frame_rx_word(1, 0) == 0u);
+    CHECK(dsp54_codec_input(true, false, 12000) == 0xffd5u);
+    CHECK(dsp54_codec_input(true, true, 2039) == 0xffeau);
+    CHECK(dsp54_codec_input(false, 0, 0) == 0u);
+    CHECK(dsp54_codec_input(false, 0, 12000) == 0u);
+    CHECK(dsp54_codec_input(false, 1, 12000) == 0x05dcu);
+    CHECK(dsp54_codec_input(false, 1, -12000) == 0xfa24u);
+    CHECK(dsp54_codec_input(false, 1, 0) == 0u);
+}
+
+static void test_cobba_arm_next(void)
+{
+    const uint64_t P = 1625u;   /* 8 kHz codec at 13 MHz host */
+
+    CHECK(c54x_cobba_quiet_deadline(0, 0u) == UINT64_MAX);
+    CHECK(c54x_cobba_quiet_deadline(0, P) == 0u);
+    CHECK(c54x_cobba_quiet_deadline(1, 0u) == 0u);
+    CHECK(c54x_cobba_quiet_deadline(1, P) == P);
+
+    Dsp54CodecEvent event = dsp54_codec_schedule(false, P, P, P);
+    CHECK(!event.due && !event.next);
+    event = dsp54_codec_schedule(true, P, P - 1, P);
+    CHECK(!event.due && event.next == P);
+    event = dsp54_codec_schedule(true, P, P, P);
+    CHECK(event.due == P && event.next == 2 * P);
+    event = dsp54_codec_schedule(true, P, 4 * P + 42, P);
+    CHECK(event.due == P && event.next == 5 * P);
+    event = dsp54_codec_schedule(true, 0, 4 * P + 42, P);
+    CHECK(!event.due && event.next == 5 * P);
+
+    /* Arming catches the next rtc=0-anchored grid edge, never enable+period:
+     * enabling the receiver cannot rephase the external free-running clock. */
+    CHECK(dsp54_codec_schedule(true, 0, 1000u, P).next == 1625u);
+    CHECK(dsp54_codec_schedule(true, 0, 1625u, P).next == 3250u);
+    CHECK(dsp54_codec_schedule(true, 0, 1626u, P).next == 3250u);
+    CHECK(dsp54_codec_schedule(true, 0, 0u, P).next == 1625u);
+
+    /* Grid alignment + strictly-after + within one period, over samples. */
+    {
+        static const uint64_t NOWS[] = { 1u, 1624u, 1625u, 5000u, 12345678u,
+                                         28044395u, 100000000u };
+        unsigned i;
+        for (i = 0; i < sizeof NOWS / sizeof NOWS[0]; i++) {
+            uint64_t edge = dsp54_codec_schedule(true, 0, NOWS[i], P).next;
+            CHECK(edge % P == 0u);
+            CHECK(edge > NOWS[i]);
+            CHECK(edge - NOWS[i] <= P);
+        }
+    }
 }
 
 static int16_t hub_sink_samples[4];
@@ -102,6 +145,148 @@ static void hub_buzzer_control(uint64_t cycle, uint16_t divider, uint8_t enabled
     (void)enabled;
 }
 
+/* Hold CPU execution at the end of its grant. Drive the clock and serial
+ * interface independently so every sample and interrupt is observable. */
+static void codec_tick(Dsp54BridgeCtx *c, DspTickServices *svc, uint64_t now)
+{
+    svc->clock.rtc_mono = now;
+    c->sem.host_cycle = c->sem.dsp_advanced_cycle = now;
+    dsp54_install_tick_services(c, svc);
+    c54x_tick(c, svc);
+}
+
+static unsigned timed_pcm_n;
+static uint64_t timed_pcm_cycle;
+static uint32_t timed_pcm_rate;
+static int16_t timed_pcm_sample;
+
+static void timed_pcm_record(uint64_t cycle, uint32_t rate, int16_t sample)
+{
+    ++timed_pcm_n;
+    timed_pcm_cycle = cycle;
+    timed_pcm_rate = rate;
+    timed_pcm_sample = sample;
+}
+
+static void timed_pcm_commit(uint64_t cycle)
+{
+    (void)cycle;
+}
+
+static void test_codec_clock(int enabled, int record)
+{
+    static Dct3Machine mach;
+    char path[1024];
+    int fd = -1;
+    if (!enabled) {
+        setenv("DSP54_RFMODEL", "0", 1);
+        setenv("DSP54_P27", "0x5ac3", 1);
+    }
+    if (record) {
+        fd = dsp54_test_tmp_path(path, sizeof path, "pcm");
+        CHECK(fd >= 0);
+        if (fd < 0)
+            return;
+        CHECK(setenv("DSP54_PCMCAP", path, 1) == 0);
+        CHECK(setenv("DSP54_PCMRATE", "12000", 1) == 0);
+        CHECK(setenv("DSP54_PCMWIN", "1", 1) == 0);
+    }
+    CHECK(machine_init(&mach, &model_6110) == DSP54_IMAGE_RESOLVE_OK);
+    Mad2 *m = &mach.mad2;
+    mad2_dsp_c54x_ensure_init(m);
+    Dsp54BridgeCtx *c = m->dsp_backend;
+    CHECK(c && c->dsp);
+    if (!c || !c->dsp) {
+        if (record) {
+            close(fd);
+            unlink(path);
+        }
+        return;
+    }
+
+    DspTickServices svc = machine_dsp_tick_services(&mach);
+    Dsp54Status status;
+    const uint64_t period = 1625u;
+    const uint16_t rint0 = 1u << (20 - 16);
+    c->dsp_run = 1;
+    emu_set_pcm_sink(m, hub_sink_recorder);
+    hub_sink_n = 0;
+    cobba_serial_select(&c->cobba_regs, 8u, COBBA_AUDIO_EAR);
+    cobba_serial_select(&c->cobba_regs, 9u, 0u);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x22u, 0xc0c8u));
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x21u, 0x0aaau));
+    CHECK(dsp54_serial_rx_enabled(c->dsp, 0));
+    codec_tick(c, &svc, 10u);
+    if (!enabled) {
+        codec_tick(c, &svc, period);
+        dsp54_status(c->dsp, &status);
+        CHECK(!c->sem.cobba_cb_next && !c->sem.cobba_loopback_echo_cycle);
+        CHECK(!(status.ifr & rint0) && !hub_sink_n);
+        CHECK(c54x_port_read(c, 0x27u) == 0u);
+        mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
+        return;
+    }
+
+    CHECK(c54x_port_read(c, 0x21u) == 0u);
+    CHECK(c->sem.cobba_cb_next == period);
+    CHECK(c->sem.cobba_loopback_echo_cycle == 10u);
+    CHECK(dsp54_serial_rx_word(c->dsp, 0) == 0x0aaau);
+    codec_tick(c, &svc, period - 1u);
+    dsp54_status(c->dsp, &status);
+    CHECK(!(status.ifr & rint0) && !hub_sink_n);
+    codec_tick(c, &svc, period);
+    dsp54_status(c->dsp, &status);
+    CHECK((status.ifr & rint0) && hub_sink_n == 1u);
+    CHECK(m->audio_last_codec_cyc == period && c->sem.cobba_cb_next == 2u * period);
+    dsp54_interrupt_clear(c->dsp, 20);
+    codec_tick(c, &svc, period);
+    dsp54_status(c->dsp, &status);
+    CHECK(!(status.ifr & rint0) && hub_sink_n == 1u);
+
+    /* A late service reports the original edge once, then rejoins the
+     * free-running grid. A held DXR is still one sample per frame. */
+    codec_tick(c, &svc, 4u * period + 1u);
+    dsp54_status(c->dsp, &status);
+    CHECK((status.ifr & rint0) && hub_sink_n == 2u);
+    CHECK(hub_sink_samples[0] == hub_sink_samples[1]);
+    CHECK(m->audio_last_codec_cyc == 2u * period && c->sem.cobba_cb_next == 5u * period);
+    dsp54_interrupt_clear(c->dsp, 20);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x22u, 0xc008u));
+    codec_tick(c, &svc, 5u * period);
+    dsp54_status(c->dsp, &status);
+    CHECK(!c->sem.cobba_cb_next && !(status.ifr & rint0) && hub_sink_n == 2u);
+    codec_tick(c, &svc, 2000010u);
+    CHECK(!c->sem.cobba_loopback_done);
+    codec_tick(c, &svc, 2000011u);
+    CHECK(c->sem.cobba_loopback_done);
+    CHECK(dsp54_fixture_guest_store(c->dsp, 0x22u, 0xc0c8u));
+    codec_tick(c, &svc, 2000012u);
+    CHECK(c->sem.cobba_cb_next == (2000012u / period + 1u) * period);
+
+    if (record) {
+        CHECK(m->pcm_rate == DCT3_CODEC_HZ);
+        CHECK(dsp_domain_set_codec_playback(&mach, timed_pcm_record, timed_pcm_commit));
+        const uint64_t edge = c->sem.cobba_cb_next;
+        codec_tick(c, &svc, edge);
+        CHECK(timed_pcm_n == 1u && timed_pcm_cycle == edge);
+        CHECK(timed_pcm_rate == DCT3_CODEC_HZ && timed_pcm_sample == hub_sink_samples[0]);
+        CHECK(hub_sink_n == 2u);
+        dsp_domain_detach(&mach);
+
+        int16_t samples[4] = {0};
+        CHECK(fflush(NULL) == 0);
+        CHECK(read(fd, samples, sizeof samples) == 3 * (ssize_t)sizeof(int16_t));
+        CHECK(samples[0] == hub_sink_samples[0]);
+        CHECK(samples[1] == samples[0] && samples[2] == samples[0]);
+        close(fd);
+        unlink(path);
+        char sidecar[sizeof path + 4];
+        snprintf(sidecar, sizeof sidecar, "%s.ch0", path);
+        CHECK(access(sidecar, F_OK) != 0);
+    }
+    mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
+}
+
 static void test_hub_pcm_external_buzzer(void)
 {
     Dct3Machine mach = {0};
@@ -111,7 +296,7 @@ static void test_hub_pcm_external_buzzer(void)
     m->buzz_div = 9856;
     m->buzz_on = 1;
     hub_sink_n = 0;
-    pcm_capture_codec_frame(m, 0x21u, 1234u, 1625u, DCT3_CODEC_HZ);
+    emu_audio_deliver_codec_frame(m, 1625u, 1234);
     CHECK(hub_sink_n == 1u && hub_sink_samples[0] == 1234);
     CHECK(m->audio_last_codec_cyc == 1625u);
 }
@@ -120,6 +305,14 @@ static void test_hub_pcm_external_buzzer(void)
  * matches this core word-exact, so the ROM6 chain's negated DXR
  * presentation is firmware behaviour. The hub inverts it back for the
  * selected ROM6 image only; both expose physical13-bit words as host S16. */
+static int16_t ear_output;
+
+static void record_ear_output(int16_t ear, int16_t handsfree)
+{
+    ear_output = ear;
+    CHECK(handsfree == 0);
+}
+
 static void test_hub_pcm_presentation_polarity(void)
 {
     {
@@ -136,8 +329,8 @@ static void test_hub_pcm_presentation_polarity(void)
         m->pcm_sink = hub_sink_recorder;
         hub_sink_n = 0;
         m->rtc_mono = 4875u;
-        c54x_hub_pcm_capture(c, 0, 0x0234u, 1625u, DCT3_CODEC_HZ);
-        c54x_hub_pcm_capture(c, 0, 0xf000u, 3250u, DCT3_CODEC_HZ);
+        dsp54_codec_output(dsp54_bridge_codec_port(c), 0x0234u, 1625u);
+        dsp54_codec_output(dsp54_bridge_codec_port(c), 0xf000u, 3250u);
         CHECK(hub_sink_n == 2u);
         CHECK(m->audio_last_codec_cyc == 3250u && m->rtc_mono == 4875u);
         CHECK(hub_sink_samples[0] == (int16_t)-0x11a0);
@@ -155,15 +348,23 @@ static void test_hub_pcm_presentation_polarity(void)
         /* The NSE-1 earpiece is silent until COBBA drives EAR. */
         cobba_serial_select(&c->cobba_regs, 8u, 0u);
         hub_sink_n = 0;
-        c54x_hub_pcm_capture(c, 0, 0x0234u, 0, DCT3_CODEC_HZ);
+        dsp54_codec_output(dsp54_bridge_codec_port(c), 0x0234u, 0);
         CHECK(hub_sink_n == 1u && hub_sink_samples[0] == 0);
         cobba_serial_select(&c->cobba_regs, 8u, COBBA_AUDIO_EAR);
         hub_sink_n = 0;
-        c54x_hub_pcm_capture(c, 0, 0x0234u, 0, DCT3_CODEC_HZ);
-        c54x_hub_pcm_capture(c, 0, 0xf000u, 0, DCT3_CODEC_HZ);
+        dsp54_codec_output(dsp54_bridge_codec_port(c), 0x0234u, 0);
+        dsp54_codec_output(dsp54_bridge_codec_port(c), 0xf000u, 0);
         CHECK(hub_sink_n == 2u);
         CHECK(hub_sink_samples[0] == (int16_t)0x11a0);
         CHECK(hub_sink_samples[1] == INT16_MIN);
+        /* The physical earpiece remains observable without a host PCM
+         * sink or a diagnostic file. No mixer sample may be duplicated. */
+        emu_set_pcm_sink(m, NULL);
+        emu_set_codec_output_sink(m, record_ear_output);
+        dsp54_codec_output(dsp54_bridge_codec_port(c), 0x0234u, 0);
+        CHECK(ear_output == 0x11a0 && hub_sink_n == 2u);
+        emu_set_codec_output_sink(m, NULL);
+        emu_set_pcm_sink(m, hub_sink_recorder);
         /* Independent rounded ideal amplitudes for a 16000-unit input at
          * 0, -2, ... -30 dB. Exercise the serial commit -> actual sink,
          * including both signs and unrelated high register bits. */
@@ -177,8 +378,8 @@ static void test_hub_pcm_presentation_polarity(void)
                   COBBA_AUDIO_EAR_HOST_FS_DB == -2*(int)code);
             cobba_serial_select(&c->cobba_regs, 9u, (uint16_t)(0x9b0u | code));
             hub_sink_n = 0;
-            c54x_hub_pcm_capture(c, 0, 2000u, 0, DCT3_CODEC_HZ);
-            c54x_hub_pcm_capture(c, 0, (uint16_t)-2000, 0, DCT3_CODEC_HZ);
+            dsp54_codec_output(dsp54_bridge_codec_port(c), 2000u, 0);
+            dsp54_codec_output(dsp54_bridge_codec_port(c), (uint16_t)-2000, 0);
             CHECK(hub_sink_n == 2u);
             CHECK(abs(hub_sink_samples[0] - ideal[code]) <= 1);
             CHECK(hub_sink_samples[0] == -hub_sink_samples[1]);

@@ -1,1 +1,5 @@
-{"exit": 1, "match": "hle-raw-rf-quarantine", "rules": ["hle-raw-rf-quarantine"]}
+{
+  "exit": 1,
+  "match": "hle-raw-rf-quarantine",
+  "rules": ["raw radio access 'CobbaRfState'", "raw radio access '.rf'", "raw radio access 'rf->'"]
+}

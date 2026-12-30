@@ -3,12 +3,12 @@
 // through services/dct3_calcul.*. Pure compute: knobs in, verdict out, status lines
 // to the caller sink — no policy calls of its own.
 
-#include "services/rom6_identity.h"
+#include "rom6_identity_internal.h"
 #include "services/rom6_store_a.h"
 #include "services/cobba_serial.h"
+#include "imei14.h"
 #include "services/dct3_calcul.h"
 
-#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #ifdef __EMSCRIPTEN__
@@ -45,18 +45,6 @@ static const uint8_t* cobba_sig(uint8_t algo) {
 }
 static int valid_algo(uint8_t algo) {
     return algo == 0x81 || algo == 0x82 || algo == 0x83;
-}
-
-// One formatted status line to the edge sink (a no-op when silent). The longest
-// line is ~150 bytes; 256 leaves headroom.
-static void say(const Rom6IdentityConfig* cfg, const char* fmt, ...) {
-    if (!cfg || !cfg->emit) return;
-    char buf[256];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
-    cfg->emit(cfg->emit_ctx, buf);
 }
 
 // Loose screen (cheap, runs per key): the 79 29 header + zero tail. Strict adds the
@@ -364,13 +352,6 @@ static int records_erased(const Rom6IdentityBlock* blk) {
     return all00 || allff;
 }
 
-static int valid_imei14(const char* s) {
-    if (!s) return 0;
-    for (int i = 0; i < 14; ++i)
-        if (s[i] < '0' || s[i] > '9') return 0;
-    return s[14] == '\0';
-}
-
 // Decide the DSP regs for the winning key. An explicit user pin always wins; a pin
 // that resolves to a DIFFERENT serial is the user's verdict override, so it reports
 // loudly and keeps the pin. Otherwise the regs go in the report and the edge
@@ -543,23 +524,10 @@ static int ensure_seccode(const Rom6IdentityConfig* cfg, uint8_t* blk_base,
 //            (virgin-RAM-measured [0x13FC36]; the image slot @+0x9FC is
 //            erased). POKE-proven (RAM 0x0315 → NOKIA standby) and
 //            patch-boot proven (image +0x9DA = 0x0315 → standby, no reseal).
-//   2100 NAM-2 v5.84 A has NO rule (documented negative): its restructured
-// Pair-slot refresh/provisioning helpers used by the bake and coherent-lock
-// paths remain in this core unit; format-specific FAID/CKDIR refreshers live
-// in rom6_identity_refresh.c.
-#define ROM6_ID_PAIRSLOTS_OFF 0x38u
-#define ROM6_ID_PAIRSLOTS_END 0x110u
-#define ROM6_ID_PAIR_LEN 24u
+//   No rule is defined for 2100 NAM-2 v5.84 A.
 
-static int slot_erased(const uint8_t* s) {
-    int all00 = 1, allff = 1;
-    for (int i = 0; i < (int)ROM6_ID_PAIR_LEN; ++i) {
-        if (s[i] != 0x00) all00 = 0;
-        if (s[i] != 0xFF) allff = 0;
-    }
-    return all00 || allff;
-}
-
+// The core walks fixed pair slots. The format-specific refreshers in
+// rom6_identity_refresh.c use the same record length and erased-slot test.
 static int refresh_pair_slots(uint8_t* blk_base, size_t avail,
                               const uint8_t p1[12], const uint8_t p2[12],
                               int write) {
@@ -780,7 +748,7 @@ static int rom6_identity_preboot_seeded(uint8_t* image, size_t image_len,
             digits[2 * i + 1] = (char)('0' + (blk.bcd[i] & 0x0F));
         }
         digits[14] = '\0';
-    } else if (valid_imei14(fb_imei14)) {
+    } else if (imei14_valid(fb_imei14)) {
         memcpy(digits, fb_imei14, 15);
     } else {
         say(cfg, "[identity] ERROR no usable IMEI digits (slot erased, no "
@@ -927,7 +895,7 @@ static int rom6_identity_2100_complete_seccksum(uint8_t* image, size_t image_len
             digits[2 * i + 1] = (char)('0' + (bcd[i] & 0x0F));
         }
         digits[14] = '\0';
-    } else if (valid_imei14(fb_imei14)) {
+    } else if (imei14_valid(fb_imei14)) {
         memcpy(digits, fb_imei14, 15);
     } else {
         return 0;

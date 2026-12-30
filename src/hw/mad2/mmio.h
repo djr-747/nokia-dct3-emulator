@@ -4,13 +4,7 @@
 
 #include <stdint.h>
 #include "hw/mad2/mad2.h"
-#include "gsm/radio/clocks.h"
-
-#define DCT3_ARM_HZ GSM_MCU_HZ
-#define MAD2_ACTIVITY_PERIOD (DCT3_ARM_HZ / 100u)
-#define MAD2_PULSE (32ull * GSM_QS_PER_MCU_CYCLE)
-#define MAD2_SLEEP_STEP (32u * MAD2_PULSE)
-#define MAD2_SLEEP_PERIOD (32768u * MAD2_SLEEP_STEP)
+#include "hw/mad2/clocks.h"
 
 static inline uint16_t mad2_sleep_value(uint64_t now) {
     return (uint16_t)((now / MAD2_SLEEP_STEP) & 0x7fffu);
@@ -38,7 +32,7 @@ void ctsi_t0_commit_dest(CtsiTimer0 *t, uint64_t now, uint8_t *fiq);
 #define MMIO_END  0x00020100u
 
 /* CTSI interrupt controller + Timer0 (offsets within the 0x20000 window). */
-#define IO_CTSI_WDT  0x03   /* CTSI watchdog shadow (kick value; 0x00 = power-off) */
+#define IO_CTSI_WDT  0x03   /* MAD watchdog seconds, 0xff disables */
 #define IO_SLEEP_CTR 0x04   /* 15-bit sleep counter (0x04/0x05) */
 #define IO_PUP_FIQ8  0x16   /* Activity timer: bit0 EN, bit1 ACT, bit2 MSK */
 #define IO_FIQ_ACT   0x08

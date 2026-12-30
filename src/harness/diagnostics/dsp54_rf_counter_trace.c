@@ -1,6 +1,6 @@
 #include "dsp/host/dsp54_rf_schedule_trace.h"
+#include "dsp54_rf_trace_config.h"
 
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -19,8 +19,6 @@ static uint64_t g_counter_trace_emitted;
 static uint64_t g_counter_trace_dropped;
 static unsigned g_counter_trace_errors;
 
-static int parse_u64(const char *text, uint64_t *out);
-
 static void counter_trace_configure_once(void)
 {
     const char *enabled;
@@ -34,11 +32,11 @@ static void counter_trace_configure_once(void)
     enabled = getenv("DSP54_CTSI_PORT0FTRACE");
     after = getenv("DSP54_CTSI_PORT0FTRACE_AFTER");
     max = getenv("DSP54_CTSI_PORT0FTRACE_MAX");
-    g_counter_trace_enabled = parse_u64(enabled, &value) && value != 0u;
-    if (after && *after && !parse_u64(after, &g_counter_trace_after))
+    g_counter_trace_enabled = rf_trace_parse_u64(enabled, &value) && value != 0u;
+    if (after && *after && !rf_trace_parse_u64(after, &g_counter_trace_after))
         g_counter_trace_enabled = 0;
     if (max && *max) {
-        if (!parse_u64(max, &value)) {
+        if (!rf_trace_parse_u64(max, &value)) {
             g_counter_trace_enabled = 0;
         } else if (value > DSP54_RF_COUNTER_TRACE_DEFAULT_MAX) {
             g_counter_trace_quota = DSP54_RF_COUNTER_TRACE_DEFAULT_MAX;
@@ -52,22 +50,6 @@ int dsp54_diag_rf_counter_trace_window_open(uint64_t dsp_steps)
 {
     counter_trace_configure_once();
     return g_counter_trace_enabled && dsp_steps >= g_counter_trace_after;
-}
-
-static int parse_u64(const char *text, uint64_t *out)
-{
-    char *end;
-    unsigned long long value;
-
-    if (!text || !*text || !out || *text == '-' || *text == '+' ||
-        *text == ' ' || (*text >= '\t' && *text <= '\r'))
-        return 0;
-    errno = 0;
-    value = strtoull(text, &end, 0);
-    if (errno == ERANGE || end == text || *end != '\0')
-        return 0;
-    *out = (uint64_t)value;
-    return 1;
 }
 
 static const char *counter_event_kind_name(Dsp54RfCounterEventKind kind)

@@ -31,7 +31,7 @@ static int p1_test_pop(CobbaRfP1Event *event)
 static void p1_test_master_cycle(uint64_t cycle)
 {
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner, cycle, NULL);
+    cobba_rf_master_cycle(&cobba_owner, cycle);
 }
 
 static void p1_test_rach_service(void)
@@ -112,7 +112,7 @@ static const uint8_t expected_rach_extended_tail[GSM_RACH_EXT_TAIL_BITS] = {
 static void sample_words_at(uint64_t qs, uint16_t out[64])
 {
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner, qs * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner, qs * 12u);
     CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_clock_block(&cobba_owner2, 1u, 64u);
     CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -187,7 +187,7 @@ static void test_native_edge_schedule_and_decode(void)
     CobbaRfOwner cobba_owner12 = cobba_rf_owner_from_state(&(g_test_rf_state));
     assert(cobba_rf_rach_epoch(&cobba_owner12) == cfg_epoch);
     CobbaRfOwner cobba_owner13 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner13, 0, NULL);
+    cobba_rf_master_cycle(&cobba_owner13, 0);
     CobbaRfOwner cobba_owner14 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_contract_state(&cobba_owner14, &before);
     assert(before.bts_timeline && !before.bts_locked);
@@ -243,7 +243,7 @@ static void test_native_edge_schedule_and_decode(void)
     CobbaRfOwner cobba_owner24 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner24);
     CobbaRfOwner cobba_owner25 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner25, (uint64_t)ledger.target_fn * 5000u * 12u - 20u * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner25, (uint64_t)ledger.target_fn * 5000u * 12u - 20u * 12u);
     CobbaRfOwner cobba_owner26 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_contract_state(&cobba_owner26, &after);
     assert((uint64_t)after.master_qs + after.bts_phase_qs <
@@ -251,7 +251,7 @@ static void test_native_edge_schedule_and_decode(void)
     CobbaRfOwner cobba_owner27 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner27);
     CobbaRfOwner cobba_owner28 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner28, (uint64_t)ledger.target_fn * 5000u * 12u + 20u * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner28, (uint64_t)ledger.target_fn * 5000u * 12u + 20u * 12u);
     CobbaRfOwner cobba_owner29 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_contract_state(&cobba_owner29, &after);
     assert((uint64_t)after.master_qs + after.bts_phase_qs >
@@ -297,7 +297,7 @@ static void test_native_edge_schedule_and_decode(void)
     /* The BTS-side assertion is a later decode of the physical-air queue,
      * never a direct RA handoff or same-stack encoder result. */
     CobbaRfOwner cobba_owner34 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner34, (ledger.air_slot_end_qs + 1u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner34, (ledger.air_slot_end_qs + 1u) * 12u);
     CobbaRfOwner cobba_owner35 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner35);
     CobbaRfOwner cobba_owner36 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -341,11 +341,11 @@ static void test_native_edge_schedule_and_decode(void)
      * no exact-pos-0 poll is required. */
     block_start = agch.block_start_qs;
     CobbaRfOwner cobba_owner40 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner40, (block_start - 20u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner40, (block_start - 20u) * 12u);
     CobbaRfOwner cobba_owner41 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner41);
     CobbaRfOwner cobba_owner42 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner42, (block_start + 20u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner42, (block_start + 20u) * 12u);
     CobbaRfOwner cobba_owner43 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner43);
     CobbaRfOwner cobba_owner44 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -362,7 +362,7 @@ static void test_native_edge_schedule_and_decode(void)
      * remains air-pending until the independent timeline crosses its report
      * end.  A capture can therefore backfill the retained history later. */
     CobbaRfOwner cobba_owner46 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner46, (block_start + 88u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner46, (block_start + 88u) * 12u);
     CobbaRfOwner cobba_owner47 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_clock_block(&cobba_owner47, 1u, 64u);
     unsigned agch_nonzero = 0;
@@ -398,7 +398,7 @@ static void test_native_edge_schedule_and_decode(void)
     assert(cobba_rf_activate_latched_capture_offset(&cobba_owner45, 64u));
     const unsigned grant_capture_epoch = g_test_rf_state.radio.capture_epoch;
     CobbaRfOwner cobba_owner49 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner49, agch_end_cycle, NULL);
+    cobba_rf_master_cycle(&cobba_owner49, agch_end_cycle);
     CobbaRfOwner cobba_owner50 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner50);
     CobbaRfOwner cobba_owner51 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -552,11 +552,11 @@ static void test_native_edge_schedule_and_decode(void)
     CobbaRfOwner cobba_owner63 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner63);
     CobbaRfOwner cobba_owner64 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner64, (uint64_t)second_target * 5000u * 12u - 20u * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner64, (uint64_t)second_target * 5000u * 12u - 20u * 12u);
     CobbaRfOwner cobba_owner65 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner65);
     CobbaRfOwner cobba_owner66 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner66, (uint64_t)second_target * 5000u * 12u + 20u * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner66, (uint64_t)second_target * 5000u * 12u + 20u * 12u);
     CobbaRfOwner cobba_owner67 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner67);
     CobbaRfOwner cobba_owner68 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -564,7 +564,7 @@ static void test_native_edge_schedule_and_decode(void)
     assert(ledger.pending == 0u && ledger.air_pending == 1u);
     assert(ledger.emitted == 2u && ledger.emitted_ra == 1u);
     CobbaRfOwner cobba_owner69 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner69, (ledger.air_slot_end_qs + 1u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner69, (ledger.air_slot_end_qs + 1u) * 12u);
     CobbaRfOwner cobba_owner70 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner70);
     CobbaRfOwner cobba_owner71 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -638,18 +638,18 @@ static void test_native_edge_schedule_and_decode(void)
     CobbaRfOwner cobba_owner86 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner86);
     CobbaRfOwner cobba_owner87 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner87, (uint64_t)third_target * 5000u * 12u - 20u * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner87, (uint64_t)third_target * 5000u * 12u - 20u * 12u);
     CobbaRfOwner cobba_owner88 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner88);
     CobbaRfOwner cobba_owner89 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner89, (uint64_t)third_target * 5000u * 12u + 20u * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner89, (uint64_t)third_target * 5000u * 12u + 20u * 12u);
     CobbaRfOwner cobba_owner90 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner90);
     CobbaRfOwner cobba_owner91 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_ledger(&cobba_owner91, &ledger);
     assert(!ledger.pending && ledger.air_pending);
     CobbaRfOwner cobba_owner92 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner92, (ledger.air_slot_end_qs + 1u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner92, (ledger.air_slot_end_qs + 1u) * 12u);
     CobbaRfOwner cobba_owner93 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner93);
     CobbaRfOwner cobba_owner94 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -660,15 +660,15 @@ static void test_native_edge_schedule_and_decode(void)
     assert(agch.seq == 2u && agch.pending);
     uint64_t third_block_start = agch.block_start_qs;
     CobbaRfOwner cobba_owner96 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner96, (third_block_start - 20u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner96, (third_block_start - 20u) * 12u);
     CobbaRfOwner cobba_owner97 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner97);
     CobbaRfOwner cobba_owner98 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner98, (third_block_start + 20u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner98, (third_block_start + 20u) * 12u);
     CobbaRfOwner cobba_owner99 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner99);
     CobbaRfOwner cobba_owner100 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner100, (agch.block_slot_end_qs + 20u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner100, (agch.block_slot_end_qs + 20u) * 12u);
     CobbaRfOwner cobba_owner101 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner101);
     CobbaRfOwner cobba_owner102 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -717,7 +717,7 @@ static void test_native_edge_schedule_and_decode(void)
     cobba_rf_state_init(&g_test_rf_state);
     CobbaRfOwner late_owner = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_install_bts_config(&late_owner, &cfg);
-    cobba_rf_master_cycle(&late_owner, 0u, NULL);
+    cobba_rf_master_cycle(&late_owner, 0u);
     CobbaRfContractState now;
     CobbaRfOwner cobba_owner111 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_reset_acquisition(&cobba_owner111);
@@ -732,7 +732,7 @@ static void test_native_edge_schedule_and_decode(void)
     cobba_rf_rach_ledger(&cobba_owner115, &ledger);
     uint32_t late_target = ledger.target_fn;
     CobbaRfOwner cobba_owner116 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner116, (uint64_t)(late_target + 300u) * 5000u * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner116, (uint64_t)(late_target + 300u) * 5000u * 12u);
     CobbaRfOwner cobba_owner117 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner117);
     CobbaRfOwner cobba_owner118 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -842,7 +842,7 @@ static void test_native_edge_schedule_and_decode(void)
         assert(ledger.decoded == decoded_before);
 
         CobbaRfOwner cobba_owner141 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner141, (ledger.air_slot_end_qs + 1u) * 12u, NULL);
+        cobba_rf_master_cycle(&cobba_owner141, (ledger.air_slot_end_qs + 1u) * 12u);
         CobbaRfOwner cobba_owner142 = cobba_rf_owner_from_state(&(g_test_rf_state));
         cobba_rf_rach_service(&cobba_owner142);
         CobbaRfOwner cobba_owner143 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -903,7 +903,7 @@ static void test_unlocked_shifted_rach_tx(void)
         assert(g_test_rf_state.bts_locked);
         g_test_rf_state.bts_locked = 0;
         CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner4, 5000u * 12u * 10u, NULL);
+        cobba_rf_master_cycle(&cobba_owner4, 5000u * 12u * 10u);
         CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
         cobba_rf_rach_service(&cobba_owner5);
         CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -919,7 +919,7 @@ static void test_unlocked_shifted_rach_tx(void)
         cobba_rf_rach_ledger(&cobba_owner8, &ledger);
         assert(!ledger.pending && ledger.air_pending);
         CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner9, (ledger.air_slot_end_qs + 1u) * 12u, NULL);
+        cobba_rf_master_cycle(&cobba_owner9, (ledger.air_slot_end_qs + 1u) * 12u);
         CobbaRfOwner cobba_owner10 = cobba_rf_owner_from_state(&(g_test_rf_state));
         cobba_rf_rach_service(&cobba_owner10);
         CobbaRfOwner cobba_owner11 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -959,7 +959,7 @@ static void test_single_bit_framing_6150(void)
         assert(g_test_rf_state.bts_locked);
         g_test_rf_state.bts_locked = 0;
         CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner4, 5000u * 12u * 10u, NULL);
+        cobba_rf_master_cycle(&cobba_owner4, 5000u * 12u * 10u);
         CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
         cobba_rf_rach_service(&cobba_owner5);
         CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -977,7 +977,7 @@ static void test_single_bit_framing_6150(void)
         assert(ledger.request_ra_word == live_ra[round] &&
                ledger.emitted_ra == live_ra[round]);
         CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner9, (ledger.air_slot_end_qs + 1u) * 12u, NULL);
+        cobba_rf_master_cycle(&cobba_owner9, (ledger.air_slot_end_qs + 1u) * 12u);
         CobbaRfOwner cobba_owner10 = cobba_rf_owner_from_state(&(g_test_rf_state));
         cobba_rf_rach_service(&cobba_owner10);
         CobbaRfOwner cobba_owner11 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -1015,7 +1015,7 @@ static void test_nsb3_p27_capture_admit_and_rejects(void)
     assert(g_test_rf_state.bts_locked);
     g_test_rf_state.bts_locked = 0;
     CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner4, 5000u * 12u * 10u, NULL);
+    cobba_rf_master_cycle(&cobba_owner4, 5000u * 12u * 10u);
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&cobba_owner5);
     CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -1057,7 +1057,7 @@ static void test_nsb3_p27_capture_admit_and_rejects(void)
     assert(!ledger.pending && ledger.air_pending);
     assert(ledger.request_ra_word == 0x00u && ledger.emitted_ra == 0x00u);
     CobbaRfOwner consume_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&consume_owner, (ledger.air_slot_end_qs + 1u) * 12u, NULL);
+    cobba_rf_master_cycle(&consume_owner, (ledger.air_slot_end_qs + 1u) * 12u);
     CobbaRfOwner service_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_rach_service(&service_owner);
     CobbaRfOwner done_owner = cobba_rf_owner_from_state(&(g_test_rf_state));

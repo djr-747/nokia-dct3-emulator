@@ -6,13 +6,9 @@
 
 #include "mad2/cobba.h"
 
+/* If PA09 is busy for the next edge, the receiver may use one more
+ * measured period before the anchor expires. */
 enum { COBBA_RF_FCCH_VALID_PERIODS = 2u };
-
-static int fcch_physical_source(uint8_t source)
-{
-    return source == COBBA_RF_SAMPLE_SOURCE_FIFO ||
-           source == COBBA_RF_SAMPLE_SOURCE_CAPTURE;
-}
 
 static int fcch_anchor_valid_until_qs(uint64_t anchor_qs,
                                       uint64_t period_qs,

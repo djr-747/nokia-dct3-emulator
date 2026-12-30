@@ -177,18 +177,50 @@ static void test_bus_aliases(void) {
         const uint32_t pc = (tag << 24) | last;
         g_cpu.gprs[ARM_PC] = (int32_t)pc;
         g_m.rtc_mono += TLM_INV_EVERY_CYC;
-        CHECK_EQ("flash alias accepted", harness_classify(&cfg, &g_m, NULL, pc, 20 + tag), HARNESS_CONTINUE);
+        CHECK_EQ("flash alias accepted", harness_classify(&cfg, &g_m, pc, 20 + tag), HARNESS_CONTINUE);
         CHECK_EQ("invariant accepts same alias", telemetry_step(&g_m, &g_cpu, pc, 20 + tag), 0);
         CHECK_EQ("observers keep full PC", (uint32_t)g_cpu.gprs[ARM_PC], pc);
     }
     telemetry_arm_invariant(0);
-    CHECK_EQ("all aliases share one spin block", cfg.spin_count, 255u);
-    CHECK_EQ("two MiB flash end faults", harness_classify(&cfg, &g_m, NULL, last + 2, 300), HARNESS_FAULT_HALT);
+    CHECK_EQ("only diagnostics track repeated aliases", cfg.spin_count,
+             HARNESS_SPIN_DIAGNOSTICS ? 255u : 0u);
+    CHECK_EQ("two MiB flash end faults", harness_classify(&cfg, &g_m, last + 2, 300), HARNESS_FAULT_HALT);
     const uint32_t upper_bank = (4u << 24) | (last + 2);
-    CHECK_EQ("same fault in a mirror", harness_classify(&cfg, &g_m, NULL, upper_bank, 301), HARNESS_FAULT_HALT);
+    CHECK_EQ("same fault in a mirror", harness_classify(&cfg, &g_m, upper_bank, 301), HARNESS_FAULT_HALT);
     model.mem.flash_size = 4u << 20;
-    CHECK_EQ("larger flash upper bank", harness_classify(&cfg, &g_m, NULL, upper_bank, 302), HARNESS_CONTINUE);
-    CHECK_EQ("erased pointer still faults", harness_classify(&cfg, &g_m, NULL, UINT32_MAX, 303), HARNESS_FAULT_HALT);
+    CHECK_EQ("larger flash upper bank", harness_classify(&cfg, &g_m, upper_bank, 302), HARNESS_CONTINUE);
+    CHECK_EQ("erased pointer still faults", harness_classify(&cfg, &g_m, UINT32_MAX, 303), HARNESS_FAULT_HALT);
+    g_m.model = NULL;
+}
+
+static void test_spin_policy(void)
+{
+    host_reset();
+    ModelProfile model = {0};
+    model.mem.flash_base = 2u << 20;
+    model.mem.flash_size = 2u << 20;
+    g_m.model = &model;
+    const uint32_t pc = model.mem.flash_base;
+    HarnessConfig cfg = {.spin_anchor = pc, .spin_count = 16000000L};
+    CHECK_EQ("no default spin cutoff", harness_classify(&cfg, &g_m, pc, 1), HARNESS_CONTINUE);
+    CHECK_EQ("no tracking while off", cfg.spin_count, 16000000L);
+    cfg.spin_limit = -1;
+    CHECK_EQ("negative threshold is off", harness_classify(&cfg, &g_m, pc, 2), HARNESS_CONTINUE);
+    cfg.spin_limit = 2;
+    harness_reset_spin(&cfg);
+    for (unsigned i = 0; i <= 2; ++i)
+        CHECK_EQ("limit includes boundary", harness_classify(&cfg, &g_m, pc + 2*i, i), HARNESS_CONTINUE);
+#if C54X_DIAGNOSTIC_BUILD && !defined(DCT3_RELEASE)
+    CHECK_EQ("diagnostic trip", harness_classify(&cfg, &g_m, pc, 3), HARNESS_FAULT_HALT);
+    CHECK("spin reason", cfg.fault_reason && !strcmp(cfg.fault_reason, "SPIN (tight loop)"));
+    CHECK_EQ("different block", harness_classify(&cfg, &g_m, pc + 64, 4), HARNESS_CONTINUE);
+    CHECK_EQ("new count", cfg.spin_count, 0);
+#else
+    CHECK_EQ("ordinary build ignores limit", harness_classify(&cfg, &g_m, pc, 3), HARNESS_CONTINUE);
+    CHECK_EQ("no tracking on ordinary build", cfg.spin_anchor, UINT32_MAX);
+#endif
+    g_m.power_off = 1;
+    CHECK_EQ("power off wins", harness_classify(&cfg, &g_m, pc, 5), HARNESS_POWERED_OFF);
     g_m.model = NULL;
 }
 
@@ -198,6 +230,7 @@ int main(void) {
     test_wr02_lastwriter_prev_pc();
     test_wr04_guard_only_cap_reset();
     test_bus_aliases();
+    test_spin_policy();
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

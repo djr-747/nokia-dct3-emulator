@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 
 #include "core/dct3_core.h"
 #include "machine/dsp_domain.h"
@@ -10,6 +11,7 @@
 #include "hw/mad2/mad2.h"
 #include "mad2/cobba.h"
 #include "harness/snapshot.h"
+#include "harness/staged_file.h"
 #include "lib/gsm_sim/gsm_sim.h"
 
 // ---- Whole-machine snapshot (SNAPSHOT_OUT / SNAPSHOT_IN) -------------------
@@ -23,8 +25,8 @@
 //
 // NOT carried across: env-derived harness knobs (POKE and KEYSEQ are
 // re-parsed fresh and must be re-supplied explicitly on the resume run), the
-// diagnostic rings (MEMLOG/CALLLOG), and log files. The firmware/eeprom flags
-// must match the save run — the RAM FNV-1a pin in the header catches drift.
+// diagnostic rings (MEMLOG/CALLLOG), and log files. The RAM checksum covers
+// the saved bytes, including flash mutations, independent of live memory.
 //
 // Section types (MachSnapArm) and the version constant live in snapshot.h;
 // the helpers below give each section explicit pack / rebind operations.
@@ -157,6 +159,9 @@ void mach_arm_unpack(struct ARMCore* cpu, const MachSnapArm* a) {
 void mach_mad2_pod(const Mad2* m, Mad2* pod) {
     *pod = *m;
     pod->model = NULL; pod->dsp_override = NULL;
+    pod->peripherals.next = 0;
+    pod->ccont_serial = NULL;
+    pod->ports = (RegisterPorts){0};
     pod->dsp_backend = NULL; pod->mem = NULL;
     pod->pcm_sink = NULL;
     pod->pcm_source = NULL;
@@ -167,6 +172,13 @@ void mach_mad2_pod(const Mad2* m, Mad2* pod) {
 void mach_mad2_rebind(Mad2* m, const Mad2* pod, const Mad2* live) {
     memcpy(m, pod, sizeof *m);
     m->model = live->model; m->dsp_override = live->dsp_override;
+    m->peripherals.next = 0;
+    // Earlier images left INT4 disarmed or aligned to CPU cycle zero.
+    // Preserve an already due edge if it is on the RTC divider grid.
+    if (!m->rtc_sec_next || (m->rtc_sec_next - m->rtc.base_cyc) % DCT3_ARM_HZ)
+        m->rtc_sec_next = ccont_rtc_next_second(&m->rtc, m->rtc_mono);
+    m->ccont_serial = live->ccont_serial;
+    m->ports = live->ports;
     m->mem = live->mem; m->dsp_backend = live->dsp_backend;
     m->sim.log = live->sim.log;
     m->sim.reader = live->sim.reader;
@@ -208,11 +220,13 @@ void mach_machine_rebind(Dct3Machine* m, const Dct3Machine* pod,
                          const Dct3Machine* live) {
     mach_mad2_rebind(&m->mad2, &pod->mad2, &live->mad2);
     m->diag = pod->diag;
+    m->bus = live->bus;
     m->dsp_image = live->dsp_image;
     m->runtime_identity = pod->runtime_identity;
     m->dsp_svc_valid = 0;
     m->dsp_selected = live->dsp_selected;
     m->dsp_event_halted = false; /* Restored by the event DSP section. */
+    m->mcu_mdi_trace = (MdiTrace){0};
     m->native_d2m = pod->native_d2m;
     m->native_d2m.supplied_owner = NULL;
     m->native_d2m.supplied_valid = 0;
@@ -282,7 +296,7 @@ static int snap_wsection(FILE* f, const char* tag, uint32_t ver,
 int machsnap_write_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
                             long steps, const ProvenanceTimeline* timeline,
                             const void* peer, uint32_t peer_size) {
-    if (mach->mad2.sim.reader || !!peer != !!peer_size)
+    if (!path || !*path || steps < 0 || mach->mad2.sim.reader || !!peer != !!peer_size)
         return -1;
     if (dsp_domain_sync_reason(mach, DSP_SYNC_SNAPSHOT) != 0)
         return -1;
@@ -317,7 +331,8 @@ int machsnap_write_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
         return -1;
     }
     uint64_t fnv = mach_fnv1a(c->ram, DCT3_RAM_SIZE);
-    FILE* f = fopen(path, "wb");
+    StagedFile file;
+    FILE* f = staged_file_begin(&file, path);
     int rc = -1;
     if (f) {
         rc = 0;
@@ -340,15 +355,10 @@ int machsnap_write_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
             rc = snap_wsection(f, "REPLAY", 1u, &replay, (uint32_t)sizeof replay);
         if (rc == 0 && peer_size)
             rc = snap_wsection(f, "PEER", 1u, peer, peer_size);
-        if (rc != 0)
-            fprintf(stderr, "[mach] snapshot write failed section I/O\n");
-        if (fclose(f) != 0) {
-            fprintf(stderr, "[mach] snapshot write failed on close\n");
-            rc = -1;
-        }
-    } else {
-        fprintf(stderr, "[mach] cannot open %s\n", path);
+        rc = staged_file_finish(&file, rc == 0);
     }
+    if (rc != 0)
+        fprintf(stderr, "[mach] cannot save %s: %s\n", path, strerror(errno));
     free(dsp); free(cobba); free(mad2_comp);
     if (rc != 0) return -1;
     printf("[mach] SNAPSHOT OUT %s @%ld (dsp=%u cobba=%u sim=%u fnv=%016llx)\n",
@@ -394,7 +404,8 @@ long machsnap_load_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
     if (fread(magic, 1, 8, f) != 8 || memcmp(magic, MACHSNAP_MAGIC, 8) != 0 ||
         snap_r32(f, &version) != 0 || version != MACHSNAP_VERSION ||
         snap_r32(f, &nsec) != 0 || snap_r32(f, &flags) != 0 ||
-        snap_r64(f, &mcu_steps) != 0 || snap_r64(f, &ram_fnv) != 0 ||
+        snap_r64(f, &mcu_steps) != 0 || mcu_steps > LONG_MAX ||
+        snap_r64(f, &ram_fnv) != 0 ||
         nsec < MACHSNAP_NSEC || nsec > MACHSNAP_NSEC + 2u) {
         fprintf(stderr, "[mach] %s: bad header (not a current machine snapshot)\n", path);
         fclose(f); return -1;
@@ -408,17 +419,20 @@ long machsnap_load_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
         return -1;
     }
     const struct DspOps* expected_dsp = machine_active_dsp(mach);
+    void *dsp_ctx = machine_dsp_ctx(m, expected_dsp);
     if (expected_dsp == &mad2_dsp_c54x)
-        c54x_hub_lazy_init(machine_dsp_ctx(m, expected_dsp));
+        c54x_hub_lazy_init(dsp_ctx);
     uint32_t expected_dsp_size = expected_dsp && expected_dsp->snapshot_size
-        ? (uint32_t)expected_dsp->snapshot_size(machine_dsp_ctx(m, expected_dsp)) : 0u;
+        ? (uint32_t)expected_dsp->snapshot_size(dsp_ctx) : 0u;
+    DspSnapshotRestore restore = {0};
     MachSnapArm arm; Dct3Machine pod;
     uint8_t *cobba = NULL, *dsp = NULL, *simimg = NULL, *ram = NULL;
     uint32_t cobba_len = 0u, dsp_len = 0u, sim_len = 0u;
     int have_arm = 0, have_mad2 = 0, have_cobba = 0, have_dsp = 0;
     int have_sim = 0, have_ram = 0;
     MachSnapReplay replay;
-    bool have_replay = false, have_peer = false;
+    bool have_replay = false;
+    uint8_t *peer_data = NULL;
     long rc = -1;
     for (uint32_t s = 0; s < nsec; s++) {
         char tag[8];
@@ -445,8 +459,7 @@ long machsnap_load_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
             free(buf);
             goto done;
         }
-        if (0) ;
-        else if (snap_tag_is(tag, "ARM")) {
+        if (snap_tag_is(tag, "ARM")) {
             if (have_arm || len != sizeof arm) { free(buf); goto dup; }
             memcpy(&arm, buf, sizeof arm); free(buf); have_arm = 1;
         } else if (snap_tag_is(tag, "MAD2")) {
@@ -468,7 +481,7 @@ long machsnap_load_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
         } else if (snap_tag_is(tag, "DSP")) {
             if (have_dsp || (len != expected_dsp_size &&
                 !(expected_dsp && expected_dsp->snapshot_accepts_size &&
-                  expected_dsp->snapshot_accepts_size(machine_dsp_ctx(m, expected_dsp), len)))) {
+                  expected_dsp->snapshot_accepts_size(dsp_ctx, len)))) {
                 free(buf); goto dup;
             }
             dsp = buf; dsp_len = len; have_dsp = 1;
@@ -479,15 +492,13 @@ long machsnap_load_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
             if (have_replay || len != sizeof replay) { free(buf); goto dup; }
             memcpy(&replay, buf, sizeof replay); free(buf); have_replay = true;
         } else if (snap_tag_is(tag, "PEER")) {
-            if (have_peer || !peer || !peer->data || !peer->validate ||
+            if (peer_data || !peer || !peer->data || !peer->validate ||
                 !len || len != peer->size || peer->validate(buf, len, peer->context) != 0) {
                 fprintf(stderr, "[mach] %s: invalid or unsupported live-peer state\n", path);
                 free(buf);
                 goto done;
             }
-            memcpy(peer->data, buf, len);
-            free(buf);
-            have_peer = true;
+            peer_data = buf;
         } else if (snap_tag_is(tag, "RAM")) {
             if (have_ram || len != DCT3_RAM_SIZE) { free(buf); goto dup; }
             ram = buf; have_ram = 1;
@@ -500,6 +511,7 @@ dup:
                 path, s);
         goto done;
     }
+    const bool have_peer = peer_data != NULL;
     if (!(have_arm && have_mad2 && have_cobba && have_dsp &&
           have_sim && have_ram) ||
         nsec != MACHSNAP_NSEC + have_replay + have_peer) {
@@ -513,13 +525,17 @@ dup:
             goto done;
         }
     }
+    if (mach_fnv1a(ram, DCT3_RAM_SIZE) != ram_fnv) {
+        fprintf(stderr, "[mach] %s: RAM checksum mismatch\n", path);
+        goto done;
+    }
     if ((pod.mad2.i2c.program.valid && !pod.mad2.i2c_loaded) ||
         !serial_eeprom_valid(&pod.mad2.i2c, &mach->mad2.i2c.chip, pod.mad2.rtc_mono)) {
         fprintf(stderr, "[mach] %s: invalid serial EEPROM state\n", path);
         goto done;
     }
-    if (pod.mad2.flash.geo.direct_a21 != mach->mad2.flash.geo.direct_a21) {
-        fprintf(stderr, "[mach] %s: flash address wiring mismatch\n", path);
+    if (!flash_same_device(&pod.mad2.flash, &m->flash)) {
+        fprintf(stderr, "[mach] %s: flash part, layout or timing mismatch\n", path);
         goto done;
     }
     if (have_peer) {
@@ -543,6 +559,22 @@ dup:
         fprintf(stderr, "[mach] %s: REPLAY fixture or cursor mismatch\n", path);
         goto done;
     }
+    // A valid section size doesn't guarantee a usable device image.
+    // Decode into detached storage before stopping the live worker.
+    if (!dsp_ctx || !expected_dsp || !expected_dsp->snapshot_prepare) {
+        fprintf(stderr, "[mach] %s: no restorable DSP backend\n", path);
+        goto done;
+    }
+    DspHostServices dsvc = machine_dsp_services(mach);
+    if (expected_dsp->snapshot_prepare(dsp_ctx, dsp, dsp_len, &dsvc, &restore) != 0 ||
+        !restore.install) {
+        fprintf(stderr, "[mach] %s: invalid DSP state\n", path);
+        goto done;
+    }
+    if (cobba_rf_snapshot_load(&pod.cobba_rf, cobba, cobba_len, have_peer) != 0) {
+        fprintf(stderr, "[mach] %s: invalid COBBA state\n", path);
+        goto done;
+    }
     if (dsp_domain_prepare_restore(mach, pod.mad2.rtc_mono) != 0)
         goto done;
     {
@@ -550,21 +582,14 @@ dup:
         memcpy(c->ram, ram, DCT3_RAM_SIZE);
         mach_arm_unpack(&c->cpu, &arm);
         mach_machine_rebind(mach, &pod, &reb);
+        mach->cobba_rf = pod.cobba_rf;
         dct3_map_arm_boot_rom(c, (flags & MACHSNAP_ARM_BOOT_MAPPED) != 0);
         dct3_set_bus_timing(c, mach->mad2.model->board.timing);
         dct3_refresh_io2_fetch(c);
-        int rc_c = cobba_rf_snapshot_load(&mach->cobba_rf, cobba, cobba_len,
-                                          have_peer);
-        const struct DspOps* sd = machine_active_dsp(mach);
-        DspHostServices dsvc = machine_dsp_services(mach);
-        int rc_d = (sd && sd->snapshot_load)
-            ? sd->snapshot_load(machine_dsp_ctx(m, sd), dsp, dsp_len, &dsvc) : -1;
-        if (rc_c != 0 || rc_d != 0) {
-            fprintf(stderr, "[mach] restore failed (cobba=%d dsp=%d)\n", rc_c, rc_d);
-            goto done;
-        }
-        if (mach_fnv1a(c->ram, DCT3_RAM_SIZE) != ram_fnv)
-            fprintf(stderr, "[mach] WARNING: RAM FNV mismatch (fw/eeprom flags differ?)\n");
+        // The DSP owner survives rebind. Its clock and host ports must
+        // come from the newly installed machine.
+        dsvc = machine_dsp_services(mach);
+        dsp_snapshot_install(&restore, dsp_ctx, &dsvc);
         printf("[mach] SNAPSHOT IN %s @%llu restored\n",
                path, (unsigned long long)mcu_steps);
         if (have_replay && timeline) {
@@ -574,12 +599,15 @@ dup:
             timeline->down_col = replay.col;
             timeline->up_cycle = replay.release_cycle;
         }
-        if (peer)
-            peer->restored = have_peer;
+        if (have_peer) {
+            memcpy(peer->data, peer_data, peer->size);
+            peer->restored = true;
+        }
         rc = (long)mcu_steps;
     }
 done:
-    free(cobba); free(dsp); free(simimg); free(ram);
+    dsp_snapshot_discard(&restore);
+    free(cobba); free(dsp); free(simimg); free(ram); free(peer_data);
     fclose(f);
     return rc;
 }
@@ -595,7 +623,7 @@ long machsnap_load(const char* path, DCT3Core* c, Dct3Machine* mach) {
 
 // ---- MAD2 component sections ------------------------------------------------
 // The owned peripheral structs travel tagged (same framing as the image
-// sections) plus MCORE, the pod minus the separately encoded card and reader. The
+// sections) plus MCORE, excluding the card, reader and host trace. The
 // loader requires every known component exactly once at its exact
 // live-contract length, overlays each over the MCORE copy, and rejects any
 // overlay mismatch (a self-inconsistent image). Unknown tags skip
@@ -614,7 +642,8 @@ typedef struct {
 // Both copies omit the media, volatile card session and host-only fields.
 #define SIM_BEGIN offsetof(Dct3Machine, mad2.sim.card)
 #define SIM_END (offsetof(Dct3Machine, mad2.sim) + sizeof(SimState))
-#define CORE_SIZE (sizeof(Dct3Machine) - (SIM_END - SIM_BEGIN))
+#define CORE_END offsetof(Dct3Machine, mcu_mdi_trace)
+#define CORE_SIZE (CORE_END - (SIM_END - SIM_BEGIN))
 static const Mad2Comp MAD2_COMPS[] = {
     { "MCORE",  0, CORE_SIZE },
     { "MBUS",   offsetof(Dct3Machine, mad2.mbus),    sizeof(((Dct3Machine*)0)->mad2.mbus) },
@@ -663,7 +692,7 @@ size_t mach_mad2_comp_pack(const Dct3Machine* pod, uint8_t* out, size_t cap) {
         const uint8_t *src = (const uint8_t *)pod;
         if (i == 0) {
             memcpy(dst, src, SIM_BEGIN);
-            memcpy(dst + SIM_BEGIN, src + SIM_END, sizeof *pod - SIM_END);
+            memcpy(dst + SIM_BEGIN, src + SIM_END, CORE_END - SIM_END);
         } else {
             memcpy(dst, src + MAD2_COMPS[i].off, MAD2_COMPS[i].len);
         }
@@ -699,7 +728,8 @@ int mach_mad2_comp_unpack(Dct3Machine* pod, const uint8_t* buf, size_t len) {
         if (!pay[i]) return -1;   // every known component exactly once
     memcpy(pod, pay[0], SIM_BEGIN);
     memset((uint8_t *)pod + SIM_BEGIN, 0, SIM_END - SIM_BEGIN);
-    memcpy((uint8_t *)pod + SIM_END, pay[0] + SIM_BEGIN, sizeof *pod - SIM_END);
+    memcpy((uint8_t *)pod + SIM_END, pay[0] + SIM_BEGIN, CORE_END - SIM_END);
+    memset((uint8_t *)pod + CORE_END, 0, sizeof *pod - CORE_END);
     for (size_t i = 1; i < sizeof pay / sizeof pay[0]; i++) {
         uint8_t* dst = (uint8_t*)pod + MAD2_COMPS[i].off;   // ... then overlay ...
         if (memcmp(dst, pay[i], MAD2_COMPS[i].len) != 0) return -1;  // ... verified

@@ -17,7 +17,10 @@ void keypad_init(KeypadState *st, const KeypadConfig *cfg) {
     // special_cols with the mask stuck power ON for every native session.
     st->special_cols = 0;
     st->power_mask = cfg->power_special_cols;
-    st->boot_power_hold = cfg->power_special_cols ? 1 : 0;
+    // Serial boards latch PWRONX in CCONT. The switch can already be
+    // up when the firmware scans it. Only a live press should pull its
+    // column low, even if the user has yet to touch the matrix.
+    st->boot_power_hold = cfg->scan != KEYPAD_SCAN_SERIAL && cfg->power_special_cols != 0;
     for (int r = 0; r < 8; ++r) st->norm_cols[r] = 0;
     st->src2b = 0;
     for (int r = 0; r < 8; ++r) st->prev_norm_cols[r] = 0;
@@ -30,21 +33,32 @@ void keypad_init(KeypadState *st, const KeypadConfig *cfg) {
 
 // --- Keypad matrix -----------------------------------------------------------
 // Columns are active-low: a pressed key pulls its column bit to 0. Idle = 0x1F.
-// The scanner first sets row-direction 0xE0 and reads the "special" keys; if it
-// sees a key it stops. Otherwise it drives one row low at a time (row signal =
-// ~(1<<row)) and reads the per-row columns.
+// Power is wired outside the normal matrix. On the first pass the
+// firmware leaves the matrix floating, then it strobes one row at a time.
+static int dedicated_pass(const KeypadState *st) {
+    // On the four-row keypad and the slide boards the output latch
+    // selects the scan bank while all eight row drivers are inputs.
+    if (!st->row_dir)
+        return st->row_sig == (st->scan == KEYPAD_SCAN_PLAIN ? 0x0F : 0x1E);
+    // Some boards also drive the unused row zero low. Its ordinary
+    // matrix strobe (DIR=01) must still return the row's own columns.
+    if (st->scan == KEYPAD_SCAN_DIR_AWARE_ROW0)
+        return st->row_dir == 0xE1 && !(st->row_sig & 1);
+    // The serial port also uses E0 for upper-row traffic. Only the
+    // dedicated pass leaves all five matrix outputs high.
+    return st->row_dir == 0xE0 &&
+        (st->scan != KEYPAD_SCAN_SERIAL || st->row_sig == 0x1F);
+}
+
 uint8_t kbd_cols(const KeypadState *st) {
     int scan = st->scan;
-    // 0xE0 = the dedicated power/side special-scan on PLAIN/DIR_AWARE keypads. The SERIAL
-    // keypad (5110) instead REUSES DIR_R=0xE0 as the upper-row (5-7) phase of its dir-aware
-    // matrix scan, so it must fall through to the scan below — otherwise every phase-1 read
-    // reports a stuck special key and the fw never scans.
-    if (scan != KEYPAD_SCAN_SERIAL && st->row_dir == 0xE0) {   // special-key scan (power/side)
-        // Idle (nothing pressed) reads all-high 0x1F. The cold-boot PWR hold
-        // ORs the power mask until the first matrix edge releases it; explicit
-        // shell PWR holds drive special_cols directly (web PWR, emu_key_special).
-        uint8_t held = (uint8_t)(st->special_cols |
-                                 (st->boot_power_hold ? st->power_mask : 0));
+    if (dedicated_pass(st)) {
+        // A floating scan reads the live switch. CCONT has already
+        // latched the start. Only the driven E0/E1 passes also sample
+        // the initial hold until the first keypad edge.
+        uint8_t held = st->special_cols;
+        if (st->boot_power_hold && st->row_dir)
+            held |= st->power_mask;
         return (uint8_t)(0x1F & ~held);
     }
     // DIR-aware scan (DIR_AWARE + SERIAL) walks rows via DIR_R: exactly ONE row is an OUTPUT
@@ -111,7 +125,7 @@ void mad2_keypad_irq(KeypadState *st, const uint8_t *mem, uint32_t mem_mask,
     // Latch the pressed columns there so the edge actually reaches the scan. Any edge (press
     // OR release) sets it, since the firmware confirms the matrix state by scanning 0x30.
     if (st->irq_src34) {
-        uint8_t cols = 0;
+        uint8_t cols = st->special_cols;
         for (int r = 0; r < 8; ++r) cols |= st->norm_cols[r];
         st->src34 = (uint8_t)((cols & 0x1Fu) ? (cols & 0x1Fu) : 0x1Fu);  // nonzero on release too
     }

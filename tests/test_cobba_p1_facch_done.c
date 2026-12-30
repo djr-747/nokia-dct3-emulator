@@ -14,7 +14,7 @@ static const GsmRadioCaptureGeometry legacy_capture_geometry = { 8u, 8u, 0u };
 static void master_cycle_qs(uint64_t qs)
 {
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(rf));
-    cobba_rf_master_cycle(&cobba_owner, qs * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner, qs * 12u);
 }
 
 static void configure_facch_receiver(void)

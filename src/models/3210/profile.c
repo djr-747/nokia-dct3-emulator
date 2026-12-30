@@ -30,7 +30,7 @@
 // keymap table @ flash 0x2E2D58 (25 bytes, keycode = table[drive*5 + readbit]; 0x3E = none;
 // right next to the ADC channel-map table 0x2E2D74) + the matrix scanner (bitplane
 // `keypad_matrix_scan` 0x2B2F90: drives lines 0..3 via I/O 0x28/0xA8, reads 5 bits on 0x2A
-// active-low; scancode = drive*5 + bit; specials = 0x80+bit on the all-driven pass, mapped
+// active-low; scancode = drive*5 + bit; specials = 0x80+bit with the four row drivers off, mapped
 // via the appended 5-byte block [20..24] = {0x0D PWR,-,-,-,-}). Live-verified: the old
 // 5110-placeholder presses 1,2,3,4,5,menu typed "0#6341" at the security prompt — exactly
 // what this table predicts for those (row,col) cells.
@@ -43,9 +43,8 @@ static const KeyLine keylines_3210[] = {
     {KK_SOFT2,0,2,0},   // right key "Names" / C — keycode 0x1A
     {KK_UP,0,3,0},      // scroll up   — 0x17
     {KK_DOWN,1,1,0},    // scroll down — 0x18
-    // Power = special-scan bit0 (keymap special block [20]=0x0D). NOTE the 3210's power
-    // BUTTON is wired to the CCONT (PWRONX, .ccont_poweron_int) — this matrix line is the
-    // firmware's secondary/service view of it.
+    // Bit zero on the dedicated pass reports the switch while running.
+    // CCONT records the separate PWRONX edge at startup.
     {KK_PWR,0,0,0x01},
 };
 
@@ -77,16 +76,13 @@ const ModelProfile model_3210 = {
         .io_data = 0x2E, .io_cmd = 0x6E,
     },
     .keypad = {
-        // MAD2 memory-mapped keypad (NOT the 5110's serial-bus keypad): the 3210 writes the MAD2
-        // scan ports 0x2A/0x28/0xA8 (col/row/dir) and never the serial 0x30 — same hybrid as its
-        // CCONT/LCD. So 3310-class PLAIN scan (0xE0 = power special-scan): with the serial config
-        // the power-key special pass was never delivered → the firmware saw no power key held and
-        // cleanly powered off after the boot logo. Default MAD2 ports (col/row/dir = 0 → 0x2A/0x28/0xA8).
+        // The MAD2 port reads power with direction 00 and output 0F,
+        // then drives each of the four matrix rows low separately.
         .power_special_cols = 0x01,   // special block [20]=0x0D → power on special bit0
         .family  = KP_FAMILY_3310,   // Family B (Menu/Names) — candybar, no soft/send/end/vol
-        .lines   = keylines_3210,    // (row,col) still placeholder — RE the MAD2 matrix post-standby
+        .lines   = keylines_3210,
         .n_lines = (int)(sizeof(keylines_3210) / sizeof(keylines_3210[0])),
-        .scan = KP_SCAN_PLAIN,       // 3310-class: 0xE0 = power special-scan
+        .scan = KP_SCAN_PLAIN,
     },
     // Factory identity — MINTED, pinned; see tools/dct3_identity.py and
     //. COBBA s/n 00321042, IMEI 490154203210010.
@@ -198,8 +194,6 @@ const ModelProfile model_3210 = {
     }, {0}},
     .dual_band = 1,                 // NSE-8 dual-band 900/1800: slow initial scan holds service
     .rf_synth_model = RF_SYNTH_DUAL_IF71_187,
-    .rf_offchannel_noise = 1,      // NSE-8 scan calibration needs off-channel noise, not the
-                                // exact-zero floor (else 7 SEARCH rounds + excursion drop)
     // External 24C128 (16 KB) I2C EEPROM — the prepared NSE-8 chip.
     .i2c_eeprom_default = EE_NSE8,
     .i2c_eeprom_size    = EE_NSE8_LEN,
@@ -236,8 +230,8 @@ const ModelProfile model_3210 = {
     // reads → the EEPROM never provisioned. SDA stays bit0. (5110/6110 keep SCL=bit2.)
     .i2c_sda_bit = 0,
     .i2c_scl_bit = 3,
-    // 3210 oddball #3: the power button is wired to the CCONT (PWRONX), NOT the keypad matrix
-    // — which is why delivering the power key via the keypad special-scan had no effect. The
+    // At startup PWRONX supplies the power-on reason through CCONT.
+    // The keypad scan reports the live switch after startup. The
     // 3210's power-on classifier (0x2AF0AE, reached with cold-boot reason 10) reads ONLY CCONT
     // reg 0x0E (select 0x74, field 0x10 → descriptor 0x70 = reg 0x0E << 3) and maps bit7→mode3
     // (RTC-alarm), bit2→mode1, bit1→mode2 (normal PWR-key boot); no bit set → "no valid
@@ -250,7 +244,7 @@ const ModelProfile model_3210 = {
     // writes 0xFD, the readiness scan at 0x234880 clears verdict bit 6 in [0x11FED1], and
     // the boot lands on CONTACT SERVICE even with a fully provisioned EEPROM. A healthy
     // CCONT exposes ready+PWRONX = 0x03 at cold start.
-    .ccont_poweron_int = 0x03,
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX,
     // NSE-8/9 system module, table 23. Channel 0 is EAD, RSSI (channel 1)
     // senses the pack, and BSI (channel 3) senses the PSCC side of R137.
     // The machine stores the battery reading in adc[2] and updates adc[3]

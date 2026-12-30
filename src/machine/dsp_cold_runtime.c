@@ -33,7 +33,7 @@ void dsp_cold_schedule_mdi(ColdState *state, uint64_t now, bool new_post)
         state->deadline == UINT64_MAX &&
         (!dsp_boot_radio_rom4_probe_busy(&state->receiver) ||
          (state->receiver.rom4_report_flags == 0x10u &&
-          dsp_boot_mdi_aux_control_ready(state->shared))) &&
+          dsp_boot_mdi_aux_control_ready(state->shared, false))) &&
         state->shared[BOOT_MDI_SEND_HEAD] != state->shared[BOOT_MDI_SEND_TAIL]) {
         const uint64_t ready = now + 96u;
         if (dsp_boot_rom6_speech_traffic(&state->receiver)) {
@@ -113,17 +113,17 @@ void dsp_cold_receive_rom4_scan(ColdBoot *boot, const DspTransportMsg *message)
 static void cold_radio_service(ColdBoot *boot, const DspHostServices *svc,
                                const DspBootRadioAction action)
 {
-    if (!svc || !svc->radio.rf || action.op == DSP_BOOT_RADIO_IDLE)
+    if (!svc || action.op == DSP_BOOT_RADIO_IDLE || !dsp_radio_bound(&svc->radio))
         return;
 
-    CobbaRfOwner owner = cobba_rf_owner_from_state(svc->radio.rf);
+    CobbaRfOwner owner = cobba_rf_owner_from_radio(&svc->radio);
     owner.producer_observer = boot->rf_observers.rx;
     const uint64_t stamp = action.rtc;
     if (action.op == DSP_BOOT_RADIO_SETTLE_GAIN) {
         cobba_rf_settle_rx_gain(&owner);
         return;
     }
-    cobba_rf_master_cycle(&owner, stamp, NULL);
+    cobba_rf_master_cycle(&owner, stamp);
     cobba_rf_rach_service_observed(&owner, boot->rf_observers.tx_iq);
     if (action.op == DSP_BOOT_RADIO_TX_SLOT_END)
         return;
@@ -149,15 +149,15 @@ static void cold_radio_service(ColdBoot *boot, const DspHostServices *svc,
         return;
     }
     if (action.op == DSP_BOOT_RADIO_SYNTH) {
-        dsp_boot_radio_hw_synth(&owner, action.effect);
+        (void)cobba_rf_receiver_apply(&owner, action.effect);
         return;
     }
     if (action.op == DSP_BOOT_RADIO_OPEN || action.op == DSP_BOOT_RADIO_CLOSE) {
         const bool opening = action.op == DSP_BOOT_RADIO_OPEN;
         if (!opening)
             cobba_rf_set_rx_enabled(&owner, false);
-        if (action.effect.kind != DSP54_ROM6_RX_EFFECT_NONE)
-            dsp_boot_radio_hw_synth(&owner, action.effect);
+        if (action.effect.kind != DSP_RADIO_RX_NONE)
+            (void)cobba_rf_receiver_apply(&owner, action.effect);
         if (opening)
             cobba_rf_set_rx_enabled(&owner, true);
         if (action.rom4_sch_lock) {
@@ -176,8 +176,8 @@ static void cold_radio_service(ColdBoot *boot, const DspHostServices *svc,
     if (!rf_enabled && action.op != DSP_BOOT_RADIO_ROM4_TRAFFIC_BLOCK)
         return;
     if (action.op == DSP_BOOT_RADIO_ROM4_CAPTURE_SETUP) {
-        if (action.effect.kind != DSP54_ROM6_RX_EFFECT_NONE)
-            dsp_boot_radio_hw_synth(&owner, action.effect);
+        if (action.effect.kind != DSP_RADIO_RX_NONE)
+            (void)cobba_rf_receiver_apply(&owner, action.effect);
         const Dsp54RfP04Result setup = dsp54_rf_p04_result_for_topology(
             DSP54_RF_PROTOCOL_ROM4, action.capture_port4, (Dsp54RfTopology)svc->radio.rf_topology);
         (void)cobba_rf_latch_frame_capture_with_observer(&owner, cobba_rf_receiver_channel(&owner),
@@ -730,7 +730,7 @@ void dsp_cold_submit(ColdBoot *boot, const DspHostServices *svc, ColdEventKind k
                 .from = boot->mdi_from, .to = boot->mdi_to,
                 .mcu_steps = boot->owner->mad2.mcu_steps, .tag = "event",
             };
-            mdi_trace_origin_fields(trace.origin, sizeof trace.origin);
+            mdi_trace_origin_fields(&boot->owner->mad2, false, trace.origin, sizeof trace.origin);
             dsp_mdi_trace_emit(&trace);
         }
     }
@@ -745,7 +745,7 @@ void dsp_cold_submit(ColdBoot *boot, const DspHostServices *svc, ColdEventKind k
                 .mcu_steps = boot->owner->mad2.mcu_steps, .tag = "event",
             };
             memcpy(trace.data, boot->mdi_reply_data, boot->mdi_reply_size);
-            mdi_trace_origin_fields(trace.origin, sizeof trace.origin);
+            mdi_trace_origin_fields(&boot->owner->mad2, false, trace.origin, sizeof trace.origin);
             dsp_mdi_trace_emit(&trace);
         }
     }

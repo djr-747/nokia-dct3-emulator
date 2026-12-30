@@ -39,14 +39,15 @@ def check_replay(root, directory, binary, accessory):
 
 
 def check_capture(log, status, accessory):
-    # The factory EEPROM takes 65,000 reference clocks per page. This
-    # positions the calls within the GSM frame schedule. With no input
-    # samples the incoming call yields 14 frames and the outgoing call 3.
+    # The factory EEPROM takes 65,000 reference clocks per page. PLUSSA
+    # presents the first receive block 110 quarter symbols after the P09
+    # match. Both affect which frames the two calls occupy. With no input,
+    # the incoming call yields 14 frames and the outgoing call 3.
     checks = (r"^\[gsm-mixed\] FINAL VERDICT=PASS transitions=4 replay=37/37$",
               r"^REG-RESULT final verdict=REGISTERED .*reset_count=0 .*handset_stable=1 ",
               r"^\[a1-tch\] decoded=17 .*return_failed=0 non_silence=17 "
-              r"codec_hash=7B3616D2 source_gen=1447\.\.2318 "
-              r"burst_fn=6266\.\.10047 .*errors=0/0/0$")
+              r"codec_hash=96786252 source_gen=1471\.\.2330 "
+              r"burst_fn=6370\.\.10099 .*errors=0/0/0$")
     found = set()
     with log.open(errors="replace") as stream:
         for line in stream:

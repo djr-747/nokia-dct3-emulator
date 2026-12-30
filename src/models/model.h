@@ -1,12 +1,5 @@
-// DCT3 model profile — the per-model facts the platform + shells read instead of
-// hardcoding the 3310.
-//
-// The core (src/core) is model-agnostic; the MAD2 platform (src/mad2) models the
-// shared ASIC; this layer carries everything that differs between DCT3 phones
-// (3310 / 8850 / 7110 / 3330 / ...): the memory map, the LCD, the keypad, the
-// battery ADC defaults, ASIC config, the firmware-build-specific RAM/code
-// addresses (located by signature, see below), and the boot/HLE knobs.
-//
+// Per-model memory maps, display, keypad, battery, ASIC wiring and firmware
+// bindings. The CPU and shared platform code obtain board facts here.
 // See docs/multi-model-architecture.md for the design and rationale.
 
 #ifndef DCT3_MODEL_H
@@ -321,10 +314,8 @@ typedef enum {
     KK_END,      // red / hang-up
     KK_VOLUP, KK_VOLDOWN,
     KK_PWR,      // power: special-scan, not the normal matrix
-    // Scroll wheel (7110 Navi Roller). A detent = a momentary key tap, so the
-    // KeyLine machinery absorbs it; no model maps these yet (7110 wiring = open
-    // RE item). APPEND-ONLY here: web/main.js hardcodes the
-    // KK numbering — never renumber existing ids.
+    // The 7110 wheel turns an encoder. Press is a matrix switch.
+    // Keep these IDs stable for web/main.js.
     KK_WHEEL_UP, KK_WHEEL_DOWN, KK_WHEEL_PRESS,
     // Nokia 5510 (NPM-5) full-QWERTY board (KP_FAMILY_5510): 26 letters, space,
     // shift, chr(=alt), radio + mp3-player music keys, and the 5 QWERTY
@@ -365,20 +356,19 @@ typedef enum {
                          // 5510 keymap); the shells render the QWERTY grid from these ids.
 } KeypadFamily;
 
-// Matrix scan style — honest hardware capability, not a model flag. The scan
-// differs in two composable ways (row isolation + whether 0xE0 is a dedicated
-// power special-scan); the three real combinations on DCT3 are named here.
+// Scan wiring determines row isolation and the direction pattern
+// used to read the dedicated power contact.
 typedef enum {
     KP_SCAN_PLAIN = 0,    // 3310-class: 0xE0 = power special-scan; no row isolation
-    KP_SCAN_DIR_AWARE,    // 8850-class: 0xE0 = power special-scan; row isolated by DIR
-    KP_SCAN_SERIAL,       // early-MAD2 serial keypad (5110): row isolated; 0xE0 is an
-                          // upper-row scan PHASE, not a power special-scan
+    KP_SCAN_DIR_AWARE,    // One output row at a time. Power is read with all matrix rows floating.
+    KP_SCAN_SERIAL,       // Serial port. The five matrix rows float on the dedicated pass.
+    KP_SCAN_DIR_AWARE_ROW0, // 0xE1 drives row zero low during the power scan
 } KeypadScan;
 
 enum { KP_SLIDE_IRQ0 = 1, KP_SLIDE_IRQ7, KP_SLIDE_SERIAL_IRQ0 };
 
 typedef struct {
-    uint8_t      power_special_cols;  // m->kbd_special_cols at reset (3310 = 0x02, col 1)
+    uint8_t      power_special_cols;  // dedicated power contact (3310 = 0x02, col 1)
     KeypadFamily family;              // GUI visual-layout selector
     const KeyLine* lines;             // per-model matrix (NULL = legacy/unmapped)
     int            n_lines;
@@ -496,22 +486,16 @@ typedef struct {
                            // ready. 0 = default 0x01 (bit0) so existing models are unchanged.
     uint8_t hookdet_mask;  // HookDet bit in the CTSI trigger input register.
     uint8_t headdet_mask;  // Active-low HeadDet bit for the legacy system connector.
-    uint32_t dsp_accif_baud; // DSP-facing FBUS cadence, 0 if the transport is unmodeled.
+    uint32_t dsp_accif_baud; // FBUS cadence for an on-board accessory controller.
+    uint8_t has_irda, irda_vr1_sw; // Optical module fitted, CCONT supply switch instead of DSP output.
 } AsicConfig;
 
-// --- Boot / HLE knobs ---------------------------------------------------------
-typedef struct {
-    // (pin_verdict_default REMOVED 2026-07-15 — no image needs the verdict pin;
-    // the DSP responder passes the self-test organically on every model.)
-} BootConfig;
+// Reserved for boot options shared across firmware variants.
+typedef struct {} BootConfig;
 
 // --- Per-model DSP engine selection -----------------------------------------
 // Model profiles choose a DspOps implementation from the host/backend
 // contract. ROM-specific implementations remain shared by compatible models.
-// Shared HLE tone reader (src/dsp/hle/tone.c): reads the model-invariant COBBA tone
-// registers (DCT3_TONE_*). Every HLE DSP backend points .hle_tone at this; the cosim leaves
-// it NULL. Kept in the DSP layer (not the mixer) because tone generation is a DSP function.
-int dsp_hle_tone(const DspHostServices* svc, int* f1_hz, int* f2_hz);
 // HLE DSP engines are organised BY Nokia DSP ROM revision: ROM 4 = 5110/6110/
 // 3210 + variants (src/mad2/dsp/dsp_rom4.c, cosim-grounded), ROM 6 = the faithful engine
 // (src/mad2/dsp/dsp_rom6.c) for the whole v6 family incl. 7110 and 6210/6250. Distinct TUs so
@@ -550,6 +534,9 @@ typedef struct BusOps {
     int (*write)(struct Mad2* m, uint32_t addr, int size, uint32_t value);
 } BusOps;
 extern const BusOps mad2_bus_serial;   // external EEPROM on GENIO
+
+// Initial CCONT register 0E signals. The RTC status survives acknowledgement.
+enum { CCONT_BOOT_READY = 0x01, CCONT_BOOT_PWRONX = 0x02 };
 
 typedef struct ModelProfile {
     const char*    name;          // "3310", "8850", "7110"
@@ -602,11 +589,11 @@ typedef struct ModelProfile {
     Dsp54RfTopology      rf_topology;
     const ModelDspBoard *dsp_variants;  // optional, terminated by UNKNOWN
     Dct3BoardBinding     board;         // populated only on a resolved instance
+    uint8_t              dsp_irda_mcu_framing; // The MCU supplies complete SIR frames in MDI.
     uint8_t              dsp_c54x_capable; // native C54x composition edge (5110)
     // The BTS and HLE use this carrier unless BTS_ARFCN overrides it.
     uint16_t     default_arfcn;   // Zero selects ARFCN 1. DCS and PCS boards specify an in-band channel.
     RfSynthModel rf_synth_model;  // P31/P32 divider decoding model
-    uint8_t      rf_offchannel_noise; // Include receiver noise when measuring vacant channels.
     int8_t       rf_adc_full_scale_dbm; // input-referred ADC scale at unity gain
                                       // (0 selects the shared lab default)
     uint8_t      serve_defer;     // serving-cycle report pacing in frames (0 = legacy
@@ -671,15 +658,10 @@ typedef struct ModelProfile {
     // byte-sum over EEPROM[0 .. off) stored as a BIG-endian u32 at [off] (DCT3 = big-endian
     // ARM; upper 2 bytes 0). off is word-aligned and excluded from its own sum. 0 = none.
     uint16_t       nsb_cksum2_off;  // BE u32 stored checksum offset (5190/6190 = 0x11C)
-    // CCONT power-on cause (reg 0x0E) latched at cold power-on. The DCT3 power button is
-    // wired to the CCONT (PWRONX), not (only) the keypad matrix: at startup the firmware
-    // reads CCONT reg 0x0E and, if no power-on-cause bit is set, treats the boot as having
-    // no valid power-on reason and powers straight back off. Most models (3310/5110/...)
-    // OR the keypad power-key into their reason chain, so they don't need this. The 3210
-    // (oddball) reads ONLY CCONT reg 0x0E in its power-on classifier (0x2AF0AE): bit1 =
-    // "powered on by PWR key" (→ normal boot). A cold boot = the user holding PWR, so the
-    // latch is set at reset. 0 = no CCONT power-on cause (default; keypad-driven models).
-    uint8_t        ccont_poweron_int;  // CCONT reg 0x0E power-on-cause bit(s); 0 = none
+    // The saved-time check samples ready on bit 0. Bit 1 latches Power on
+    // boards wired to PWRONX. RTC and charger starts release the key without
+    // changing the clock status. Other boards sense Power on the keypad.
+    uint8_t        ccont_poweron_int;
     // CCONT A/D channel MUX routing. The firmware selects a CCONT A/D channel N (reg-0
     // bits[6:4]) and the model returns m->adc[N]. The MAD2/3310 standard wiring is
     // VBATT=ch2, BSI=ch3, BTEMP=ch4, VCHAR=ch5 — and m->adc[] is indexed by that
@@ -732,6 +714,13 @@ static inline int model_defaults_to_rom6(const ModelProfile *prof) {
     return prof && prof->dsp_image_default == DSP54_IMAGE_ROM6_PROGRAM;
 }
 
+static inline bool model_supports_irda(const ModelProfile *prof, Dsp54RfProtocol protocol) {
+    return prof && prof->asic.has_irda &&
+           (protocol == DSP54_RF_PROTOCOL_ROM4 || protocol == DSP54_RF_PROTOCOL_ROM5 ||
+            protocol == DSP54_RF_PROTOCOL_ROM6) &&
+           (prof->dsp_rf_protocol_mask & DSP54_RF_PROTOCOL_MASK(protocol));
+}
+
 static inline ModelDspBoard model_dsp_board(const ModelProfile *prof,
                                            Dsp54RfProtocol protocol) {
     if (prof && protocol != DSP54_RF_PROTOCOL_UNKNOWN) {
@@ -773,8 +762,9 @@ const ModelProfile* model_detect_mcu(const uint8_t* flash, uint32_t len);  // FI
 int                 model_count(void);
 const IdentitySpec *model_boot_identity(const ModelProfile *model,
                                         const uint8_t *flash, size_t size);
-// Capability query: does this model have logical key `id`? (present in lines[];
-// KK_PWR counts via special-scan). Harnesses render/accept only what exists.
+// One encoder detent for a logical key press, +1 up or -1 down.
+int                 model_roller_direction(const ModelProfile *prof, int id);
+// Matrix and special-scan keys, including power.
 int                 model_key_present(const ModelProfile* prof, int id);
 const ModelProfile* model_at(int i);
 

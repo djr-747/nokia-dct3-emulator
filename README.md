@@ -9,6 +9,21 @@ Start in a Git checkout with `make gui`, supply your [handset firmware and saved
 
 ## Changelog
 
+### 2026-12-30
+
+- **Clock and alarm.** Switch the phone off with Power and leave
+  the emulator open. The [alarm can start the handset](docs/board-profiles.md#clock-validity-and-power-on-cause)
+  with the key released. The 6150 now stays on to ring.
+- **Infrared.** [Exchange a contact](docs/irda.md) between the phone
+  and a local peer on 14 handset profiles. Use the browser panel
+  or a native serial port.
+- **Radio and timing.** Channel searches include receiver noise.
+  Native builds spend less time in repeated waits during startup,
+  registration and paging.
+
+See the [change log and upgrade notes](CHANGELOG.md#2026-12-30).
+Keep your saved handset and SIM data and make fresh snapshots.
+
 ### 2026-12-27
 
 - **Nokia 3395.** The 30th profile runs NPB-1BB v4.03 A on PCS 1900.

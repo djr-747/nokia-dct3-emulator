@@ -267,59 +267,41 @@ int cobba_rf_monitor_dispose(CobbaRfMonitor *monitor)
     return cobba_rf_monitor_set_tx_iq_enabled(monitor, 0);
 }
 
+/* The emulated FIFO counters are cumulative, including after restore.
+ * Start the monitor and the callback at the same peripheral baseline. */
+static void rf_monitor_seed_fifo(CobbaRfMonitor *monitor)
+{
+    CobbaRfOwner owner = cobba_rf_owner_from_state(monitor->rf);
+    monitor->fifo_dropped_seen = owner.handset ? cobba_rf_fifo_dropped(&owner) : 0u;
+    monitor->fifo_underruns_seen = owner.handset ? cobba_rf_fifo_underruns(&owner) : 0u;
+    monitor->observer_context.fifo_dropped_seen = monitor->fifo_dropped_seen;
+    monitor->observer_context.fifo_underruns_seen = monitor->fifo_underruns_seen;
+    monitor->fifo_counts_valid = owner.handset != NULL;
+}
+
 int cobba_rf_monitor_attach(CobbaRfMonitor *monitor, void *rf)
 {
-    if (!monitor || !rf)
+    if (!monitor || !rf || (monitor->rf && monitor->rf != rf))
         return 0;
-    if (monitor->rf == rf) {
-        if (monitor->observer_context.observer != rf_monitor_observe ||
-            monitor->observer_context.opaque != monitor ||
-            monitor->observer_context.producer_observer !=
-                rf_monitor_producer_observe ||
-            monitor->observer_context.producer_opaque != monitor) {
-            cobba_rf_sample_observer_context_init(&monitor->observer_context,
-                                                  rf_monitor_observe, monitor);
-            rf_monitor_bind_producer_observer(monitor);
-            CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
-            monitor->fifo_dropped_seen = cobba_rf_fifo_dropped(&cobba_owner);
-            CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(rf);
-            monitor->fifo_underruns_seen = cobba_rf_fifo_underruns(&cobba_owner2);
-            monitor->observer_context.fifo_dropped_seen =
-                monitor->fifo_dropped_seen;
-            monitor->observer_context.fifo_underruns_seen =
-                monitor->fifo_underruns_seen;
-            monitor->source_edge_last_qs = 0u;
-            monitor->source_edge_source = 0u;
-            monitor->source_edge_have = 0u;
-            monitor->fifo_counts_valid = 1u;
-        }
-        monitor->observer_context.rf = rf;
+    CobbaRfSampleObserverContext *context = &monitor->observer_context;
+    if (!monitor->rf) {
+        /* Start a new handset with an empty ring. Recreating a core on
+         * the same handset keeps its already admitted samples. */
+        cobba_rf_monitor_clear(monitor);
+        monitor->rf = rf;
+    } else if (context->observer == rf_monitor_observe && context->opaque == monitor &&
+               context->producer_observer == rf_monitor_producer_observe &&
+               context->producer_opaque == monitor) {
+        context->rf = rf;
         return 1;
     }
-    if (monitor->rf)
-        return 0;
-    /* A detached monitor may be rebound to a different machine.  Start the
-     * new ownership epoch with an empty ring so records and sequence numbers
-     * cannot be mixed across machines. */
-    cobba_rf_monitor_clear(monitor);
-    /* Keep the observer state beside the ring.  No process-global registry is
-     * needed, so two machines may sample independently without address based
-     * routing or teardown races. */
-    cobba_rf_sample_observer_context_init(&monitor->observer_context,
-                                          rf_monitor_observe, monitor);
+    cobba_rf_sample_observer_context_init(context, rf_monitor_observe, monitor);
     rf_monitor_bind_producer_observer(monitor);
-    monitor->observer_context.rf = rf;
-    monitor->rf = rf;
-    /* Rebinding starts a fresh peripheral-counter baseline.  The emulated
-     * FIFO counters are cumulative and may be restored with the machine. */
-    CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(rf);
-    monitor->fifo_dropped_seen = cobba_rf_fifo_dropped(&cobba_owner3);
-    CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(rf);
-    monitor->fifo_underruns_seen = cobba_rf_fifo_underruns(&cobba_owner4);
-    monitor->observer_context.fifo_dropped_seen = monitor->fifo_dropped_seen;
-    monitor->observer_context.fifo_underruns_seen =
-        monitor->fifo_underruns_seen;
-    monitor->fifo_counts_valid = 1u;
+    context->rf = rf;
+    monitor->source_edge_last_qs = 0u;
+    monitor->source_edge_source = 0u;
+    monitor->source_edge_have = 0u;
+    rf_monitor_seed_fifo(monitor);
     return 1;
 }
 
@@ -346,11 +328,8 @@ uint16_t cobba_rf_monitor_sample(CobbaRfMonitor *monitor,
 
 void cobba_rf_monitor_clear(CobbaRfMonitor *monitor)
 {
-    void *rf;
-
     if (!monitor)
         return;
-    rf = monitor->rf;
     monitor->read_index = 0u;
     monitor->write_index = 0u;
     monitor->next_sequence = 0u;
@@ -368,37 +347,12 @@ void cobba_rf_monitor_clear(CobbaRfMonitor *monitor)
      * tally intact when attached. */
     monitor->observer_context.sequence = 0u;
     monitor->observer_context.last_source_qs = 0u;
-    monitor->observer_context.fifo_dropped_seen = 0u;
-    monitor->observer_context.fifo_underruns_seen = 0u;
     monitor->observer_context.last_sample_status = 0u;
     monitor->observer_context.source_have = 0u;
-    memset(&monitor->observer_context.producer_latch, 0,
-           sizeof monitor->observer_context.producer_latch);
-    monitor->observer_context.producer_latch_pending = 0u;
-    monitor->observer_context.producer_latch_seen = 0u;
-    monitor->observer_context.signal_join_armed = 0u;
-    dsp54_rf_signal_join_init(&monitor->observer_context.signal_join);
     monitor->source_edge_last_qs = 0u;
     monitor->source_edge_source = 0u;
     monitor->source_edge_have = 0u;
-    monitor->rf = rf;
-    if (rf) {
-        CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
-        monitor->fifo_dropped_seen = cobba_rf_fifo_dropped(&cobba_owner);
-        CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(rf);
-        monitor->fifo_underruns_seen = cobba_rf_fifo_underruns(&cobba_owner2);
-        monitor->observer_context.fifo_dropped_seen =
-            monitor->fifo_dropped_seen;
-        monitor->observer_context.fifo_underruns_seen =
-            monitor->fifo_underruns_seen;
-        monitor->fifo_counts_valid = 1u;
-    } else {
-        monitor->fifo_dropped_seen = 0u;
-        monitor->fifo_underruns_seen = 0u;
-        monitor->observer_context.fifo_dropped_seen = 0u;
-        monitor->observer_context.fifo_underruns_seen = 0u;
-        monitor->fifo_counts_valid = 0u;
-    }
+    rf_monitor_seed_fifo(monitor);
 }
 
 void cobba_rf_monitor_preclock_direct_configure(CobbaRfMonitor *monitor,

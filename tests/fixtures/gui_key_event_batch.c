@@ -1,5 +1,5 @@
 /* Host-only SDL fixture. Batch one key click (keyboard or physical Navi
- * mouse hit), focus-loss release or 5510 chords, then quit. */
+ * mouse hit), focus-loss release, 5510 chords or a paused reboot. */
 #define _GNU_SOURCE
 #include <SDL.h>
 #include <dlfcn.h>
@@ -17,6 +17,24 @@ int SDL_PollEvent(SDL_Event *event)
         real_poll = dlsym(RTLD_NEXT, "SDL_PollEvent");
     if (!event) return real_poll(event);
     ++polls;
+    if (BATCH_SOURCE == 4) {
+        /* End the SDL event batch after each key. The reboot must arrive
+         * while the frontend is already waiting for the pause to end. */
+        if (polls < 20u || polls > 26u) return real_poll(event);
+        if (polls & 1u) return 0;
+        memset(event, 0, sizeof *event);
+        if (polls == 26u) {
+            event->type = SDL_QUIT;
+            return 1;
+        }
+        event->type = SDL_KEYDOWN;
+        event->key.state = SDL_PRESSED;
+        event->key.keysym.sym = polls == 22u ? SDLK_F12 : SDLK_F8;
+        event->key.keysym.scancode = polls == 22u ? SDL_SCANCODE_F12 : SDL_SCANCODE_F8;
+        fprintf(stderr, "[batch-input] %s\n",
+                polls == 20u ? "pause" : polls == 22u ? "reboot" : "resume");
+        return 1;
+    }
     // QWERTY shell. Click plus, release Shift before each punctuation
     // button, then press keypad plus. Coordinates use the 75% SDL shell.
     enum { PLUS, STAR, SHIFT, KP_PLUS };

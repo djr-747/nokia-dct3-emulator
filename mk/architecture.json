@@ -10,8 +10,10 @@
       ],
       "exports": [
         "src/core/dct3_bus.h",
+        "src/core/dct3_clock.h",
         "src/core/dct3_core.h",
-        "src/core/dct3_flash_id.h"
+        "src/core/dct3_flash_id.h",
+        "src/core/dct3_thumb_scan.h"
       ],
       "may_depend_on": [
         "third-party"
@@ -139,7 +141,6 @@
         "src/dsp/c54x/dsp54_bridge_txlanes.h",
         "src/dsp/c54x/dsp54_rf_monitor_binding.h",
         "src/dsp/c54x/dsp54_rf_monitor_bridge.h",
-        "src/dsp/c54x/dsp54_rf_signal_join_bridge.h",
         "src/dsp/c54x/dsp54_bridge_tx_monitor.h",
         "src/dsp/c54x/dsp54_descriptor_oracle.h",
         "src/dsp/c54x/dsp54_coded_xcch_tx.h",
@@ -149,6 +150,8 @@
         "src/dsp/c54x/dsp54_rf_edge_contract.h",
         "src/dsp/c54x/dsp54_rf_schedule_trace.h",
         "src/dsp/c54x/dsp54_rf_counter.h",
+        "src/dsp/c54x/dsp54_rx_sequence.h",
+        "src/dsp/c54x/dsp54_tx_port.h",
         "src/dsp/c54x/dsp54_bridge_diag.h",
         "src/dsp/c54x/dsp54_bridge_timed_output.h"
       ],
@@ -181,9 +184,11 @@
       "exports": [
         "src/dsp/host/dsp_driver.h",
         "src/dsp/host/dsp_fbus.h",
+        "src/dsp/host/dsp_irda.h",
         "src/dsp/host/dsp_mu4_fbus.h",
         "src/dsp/host/dsp_mu4_jacks.h",
         "src/dsp/host/dsp_services.h",
+        "src/dsp/host/dsp_radio.h",
         "src/dsp/host/dsp_hpi.h",
         "src/dsp/host/dsp_comm_trace.h",
         "src/dsp/host/dsp_mdi_trace.h",
@@ -196,6 +201,10 @@
         "src/dsp/host/dsp54_reset_trace.h",
         "src/dsp/host/dsp54_synth_trace.h",
         "src/dsp/host/dsp54_rf_edge_trace.h",
+        "src/dsp/host/dsp54_cobba_inputs.h",
+        "src/dsp/host/dsp54_port_trace.h",
+        "src/dsp/host/dsp54_bridge_inputs.h",
+        "src/dsp/host/dsp54_p27_trace.h",
         "src/dsp/host/dsp54_irq_contract_trace.h",
         "src/dsp/host/dsp54_descriptor_oracle.h",
         "src/dsp/host/dsp54_tx_ram_oracle_observer.h",
@@ -296,6 +305,9 @@
       "paths": [
         "src/web/main.c",
         "src/web/accessories.h",
+        "src/web/replay.h",
+        "src/web/rtc.h",
+        "src/web/irda.h",
         "src/web/identity.c",
         "src/web/identity.h",
         "src/web/cosim.c",
@@ -305,17 +317,49 @@
         "src/web/diagnostics.c",
         "src/web/diagnostics.h",
         "tools/boot_trace.c",
+        "tools/boot_trace_idle.c",
+        "tools/boot_trace_loop.c",
+        "tools/boot_trace_loop.h",
+        "tools/boot_trace_frontend.c",
+        "tools/boot_trace_gui.c",
+        "tools/boot_trace_power.c",
+        "tools/boot_trace_image.c",
+        "tools/boot_trace_image.h",
+        "tools/boot_trace_report.c",
+        "tools/boot_trace_report.h",
+        "tools/boot_trace_scenario_config.c",
+        "tools/boot_trace_diagnostics.c",
+        "tools/boot_trace_io.c",
+        "tools/boot_trace_io.h",
+        "tools/boot_trace_scenarios.c",
+        "tools/boot_trace_calls.c",
+        "tools/boot_trace_mt_sms.c",
+        "tools/boot_trace_sms.c",
+        "tools/boot_trace_pcm.c",
+        "tools/boot_trace_pcm.h",
+        "tools/boot_trace_snapshot.c",
+        "tools/boot_trace_snapshot.h",
+        "tools/boot_trace_link.c",
+        "tools/boot_trace_link.h",
+        "tools/boot_trace_restart.c",
+        "tools/boot_trace_restart.h",
+        "tools/boot_trace_run.h",
         "tools/sim_card.c",
         "tools/sim_store.c",
         "tools/sim_store.h",
         "tools/sim_host.c",
         "tools/sim_host.h",
         "tools/boot_trace_frontend.h",
+        "tools/boot_trace_serial.h",
+        "tools/boot_trace_idle.h",
+        "tools/boot_trace_diagnostics.h",
+        "tools/boot_trace_sms.h",
+        "tools/boot_trace_calls.h",
+        "tools/boot_trace_scenarios.h",
+        "tools/boot_trace_registration.c",
+        "tools/boot_trace_registration.h",
+        "tools/boot_trace_gui.h",
         "tools/boot_trace_flasher.h",
-        "tools/flasher_bus.c",
-        "tools/flasher_bus.h",
-        "tools/flasher_port.c",
-        "tools/flasher_port.h",
         "tools/boot_trace_power.h",
         "tools/boot_trace_config.c",
         "tools/boot_trace_config.h",
@@ -323,6 +367,8 @@
         "tools/mu4_native.h",
         "tools/fbus_bridge.c",
         "tools/fbus_bridge.h",
+        "tools/irda_bridge.c",
+        "tools/irda_bridge.h",
         "tools/gsm_link_bootstrap.c",
         "tools/gsm_link_bootstrap.h",
         "tools/rom6_identity_manifest.c",
@@ -390,6 +436,7 @@
       ],
       "exports": [
         "tools/boot_trace_config.h",
+        "tools/boot_trace_io.h",
         "tools/sim_host.h",
         "tools/gsm_link_bootstrap.h",
         "tools/cosim_console.h",
@@ -415,7 +462,9 @@
         "services",
         "dsp-c54x",
         "core",
-        "gsm-sim"
+        "gsm-sim",
+        "dsp-contract",
+        "third-party"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": []
@@ -659,6 +708,10 @@
     {
       "id": "harness",
       "paths": [
+        "tools/flasher_bus.c",
+        "tools/flasher_bus.h",
+        "tools/flasher_port.c",
+        "tools/flasher_port.h",
         "tools/gsm_iq_fixture_export.c",
         "src/harness/*.c",
         "src/harness/*.h",
@@ -666,25 +719,26 @@
         "src/harness/**/*.h"
       ],
       "exports": [
+        "tools/flasher_port.h",
         "src/harness/arm_boot_image.h",
         "src/harness/dsp_image_request.h",
         "src/harness/dsp_machine_init.h",
         "src/harness/d2m_observe.h",
         "src/harness/diagnostics/contract.h",
-        "src/harness/diagnostics/dsp54_sync_probe.h",
         "src/harness/diagnostics/dsp54_fcch_signal_observer.h",
-        "src/harness/diagnostics/dsp54_rf_signal_join.h",
         "src/harness/diagnostics/dsp54_rf_refill_trace_edge.h",
         "src/harness/diagnostics/dsp54_voice_trace_edge.h",
         "src/harness/diagnostics/rf_monitor.h",
         "src/harness/diagnostics/tx_event_monitor.h",
         "src/harness/diagnostics/dsp54_a5_p0f_contract.h",
         "src/harness/diagnostics/dsp54_diag_edge_io.h",
+        "src/harness/handset_dump.h",
         "src/harness/harness.h",
         "src/harness/mixed_chain.h",
         "src/harness/mixed_chain_runner.h",
         "src/harness/nse1_capture.h",
         "src/harness/observation.h",
+        "src/harness/bus_observe.h",
         "src/harness/p1_stream.h",
         "src/harness/provenance/provenance.h",
         "src/harness/provenance/registration_observer.h",
@@ -704,6 +758,7 @@
         "src/harness/scenarios/gsm_mt_sms_adapter.h",
         "src/harness/seccode.h",
         "src/harness/snapshot.h",
+        "src/harness/staged_file.h",
         "src/harness/scenarios/gsm_live_peer_link.h"
       ],
       "may_depend_on": [
@@ -728,6 +783,7 @@
     {
       "id": "host",
       "paths": [
+        "tools/serial_port.h",
         "src/host/*.c",
         "src/host/*.h",
         "src/host/**/*.c",
@@ -735,6 +791,9 @@
       ],
       "exports": [
         "src/host/audio.h",
+        "tools/serial_port.h",
+        "src/host/guest_step.h",
+        "src/host/power_replay.h",
         "src/host/buzzer.h",
         "src/host/rf_interference.h",
         "src/host/rf_sideband_queue.h",
@@ -780,7 +839,9 @@
         "src/hw/cobba/cobba_rf_sch.h"
       ],
       "may_depend_on": [
-        "core"
+        "core",
+        "models",
+        "dsp-contract"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": [
@@ -845,7 +906,9 @@
       ],
       "may_depend_on": [
         "core",
-        "gsm-sim"
+        "gsm-sim",
+        "models",
+        "dsp-contract"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": [
@@ -887,7 +950,8 @@
         "models",
         "services",
         "core",
-        "gsm-sim"
+        "gsm-sim",
+        "third-party"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": [
@@ -921,7 +985,8 @@
         "src/models/sha1.h"
       ],
       "may_depend_on": [
-        "mu4-profile"
+        "mu4-profile",
+        "core"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": [
@@ -1047,7 +1112,12 @@
         "core",
         "services",
         "tools",
-        "gsm-sim"
+        "gsm-sim",
+        "c54",
+        "msp430",
+        "msp430f135",
+        "net",
+        "third-party"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": []
@@ -1103,7 +1173,6 @@
         "tools/archive/lpt_realphone.c",
         "tools/mbus_bridge.c",
         "tools/mbus_bridge.h",
-        "tools/serial_port.h",
         "tools/fiasco.h",
         "tools/nokix/nokix.c",
         "tools/nvram/nvram.c",
@@ -1127,7 +1196,6 @@
         "tools/dsp_frame.h",
         "tools/gsm_live_peer_script.h",
         "tools/mbus_bridge.h",
-        "tools/serial_port.h",
         "tools/fiasco.h",
         "tools/sim_bridge.h",
         "tools/trace_names.h"
@@ -1148,7 +1216,8 @@
         "hw-mad2-peripherals",
         "third-party",
         "net",
-        "gsm-sim"
+        "gsm-sim",
+        "gsm-l3"
       ],
       "forbidden_identifiers": [],
       "forbidden_calls": []

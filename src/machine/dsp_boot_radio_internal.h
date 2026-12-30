@@ -2,6 +2,7 @@
 #define DCT3_DSP_BOOT_RADIO_INTERNAL_H
 
 #include "machine/dsp_boot_radio.h"
+#include "machine/dsp_boot_rom6_sweep.h"
 #include "machine/dsp_boot_power_log.h"
 #include "machine/dsp_boot_csd.h"
 #include "gsm/radio/clocks.h"
@@ -34,22 +35,26 @@ static inline uint16_t rom6_pack_pll(unsigned divider)
     return (uint16_t)((biased / 64u) * 128u + biased % 64u + 0x26u);
 }
 
-static inline uint16_t rom6_channel_pll(uint16_t channel, bool dcs)
+static inline uint16_t rom6_tune_pll(const DspBootRadio *radio, uint16_t channel)
 {
+    if (rom6_dcs_channel(channel)) {
+        const unsigned base = radio->rom6_profile.high_base;
+        const unsigned fallback = dsp_boot_rom6_pcs_sweep(radio->rom6_sweep.mode)
+            ? DSP54_HAGAR_PCS_BASE : DSP54_HAGAR_XD4;
+        return rom6_pack_pll((base ? base : fallback) + channel);
+    }
     const int gsm_channel = channel >= 975 ? (int)channel - 1024 : channel;
-    return rom6_pack_pll(dcs ? DSP54_HAGAR_XD4 + channel
-                             : (unsigned)(2 * ((int)DSP54_HAGAR_X7F + gsm_channel)));
+    return rom6_pack_pll((unsigned)(2 * ((int)DSP54_HAGAR_X7F + gsm_channel)));
 }
 
-static inline uint16_t rom6_tune_pll(const DspBootRadio *radio, uint16_t channel, bool dcs)
+static inline uint16_t rom6_receive_path(const DspBootRadio *radio, uint16_t channel)
 {
-    return radio->rom6_sweep.mode == BOOT_ROM6_SWEEP_PCS
-        ? rom6_pack_pll(DSP54_HAGAR_PCS_BASE + channel) : rom6_channel_pll(channel, dcs);
-}
-
-static inline uint16_t rom6_receive_path(uint16_t channel)
-{
-    return rom6_dcs_channel(channel) ? 0x2018u : 0x0c22u;
+    const bool high = rom6_dcs_channel(channel);
+    if (radio->rom6_profile.high_base)
+        return high ? radio->rom6_profile.high_path : radio->rom6_profile.gsm_path;
+    if (high && dsp_boot_rom6_pcs_sweep(radio->rom6_sweep.mode))
+        return 0x0208u;
+    return high ? 0x2018u : 0x0c22u;
 }
 
 enum {
@@ -64,7 +69,7 @@ enum {
     ROM4_DUAL_SWEEP_PASSES = 5,
     ROM4_PCS_SWEEP_PASSES = 8,
     ROM4_PCS_SWEEP_CHANNELS = 299,
-    ROM4_PCS_BITMAP_BASE = 128,
+    ROM4_HIGH_BITMAP_BASE = 128,
     ROM4_DCS_SWEEP_PASSES = 6,
     ROM4_DCS_SCAN_LAST = ROM4_DCS_SCAN_FIRST + ROM4_DCS_SWEEP_CHANNELS - 1,
     ROM4_DUAL_SWEEP_CHANNELS = DSP_BOOT_ROM4_GSM900_CHANNELS + ROM4_DCS_SWEEP_CHANNELS,
@@ -140,14 +145,6 @@ enum {
     ROM6_CANDIDATE_COMPARE = 0x1348,
     ROM6_CANDIDATE_BLOCKS = 15963,
     ROM6_CANDIDATE_CLOSE_LEAD = 254,
-    ROM6_SWEEP_PASSES = 5,
-    ROM6_GSM900_SWEEP_CHANNELS = 174,
-    /* ROM6 0x55 mode 0x0114 ends during its eighteenth GSM sweep. */
-    ROM6_GSM900_SWEEP_FULL_PASSES = 17,
-    ROM6_GSM900_SWEEP_FINAL_CHANNELS = 16,
-    ROM6_PCS_SWEEP_PASSES = 8,
-    ROM6_PCS_SWEEP_CHANNELS = 299,
-    ROM6_MANUAL_SWEEP_PASSES = 3,
     /* Manual acquisition takes two measurements per serving frame. These
      * offsets are relative to the measured SCH phase and FIFO compare. */
     ROM6_MANUAL_START_DELAY = FRAME_RTC,
@@ -174,8 +171,6 @@ enum {
     ROM6_SWEEP_GAIN_REFERENCE = 0x0cc0,
     ROM6_SWEEP_PERIOD_RTC = 1351 * GSM_QS_PER_MCU_CYCLE,
     ROM6_SWEEP_FIRST_FRAME_RTC = 699510,
-    ROM6_SWEEP_GSM_COUNT = 125,
-    ROM6_SWEEP_DCS_END = ROM6_SWEEP_GSM_COUNT + 374,
     ROM6_SWEEP_CLOSE_TAIL = 111,
     ROM6_SWEEP_PLL_LEAD = 5728,
     ROM6_SWEEP_OPEN_LEAD = 5130,
@@ -184,7 +179,6 @@ enum {
     ROM6_SWEEP_COMPARE_OFFSET = 3104,
     ROM6_SWEEP_GAIN_COMPARE_LEAD = 2 * GSM_QS_PER_MCU_CYCLE,
     ROM6_SWEEP_FIRST_REPORT_DELAY = 279600,
-    ROM6_SWEEP_REPORT_PAGES = DSP_BOOT_ROM6_SWEEP_CHANNELS / DSP_BOOT_SWEEP_REPORT_ENTRIES,
     ROM6_SWEEP_GSM_LEVEL_REFERENCE = 0x08c0,
     ROM6_SWEEP_DCS_LEVEL_REFERENCE = 0x0a80,
     ROM6_FOLLOW_FRAME_GAP = 531816,
@@ -257,25 +251,6 @@ enum {
     ROM6_SURVEY_FIRST_FRAME_RTC = 621984,
     ROM6_SURVEY_PLL_LEAD_RTC = 5784,
 };
-
-typedef enum Rom6SweepPhase {
-    ROM6_SWEEP_IDLE,
-    ROM6_SWEEP_PLL,
-    ROM6_SWEEP_OPEN,
-    ROM6_SWEEP_PATH,
-    ROM6_SWEEP_GAIN,
-    ROM6_SWEEP_CAPTURE,
-    ROM6_SWEEP_PROBE_GAIN,
-    ROM6_SWEEP_LEVEL_GAIN,
-    ROM6_SWEEP_CLOSE,
-    ROM6_SWEEP_RESTORE_PLL,
-    ROM6_SWEEP_RESTORE_PATH,
-    ROM6_SWEEP_REPORT,
-    ROM6_SWEEP_DONE,
-    ROM6_SWEEP_PREAMBLE,
-    ROM6_SWEEP_STOP,
-    ROM6_SWEEP_STOP_PATH,
-} Rom6SweepPhase;
 
 typedef enum Rom6CandidatePhase {
     ROM6_NEIGHBOUR_IDLE,
@@ -359,12 +334,12 @@ static inline bool dsp_boot_radio_rom4_dual_sweep(const DspBootRadio *radio)
 
 static inline bool dsp_boot_radio_rom4_dcs_sweep(const DspBootRadio *radio)
 {
-    return radio->rom4_report_flags == 0x20u;
+    return radio->rom4_report_flags == 0x20u && !dsp_boot_radio_rom4_probe_active(radio);
 }
 
 static inline bool dsp_boot_radio_rom4_pcs_sweep(const DspBootRadio *radio)
 {
-    return radio->rom4_report_flags == 0x40u;
+    return radio->rom4_report_flags == 0x40u && !dsp_boot_radio_rom4_probe_active(radio);
 }
 
 static inline bool dsp_boot_radio_rom4_wide_sweep(const DspBootRadio *radio)
@@ -381,7 +356,7 @@ unsigned dsp_boot_radio_rom4_scan_count(const DspBootRadio *radio);
 bool dsp_boot_radio_rom4_begin_sweep(DspBootRadio *radio, const DspBootSearch *search);
 void dsp_boot_radio_rom4_scan_measure(DspBootRadio *radio, int32_t level);
 uint16_t dsp_boot_radio_rom4_scan_best(const DspBootRadio *radio);
-bool dsp_boot_radio_rom4_scan_selected(const DspBootSearch *search, uint16_t channel);
+uint16_t dsp_boot_radio_rom4_probe_channel(const DspBootSearch *search);
 
 static inline int16_t signed_adc_word(uint16_t word)
 {
@@ -391,44 +366,6 @@ static inline int16_t signed_adc_word(uint16_t word)
 static inline int32_t floor_divide(int64_t n, int32_t divisor)
 {
     return (n - (n < 0 ? divisor - 1 : 0)) / divisor;
-}
-
-static inline unsigned rom6_sweep_channel_count(const DspBootRom6Sweep *sweep)
-{
-    if (sweep->mode == BOOT_ROM6_SWEEP_GSM900)
-        return ROM6_GSM900_SWEEP_CHANNELS;
-    return sweep->mode == BOOT_ROM6_SWEEP_PCS ? ROM6_PCS_SWEEP_CHANNELS : DSP_BOOT_ROM6_SWEEP_CHANNELS;
-}
-
-static inline unsigned rom6_sweep_pass_count(const DspBootRom6Sweep *sweep)
-{
-    if (sweep->mode == BOOT_ROM6_SWEEP_GSM900)
-        return ROM6_GSM900_SWEEP_FULL_PASSES + 1;
-    return (sweep->mode == BOOT_ROM6_SWEEP_PCS) ? ROM6_PCS_SWEEP_PASSES
-        : (sweep->mode == BOOT_ROM6_SWEEP_MANUAL) ? ROM6_MANUAL_SWEEP_PASSES : ROM6_SWEEP_PASSES;
-}
-
-static inline bool rom6_sweep_uses_serving_clock(DspBootRom6SweepMode mode)
-{
-    return mode == BOOT_ROM6_SWEEP_MANUAL || mode == BOOT_ROM6_SWEEP_SERVING;
-}
-
-static inline uint16_t rom6_sweep_channel(const DspBootRom6Sweep *sweep, unsigned index)
-{
-    if ((sweep->mode == BOOT_ROM6_SWEEP_PCS))
-        return (uint16_t)(512u + index);
-    if (index < ROM6_SWEEP_GSM_COUNT)
-        return (uint16_t)index;
-    if (sweep->mode == BOOT_ROM6_SWEEP_GSM900)
-        return (uint16_t)(975u + index - ROM6_SWEEP_GSM_COUNT);
-    if (rom6_sweep_uses_serving_clock(sweep->mode)) {
-        const unsigned egsm_end = DSP_BOOT_ROM6_SWEEP_CHANNELS - 374u;
-        return index < egsm_end ? (uint16_t)(975u + index - ROM6_SWEEP_GSM_COUNT)
-                               : (uint16_t)(512u + index - egsm_end);
-    }
-    if (index < ROM6_SWEEP_DCS_END)
-        return (uint16_t)(512u + index - ROM6_SWEEP_GSM_COUNT);
-    return (uint16_t)(975u + index - ROM6_SWEEP_DCS_END);
 }
 
 static inline uint64_t frame_after(uint64_t origin, uint64_t now)

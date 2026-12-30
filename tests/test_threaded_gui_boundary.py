@@ -88,7 +88,7 @@ def main():
                       if symbol == name or symbol.startswith(name + '.')]
         assert all(any(label == name for label, spec in boundaries) for name in names)
         source = (ROOT / 'tools/boot_trace.c').read_text()
-        reset = source.index('static int boot_trace_phase_warm_reboot(')
+        reset = source.index('static BootTracePhase boot_trace_phase_warm_reboot(')
         clear = source.index('memset(run->c->ram, 0, run->prof->mem.flash_base);', reset)
         # Destructors can be fully inlined by LTO. Observe the real RAM
         # teardown statement before any backend storage can be released.
@@ -107,6 +107,7 @@ def main():
                "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy",
                "GUI_RENDERER": "software", "GUIVSYNC": "0", "GUIREALTIME": "0",
                "GUIQUITAT": "5000000", "LD_PRELOAD": str(library),
+               "TMPDIR": str(work), "GSM_LINK": "0", "SIM_OUT": str(work / "sim.d3sim"),
                "LCDOUT": str(work / "lcd.pgm")}
         # Keep the SDL fixture out of GDB itself; set it only on the inferior.
         preload = env.pop("LD_PRELOAD")

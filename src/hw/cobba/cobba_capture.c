@@ -18,17 +18,6 @@
  * start table via gsm/bts/gsm_bts_sdcch_dl.h). */
 extern int g_rf_captrace_on;
 
-/* Non-static: shared with cobba_latch.c (Phase 9B-6 extraction). */
-char rf_serial_lane(CobbaRadio *radio, unsigned component)
-{
-    switch (radio->acquisition.iqmode) {
-    case 1: case 4: case 5: case 7:
-        return component ? 'I' : 'Q';
-    default:
-        return component ? 'Q' : 'I';
-    }
-}
-
 /* Return the start of the most recently completed assigned dedicated slot.
  *
  * p04's finite image begins eight quarter-symbols before its selected slot;
@@ -50,20 +39,20 @@ char rf_serial_lane(CobbaRadio *radio, unsigned component)
 
 int cobba_rf_latched_capture_available(CobbaRfOwner *o) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     return rf->radio.capture_valid && !rf->radio.capture_active &&
            !rf->handset.capture_shifted_drain && rf->radio.capture_count >= 32u;
 }
 
 int cobba_rf_latched_capture_setup_pending(CobbaRfOwner *o) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     return rf->radio.capture_setup_pending != 0;
 }
 
 int cobba_rf_activate_latched_capture_offset(CobbaRfOwner *o, unsigned offset) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     /* A fresh activation is a new readout transaction for the newly latched
      * image; it abandons any retained drain of the superseded image.  The
      * mid-drain P04 continuation therefore only spans the 32-word service
@@ -87,7 +76,7 @@ void cobba_rf_capture_setup_state(CobbaRfOwner *o, CobbaRfCaptureSetupState *out
     CobbaRfState *rf = o->state;
     if (!out)
         return;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     out->capture_epoch = rf->radio.capture_epoch;
     out->capture_block_generation = rf->radio.capture_block_generation;
     out->fifo_block_generation = rf->handset.fifo_block_generation;
@@ -141,7 +130,7 @@ void cobba_rf_capture_setup_state(CobbaRfOwner *o, CobbaRfCaptureSetupState *out
 uint16_t cobba_rf_capture_peek_word(CobbaRfOwner *o, unsigned idx)
 {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (idx >= RF_CAPTURE_WORDS)
         return 0xFFFFu;
     return rf->radio.capture[idx];
@@ -149,7 +138,7 @@ uint16_t cobba_rf_capture_peek_word(CobbaRfOwner *o, unsigned idx)
 
 uint32_t cobba_rf_capture_peek_fn(CobbaRfOwner *o, unsigned idx) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (idx >= RF_CAPTURE_WORDS)
         return 0u;
     return rf->radio.capture_src_fn[idx];
@@ -157,7 +146,7 @@ uint32_t cobba_rf_capture_peek_fn(CobbaRfOwner *o, unsigned idx) {
 
 int cobba_rf_capture_peek_burst(CobbaRfOwner *o, unsigned idx) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (idx >= RF_CAPTURE_WORDS)
         return 0;
     return rf->radio.capture_src_burst[idx];
@@ -165,7 +154,7 @@ int cobba_rf_capture_peek_burst(CobbaRfOwner *o, unsigned idx) {
 
 uint32_t cobba_rf_capture_epoch(CobbaRfOwner *o) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     return rf->radio.capture_epoch;
 }
 
@@ -279,7 +268,7 @@ static const char *rf_latched_capture_setup_arm_reason(
 
 const char *cobba_rf_latched_capture_setup_arm_reason(CobbaRfOwner *o) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     return rf_latched_capture_setup_arm_reason(&rf->bts, &rf->radio,
                                                 &rf->handset, rf->bts_locked);
 }
@@ -292,7 +281,7 @@ int cobba_rf_latched_capture_setup_arm(CobbaRfOwner *o) {
     CobbaRfState *rf = o->state;
     const char *reason;
 
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     rf->radio.capture_setup_pending = 0;
     reason = rf_latched_capture_setup_arm_reason(&rf->bts, &rf->radio,
                                                   &rf->handset, rf->bts_locked);
@@ -314,7 +303,7 @@ int cobba_rf_latched_capture_setup_arm(CobbaRfOwner *o) {
 
 int cobba_rf_latched_capture_setup_arm_previous(CobbaRfOwner *o) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (!rf->radio.capture_pipeline_on || rf->radio.capture_pipeline_swapped ||
         !rf->radio.capture_previous.valid ||
         !rf->radio.capture_previous.token_valid ||
@@ -329,8 +318,7 @@ int cobba_rf_latched_capture_setup_arm_previous(CobbaRfOwner *o) {
      * images byte-for-byte; on success the newest image remains in
      * capture_previous for the next P04 rotation. */
     rf_capture_pipeline_swap_previous(&rf->radio, &rf->handset);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
-    if (cobba_rf_latched_capture_setup_arm(&cobba_owner)) {
+    if (cobba_rf_latched_capture_setup_arm(o)) {
         rf->radio.capture_pipeline_swapped = 1;
         return 1;
     }
@@ -498,7 +486,7 @@ static int rf_capture_target_arm(
  * supply an air frame, BTS cursor, descriptor, DSP PC, or result payload. */
 int cobba_rf_latched_capture_setup_arm_completed_frame(CobbaRfOwner *o) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (rf_capture_target_arm(&rf->bts, &rf->radio, &rf->handset,
                               rf->bts_locked))
         return 1;
@@ -573,11 +561,10 @@ int cobba_rf_latched_capture_setup_arm_completed_frame(CobbaRfOwner *o) {
             }
         }
         {
-            CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
 
             int armed = rf->radio.capture_block_phase.block_use_current
-                      ? cobba_rf_latched_capture_setup_arm(&cobba_owner)
-                      : cobba_rf_latched_capture_setup_arm_previous(&cobba_owner);
+                      ? cobba_rf_latched_capture_setup_arm(o)
+                      : cobba_rf_latched_capture_setup_arm_previous(o);
             if (!armed) {
                 rf_capture_block_transaction_reset(&rf->radio);
                 return 0;
@@ -595,21 +582,22 @@ int cobba_rf_latched_capture_setup_arm_completed_frame(CobbaRfOwner *o) {
          * superseded by the next P04 rather than becoming a delayed FACCH
          * burst.  SDCCH/8 remains the distinct four-edge phase transaction
          * above. */
-        CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(rf);
-        return cobba_rf_latched_capture_setup_arm(&cobba_owner2);
+        return cobba_rf_latched_capture_setup_arm(o);
     }
-    CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(rf);
 
     return rf->radio.capture_assigned_slot_carried
-             ? cobba_rf_latched_capture_setup_arm(&cobba_owner3)
-             : cobba_rf_latched_capture_setup_arm_previous(&cobba_owner3);
+             ? cobba_rf_latched_capture_setup_arm(o)
+             : cobba_rf_latched_capture_setup_arm_previous(o);
 }
 
-void cobba_rf_latched_capture_setup_invalidate(CobbaRfState *rf) {
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
-    rf->radio.capture_setup_pending = 0;
-    rf->radio.capture_setup_arm_generation = 0;
-    rf->radio.capture_token_valid = 0;
+void cobba_rf_latched_capture_setup_invalidate(CobbaRfOwner *owner)
+{
+    if (!owner || !owner->radio)
+        return;
+    rf_lazy(owner);
+    owner->radio->capture_setup_pending = 0;
+    owner->radio->capture_setup_arm_generation = 0;
+    owner->radio->capture_token_valid = 0;
 }
 
 /* The native mode-2 seam first selects capture offset 32, then consumes one
@@ -622,7 +610,7 @@ int cobba_rf_latched_capture_setup_discard(CobbaRfOwner *o, unsigned words) {
     CobbaRfState *rf = o->state;
     if (!words)
         return 0;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     /* The native mode-2 edge can clock the 32-word setup block and the first
      * consumer block before the first p27 read reaches this bridge.  Those
      * are the two permitted producer generations after a clean arm.  A
@@ -734,7 +722,7 @@ void cobba_rf_clock_block(CobbaRfOwner *o, uint16_t cell_arfcn, unsigned words)
 void cobba_rf_clock_block_at(CobbaRfOwner *o, uint16_t cell_arfcn,
                              unsigned words, uint64_t end_qs) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     rf->handset.fifo_clocked = 1;
     /* A source-block generation is an observation identifier only.  It lets
      * the consumer ledger distinguish words produced by separate 32-word
@@ -892,14 +880,14 @@ void cobba_rf_clock_block_at(CobbaRfOwner *o, uint16_t cell_arfcn,
             }
         } else {
             src_arfcn = cobba_rf_sample_source_arfcn(o, cell_arfcn);
-            value = rf_generate_sample(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg, &rf->bts_locked, &rf->bts_emit_qs, &rf->ctsi_sync_pending, rf->ctsi_release_resync, rf->bts_lock_fn, rf->bts_lock_read, &rf->rf_master_service_dirty, &rf->rf_master_service_qs, &rf->rf_master_service_valid, &rf->transport_seq, &rf->transport_last_seq, &rf->lastch, &rf->phase, &rf->parity, &rf->nlog, cell_arfcn, &src_lane, o->producer_observer);
+            value = rf_generate_sample(o, cell_arfcn, &src_lane, o->producer_observer);
         }
         if (from_capture && common_advance) {
             src_qs += common_advance;
             src_burst = gsm_ts0_sched(++src_fn % 51u);
         }
         if (from_capture && (common_advance || streaming))
-            value = rf_capture_render_word(rf, src_qs, cell_arfcn, &src_lane);
+            value = rf_capture_render_word(o, src_qs, cell_arfcn, &src_lane);
         if (rf->handset.fifo_count == RF_FIFO_WORDS) {
             /* Hardware has no counted backlog once the DSP misses more than
              * the FIFO depth.  Drop the oldest word and retain current air. */
@@ -962,30 +950,10 @@ void cobba_rf_service_bts_air(CobbaRfOwner *o, uint16_t cell_arfcn, unsigned wor
 {
     GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
     uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    int *bts_locked = o->bts_locked;
     uint64_t *bts_emit_qs = o->bts_emit_qs;
-    int *ctsi_sync_pending = o->ctsi_sync_pending;
-    int ctsi_release_resync = *o->ctsi_release_resync;
-    uint32_t bts_lock_fn = *o->bts_lock_fn;
-    uint64_t bts_lock_read = *o->bts_lock_read;
-    int *master_dirty = o->rf_master_service_dirty;
-    uint64_t *master_qs = o->rf_master_service_qs;
-    int *master_valid = o->rf_master_service_valid;
-    uint32_t *transport_seq = o->transport_seq;
-    uint32_t *transport_last_seq = o->transport_last_seq;
-    uint32_t *lastch = o->lastch;
-    unsigned *phase = o->phase;
-    unsigned *parity = o->parity;
-    unsigned *nlog = o->nlog;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (*bts_on) {
         /* Same emission-cursor stewardship as cobba_rf_clock_block(): each
          * armed window serves the newest `words` quarter-symbols ending at
@@ -1009,7 +977,7 @@ void cobba_rf_service_bts_air(CobbaRfOwner *o, uint16_t cell_arfcn, unsigned wor
         rf_refresh_air_cursor(bts, radio, *bts_on, *bts_phase_qs);
     }
     for (unsigned i = 0; i < words; i++)
-        (void)rf_generate_sample(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg, bts_locked, bts_emit_qs, ctsi_sync_pending, ctsi_release_resync, bts_lock_fn, bts_lock_read, master_dirty, master_qs, master_valid, transport_seq, transport_last_seq, lastch, phase, parity, nlog, cell_arfcn, NULL, NULL);
+        (void)rf_generate_sample(o, cell_arfcn, NULL, NULL);
 }
 
 /* Phase 9.8y: quiet folded from cobba.c. */
@@ -1018,7 +986,7 @@ void cobba_rf_clock_quiet_block(CobbaRfOwner *o, unsigned words) {
     CobbaRfState *rf = o->state;
     uint32_t source_block;
 
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     rf->handset.fifo_clocked = 1;
     source_block = ++rf->handset.fifo_block_generation;
     rf_reentrytrace(&rf->bts, &rf->radio, &rf->handset, &rf->observer, rf->bts_emit_qs, rf->ctsi_sync_pending, rf->ctsi_release_resync, "fifo-quiet-block");
@@ -1050,15 +1018,12 @@ void cobba_rf_clock_quiet_block(CobbaRfOwner *o, unsigned words) {
     }
 }
 
-/* Phase 9B-5: vectortrace hash/arm moved from gsm/bts/gsm_bts_ua.c (which
- * cannot take the aggregate state header under gsmpurity) and narrowed to
- * CobbaRfState*. Was 9.8z/9.8y BTS-owned. */
-static uint32_t rf_ua_vector_hash_capture(CobbaRfState *rf, unsigned start)
+/* Use the same receiver for all 608 words of the decoder window. */
+static uint32_t rf_ua_vector_hash_capture(CobbaRfOwner *o, unsigned start)
 {
     uint32_t h = 2166136261u;
     for (unsigned i = 0; i < 608u; ++i) {
-        CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
-        uint16_t w = cobba_rf_capture_peek_word(&cobba_owner, start + i);
+        uint16_t w = cobba_rf_capture_peek_word(o, start + i);
         h ^= (uint32_t)(w & 0xffu); h *= 16777619u;
         h ^= (uint32_t)(w >> 8); h *= 16777619u;
     }
@@ -1068,7 +1033,7 @@ static uint32_t rf_ua_vector_hash_capture(CobbaRfState *rf, unsigned start)
 void cobba_rf_ua_vectortrace_arm(CobbaRfOwner *o)
 {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (!rf->observer.ua_vectortrace_on)
         return;
     rf->observer.ua_vector_armed = 1;
@@ -1080,5 +1045,5 @@ void cobba_rf_ua_vectortrace_arm(CobbaRfOwner *o)
     rf->observer.ua_vector_block_generation = 0;
     rf->observer.ua_vector_no_data = rf->observer.ua_vector_underrun = 0;
     /* P03 activates at offset 32 and consumes the mode-10 setup block. */
-    rf->observer.ua_vector_expected_hash = rf_ua_vector_hash_capture(rf, 64u);
+    rf->observer.ua_vector_expected_hash = rf_ua_vector_hash_capture(o, 64u);
 }

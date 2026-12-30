@@ -1,17 +1,5 @@
-// dsp_hle_tone — the shared HLE COBBA tone reader (DspOps.hle_tone; declared in
-// models/model.h). The MCU programs oscillator frequencies (1/4-Hz units) + amplitude
-// into the HPI mailbox window; with no real DSP to play them, we report the active tone
-// so emu_audio synthesizes it into the PCM stream. Registers are model-invariant (the
-// HPI base .cobba = 0x100E0 everywhere), which is why this lives in its own neutral TU:
-// BOTH ROM-revision engines (dsp_rom4.c, dsp_rom6.c) point .hle_tone here, while the
-// c54x co-sim leaves .hle_tone NULL and plays tones through the codec DXR instead.
-// Kept in the DSP layer (not the mixer) because tone generation is a DSP function.
-
-#include <stdint.h>
-
-#include "dsp/host/dsp_services.h"   // DspHostServices (10C flip)
-#include "hw/mad2/mad2.h"            // DCT3_TONE_* register addresses (constants only)
-#include "models/model.h"            // dsp_hle_tone declaration
+#include "dsp/hle/tone.h"
+#include "dsp/host/dsp_hpi.h"
 
 int dsp_hle_tone(const DspHostServices* svc, int* f1_hz, int* f2_hz) {
     if (!svc || !svc->mem.base) return 0;

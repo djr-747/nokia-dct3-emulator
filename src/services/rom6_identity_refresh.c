@@ -1,25 +1,13 @@
 // ROM6 identity refresh/provisioning helpers. Kept separate from the core
 // decode/search flow so each service translation unit remains reviewable and
 // below the repository's source-size closure limit.
-#include "services/rom6_identity.h"
+#include "rom6_identity_internal.h"
 #include "services/dct3_calcul.h"
 
-#include <stdarg.h>
-#include <stdio.h>
 #include <string.h>
 
 static int valid_algo(uint8_t algo) {
     return algo == 0x81 || algo == 0x82 || algo == 0x83;
-}
-
-static void say(const Rom6IdentityConfig* cfg, const char* fmt, ...) {
-    if (!cfg || !cfg->emit) return;
-    char buf[256];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
-    cfg->emit(cfg->emit_ctx, buf);
 }
 
 
@@ -361,9 +349,6 @@ int rom6_identity_ckdir_refresh(const Rom6IdentityConfig* cfg, uint8_t* blk_base
 // stale refresh; a fully-erased (virgin) range is instead provisioned whole
 // by the bake (5210 MDI-proven: the second upload rides 24 x 0xFF and the
 // EVAL walks that copy).
-#define ROM6_ID_PAIRSLOTS_OFF 0x38u
-#define ROM6_ID_PAIRSLOTS_END 0x110u
-#define ROM6_ID_PAIR_LEN 24u
 
 // FFS pair-file entry: 4B header [60 ii 00 oo] + 24B pair, with ii/oo
 // stepping +0x18 per entry. Two strides observed: 28 (header + pair
@@ -383,15 +368,6 @@ static int ffs_header_at(const uint8_t* p, size_t avail) {
 static int ffs_steps(const uint8_t* part, size_t a, size_t b) {
     return (uint8_t)(part[a + 1] + 0x18u) == part[b + 1] &&
            (uint8_t)(part[a + 3] + 0x18u) == part[b + 3];
-}
-
-static int slot_erased(const uint8_t* s) {
-    int all00 = 1, allff = 1;
-    for (int i = 0; i < (int)ROM6_ID_PAIR_LEN; ++i) {
-        if (s[i] != 0x00) all00 = 0;
-        if (s[i] != 0xFF) allff = 0;
-    }
-    return all00 || allff;
 }
 
 int rom6_identity_ffs_refresh(uint8_t* part, size_t part_len, uint8_t algo,

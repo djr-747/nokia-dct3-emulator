@@ -36,6 +36,29 @@ static void test_accessory_deadlines(void)
     CHECK(dsp54_accessory_deadline(&port) == UINT64_MAX);
 }
 
+static void test_port_deadlines(void)
+{
+    Dsp54BridgeCtx c = {0};
+    c.selected_image_protocol = DSP54_RF_PROTOCOL_ROM6;
+    c.selected_image_protocol_valid = 1;
+    CHECK(dsp54_bridge_port_deadline(&c, 0) == UINT64_MAX);
+    c.rf_frame_counter.coarse_deadline = 44;
+    c.timed_output.pending = c.timed_output.deadline_valid = 1;
+    c.timed_output.deadline_rtc_mono = 32;
+    c.pa09_compare.pending = 1;
+    c.pa09_compare.deadline_rtc_mono = 20;
+    CHECK(!dsp54_pa09_busy(&c.pa09_compare));
+    CHECK(dsp54_bridge_port_deadline(&c, 0) == 20);
+    CHECK(dsp54_bridge_port_deadline(&c, 20) == 20);
+    CHECK(dsp54_bridge_port_deadline(&c, 21) == 32);
+    CHECK(dsp54_bridge_port_deadline(&c, 33) == 44);
+    CHECK(dsp54_bridge_port_deadline(&c, 45) == UINT64_MAX);
+    c.accessory.serial.rx_due = 20;
+    CHECK(dsp54_bridge_port_deadline(&c, 21) == 20);
+    c.pa09_compare.phase_queued = 1;
+    CHECK(dsp54_pa09_busy(&c.pa09_compare));
+}
+
 static void test_accif_full_duplex_word(void)
 {
     Dsp54Accif serial = {0};
@@ -72,6 +95,8 @@ static void test_accif_full_duplex_word(void)
           DSP54_ACCIF_P1_SERIAL);
     CHECK(dsp54_bridge_requests_state_read_pa1(&request) == DSP54_ACCIF_P1_TX);
 }
+
+#include "test_dsp54_bridge_irda.h"
 
 static void test_fbus_cable_word_timing(void)
 {
@@ -627,7 +652,7 @@ static void test_rom6_request_bridge_paths(void)
      * and a non-resident PMST; after real W1C, another expiry must not relatch. */
     {
         Dsp54Status status;
-        CobbaRfState *rf = c->tick_svc.radio.rf;
+        CobbaRfState *rf = bridge_test_radio(c);
         uint64_t first_due = 0u;
         uint64_t fires_before;
         uint64_t edges_before;
@@ -646,7 +671,7 @@ static void test_rom6_request_bridge_paths(void)
         dsp54_status(c->dsp, &status);
         CHECK((status.ifr_known & (1u << 1)) == 0u);
         CHECK(status.pmst == 0x0598u);
-        edges_before = c->cmdlevel_edges;
+        edges_before = c->trace.cmdlevel_edges;
 
         CHECK(rf != NULL);
         if (rf) {
@@ -672,7 +697,7 @@ static void test_rom6_request_bridge_paths(void)
             CHECK(c->rf_frame_counter.fine_matches == fires_before + 1u);
             CHECK(c->requests.pending == 0x0008u);
             CHECK(c->requests.line == DSP54_REQUEST_LINE_HIGH);
-            CHECK(c->cmdlevel_edges == edges_before);
+            CHECK(c->trace.cmdlevel_edges == edges_before);
             dsp54_status(c->dsp, &status);
             CHECK((status.ifr_known & (1u << 1)) == 0u);
             CHECK(status.pmst == 0x0598u);
@@ -688,7 +713,7 @@ static void test_rom6_request_bridge_paths(void)
             CHECK(c->rf_frame_counter.fine_matches == fires_before + 1u);
             CHECK(c->requests.pending == 0x0008u);
             CHECK(c->requests.line == DSP54_REQUEST_LINE_HIGH);
-            CHECK(c->cmdlevel_edges == edges_before);
+            CHECK(c->trace.cmdlevel_edges == edges_before);
             dsp54_status(c->dsp, &status);
             CHECK((status.ifr_known & (1u << 1)) != 0u);
             CHECK((status.ifr & (1u << 1)) == 0u);
@@ -705,7 +730,7 @@ static void test_rom6_request_bridge_paths(void)
             0x1E27u, 0x4DE3u, 0x03C4u, 0xFFFEu, 0x1FFFu,
             0xFFFFu, 0x1FFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu,
         };
-        CobbaRfState *rf = c->tick_svc.radio.rf;
+        CobbaRfState *rf = bridge_test_radio(c);
         uint64_t due, fires_before;
 
         CHECK(rf != NULL);
@@ -724,8 +749,8 @@ static void test_rom6_request_bridge_paths(void)
             for (unsigned i = 0u; i < 15u; ++i)
                 c54x_port_write(c, 0x27u, words[i]);
             c54x_port_write(c, 0x21u, 0x0600u);
-            CHECK(c->p27_tx.active == 2u && c->p27_tx_request_valid == 1u);
-            CHECK(c->p27_tx_request_cycle == 120000u);
+            CHECK(c->p27_tx.active == 2u && c->tx.request_valid == 1u);
+            CHECK(c->p27_tx.request_cycle == 120000u);
             CHECK(!memcmp(c->p27_tx.words, words, sizeof words));
 
             c54x_port_write(c, 0x0Fu, 0x0BB8u);
@@ -743,7 +768,7 @@ static void test_rom6_request_bridge_paths(void)
             c->selected_image_protocol_valid = 1u;
             dsp54_bridge_slottimer_service(c, now);
             CHECK(c->rf_frame_counter.fine_matches == fires_before + 1u);
-            CHECK(c->p27_tx.active == 2u && c->p27_tx_request_valid == 1u);
+            CHECK(c->p27_tx.active == 2u && c->tx.request_valid == 1u);
             CHECK(c->requests.pending & 0x0008u);
 
             timed_output_test_clock(c, due + 12u);
@@ -753,8 +778,8 @@ static void test_rom6_request_bridge_paths(void)
             now.mono_cycles = now.dsp_steps = due;
             dsp54_bridge_slottimer_service(c, now);
             CHECK(c->rf_frame_counter.fine_matches == fires_before + 1u);
-            CHECK(c->p27_tx.active == 0u && !c->p27_tx_request_valid);
-            CHECK(c->p27_tx_request_cycle == 0u);
+            CHECK(c->p27_tx.active == 0u && !c->tx.request_valid);
+            CHECK(c->p27_tx.request_cycle == 0u);
             CHECK(!memcmp(c->p27_tx.words, words, sizeof words));
             CHECK(c->rf_frame_counter.compare_armed != 0u);
             CHECK(c->rf_frame_counter.fine_deadline > due);
@@ -1423,7 +1448,7 @@ static void test_mailbox_notification_lifecycle(const ModelProfile *model)
     CHECK(c54x_port_read(a, 0x01u) & 0x0002u);
     c54x_port_write(a, 0x01u, 0x0002u);
     mailbox_history_sample(a);
-    dsp54_hpi_write(a->dsp, a->sem.port1_addr, 0x9623u);
+    dsp54_hpi_write(a->dsp, DSP54_HPI_PA1, 0x9623u);
     dsp54_bridge_requests_assert(a, (Dsp54MachineStamp){0}, 0x0008u);
     c54x_port_write(a, 0x02u, 0xFFFFu);
     services = machine_dsp_services(&first);
@@ -1435,7 +1460,7 @@ static void test_mailbox_notification_lifecycle(const ModelProfile *model)
         goto done;
     CHECK(mad2_dsp_c54x.snapshot_save(a, snapshot, size) == 0);
     c54x_port_write(a, 0x01u, 0x0008u);
-    dsp54_hpi_write(a->dsp, a->sem.port1_addr, 0x1234u);
+    dsp54_hpi_write(a->dsp, DSP54_HPI_PA1, 0x1234u);
 
     /* Work after the save cannot manufacture a post after loading it. */
     dsp54_hpi_write(a->dsp, 0x000100A4u, 0x0018u);
@@ -1448,12 +1473,12 @@ static void test_mailbox_notification_lifecycle(const ModelProfile *model)
     CHECK(current_version > old_version);
     memcpy(snapshot + 8, &old_version, sizeof old_version);
     CHECK(mad2_dsp_c54x.snapshot_load(a, snapshot, size, &services) != 0);
-    CHECK(dsp54_hpi_read(a->dsp, a->sem.port1_addr) == 0x1234u);
+    CHECK(dsp54_hpi_read(a->dsp, DSP54_HPI_PA1) == 0x1234u);
     CHECK(c54x_port_read(a, 0x01u) & 0x0002u);
     memcpy(snapshot + 8, &current_version, sizeof current_version);
     CHECK(mad2_dsp_c54x.snapshot_load(a, snapshot, size, &services) == 0);
     CHECK(c54x_port_read(a, 0x01u) == 0x0008u);
-    CHECK(dsp54_hpi_read(a->dsp, a->sem.port1_addr) == 0x9623u);
+    CHECK(dsp54_hpi_read(a->dsp, DSP54_HPI_PA1) == 0x9623u);
     mailbox_history_sample(a);
     CHECK(!(c54x_port_read(a, 0x01u) & 0x0002u));
     dsp54_hpi_write(a->dsp, 0x000100A4u, 0x0018u);
@@ -1486,7 +1511,10 @@ done:
 int dsp54_bridge_rom6_request_contract_tests(void)
 {
     test_accessory_deadlines();
+    test_port_deadlines();
     test_accif_full_duplex_word();
+    test_accif_control();
+    test_accif_infrared();
     test_fbus_cable_word_timing();
     test_mu4_after_service_cable();
     test_mu4_fbus_serial_ack();

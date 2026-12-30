@@ -92,17 +92,8 @@ void cobba_rf_dedicated_sync_inherit(CobbaRfOwner *o)
 
 /* Cross-file helpers arrive via gsm/radio/radio_ports.h above. */
 int cobba_rf_detector_synced(CobbaRfOwner *o) {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     return radio->acquisition.detector_synced;
 }
 
@@ -144,12 +135,6 @@ void cobba_rf_reset_acquisition(CobbaRfOwner *o)
     CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int *bts_locked = o->bts_locked;
     uint64_t bts_emit_qs = *o->bts_emit_qs;
     int *ctsi_sync_pending = o->ctsi_sync_pending;
@@ -157,21 +142,14 @@ void cobba_rf_reset_acquisition(CobbaRfOwner *o)
     int *master_dirty = o->rf_master_service_dirty;
     uint64_t *master_qs = o->rf_master_service_qs;
     int *master_valid = o->rf_master_service_valid;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     rf_master_service_invalidate(master_dirty, master_qs, master_valid);
     rf_reentrytrace(bts, radio, handset, obs, bts_emit_qs, *ctsi_sync_pending, ctsi_release_resync, "acquisition-reset");
     /* A replacement acquisition invalidates the native dedicated-channel
      * epoch and any local physical-lane schedule, but leaves the independent
      * BTS/master clock untouched. */
     CobbaRfOwner cobba_owner = *o;
-    cobba_owner.bts = bts;
-    cobba_owner.radio = radio;
-    cobba_owner.handset = handset;
-    cobba_owner.observer = obs;
-    cobba_owner.bts_on = bts_on;
-    cobba_owner.bts_locked = bts_locked;
     cobba_owner.bts_emit_qs = &(bts_emit_qs);
-    cobba_owner.ctsi_sync_pending = ctsi_sync_pending;
     cobba_owner.ctsi_release_resync = &(ctsi_release_resync);
     rf_reset_acquisition_tx(&cobba_owner);
     /* Keep the monotonic BTS/master clock and FIFO transport history intact;
@@ -184,10 +162,7 @@ void cobba_rf_reset_acquisition(CobbaRfOwner *o)
     /* A tuner retune starts a fresh active detector/counter lifetime but
      * retains any confirmed physical FCCH lattice as holdover.  Global
      * acquisition/source resets remain the detector owner's boundary. */
-    gsm_radio_fcch_tune_reset(
-        &radio->acquisition, bts->clock.cycle,
-        *bts_on ? bts->clock.qs + (uint64_t)*bts_phase_qs
-                : (uint64_t)radio->nreads + radio->sync_advance);
+    gsm_radio_fcch_tune_reset(&radio->acquisition);
     *bts_locked = 0;
     /* The SCH timing map is the same acquisition-lifecycle state as the
      * lock: only the validated SCH handoff builds it, so a fresh
@@ -309,38 +284,32 @@ void rf_advance_quiet_frame(GsmBtsState *bts, CobbaRadio *radio, CobbaObserverSt
     obs->rach_prev_service_valid = 1;
 }
 
-static void rf_master_cycle(CobbaRfOwner *owner, GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *log_on, int bts_locked, int *master_dirty, uint64_t *master_qs, int *master_valid, uint64_t cycle, unsigned *master_count) {
-    int moved;
-    int timing_map_valid;
+bool cobba_rf_master_cycle_after_init(CobbaRfOwner *owner, uint64_t cycle)
+{
+    GsmBtsState *bts = owner->bts;
+    CobbaRadio *radio = owner->radio;
+    const int bts_on = *owner->bts_on;
+    if (!bts_on || cycle < bts->clock.cycle)
+        return false;
 
-    if (!*bts_on)
-        return;
-    (void)bts_locked; /* acquisition is not the BTS air-clock validity gate */
-    timing_map_valid = cobba_rf_timing_map_current(
-        bts, radio, *bts_on, *bts_phase_qs);
-    /* Time kernel owned by gsm/bts: monotonic advance, same-QS suppression.
-     * A dirty service flag still forces the timeline work below. */
-    if (cycle < bts->clock.cycle)
-        return;
-    uint64_t previous_qs = bts->clock.qs;
-    moved = gsm_bts_clock_advance(&bts->clock, cycle);
-    uint64_t clock_now_qs = bts->clock.qs;
+    const uint32_t phase_qs = *owner->bts_phase_qs;
+    const int timing_map_valid = cobba_rf_timing_map_current(
+        bts, radio, bts_on, phase_qs);
+    const uint64_t previous_qs = bts->clock.qs;
+    const int moved = gsm_bts_clock_advance(&bts->clock, cycle);
+    const uint64_t clock_now_qs = bts->clock.qs;
 
-    /* RF service has quarter-symbol granularity.  Calls from the ARM hot path
-     * commonly arrive several times during the same 12-cycle interval; keep
-     * the full-resolution master_cycle above for provenance, but only repeat
-     * the timeline work when the quarter-symbol advances.  Queue APIs normally
-     * build strictly-future intervals, but retain a dirty bit for the bounded
-     * leading-idle case and chained FACCH staging so a newly published edge is
-     * serviced once even when it shares the current quarter-symbol. */
-    if (*master_valid && !*master_dirty &&
-        !moved)
-        return;
+    /* Preserve the exact cycle on every advance. Service a quarter-symbol
+     * only once unless new work arrived at the same air position. */
+    if (!moved && *owner->rf_master_service_valid &&
+        !*owner->rf_master_service_dirty)
+        return false;
 
-    rf_refresh_air_cursor(bts, radio, *bts_on, *bts_phase_qs);
-    rf_sdcch_dl_service(bts, bts->clock.qs + (uint64_t)*bts_phase_qs);
-    rf_facch_dl_service(bts, radio, obs, *bts_on, timing_map_valid, bts->clock.qs + (uint64_t)*bts_phase_qs);
-    rf_sacch_dl_service(bts, radio, obs, *bts_on, timing_map_valid, bts->clock.qs + (uint64_t)*bts_phase_qs);
+    const uint64_t air_qs = clock_now_qs + phase_qs;
+    rf_refresh_air_cursor(bts, radio, bts_on, phase_qs);
+    rf_sdcch_dl_service(bts, air_qs);
+    rf_facch_dl_service(bts, radio, owner->observer, bts_on, timing_map_valid, air_qs);
+    rf_sacch_dl_service(bts, radio, owner->observer, bts_on, timing_map_valid, air_qs);
     /* Fixed downlink speech can be prepared before its first scheduled slot.
      * Echo still takes the next decoded uplink frame when one is available. */
     if (timing_map_valid && !radio->legacy_rf_rx_window &&
@@ -359,82 +328,30 @@ static void rf_master_cycle(CobbaRfOwner *owner, GsmBtsState *bts, CobbaRadio *r
             radio->last_sched_pos < (unsigned)assignment->tn * RF_SLOT_QS)
             (void)cobba_rf_tchfill_advance(owner, radio->fn);
     }
-    *master_dirty = 0;
-#ifdef COBBA_RF_TEST_HOOKS
-    if (master_count) ++*master_count;
-#else
-    (void)master_count;
-#endif
-    *master_qs = clock_now_qs;
-    *master_valid = 1;
+    *owner->rf_master_service_dirty = 0;
+    *owner->rf_master_service_qs = clock_now_qs;
+    *owner->rf_master_service_valid = 1;
+    return true;
 }
 
-void cobba_rf_master_cycle_after_init(CobbaRfOwner *o, uint64_t cycle, unsigned *master_count)
+bool cobba_rf_master_cycle(CobbaRfOwner *owner, uint64_t cycle)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *log_on = o->log_on;
-    int bts_locked = *o->bts_locked;
-    int *master_dirty = o->rf_master_service_dirty;
-    uint64_t *master_qs = o->rf_master_service_qs;
-    int *master_valid = o->rf_master_service_valid;
-    rf_master_cycle(o, bts, radio, handset, obs, bts_on, bts_phase_qs, log_on,
-                    bts_locked, master_dirty, master_qs, master_valid,
-                    cycle, master_count);
+    rf_lazy(owner);
+    return cobba_rf_master_cycle_after_init(owner, cycle);
 }
 
-void cobba_rf_master_cycle(CobbaRfOwner *o, uint64_t cycle, unsigned *master_count)
-{
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    int bts_locked = *o->bts_locked;
-    int *master_dirty = o->rf_master_service_dirty;
-    uint64_t *master_qs = o->rf_master_service_qs;
-    int *master_valid = o->rf_master_service_valid;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle,
-            ctsi_bcch_sch, log_on, lcg);
-    rf_master_cycle(o, bts, radio, handset, obs, bts_on, bts_phase_qs, log_on,
-                    bts_locked, master_dirty, master_qs, master_valid,
-                    cycle, master_count);
-}
-
-#ifdef COBBA_RF_TEST_HOOKS
-unsigned cobba_rf_test_master_service_count(unsigned count)
-{
-    return count;
-}
-#endif
-
-static void cobba_rf_align_frame_at_lead(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, unsigned frame51, int32_t lead);
-void cobba_rf_align_frame(CobbaRfOwner *o, unsigned frame51);
 void cobba_rf_align_sch(CobbaRfOwner *o) {
     GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
     uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
     int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int *bts_locked = o->bts_locked;
     int *ctsi_sync_pending = o->ctsi_sync_pending;
     uint32_t *bts_lock_fn = o->bts_lock_fn;
     uint64_t *bts_lock_read = o->bts_lock_read;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     /* A newly acquired, validated SCH records the current handset-to-BTS
      * mapping. Acquisition-only retunes retain the map until that handoff;
      * ordinary SCH retries while already locked keep the existing anchor. */
@@ -481,95 +398,38 @@ void cobba_rf_align_sch(CobbaRfOwner *o) {
                                   *bts_lock_fn, *bts_phase_qs);
         return;
     }
-    CobbaRfOwner cobba_owner = *o;
-    cobba_owner.bts = bts;
-    cobba_owner.radio = radio;
-    cobba_owner.handset = handset;
-    cobba_owner.observer = obs;
-    cobba_owner.bts_on = bts_on;
-    cobba_owner.bts_phase_qs = bts_phase_qs;
-    cobba_owner.ctsi_oracle = ctsi_oracle;
-    cobba_owner.ctsi_bcch_sch = ctsi_bcch_sch;
-    cobba_owner.log_on = log_on;
-    cobba_owner.lcg = lcg;
-    cobba_rf_align_frame(&cobba_owner, 1u);
+    cobba_rf_align_frame(o, 1u);
 }
 int cobba_rf_ctsi_sync_pending(CobbaRfOwner *o) {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int ctsi_sync_pending = *o->ctsi_sync_pending;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     return *bts_on && ctsi_sync_pending;
 }
 int cobba_rf_ctsi_release_resync(CobbaRfOwner *o) {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int ctsi_release_resync = *o->ctsi_release_resync;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     return *bts_on && ctsi_release_resync;
 }
 unsigned cobba_rf_ctsi_sch_edge_qs(CobbaRfOwner *o) {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     return handset->ctsi_sch_edge_qs;
 }
 void cobba_rf_ctsi_sync_consume(CobbaRfOwner *o) {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int *ctsi_sync_pending = o->ctsi_sync_pending;
     int *ctsi_release_resync = o->ctsi_release_resync;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     *ctsi_sync_pending = 0;
     *ctsi_release_resync = 0;
 }
 void cobba_rf_ctsi_ts0_return_arm(CobbaRfOwner *o, int on_cell_return) {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int *bts_locked = o->bts_locked;
     int *ctsi_sync_pending = o->ctsi_sync_pending;
     int *ctsi_release_resync = o->ctsi_release_resync;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     /* The TS0-return detector is observation-default only: arming is opt-in
      * under the same knob as the release-seam serve anchor.  A return dwell
      * back onto the modeled cell re-arms TS0 acquisition on real hardware,
@@ -589,17 +449,10 @@ void cobba_rf_ctsi_ts0_return_arm(CobbaRfOwner *o, int on_cell_return) {
     *ctsi_release_resync = 1;
 }
 int cobba_rf_next_sch_capture_qs(CobbaRfOwner *o, uint64_t from_air_qs, uint64_t *target_air_qs) {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (!*bts_on || !target_air_qs || !radio->acquisition.rpf)
         return 0;
     const uint64_t rpf = (uint64_t)(unsigned)radio->acquisition.rpf;
@@ -622,17 +475,11 @@ int cobba_rf_next_sch_capture_qs(CobbaRfOwner *o, uint64_t from_air_qs, uint64_t
 }
 
 int cobba_rf_fcch_relative_sch_capture_qs(CobbaRfOwner *o, uint64_t from_air_qs, uint64_t *target_air_qs) {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
     int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (!*bts_on || !target_air_qs || !radio->acquisition.rpf ||
         !radio->acquisition.fcch_reference_valid)
         return 0;
@@ -671,48 +518,27 @@ int cobba_rf_fcch_relative_sch_capture_qs(CobbaRfOwner *o, uint64_t from_air_qs,
 }
 
 int cobba_rf_ctsi_bcch_sch_enabled(CobbaRfOwner *o) {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
     int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     return *bts_on && *ctsi_bcch_sch;
 }
 
 int cobba_rf_ctsi_oracle_enabled(CobbaRfOwner *o) {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
     int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     return *bts_on && *ctsi_oracle;
 }
 void cobba_rf_set_bcch_fn(CobbaRfOwner *o, uint32_t fn) {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
     int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int bts_locked = *o->bts_locked;
     uint32_t *nlog = o->nlog;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     radio->bcch_fn = fn;
     radio->bcch_fn_valid = 1;
     if (*bts_on && bts_locked && *log_on &&
@@ -724,63 +550,29 @@ void cobba_rf_set_bcch_fn(CobbaRfOwner *o, uint32_t fn) {
         rf_trace_xcchmap(fn, (unsigned)((fn / 51u) & 7u), radio->fn);
 }
 void cobba_rf_arm_xcch(CobbaRfOwner *o) {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int bts_locked = *o->bts_locked;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     radio->acquisition.xcch_pending = 1;
     radio->acquisition.xcch_next = 0;
     if (*bts_on && bts_locked)
         radio->acquisition.xcch_on = 1;
 }
 int cobba_rf_xcch_pending(CobbaRfOwner *o) {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     return radio->acquisition.xcch_pending;
 }
 int cobba_rf_xcch_active(CobbaRfOwner *o) {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     return radio->acquisition.xcch_on;
 }
 void cobba_rf_align_next_xcch(CobbaRfOwner *o) {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (!radio->acquisition.xcch_pending)
         return;
     unsigned frame51 = 2u + (unsigned)radio->acquisition.xcch_next;
@@ -802,24 +594,20 @@ void cobba_rf_align_next_xcch(CobbaRfOwner *o) {
      * those observed capture boundaries to the corresponding air frames.
      * The samples remain the real encoded/modulated bursts and the DSP still
      * owns every equalization/FEC/report decision. */
-    CobbaRfOwner cobba_owner = *o;
-    cobba_owner.bts = bts;
-    cobba_owner.radio = radio;
-    cobba_owner.handset = handset;
-    cobba_owner.observer = obs;
-    cobba_owner.bts_on = bts_on;
-    cobba_owner.bts_phase_qs = bts_phase_qs;
-    cobba_owner.ctsi_oracle = ctsi_oracle;
-    cobba_owner.ctsi_bcch_sch = ctsi_bcch_sch;
-    cobba_owner.log_on = log_on;
-    cobba_owner.lcg = lcg;
-    cobba_rf_align_frame(&cobba_owner, frame51);
+    cobba_rf_align_frame(o, frame51);
     radio->acquisition.xcch_next++;
     if (radio->acquisition.xcch_next >= 4)
         radio->acquisition.xcch_pending = 0;
 }
-static void cobba_rf_align_frame_at_lead(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, unsigned frame51, int32_t lead) {
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+static void cobba_rf_align_frame_at_lead(CobbaRfOwner *owner,
+                                          unsigned frame51, int32_t lead)
+{
+    CobbaRadio *radio = owner->radio;
+    CobbaHandset *handset = owner->handset;
+    CobbaObserverState *obs = owner->observer;
+    int *bts_on = owner->bts_on;
+    int *log_on = owner->log_on;
+    rf_lazy(owner);
     if (*bts_on) {
         if (*log_on)
             rf_trace_rx_arm(frame51, radio->fn);
@@ -855,16 +643,7 @@ static void cobba_rf_align_frame_at_lead(GsmBtsState *bts, CobbaRadio *radio, Co
                           radio->sync_advance);
 }
 void cobba_rf_align_frame(CobbaRfOwner *o, unsigned frame51) {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int32_t lead = 0;
     if (frame51 == 1u) {
         if (handset->schlead_set) lead = (int32_t)handset->schlead;
@@ -875,23 +654,14 @@ void cobba_rf_align_frame(CobbaRfOwner *o, unsigned frame51) {
      * four xCCH captures in one expensive firmware run. */
     if (frame51 >= 2u && frame51 <= 5u && handset->bcchleadstep_set)
         lead += (int32_t)(frame51 - 2u) * (int32_t)handset->bcchleadstep;
-    cobba_rf_align_frame_at_lead(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg, frame51, lead);
+    cobba_rf_align_frame_at_lead(o, frame51, lead);
 }
 void cobba_rf_inject_fcch(CobbaRfOwner *o, uint32_t quarter_symbols,
                           uint32_t struct_at) {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     unsigned *phase = o->phase;
     unsigned *parity = o->parity;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     radio->forced_fcch = quarter_symbols;
     radio->forced_struct = struct_at;
     radio->forced_reads = 0u;
@@ -901,15 +671,9 @@ void cobba_rf_inject_fcch(CobbaRfOwner *o, uint32_t quarter_symbols,
 char cobba_rf_last_burst(CobbaRfOwner *o) {
     GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
     uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (*bts_on) rf_refresh_air_cursor(bts, radio, *bts_on, *bts_phase_qs);
     return radio->last_burst;
 }

@@ -183,9 +183,8 @@
     return;
   }
 
-  var modulePromise = ModuleFactory(
-    window.__DCT3_LOCATE ? { locateFile: window.__DCT3_LOCATE } : {}
-  );
+  const moduleArgs = { locateFile: window.__DCT3_LOCATE, replayBtsRand: window.DCT3_REPLAY_BTS_RAND };
+  var modulePromise = ModuleFactory(moduleArgs);
 
   // Leave the selected firmware on the server until welcomeReady.
   // Returning visitors who already dismissed the welcome start immediately.
@@ -270,11 +269,7 @@
         pcmRate:        optWrap("dct3_web_pcm_rate", "number"),
         toneAmp:        optWrap("dct3_web_tone_amp", "number"),
         poweredOff:     optWrap("dct3_web_powered_off", "number"),
-        // For the boot fast-forward branch — legacy busy-loops dct3_web_run
-        // (instruction count) until C.step() crosses ~46M, then switches
-        // to real-time cycle pacing. Without this, the boot animation
-        // plays at real time; 46M also covers the organic SIM init
-        // (disp49 reaches its standby/insert-SIM state ~24-32M steps).
+        // Optional instruction budgets for interactive boot acceleration.
         run:    optWrap("dct3_web_run", null, ["number"]),
         step:   optWrap("dct3_web_step", "number"),
 
@@ -357,15 +352,7 @@
     if (chkSim)     { applyToggle(C.setSim, chkSim.checked);
                       chkSim.addEventListener("change", function () { applyToggle(C.setSim, chkSim.checked); }); }
 
-    var slBattery  = document.getElementById("sl-battery");
-    var outBattery = document.getElementById("out-battery");
-    function syncBattery() {
-      if (!slBattery) return;
-      var v = parseInt(slBattery.value, 10) | 0;
-      if (outBattery) outBattery.textContent = v.toString();
-      if (C.setBattery) tryDo("setBattery", function () { C.setBattery(v); });
-    }
-    if (slBattery) { slBattery.addEventListener("input", syncBattery); syncBattery(); }
+    const battery = window.DCT3Supply.battery(C, { pageDefault: true });
 
     // -------------------------------------------------------------
     // Boot the firmware — but only after the welcome modal is gone.
@@ -385,42 +372,21 @@
       if (chkSim && C.setSim)         applyToggle(C.setSim, chkSim.checked);
       if (chkCharger && C.setCharger) applyToggle(C.setCharger, chkCharger.checked);
       if (chkHeadset && C.setHeadset) applyToggle(C.setHeadset, chkHeadset.checked);
-      if (slBattery && C.setBattery) {
-        var v = parseInt(slBattery.value, 10) | 0;
-        tryDo("setBattery-postboot", function () { C.setBattery(v); });
-      }
     }
 
     // -------------------------------------------------------------
-    // NVRAM (EEPROM) persistence. The firmware's settings, clock, contacts and
-    // security config live in the flash NVRAM partition (ramPtr()+eepromOff(),
-    // eepromSize() bytes); early-MAD2 models add an external I2C 24Cxx chip
-    // (i2cEeprom* trio, size 0 when the model has none). Both regions are
-    // snapshotted to localStorage when the firmware programs them and overlaid
-    // after every boot, so settings survive reloads and model switches.
-    //
-    // The key is namespaced per firmware: model name + FNV-1a over the first
-    // 256 KB of the image (boot/code — stable across a J2ME game injection,
-    // which rewrites the PMM store much higher in flash). Default ON here
-    // (visitor expectation: the phone remembers); the devtools checkbox opts
-    // out for reproducible boots, and "Wipe saved settings" recovers from a
-    // bad persisted state. All storage access is guarded — a blocked
-    // localStorage never breaks boot.
+    // Phone settings live in flash or a separate serial chip. Cache each
+    // region under its firmware key for synchronous boot and model changes.
+    // Persistence is on by default. The developer controls can opt out.
     // -------------------------------------------------------------
     var PERSIST_KEY = "dct3.next.persist";
     var nvramPersist = true;
     try { nvramPersist = localStorage.getItem(PERSIST_KEY) !== "0"; } catch (_) {}
     var curFwId = "default";
-    var eeLastGeneration = -1, i2cLastWrites = -1;
     var nvramSuppress = false;      // set during a wipe so unload-save can't undo it
 
-    // Backing store is IndexedDB, NOT localStorage: the 3410's partition alone is
-    // 576 KB (base64 ≈ 1.5 MB of UTF-16), so a couple of models blow through the
-    // ~5 MB localStorage origin quota (seen in the wild as QuotaExceededError).
-    // IDB stores the bytes natively and has no such practical cap. Reads must be
-    // synchronous at boot-overlay time, so everything lives in an in-memory cache
-    // (nvramCache) that is loaded once before the first boot (nvramReady) and
-    // write-through persisted to IDB in the background.
+    // Partitions can exceed localStorage's quota after base64 encoding.
+    // Read the IndexedDB cache before boot and write through in the background.
     var NVDB = "dct3-nvram", NVSTORE = "nvram";
     var nvramCache = {};            // eeKey/i2cKey -> Uint8Array
     var originalTemplates = new WeakSet();
@@ -440,6 +406,7 @@
         t.onabort = t.onerror = function () { rej(t.error); };
       }); }).catch(function (e) {
         if (typeof console !== "undefined") console.warn("[dct3] NVRAM persist failed:", e);
+        return false;
       });
     }
     function nvIdbDel(key) {
@@ -508,39 +475,22 @@
       for (var i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
       return u8;
     }
-    function eepromSlice() {
-      if (!C.ramPtr || !C.eepromOff || !C.eepromSize) return null;
-      var base = C.ramPtr() + C.eepromOff(), size = C.eepromSize();
-      return size ? mod.HEAPU8.subarray(base, base + size) : null;
-    }
-    function i2cSlice() {
-      if (!C.i2cEepromPtr || !C.i2cEepromSize) return null;
-      var sz = C.i2cEepromSize(); if (!sz) return null;
-      var base = C.i2cEepromPtr();
-      return mod.HEAPU8.subarray(base, base + sz);
-    }
-    // "Blank" = every byte erased (0xFF) or zero. Not real NVRAM — never persist
-    // or overlay it (injecting a blank partition breaks firmware consistency checks).
-    function eepromBlank(u8) {
-      for (var i = 0; i < u8.length; i++) { var x = u8[i]; if (x !== 0 && x !== 0xff) return false; }
-      return true;
-    }
-    // The generation changes when a program, erase or interrupted
-    // operation changes the bytes in the NOR settings partition.
-    // The cache write is synchronous truth; the IDB put trails in the background
-    // (failures console.warn — never the error banner, and never a retry storm).
-    function saveEeprom(force) {
-      if (nvramSuppress) return "off";
-      if (!force && !nvramPersist) return "off";
-      if (!C.eepromGeneration || (!force && C.eepromGeneration() === 0)) return "nochange";
-      var slice = eepromSlice(); if (!slice) return "off";
-      if (eepromBlank(slice)) return "blank";
-      var copy = new Uint8Array(slice);       // detach from the wasm heap before async persist
-      nvramCache[eeKey()] = copy;
-      nvIdbPut(eeKey(), copy);
-      eeLastGeneration = C.eepromGeneration();
-      return "saved";
-    }
+    const eepromBlank = window.DCT3Nvram.blank;
+    const nvram = window.DCT3Nvram.bind(mod, C, {
+      enabled: force => !nvramSuppress && (force || nvramPersist),
+      flashKey: eeKey, serialKey: i2cKey,
+      store(key, bytes) {
+        const copy = new Uint8Array(bytes);
+        nvramCache[key] = copy;
+        return nvIdbPut(key, copy).then(ok => {
+          // A later save, wipe or handset change can supersede this write.
+          if (!ok && nvramCache[key] === copy && (key === eeKey() || key === i2cKey()))
+            setStatus("Could not save phone settings. Changes are available in this tab only.");
+          return ok;
+        });
+      }
+    });
+    const saveNvram = nvram.save;
     function mountEeprom(bytes) {
       var dest = mod._dct3_web_eeprom_overlay
         ? mod._dct3_web_eeprom_overlay(bytes.length) : C.ramPtr() + C.eepromOff();
@@ -561,18 +511,6 @@
       if (typeof console !== "undefined") console.log("[dct3] restored", u8.length, "B EEPROM (" + eeKey() + ")");
       return true;
     }
-    function saveI2cEeprom(force) {
-      if (nvramSuppress) return "off";
-      if (!force && !nvramPersist) return "off";
-      var slice = i2cSlice(); if (!slice) return "off";
-      if (!C.i2cEepromWrites || (!force && C.i2cEepromWrites() === 0)) return "nochange";
-      if (eepromBlank(slice)) return "blank";
-      var copy = new Uint8Array(slice);
-      nvramCache[i2cKey()] = copy;
-      nvIdbPut(i2cKey(), copy);
-      i2cLastWrites = C.i2cEepromWrites();
-      return "saved";
-    }
     function loadI2cEeprom() {
       if (!nvramPersist) return false;
       var sz = (C.i2cEepromSize && C.i2cEepromSize()) || 0; if (!sz) return false;
@@ -588,18 +526,13 @@
     }
     var tray = window.DCT3SimCards.attach(mod, () => nvramPersist);
 
-    function saveNvram(force) {
-      var r = saveEeprom(force); saveI2cEeprom(force); return r;
-    }
-
-    setInterval(function () {
-      if (C.eepromGeneration && C.eepromGeneration() !== eeLastGeneration) saveEeprom();
-      if (C.i2cEepromWrites && C.i2cEepromWrites() !== i2cLastWrites) saveI2cEeprom();
-    }, 3000);
+    setInterval(nvram.poll, 3000);
     document.addEventListener("visibilitychange", function () { if (document.hidden) saveNvram(); });
     window.addEventListener("beforeunload", function () { saveNvram(); });
 
-    window.dct3SaveEeprom  = function () { return saveNvram(true); };
+    // The default reports the session cache immediately. Pass
+    // {waitForStorage: true} to await the IndexedDB transaction result.
+    window.dct3SaveEeprom = options => saveNvram(true, options);
     window.dct3ResetEeprom = function () {
       nvramSuppress = true;         // the reload's unload-save must not re-persist the wipe
       delete nvramCache[eeKey()]; delete nvramCache[i2cKey()];
@@ -671,7 +604,9 @@
       window.DCT3ShellInput.resetForBoot();
       keyMatrix.reset();
       cancelForceReset();
-      var rc = C.boot();
+      const clock = window.DCT3Power.settings();
+      var rc = window.DCT3Power.boot(C, clock);
+      irda.reset(rc === 0);
       if (rc === -1) {
         setStatus("Choose a firmware .fls file to start.");
         if (fwName) fwName.textContent = "";
@@ -692,17 +627,17 @@
         var identity = new URLSearchParams(location.search).get("rom6identity");
         C.prepareIdentity(identity === "0" || identity === "off" ? 1 : 0);
       }
-      nhm5Booted(curFwId, () => nvramPersist && saveEeprom(true) === "saved");
+      nhm5Booted(curFwId, () => nvramPersist && nvram.saveFlash(true) === "saved");
       // Restore the selected handset's EEPROM and SIM before the first firmware APDU.
       tray.boot(nvramCache[window.DCT3SimCards.legacyKey], selection);
-      eeLastGeneration = (C.eepromGeneration && C.eepromGeneration()) || 0;
-      i2cLastWrites = (C.i2cEepromWrites && C.i2cEepromWrites()) || 0;
+      nvram.remember();
       reapplyPostBoot();
+      battery.boot(clock.scripted);
       window.DCT3Mu4.refreshJacks?.();
       applyModel();
       if (window.DCT3_BOOT_PROGRESS) window.DCT3_BOOT_PROGRESS(0);
-      halted = false;
-      lastT = null;
+      power.reset();
+      pacing.reset(clock.scripted);
       setStatus("Running " + lastAppliedModel + ".");
       if (!frameLoopStarted) {
         frameLoopStarted = true;
@@ -839,24 +774,9 @@
       ctx.putImageData(img, 0, 0);
     }
 
-    // -------------------------------------------------------------
-    // Run loop. Cycle-paced to real time: we advance (wall-dt × 13 MHz
-    // × speed) cycles per frame so the emulated clock tracks reality
-    // regardless of monitor refresh rate. Matches the legacy UI; see
-    // its main.js for the long comment about why instruction-pacing
-    // was wrong.
-    // -------------------------------------------------------------
-    var TARGET_HZ    = 13e6;
-    var MAX_FRAME_DT = 0.05;     // s
-    var speedMul     = 1.0;
-    var lastT        = null;
-    // Boot fast-forward: instruction-paced busy loop until the firmware has
-    // executed ~46M instructions (= "OS-ready" threshold per legacy). Lets
-    // the boot sequence reach the live OS in ~1-2 s of wall clock instead of
-    // ~3.5 s at real-time pacing. Matches legacy /web/main.js exactly.
-    var BOOT_CHUNK     = 250000;
-    var BOOT_BUDGET_MS = 12;
-    var BOOT_INSN_TGT  = 46e6;
+    const pacing = window.DCT3Pacing.bind(C);
+    const BOOT_INSN_TGT = window.DCT3Pacing.BOOT_STEPS;
+    var speedMul = 1.0;
 
     // Frame-loop kill-switch. If `render` or `runCyc` throws this many
     // times in a row, we stop pumping frames so the banner isn't
@@ -865,12 +785,21 @@
     var FAIL_LIMIT = 5;
     var loopStopped = false;
 
-    // Power-off latch. The mad2 power_off bit fires when the firmware
-    // writes WDT=0 to CCONT — its own clean-shutdown signal. We don't
-    // halt on wall-clock anymore; the firmware drives the power state
-    // machine fully, so single tap = Profiles menu, second tap =
-    // advance, long-press from idle = firmware-driven shutdown.
-    var halted = false;
+    const irda = window.DCT3IrdaUI.bind(mod);
+    const power = window.DCT3Power.bind(mod, C, () => {
+      irda.reset(false);
+      saveNvram(true);
+      window.DCT3ShellInput.resetForBoot();
+      keyMatrix.reset();
+      cancelForceReset();
+      setStatus("Powered off — tap ⏻ Power to switch on.");
+    }, () => {
+      irda.reset(true);
+      pcm.flush();
+      music.flush();
+      pacing.reset();
+      setStatus("Booting…");
+    });
 
     // -------------------------------------------------------------
     // Vibra. mad2 latches the CCONT vibra enable; we mirror it two ways:
@@ -1018,46 +947,17 @@
       if (loopStopped) return;
       try {
         music.drain();
-        // CCONT clean-shutdown detection. The firmware ran its full
-        // power-off sequence (animation, NVRAM flush, WDT=0 to CCONT)
-        // and mad2 latched power_off. Park the CPU; tap power to reboot.
-        if (!halted && C.poweredOff && C.poweredOff()) {
-          halted = true;
-          setStatus("Powered off — tap ⏻ Power to switch on.");
-        }
-        if (halted) {
-          // Stop pumping CPU. Keep rendering so the cleared LCD stays
-          // visible; the firmware already blanked the framebuffer
-          // during the shutdown animation. syncVibra still runs so a
-          // shake/haptic active at shutdown is released, not stuck.
+        if (power.poll(now)) {
           render();
           syncVibra();
           requestAnimationFrame(frame);
           return;
         }
 
-        // Boot phase: busy-loop instruction-count chunks for up to 12 ms wall
-        // time per frame, until the firmware crosses the OS-ready threshold.
-        // Real-time pacing takes over after that. This matches /web/ exactly
-        // and lets the organic early boot (DSP self-test verdict, SIM init)
-        // complete before any host-time-dependent UI work.
-        var booting = C.step && C.step() < BOOT_INSN_TGT;
-        if (booting && C.run) {
-          var t0 = performance.now();
-          do { C.run(BOOT_CHUNK); } while (performance.now() - t0 < BOOT_BUDGET_MS);
-          lastT = now;                     // resync pacing for the transition frame
-        } else {
-          if (lastT === null) { lastT = now; }
-          var dt = (now - lastT) / 1000;
-          lastT = now;
-          if (dt > MAX_FRAME_DT) dt = MAX_FRAME_DT;
-        if (dt > 0) {
-            var cycles = Math.round(TARGET_HZ * speedMul * dt);
-            if (cycles > 0) C.runCyc(cycles);
-          }
-        }
-
+        pacing.frame(now, speedMul);
+        battery.refresh();
         keyMatrix.advance();
+        irda.pump();
         pcm.drain();
 
         // Release the consumer macro gate only after the same OS-ready
@@ -1519,18 +1419,7 @@
       var zone = shellRoot && shellRoot.querySelector('.shell-zone[data-key="' + label + '"]');
       if (zone) zone.classList.toggle("active", down);
       if (label === "pwr") {
-        // Off → on: the run loop is parked while halted, so toggling the power
-        // line alone does nothing. Cold-reboot instead — same path the panel
-        // ⏻ button takes on mousedown when halted.
-        if (down && halted) {
-          tryDo("shell-power-on", function () {
-            doBoot();
-            C.power(1);
-            setStatus("Booting…");
-          });
-          return;
-        }
-        tryDo("shell-power", function () { C.power(down ? 1 : 0); });
+        tryDo("shell-power", function () { power.button(down); });
         return;
       }
       var id = KK[label];
@@ -1904,27 +1793,16 @@
         // Arm the force-reset timer on every press. Whether the phone
         // is on, off, in the menu, or crashed, holding 15 s reboots.
         cancelForceReset();
-        if (halted) {
-          // Off → on. Cold reboot for a fresh power-up state.
-          tryDo("power-on-reboot", function () {
-            doBoot();
-            C.power(1);
-            setStatus("Booting…");
-          });
-        } else {
-          tryDo("power-down", function () { C.power(1); });
-        }
+        tryDo("power-down", function () { power.button(true); });
         pwrForceTimer = setTimeout(forceReset, POWER_FORCE_RESET_MS);
       });
       btnPower.addEventListener("mouseup", function () {
         cancelForceReset();
-        if (halted) return;                   // power-on was handled on mousedown
-        tryDo("power-up", function () { C.power(0); });
+        tryDo("power-up", function () { power.button(false); });
       });
       btnPower.addEventListener("mouseleave", function () {
         cancelForceReset();
-        if (halted) return;
-        tryDo("power-leave", function () { C.power(0); });
+        tryDo("power-leave", function () { power.button(false); });
       });
     }
 

@@ -15,15 +15,16 @@
 #include <string.h>
 
 #include "core/dct3_core.h"
+#include "dsp/host/dsp_hpi.h"
 #include "harness/arm_boot_image.h"
 #include "hw/extui/extui.h"   // 5510 daughterboard key bridge (extui_key_event)
 #include "hw/mad2/mad2.h"
 #include "hw/mad2/mmio.h"
 #include "machine/machine.h"   // g_mach owns the whole handset (Phase 10.5c)
-#include "dsp/mdi/mdi_trace.h" // run-origin ROM tag for [mdi] lines
 #include "host/audio.h"   // EmuHost — the shared HAL observation/input contract
 #include "models/model.h"
 #include "models/mcu_id.h"
+#include "host/guest_step.h"
 #include "harness/harness.h"                  // shared fault detection + D-06 instruments (plan 04)
 #include "harness/dsp_machine_init.h"
 #include "machine/dsp_domain.h"
@@ -46,12 +47,6 @@
 
 // Other HLE models release the boot power key on a fixed instruction schedule.
 #define PWR_RELEASE_STEP 12000000L
-
-// The core periodically rebases cpu->cycles down by this amount (see
-// DCT3_EVENT_SLICE in src/core/dct3_core.c irq_processEvents) to keep the signed
-// int32 counter from overflowing. We undo that here when summing true elapsed
-// cycles so the real-time (cycle-paced) clock isn't disturbed by the rebase.
-#define DCT3_CYCLE_REBASE 0x20000000
 
 static DCT3Core* g_core = NULL;
 static Dct3Machine g_mach;   // whole handset; device model at g_mach.mad2
@@ -79,7 +74,6 @@ static void web_pcm_sink(struct Mad2* m, int ch, int16_t s) {
 // live in src/harness/ once. Firmware reset requests are consumed by the machine
 // lifecycle after the retired instruction; legacy recovery policy is inert.
 static HarnessConfig g_hc;
-static int       g_harness_init = 0;     // one-time harness_init per boot
 static int       g_web_recover  = 1;     // legacy ABI storage; reset recovery is inert
 static int       g_recovery_warning;
 static int       g_fault_reported = 0;   // one-shot: deep report rendered once per fault episode
@@ -97,8 +91,6 @@ static int64_t   g_step = 0;          // 64-bit: `long` is 32-bit in wasm32 and
                                       // go negative, and silently disable the
                                       // POKE_AFTER-gated route-C/SIM pokes ->
                                       // timers/OS state break. int64_t avoids it.
-static uint64_t  g_cycles64 = 0;     // true elapsed CPU cycles (rebase-corrected),
-                                      // for the real-time cycle-paced run loop.
 // RTC-writer attribution taps were removed: hardcoded firmware PCs.
 // CCONT write attribution lives in the hw model (rtc.wr_pc).
 
@@ -340,8 +332,6 @@ uint32_t dct3_web_cap_val(void) { return g_cap_val; }
 EMSCRIPTEN_KEEPALIVE
 uint32_t dct3_web_cap_hits(void) { return g_cap_hits; }   
 EMSCRIPTEN_KEEPALIVE
-uint32_t dct3_web_ccw(int reg) { return g_core ? ((g_mach.mad2.ccont.ccw_count[reg&15] << 8) | g_mach.mad2.ccont.ccw_last[reg&15]) : 0; }   // per-CCONT-reg count<<8|last
-EMSCRIPTEN_KEEPALIVE
 void dct3_web_difftrace(int on, double every, double lo, double hi) { difftrace_arm(on, every, lo, hi); }   // Phase9 09-02: native-vs-wasm lockstep hash (gated; fprintf->console)
 EMSCRIPTEN_KEEPALIVE
 void dct3_web_sendlog_on(int en) { g_sendlog_on = en ? 1 : 0; if (en) g_sendlog_w = 0; }   
@@ -376,8 +366,45 @@ static int web_prepare_rom6_identity(int opt_out) {
     return web_identity_prepare(&g_mach, g_core, g_model, g_flash_image_size, opt_out);
 }
 
+#include "web/irda.h"
+
+/* A warm boot starts its own step clock, just like a cold boot. Reset
+ * the fault deadline and input and trace queues in that same domain. */
+static void web_reset_frontend(Dct3Machine *machine)
+{
+    dct3_set_io_hooks(g_core, machine, g_model->mem.io_lo, g_model->mem.io_hi, machine->bus.read, machine->bus.write);
+    g_web_pcm_head = g_web_pcm_tail = 0;
+    emu_set_audio_sink(&machine->mad2, web_pcm_sink);
+    web_irda_rebind();
+    g_step = 0;
+    memset(&g_hc, 0, sizeof g_hc);
+    harness_init(&g_hc, machine, g_web_recover, 0, HARNESS_WILD_PC_GRACE_STEPS);
+    g_fault_reported = 0;
+    g_fault_continue_run = 0;
+    /* A manual power-key hold disables automatic release until reboot. */
+    g_pwr_auto = 1;
+    g_pwr_released = 0;
+    g_key_armed = 0;
+    g_key_row = g_key_col = -1;
+    g_keyq_head = g_keyq_tail = 0;
+    g_key_seq_state = 0;
+    g_key_seq_at = -1;
+    g_pcring_w = 0;
+    g_pcring_frozen = 0;
+    g_pcring_step = 0;
+    g_pcring_last_low = 0;
+    g_pcring_lowcnt = 0;
+    g_trace_w = 0;
+    g_trace_next_cyc = 0;
+    roll_reset();
+}
+
+#include "web/replay.h"
+
 // Load flash, wire MAD and select the MCU reset path. Returns 0 on success.
 static int web_boot(int defer_identity) {
+    const int replay = web_prepare_replay();
+    if (replay) return replay;
     if (!g_core) g_core = dct3_core_create();
     else dct3_core_reset(g_core);
     if (!g_core) return -4;
@@ -463,50 +490,21 @@ static int web_boot(int defer_identity) {
         machine_restore_sim_tray(&g_mach, &retained);
     if (!defer_identity) web_prepare_rom6_identity(g_web_rom6_identity_opt_out);
 #ifdef DCT3_WEB_COSIM
-    if (!web_peer_init(&g_mach)) return -6;
+    if (!web_peer_init(&g_mach, g_bts_replay)) return -6;
 #endif
-    g_mach.mad2.verbose = 0;
+    web_diag_bind_machine(&g_mach, g_core, &g_step);
     g_mach.mad2.mem = g_core->ram;
     g_mach.mad2.mem_mask = DCT3_RAM_MASK;
-    g_web_pcm_head = g_web_pcm_tail = 0;
-    emu_set_audio_sink(&g_mach.mad2, web_pcm_sink);   // unified audio: buzzer + DSP codec -> one PCM stream
 
     resolve_fw();      // resolve per-image firmware addresses (signatures + fallbacks) into g_mach.mad2.fw
 
-    dct3_set_io_hooks(g_core, &g_mach, g_model->mem.io_lo, g_model->mem.io_hi, mad2_read, mad2_write);
     dct3_set_io_range2(g_core, g_model->mem.flash_base,
                        g_model->mem.flash_base + g_model->mem.flash_size);
     dct3_set_io2_fetch_hook(g_core, &g_mach, machine_flash_fetch_words);
     dct3_set_bus_timing(g_core, g_mach.mad2.model->board.timing);
 
     dct3_boot_at(g_core, g_model->mem.boot_entry);
-    g_step = 0;
-    g_cycles64 = 0;
-    // Re-arm the power-key auto-hold/release for this boot. A prior manual power action
-    // (dct3_web_power, e.g. the power-off hold) sets g_pwr_auto=0; without re-arming, the
-    // power key mad2_init re-holds for the power-on reason is never released on a reboot,
-    // so the firmware sees the power key stuck down -> power menu -> spin (no key response).
-    g_pwr_auto = 1;
-    g_pwr_released = 0;
-    g_key_armed = 0; g_key_row = g_key_col = -1;
-    g_keyq_head = g_keyq_tail = 0; g_key_seq_state = 0; g_key_seq_at = -1;
-    g_pcring_w = 0; g_pcring_frozen = 0; g_pcring_step = 0; g_pcring_last_low = 0; g_pcring_lowcnt = 0;   // re-arm the crash trail
-    g_trace_w = 0; g_trace_next_cyc = 0;   // divergence-finder ring resets per (re)boot
-    // NOTE: the old web-only EEPROM-write gate was REMOVED. It blocked the
-    // firmware's boot-time FFS init writes (CFI reported success, array unchanged), leaving the
-    // FFS half-initialised — NVRAM saves (Nokia Club ID) wrote garbage and in-flash app launch
-    // (Snake 2) hung in the FFS readiness check. Native never gated flash writes; the web now
-    // matches it. Any cold-boot persistence crash must be fixed in the NVRAM snapshot path, not
-    // by dropping live flash writes. (git history has the gate if ever needed.)
-    // Init the shared harness (plan 04). The web is the live-device presentation, so it
-    // accepts the legacy recovery flag for compatibility; reset recovery is retired.
-    memset(&g_hc, 0, sizeof g_hc);
-    // Match boot_trace. At step zero the de-pipelined PC can be 0xFFFFFFFC,
-    // before the first instruction at the reset vector has executed.
-    harness_init(&g_hc, &g_mach, g_web_recover, 0 /*spin default*/, 16 /*wild warmup*/);
-    g_harness_init = 1;
-    g_fault_reported = 0;
-    roll_reset();      // rest the Navi encoder at a valid detent (7110) — faithful I/O init
+    web_reset_frontend(&g_mach);
     return 0;
 }
 
@@ -518,15 +516,9 @@ int dct3_web_boot(void) { return web_boot(0); }
 EMSCRIPTEN_KEEPALIVE
 int dct3_web_boot_for_overlay(void) { return web_boot(1); }
 
-// One emulated instruction plus the harness housekeeping (time-gated HLE pokes,
-// per-step timer tick, FIQ (priority) / IRQ delivery, and true-cycle accounting).
-// Factored out so the instruction-paced run (dct3_web_run) and the real-time
-// cycle-paced run (dct3_web_run_cycles) share identical per-step behaviour.
-// True once the firmware has cleanly powered off (CCONT regulators cut) AND we are
-// past the boot-settle window — so a transient early-boot watchdog write can never
-// self-halt the boot. The web run loop and step both honour this (CPU parks until a
-// reboot zeroes g_mach.mad2.power_off).
-static int web_parked(void) { return g_mach.mad2.power_off && g_step > PWR_RELEASE_STEP; }
+// A regulator cut parks even a short boot. The cold-start key-release
+// deadline is independent of power and must never hold the RTC stopped.
+static int web_parked(void) { return g_mach.mad2.power_off; }
 
 /* Firmware reset is a device lifecycle edge, not a host recovery decision.  The
  * request is consumed after the instruction which latched MAD2 reset_request;
@@ -540,31 +532,10 @@ static void web_warm_reset_rebind(void *opaque, DCT3Core *core,
     /* machine_warm_reset() rebuilt the volatile machine and C54x envelope;
      * restore the web-owned HAL sink and all step-scoped frontend bindings. */
 #ifdef DCT3_WEB_COSIM
-    if (!web_peer_init(machine))
+    if (!web_peer_init(machine, g_bts_replay))
         fprintf(stderr, "[web] failed to rebind the network peer after reset\n");
 #endif
-    emu_set_audio_sink(&machine->mad2, web_pcm_sink);
-    g_web_pcm_head = g_web_pcm_tail = 0;
-    memset(&g_hc, 0, sizeof g_hc);
-    harness_init(&g_hc, machine, g_web_recover, 0, g_step + 16);
-    g_harness_init = 1;
-    g_fault_reported = 0;
-    g_fault_continue_run = 0;
-    g_pwr_auto = 1;
-    g_pwr_released = 0;
-    g_key_armed = 0;
-    g_key_row = g_key_col = -1;
-    g_keyq_head = g_keyq_tail = 0;
-    g_key_seq_state = 0;
-    g_key_seq_at = -1;
-    g_pcring_w = 0;
-    g_pcring_frozen = 0;
-    g_pcring_step = 0;
-    g_pcring_last_low = 0;
-    g_pcring_lowcnt = 0;
-    g_trace_w = 0;
-    g_trace_next_cyc = 0;
-    roll_reset();
+    web_reset_frontend(machine);
 }
 
 static int web_consume_warm_reset(void)
@@ -581,13 +552,7 @@ static int web_consume_warm_reset(void)
         fprintf(stderr, "[reset] warm reset request rejected by machine lifecycle\n");
         return -1;
     }
-    if (result == MACHINE_WARM_RESET_DONE) {
-        /* A new firmware boot has its own frontend clock domain. */
-        g_step = 0;
-        g_cycles64 = 0;
-        return 1;
-    }
-    return 0;
+    return result == MACHINE_WARM_RESET_DONE;
 }
 
 // Task-stub HLE (diagnostic, default OFF): force a handler to "return 1" by catching
@@ -619,9 +584,9 @@ static uint32_t g_wrw_sz_a[WRW_SZ_N];    // alloc count (delta > 0)
 static uint32_t g_wrw_sz_f[WRW_SZ_N];    // free count  (delta < 0)
 static int      g_wrw_sz_n = 0;
 
-static void web_step_once(struct ARMCore* cpu) {
-    if (web_parked()) return;
-    web_diag_step(g_core, cpu, g_mach.mad2.mem, g_mach.mad2.mem_mask, (double)g_step);
+/* A reset ends this batch before the first instruction of the next boot. */
+static bool web_step_once(struct ARMCore* cpu) {
+    web_diag_step(cpu, g_mach.mad2.mem, g_mach.mad2.mem_mask);
     if (g_n_stub) {                      // task-stub: force-return at handler entry
         uint32_t spc = (uint32_t)cpu->gprs[15] - (cpu->cpsr.t ? 4u : 8u);
         for (int k = 0; k < g_n_stub; ++k) if (g_stub_pc[k] == spc) {
@@ -746,7 +711,7 @@ static void web_step_once(struct ARMCore* cpu) {
         }
         // === Shared harness, pre-step (plan 04 / SC1) ===========================
         // The reset-lifecycle entry snapshot, the four model-record hooks (reboot /
-        // fatal / assert / stage / heap-fail), the wild-PC / spin / CCONT-reset /
+        // fatal / assert / stage / heap-fail), the wild-PC / spin /
         // power-off classify, AND the D-06 instruments (allocator shadow + HEAPGUARD,
         // shadow call stack, last-writer ring, IRQ/CCONT log, invariant checker) all
         // live in src/harness/ now — the SAME entrypoint boot_trace calls. The web
@@ -944,22 +909,16 @@ static void web_step_once(struct ARMCore* cpu) {
                 if (g_pcring_lowcnt >= 6) g_pcring_frozen = 1;
             }
         }
-        int32_t cyc_before = cpu->cycles;
-        dct3_step(g_core);
-        int32_t cyc_delta = cpu->cycles - cyc_before;
-        if (cyc_delta < 0) cyc_delta += DCT3_CYCLE_REBASE;   // undo the periodic rebase
-        g_cycles64 += (uint32_t)cyc_delta;
-        machine_tick(&g_mach, (uint32_t)cpu->cycles);
+        guest_step_advance(&g_mach, g_core, NULL, NULL);
 #ifdef DCT3_WEB_COSIM
         web_peer_step_event(&g_mach);
 #endif
         /* Consume the firmware-latched reset at the instruction boundary.  Do
          * this before harness post-step/IRQ delivery: the old CPU is retired,
          * and the new boot must start from the machine lifecycle's reset vector. */
-        if (g_mach.mad2.reset_request && !g_mach.mad2.power_off) {
-            if (web_consume_warm_reset() < 0) return;
-            if (!g_core) return;
-            return;
+        if (guest_warm_reset_pending(&g_mach)) {
+            web_consume_warm_reset();
+            return false;
         }
         // === Shared harness, post-step (plan 04 / SC1) ==========================
         // Records post-step telemetry AFTER the step + tick and BEFORE the IRQ/FIQ raise,
@@ -967,18 +926,8 @@ static void web_step_once(struct ARMCore* cpu) {
         // occurs above; this helper never rewrites CPU PC/CPSR or applies continuation.
         // It also drives the shared shadow call stack and typed branch ring for backtraces.
         harness_post_step(&g_hc, &g_mach, g_core);
-        int raised = 0;
-        int step_fiq = -1, step_irq = -1;
-        dsp_domain_preempt_poll(&g_mach, !cpu->cpsr.f, !cpu->cpsr.i,
-                                &step_fiq, &step_irq);
-        if (!cpu->cpsr.f && step_fiq >= 0) {
-            ARMRaiseFIQ(cpu); g_mach.mad2.fiqs_raised++; raised = 1;
-            telemetry_event_irq(&g_mach.mad2, step_fiq, 1, g_step);   // shared IRQ/CCONT log (D-06.5)
-        }
-        if (!raised && !cpu->cpsr.i && step_irq >= 0) {
-            ARMRaiseIRQ(cpu); g_mach.mad2.irqs_raised++;
-            telemetry_event_irq(&g_mach.mad2, step_irq, 0, g_step);   // shared IRQ/CCONT log (D-06.5)
-        }
+        GuestInterrupt event = guest_interrupt_poll(&g_mach, cpu);
+        guest_interrupt_enter(&g_mach, cpu, event, &g_hc, g_step);
         g_step++;
         // (The typed branch-trace ring moved into src/harness/telemetry.c as the shadow
         // call stack — driven by harness_post_step above. No web-side reimplementation.)
@@ -986,9 +935,10 @@ static void web_step_once(struct ARMCore* cpu) {
         // Captures the state JUST AFTER an instruction's IRQ/FIQ delivery, so two runs
         // that diverged in interrupt timing will show different (pc, cpsr) at the same
         // cyc threshold. Sample-after-step matches what the halt button captures.
-        if (g_trace_on && g_cycles64 >= g_trace_next_cyc) {
+        const uint64_t cycles = g_mach.mad2.rtc_mono;
+        if (g_trace_on && cycles >= g_trace_next_cyc) {
             TraceEntry* e = &g_trace[g_trace_w & (TRACE_N - 1)];
-            e->cyc  = g_cycles64;
+            e->cyc  = cycles;
             e->step = (uint64_t)g_step;
             e->pc   = (uint32_t)cpu->gprs[ARM_PC];
             e->cpsr = (uint32_t)cpu->cpsr.packed;
@@ -997,9 +947,10 @@ static void web_step_once(struct ARMCore* cpu) {
             g_trace_w++;
             // Schedule the NEXT sample at the next interval boundary (not cur + interval,
             // so two runs hitting slightly different cycle counts still land on the same grid).
-            g_trace_next_cyc = ((g_cycles64 / TRACE_CYC_INTERVAL) + 1) * TRACE_CYC_INTERVAL;
+            g_trace_next_cyc = ((cycles / TRACE_CYC_INTERVAL) + 1) * TRACE_CYC_INTERVAL;
         }
     }
+    return true;
 }
 
 #ifdef __EMSCRIPTEN_PTHREADS__
@@ -1015,34 +966,47 @@ static void web_finish_batch(void) {
     emu_audio_render(&g_mach.mad2, machine_active_dsp(&g_mach));
 }
 
+#include "web/rtc.h"
+
 static void roll_pump(void);
 
-// The boot fast-forward loop runs a fixed number of instructions per batch.
+/* Each host batch drains one roller detent and finishes audio once.
+ * A cycle budget includes interrupt entry at the next machine tick.
+ * Bound even a stalled clock and never carry a deadline across reset. */
+static inline void web_run_batch(int budget, bool by_cycles)
+{
+    if (!g_core || (by_cycles && budget <= 0)) return;
+    if (web_parked()) {
+        if (by_cycles || (budget > 0 && g_power_replay.pending))
+            web_advance_off(by_cycles ? (uint64_t)budget : 0);
+        return;
+    }
+    roll_pump();
+    struct ARMCore *cpu = &g_core->cpu;
+    const uint64_t start = g_mach.mad2.rtc_mono;
+    const int limit = by_cycles ? 20000000 : budget;
+    for (int i = 0; i < limit && !web_parked(); ++i) {
+        if (by_cycles && g_mach.mad2.rtc_mono - start >= (uint64_t)budget)
+            break;
+        if (!web_step_once(cpu))
+            break;
+    }
+    web_finish_batch();
+}
+
 EMSCRIPTEN_KEEPALIVE
 void dct3_web_run(int n) {
-    if (!g_core) return;
-    roll_pump();                 // drain one queued roller detent per batch
-    struct ARMCore* cpu = &g_core->cpu;
-    for (int i = 0; i < n && !web_parked(); ++i) web_step_once(cpu);
-    web_finish_batch();
+    web_run_batch(n, false);
 }
 
-// Pace the guest clock by retired ARM cycles, independent of instruction mix.
 EMSCRIPTEN_KEEPALIVE
 void dct3_web_run_cycles(int target_cycles) {
-    if (!g_core || target_cycles <= 0) return;
-    roll_pump();                 // drain one queued roller detent per batch
-    struct ARMCore* cpu = &g_core->cpu;
-    uint64_t until = g_cycles64 + (uint64_t)target_cycles;
-    // Safety cap: a pathological low-cpi tight loop shouldn't spin unbounded.
-    int guard = 20000000;
-    while (g_cycles64 < until && guard-- > 0 && !web_parked()) web_step_once(cpu);
-    web_finish_batch();
+    web_run_batch(target_cycles, true);
 }
 
-// Elapsed ARM cycles since boot, including cycles before each counter rebase.
+// Elapsed machine cycles since the most recent boot, across ARM clock rebases.
 EMSCRIPTEN_KEEPALIVE
-double dct3_web_cycles(void) { return (double)g_cycles64; }
+double dct3_web_cycles(void) { return (double)g_mach.mad2.rtc_mono; }
 
 // Pointer to the 504-byte PCD8544 framebuffer (6 banks x 84 cols). Pixel (x,y):
 // bank = y>>3, on = (fb[bank*84 + x] >> (y&7)) & 1  (on = dark).
@@ -1089,20 +1053,14 @@ int dct3_web_kp_family(void) { return g_model ? (int)g_model->keypad.family : 0;
 EMSCRIPTEN_KEEPALIVE
 double dct3_web_step(void) { return (double)g_step; }
 
-// Clean power-off latch. mad2 sets power_off=1 when the firmware runs its shutdown
-// sequence (ccont_poweroff writes the CCONT watchdog / reg05 = 0x00 to cut the
-// regulators) — the faithful end of a power-button hold AND the real NVRAM-flush
-// point. The web run loop parks the CPU once this is set (see web_step_once); the
-// page polls this to show "Powered off" and to snapshot the flushed NVRAM. Cleared
-// by dct3_web_boot (g_mach.mad2 is zeroed) so a reboot powers back on.
+// The page and both budget drivers use the same shutdown boundary.
 EMSCRIPTEN_KEEPALIVE
-int dct3_web_powered_off(void) { return g_core ? (int)g_mach.mad2.power_off : 0; }
+int dct3_web_powered_off(void) { return g_core && web_parked(); }
 
-// Firmware software-reset/reboot request: mad2 sets reset_request=1 when the firmware
-// writes [0x20001] bit2 (the ASIC SW-reset line) and spins at `b .` waiting for the CPU
-// to reset — e.g. the end of a factory reset. The host polls this and warm-reboots.
+// Expose a boolean even though the machine records the pending cause.
+// Both budget drivers consume the request on the issuing instruction.
 EMSCRIPTEN_KEEPALIVE
-int dct3_web_reset_request(void) { return g_core ? (int)g_mach.mad2.reset_request : 0; }
+int dct3_web_reset_request(void) { return g_core && g_mach.mad2.reset_request; }
 
 // Reset-reason counters / last-event accessors. nav.mjs uses these to label every
 // catch (RECOVERED vs WARM-REBOOT vs LOG-ONLY) instead of pinning a PC/LR. The reason
@@ -1135,27 +1093,7 @@ uint32_t dct3_web_reg(int i) {
 }
 
 EMSCRIPTEN_KEEPALIVE
-int dct3_web_warm_reset(void) {
-    if (!g_core || !g_model) return -1;
-    /* Intentional host/manual reboot on the same lifecycle as a firmware request.
-     * Unlike firmware rail consumption, this may restart a powered-off machine;
-     * CCONT power-off remains a separate device latch in the automatic path. */
-    g_mach.mad2.reset_request = 1;
-    return web_consume_warm_reset() == 1 ? 0 : -1;
-}
-
-EMSCRIPTEN_KEEPALIVE
 double dct3_web_lcd_writes(void) { return (double)g_mach.mad2.display.data_writes; }
-
-// LCD write-stream log (nav --lcdlog): raw port-write ring from mad2_bus (byte |
-// data-port flag bit8 | bus-write-size bits 10:9). Diagnostic for display-driver
-// bring-up — decodes the exact command/data stream the firmware sends the panel.
-EMSCRIPTEN_KEEPALIVE
-void dct3_web_lcdlog_on(int en) { g_mach.mad2.lcdlog_on = en ? 1 : 0; if (en) g_mach.mad2.lcdlog_w = 0; }
-EMSCRIPTEN_KEEPALIVE
-double dct3_web_lcdlog_w(void) { return (double)g_mach.mad2.lcdlog_w; }
-EMSCRIPTEN_KEEPALIVE
-int dct3_web_lcdlog_at(double i) { return g_mach.mad2.lcdlog[(uint32_t)i % LCDLOG_N]; }
 
 // EXT-UI UART traffic ring (nav --traf): both-direction bytes on the 5510
 // internal-MBUS UART while enabled — CMT->peer TX (0x1A writes) and peer->CMT
@@ -1238,26 +1176,23 @@ int dct3_web_pcm_rate(void) { return (int)emu_pcm_rate(&g_mach.mad2); }
 // ★ The freq register is in QUARTER-Hz units: freq_Hz = reg / 4 (verified in-browser
 // against standard DTMF — col regs/4 = 1209/1336/1477, row regs/4 = 697/770/852/941;
 // the keypad beep reg 0x0E10 -> 900 Hz). Silent when amplitude == 0.
-#define DCT3_TONE_FREQ_ADDR  0x100AEu   // osc1 freq reg 0x21 (DTMF high / column)
-#define DCT3_TONE_FREQ2_ADDR 0x100B0u   // osc2 freq reg 0x22 (DTMF low / row)
-#define DCT3_TONE_AMP_ADDR   0x100B6u   // amplitude reg 0x25
 static int dct3_tone_reg16(uint32_t a) {
     if (!g_core) return 0;
     return ((int)g_core->ram[a & DCT3_RAM_MASK] << 8)
          |  (int)g_core->ram[(a + 1u) & DCT3_RAM_MASK];   // big-endian core
 }
 static int dct3_tone_hz_at(uint32_t a) {
-    if (dct3_tone_reg16(DCT3_TONE_AMP_ADDR) == 0) return 0;   // gated by amplitude
+    if (dct3_tone_reg16(DCT3_TONE_AMP) == 0) return 0;   // gated by amplitude
     int reg = dct3_tone_reg16(a);
     if (reg == 0) return 0;
     return reg >> 2;                                          // reg is in 1/4-Hz units
 }
 EMSCRIPTEN_KEEPALIVE
-int dct3_web_tone_amp(void) { return dct3_tone_reg16(DCT3_TONE_AMP_ADDR); }
+int dct3_web_tone_amp(void) { return dct3_tone_reg16(DCT3_TONE_AMP); }
 EMSCRIPTEN_KEEPALIVE
-int dct3_web_tone_hz(void)  { return dct3_tone_hz_at(DCT3_TONE_FREQ_ADDR); }   // osc1
+int dct3_web_tone_hz(void)  { return dct3_tone_hz_at(DCT3_TONE_OSC1); }   // osc1
 EMSCRIPTEN_KEEPALIVE
-int dct3_web_tone_hz2(void) { return dct3_tone_hz_at(DCT3_TONE_FREQ2_ADDR); }  // osc2 (DTMF pair)
+int dct3_web_tone_hz2(void) { return dct3_tone_hz_at(DCT3_TONE_OSC2); }  // osc2 (DTMF pair)
 
 #include "web/accessories.h"
 
@@ -1342,35 +1277,6 @@ int dct3_web_sim_pin_state(void) {
          | (code->tries << 8) | (code->puk_tries << 12);
 }
 
-// CCONT interrupt cascade registers (reg 0x0F mask / reg 0x0E pending lines), for
-// observing whether the firmware unmasks the RTC interrupts (INT4-7, bits 4-7) once
-// the time is set. At boot the firmware writes mask 0xF0 (only CHARGER/INT3 passed);
-// if setting the time clears bit4, the clock IS interrupt-driven and we should raise it.
-EMSCRIPTEN_KEEPALIVE
-int  dct3_web_ccont_mask(void)     { return g_mach.mad2.ccont.int_mask; }
-EMSCRIPTEN_KEEPALIVE
-int  dct3_web_ccont_lines(void)    { return g_mach.mad2.ccont.int_lines; }
-
-// Our model's current RTC time in total seconds (base + elapsed), and the count of
-// RTC-MIN (INT5) interrupts raised. Diagnostics: confirms our clock advances and the
-// minute interrupt actually fires, vs. whether the firmware reacts to it.
-EMSCRIPTEN_KEEPALIVE
-int    dct3_web_rtc_now(void) {
-    return (int)(g_mach.mad2.rtc.base_sec + (uint32_t)((g_mach.mad2.rtc_mono - g_mach.mad2.rtc.base_cyc) / 13000000u));
-}
-EMSCRIPTEN_KEEPALIVE
-double dct3_web_rtc_min_edges(void) { return (double)g_mach.mad2.rtc_min_edges; }
-// Count of firmware writes to the RTC regs (climbing = the firmware re-writes the clock
-// continuously) and the raw CCONT RTC bytes it wrote (sec | min<<8 | hour<<16 | day<<24).
-EMSCRIPTEN_KEEPALIVE
-double dct3_web_rtc_writes(void) { return (double)g_mach.mad2.rtc.writes; }
-EMSCRIPTEN_KEEPALIVE
-int    dct3_web_rtc_raw(void) {
-    return g_mach.mad2.ccont.regs[0x07] | (g_mach.mad2.ccont.regs[0x08] << 8) | (g_mach.mad2.ccont.regs[0x09] << 16) | (g_mach.mad2.ccont.regs[0x0A] << 24);
-}
-EMSCRIPTEN_KEEPALIVE
-uint32_t dct3_web_rtc_wr_pc(void) { return g_mach.mad2.rtc.wr_pc; }
-EMSCRIPTEN_KEEPALIVE
 // PPM string tracer controls. dct3_web_getstr_on(1) clears the log and starts tracing every
 // get_string/w_get_string call; reproduce a screen, then dct3_web_getstr_dump() returns the
 // accumulated "id/ascii caller text" lines (UTF8ToString in JS). on(0) stops.
@@ -1410,26 +1316,12 @@ void dct3_web_key(int row, int col, int down) {
 // caller drives the up edge). Returns 1 if the key exists on this model, else 0.
 void dct3_web_roll(int up);   // Navi roller (defined below); routed from the wheel/arrow keys
 
-// True when this model scrolls via the Navi roller and the given key should drive it:
-// the wheel keys always, and (on the 7110, which has no matrix up/down) the plain
-// up/down keys too — so the mouse wheel, the on-screen roller buttons, AND the arrow
-// keys all rotate the roller.
-static int roll_key(int key_id) {
-    if (key_id == KK_WHEEL_UP)   return 1;
-    if (key_id == KK_WHEEL_DOWN) return -1;
-    if (g_model && g_model->keypad.family == KP_FAMILY_7110) {
-        if (key_id == KK_UP)   return 1;
-        if (key_id == KK_DOWN) return -1;
-    }
-    return 0;
-}
-
 EMSCRIPTEN_KEEPALIVE
 int dct3_web_key_logical(int key_id, int down) {
     if (!g_core || !g_model) return 0;
     // Navi roller (7110): scroll wheel isn't a matrix key — one detent per down edge via
     // the optical-encoder model. KK_WHEEL_PRESS (select) IS a matrix key, so it falls through.
-    { int r = roll_key(key_id); if (r) { if (down) dct3_web_roll(r > 0); return 1; } }
+    { int r = model_roller_direction(g_model, key_id); if (r) { if (down) dct3_web_roll(r > 0); return 1; } }
     const KeyLine* k = emu_keyline(g_model, key_id);   // shared KK_*->matrix lookup (EmuHost)
     if (!k) return 0;                                  // key not present on this model
     if (k->special) {                                  // PWR-class special-scan (no auto-release)
@@ -1476,12 +1368,11 @@ EMSCRIPTEN_KEEPALIVE
 int dct3_web_key_logical_raw(int key_id, int down) {
     if (!g_core || !g_model) return 0;
     // Navi roller (7110): momentary — one detent on the down edge, nothing on release.
-    { int r = roll_key(key_id); if (r) { if (down) dct3_web_roll(r > 0); return 1; } }
+    { int r = model_roller_direction(g_model, key_id); if (r) { if (down) dct3_web_roll(r > 0); return 1; } }
     const KeyLine* k = emu_keyline(g_model, key_id);   // shared KK_*->matrix lookup (EmuHost)
     if (!k) return 0;                                  // key not present on this model
     if (k->special) {                                  // PWR-class special-scan
         emu_key_special(&g_mach.mad2, k->special, down);
-        g_mach.mad2.irq_pending |= 0x01;
         return 1;
     }
     // 5510: daughterboard keys bypass the matrix (PWR-only) via the EXT-UI key
@@ -1630,6 +1521,11 @@ void dct3_web_roll(int up) {
 EMSCRIPTEN_KEEPALIVE
 void dct3_web_power(int held) {
     if (!g_core) return;
+    if (web_parked()) {
+        // Direct clients can drive PWR without the page's power controller.
+        if (!held || g_mach.mad2.ccont.battery_removed) return;
+        if (web_advance_off(0) != 0 || dct3_web_warm_reset() != 0) return;
+    }
     g_pwr_auto = 0;                       // manual control overrides auto-release
     g_pwr_released = 1;
     // 5510: PWR is a NORMAL col-1 matrix line — the firmware never runs the
@@ -1646,15 +1542,9 @@ void dct3_web_power(int held) {
         }
         return;
     }
+    // The shared edge honors IM_C while scanning and latches the
+    // interrupt source on boards whose IRQ0 dispatcher requires it.
     emu_key_special(&g_mach.mad2, g_mach.mad2.keypad.power_mask, held);
-    g_mach.mad2.irq_pending |= 0x01;
-    // 8850-class (uif_irq) models route IRQ0 by interrupt-SOURCE bit: the dispatcher
-    // (0x301714) only reaches the keypad handler/special-scan when the matrix source bit
-    // (bit4) is asserted. Normal keys get it via mad2_keypad_irq; the power button skipped
-    // it, so PWR (a special-scan key) raised IRQ0 but was never decoded -> dead power key on
-    // the 2100/5210/8850. Assert it here too. (3310-class uif_irq=0 goes straight to the ISR,
-    // so the raw IRQ0 above already suffices — matches its working power-key construct.)
-    if (g_model && g_model->keypad.uif_irq) g_mach.mad2.keypad.im_status |= 0x10;
 }
 
 // Legacy compatibility knob. Firmware reset requests always use the warm-reset
@@ -1670,10 +1560,8 @@ void dct3_web_set_recover(int on) {
 EMSCRIPTEN_KEEPALIVE
 int  dct3_web_get_recover(void)   { return 0; }
 
-// Service-mode watchdog inhibit. Faithful to Nokia's diagnostic IO that
-// disabled the CCONT WDT so service engineers could fault-find a live device
-// without a clean-shutdown write (WDT=0) ending the session. ON: WDT=0 writes
-// are counted (g_mach.mad2.wdt.inhibited_count) but power_off is not latched.
+// Service mode counts and ignores requests to switch the supply off.
+// Watchdog deadlines still apply.
 EMSCRIPTEN_KEEPALIVE
 void dct3_web_set_wdt_service(int on) { g_mach.mad2.wdt.service_mode = on ? 1 : 0; }
 EMSCRIPTEN_KEEPALIVE

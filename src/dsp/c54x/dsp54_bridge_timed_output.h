@@ -1,6 +1,7 @@
 #ifndef DSP54_BRIDGE_TIMED_OUTPUT_H
 #define DSP54_BRIDGE_TIMED_OUTPUT_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "dsp54_rf_counter.h"
@@ -38,6 +39,13 @@ typedef struct Dsp54BridgeTimedOutput {
     uint8_t pending_p0c5; /* observed high since this compare was armed */
     uint8_t reserved[5];
 } Dsp54BridgeTimedOutput;
+
+/* Only these external writes can deliver or replace a timed output. */
+static inline bool dsp54_timed_output_port(uint16_t pa)
+{
+    return pa == 0x04u || (pa >= 0x0Cu && pa <= 0x0Eu) ||
+           (pa >= 0x30u && pa <= 0x32u);
+}
 
 static inline uint64_t dsp54_bridge_timed_output_deadline(
     const Dsp54BridgeTimedOutput *state)

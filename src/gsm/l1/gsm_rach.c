@@ -1,6 +1,7 @@
 // GSM regular RACH bit codec (TS 05.02/05.03) — pure functions.
 
 #include "gsm/l1/gsm_rach.h"
+#include "gsm/l1/gsm_softbit.h"
 
 #include <limits.h>
 #include <string.h>
@@ -116,17 +117,6 @@ static int rach_sync_check(const int8_t burst[GSM_RACH_BURST_BITS],
     return GSM_RACH_DECODE_OK;
 }
 
-/* Signed branch cost under the sbit convention: positive favours zero,
- * negative favours one.  A hard mismatch costs 127 when fed ±127. */
-static unsigned rach_branch_cost(int8_t sample, unsigned expected)
-{
-    int value = sample;
-
-    if (expected == 0u)
-        return value < 0 ? (unsigned)-value : 0u;
-    return value > 0 ? (unsigned)value : 0u;
-}
-
 /* Truncated K=5 Viterbi with known zero start and four zero flush inputs.
  * The code has only 18 trellis steps and 16 states, so a small stack-local
  * implementation is clearer and less error-prone than a generic dependency. */
@@ -158,8 +148,8 @@ static void rach_viterbi(const int8_t coded[GSM_RACH_CODE_BITS],
                 unsigned out1 =
                     ((reg >> 4) ^ (reg >> 3) ^ (reg >> 1) ^ reg) & 1u;
                 unsigned branch =
-                    rach_branch_cost(coded[2u * step], out0) +
-                    rach_branch_cost(coded[2u * step + 1u], out1);
+                    gsm_softbit_cost(coded[2u * step], out0) +
+                    gsm_softbit_cost(coded[2u * step + 1u], out1);
                 unsigned candidate = metric[state] + branch;
 
                 if (candidate < next[next_state]) {

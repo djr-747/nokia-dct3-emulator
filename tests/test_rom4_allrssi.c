@@ -22,7 +22,10 @@
 #include <assert.h>
 
 #include "dsp/hle/rom4.c"   // static radio-peer machine under test
-#include "mad2/cobba.h"        // real RF state: the 0x80 builder snapshots it
+#include "mad2/cobba.h"        // installed cell for the BCCH port
+
+void test_hle_incoming(void);
+void test_rom6_bcch(DspHostServices svc, const GsmBtsState *bts);
 
 static uint8_t ring_mem[1u << 16];
 
@@ -56,7 +59,60 @@ static void check_8b(const MdiRec *rec, unsigned round) {
     }
 }
 
+static void check_broadcasts(DspHostServices svc, CobbaRfState *rf)
+{
+    static const uint8_t type[8] = {0x19, 0x1a, 0x1b, 0x1c, 0x1a, 0x1a, 0x1b, 0x1c};
+    Rom4Dsp r;
+    uint8_t expected[23];
+    assert(rf && rf->bts.frozen);
+    memset(svc.sim.plmn, 0xee, sizeof svc.sim.plmn);
+
+    // BCCH reports carry the installed cell's identity and a ROM4 pad.
+    for (unsigned tc = 0; tc < 8; ++tc) {
+        rom4_reset(&r, &svc);
+        r.radioPhase = ROM4_RP_SERVING_BCCH;
+        r.reportsRemaining = 2;
+        svc.clock.rtc_mono = tc * 51u * ROM4_CYCLES_PER_FRAME;
+        rom4_rp_pump(&r, &svc);
+        const MdiRec *rec = mdi_queue_peek(&r.q);
+        assert(rec && rec->op == 0x80 && rec->len == 34);
+        assert(rec->bytes[0] == 0x50 && rec->bytes[12] == type[tc]);
+        assert(rec->bytes[3] == 0 && rec->bytes[4] == (tc * 51u >> 8));
+        assert(rec->bytes[5] == (uint8_t)(tc * 51u));
+        assert(gsm_bts_hle_si(&rf->bts, tc, expected));
+        assert(!memcmp(rec->bytes + 10, expected, sizeof expected));
+        assert(rec->bytes[33] == (type[tc] <= 0x1a ? 0 : 0x2b));
+    }
+
+    // Failed reads leave the destination untouched. A missing cell
+    // cannot consume a pending report or advance the multiframe cursor.
+    memset(expected, 0x5a, sizeof expected);
+    assert(!dsp_radio_read_bcch(NULL, 0, expected));
+    assert(!dsp_radio_read_bcch(&svc.radio, 8, expected));
+    assert(!dsp_radio_read_bcch(&svc.radio, 0, NULL));
+    cobba_rf_bind_radio(&svc.radio, NULL);
+    assert(!dsp_radio_read_bcch(&svc.radio, 0, expected));
+    for (unsigned i = 0; i < sizeof expected; ++i) assert(expected[i] == 0x5a);
+    rom4_reset(&r, &svc);
+    r.radioPhase = ROM4_RP_SERVING_BCCH;
+    r.pagePchActive = 1;
+    r.reportsRemaining = 3;
+    r.bcchFrameValid = 1;
+    r.bcchFrameNumber = ROM4_HYPERFRAME - 51u;
+    rom4_rp_pump(&r, &svc);
+    assert(!mdi_queue_peek(&r.q) && r.reportsRemaining == 3);
+    assert(r.bcchFrameNumber == ROM4_HYPERFRAME - 51u);
+    assert(r.nextReportCycle == svc.clock.rtc_mono + ROM4_CYCLES_PER_FRAME);
+    cobba_rf_bind_radio(&svc.radio, rf);
+    svc.clock.rtc_mono = r.nextReportCycle;
+    rom4_rp_pump(&r, &svc);
+    const MdiRec *rec = mdi_queue_peek(&r.q);
+    assert(rec && rec->bytes[0] == 0x50 && rec->bytes[12] == 0x19);
+    assert(r.bcchFrameNumber == 0 && r.reportsRemaining == 2);
+}
+
 int main(void) {
+    test_hle_incoming();
     Rom4Dsp r;
     DspHostServices svc;
 
@@ -65,8 +121,7 @@ int main(void) {
     svc.mem.base = ring_mem;
     svc.mem.mask = 0xFFFFu;
     svc.irq.raise_fiq = noop_fiq;
-    // Real installed lab cell on the DCS1800 carrier, so the 0x80 SI path
-    // snapshots a coherent cell instead of faulting on a NULL RF port.
+    // Install the DCS1800 cell before asking the radio for BCCH data.
     static CobbaRfState rf_state;
     cobba_rf_state_init(&rf_state);
     {
@@ -77,16 +132,19 @@ int main(void) {
         inst.agch_tn = 1; inst.agch_subslot = 0; inst.agch_tsc = 5;
         inst.agch_arfcn = 600;
         inst.lab_carrier_override = 600;
-        CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(rf_state));
-        cobba_rf_install_bts_config(&cobba_owner, &inst);
+        CobbaRfOwner owner = cobba_rf_owner_from_state(&rf_state);
+        cobba_rf_install_bts_config(&owner, &inst);
     }
-    svc.radio.rf = &rf_state;
+    cobba_rf_bind_radio(&svc.radio, &rf_state);
     // Fake MDIRCV ring reads FULL (producer parked at the last slot, consumer at
     // the first), so the emitted 8B stays at the FIFO head for inspection.
     svc.fw.mdircv_tail = 0x100u;
     svc.fw.mdircv_head = 0x102u;
     ring_mem[0x100] = 0x00; ring_mem[0x101] = 0xE3;
     ring_mem[0x102] = 0x00; ring_mem[0x103] = 0x80;
+
+    check_broadcasts(svc, &rf_state);
+    test_rom6_bcch(svc, &rf_state.bts);
 
     // --- Serving level rises across rounds, flag always set ------------------
     for (unsigned round = 0; round < 3; ++round) {
@@ -191,6 +249,10 @@ int main(void) {
         const MdiRec *blk600 = mdi_queue_peek(&r.q);
         assert(blk600 != NULL && blk600->op == 0x80);
         assert(blk600->bytes[6] == 0x02 && blk600->bytes[7] == 0x58);
+        uint8_t filler[23];
+        gsm_bts_si3_l2(&rf_state.bts.cfg, filler);
+        assert(blk600->bytes[0] == 0x40 && blk600->bytes[33] == 0x2b);
+        assert(!memcmp(blk600->bytes + 10, filler, sizeof filler));
     }
 
     // --- 0x83 is live: ramps B2 up with syncs, C7/0001 once served -------

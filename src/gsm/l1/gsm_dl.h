@@ -123,6 +123,16 @@ void gsm_facch_encode_stages(const uint8_t l2_23bytes[23],
 #define GSM_TCH_FS_BURSTS 8u
 #define GSM_TCH_FS_BURST_BITS 114u
 
+/* Four traffic bursts advance the full-rate speech interleave by one
+ * group. A 26-frame multiframe has six groups, skipping frames 12 and 25.
+ * Callers choose the traffic burst that anchors their media timeline. */
+static inline uint32_t gsm_tch_fs_group_for_fn(uint32_t fn)
+{
+    const uint32_t phase = fn % 26u;
+    const uint32_t traffic = phase < 12u ? phase : phase - 1u;
+    return (fn / 26u) * 6u + traffic / 4u;
+}
+
 typedef struct GsmTchFsDecodeStats {
     unsigned bit_errors;
     unsigned tail_errors;

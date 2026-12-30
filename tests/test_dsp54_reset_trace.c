@@ -48,25 +48,6 @@ int main(void)
 {
     static const char expected[] =
         "[dsp54] DSPRESETCTRL 0x20002 <= 0x0001 (size 2) @dsp_steps=12k\n"
-        "[dsp54] WARM-BOOT block homes: 0xD80=0x0001(loader2?7726) "
-        "0xD00=0x0002(IVT?FC00) 0x926=0x0003(sched) | "
-        "bufA 0x900=0x0004 bufB 0xB00=0x0005\n"
-        "[dsp54] F00DUMP (DSP 0xF00..0xF5F, true DARAM):\n"
-        "  0x0F00: A000 A001 A002 A003 A004 A005 A006 A007\n"
-        "  0x0F08: A008 A009 A00A A00B A00C A00D A00E A00F\n"
-        "  0x0F10: A010 A011 A012 A013 A014 A015 A016 A017\n"
-        "  0x0F18: A018 A019 A01A A01B A01C A01D A01E A01F\n"
-        "  0x0F20: A020 A021 A022 A023 A024 A025 A026 A027\n"
-        "  0x0F28: A028 A029 A02A A02B A02C A02D A02E A02F\n"
-        "  0x0F30: A030 A031 A032 A033 A034 A035 A036 A037\n"
-        "  0x0F38: A038 A039 A03A A03B A03C A03D A03E A03F\n"
-        "  0x0F40: A040 A041 A042 A043 A044 A045 A046 A047\n"
-        "  0x0F48: A048 A049 A04A A04B A04C A04D A04E A04F\n"
-        "  0x0F50: A050 A051 A052 A053 A054 A055 A056 A057\n"
-        "  0x0F58: A058 A059 A05A A05B A05C A05D A05E A05F\n"
-        "[dsp54] F00DUMP also 0xD00..0xD0F (rehomed IVT?): "
-        "B000 B001 B002 B003 B004 B005 B006 B007 "
-        "B008 B009 B00A B00B B00C B00D B00E B00F\n"
         "[dsp54] DSPRST: WARM BOOT (release #2) -> 0xFF80, "
         "CPU reset + DARAM PRESERVED @dsp_steps=34k\n"
         "[dsp54] WARNING: loader1 NOT uploaded by the MCU "
@@ -75,9 +56,6 @@ int main(void)
         "(ModelProfile.dsp_hpi_alias_base) for this model.\n"
         "[dsp54] loader1 present from MCU STM upload "
         "(DSP[0xF00]=0xF7BB) — faithful\n"
-        "[dsp54] RELEASE header api_ram[0x7B..0x81] = "
-        "destA=1001 destB=1002 remHi=1003 remLo=1004 "
-        "mbox0=1005 mbox1=1006 len=1007\n"
         "[dsp54] DSPRST: DSP RELEASED (0x20002 bit0=1) "
         "-> reset vec 0xFF80 @dsp_steps=45k\n"
         "[dsp54] DSPRST: DSP HELD in reset (0x20002 bit0=0) "
@@ -109,20 +87,6 @@ int main(void)
     dsp54_reset_trace_emit(&event);
 
     memset(&event, 0, sizeof event);
-    event.kind = DSP54_RESET_TRACE_WARM_HOMES;
-    for (unsigned i = 0; i < DSP54_RESET_TRACE_WARM_HOME_WORDS; ++i)
-        event.warm_homes[i] = (uint16_t)(i + 1u);
-    dsp54_reset_trace_emit(&event);
-
-    memset(&event, 0, sizeof event);
-    event.kind = DSP54_RESET_TRACE_F00DUMP;
-    for (unsigned i = 0; i < DSP54_RESET_TRACE_F00_WORDS; ++i)
-        event.f00_words[i] = (uint16_t)(0xA000u + i);
-    for (unsigned i = 0; i < DSP54_RESET_TRACE_IVT_WORDS; ++i)
-        event.ivt_words[i] = (uint16_t)(0xB000u + i);
-    dsp54_reset_trace_emit(&event);
-
-    memset(&event, 0, sizeof event);
     event.kind = DSP54_RESET_TRACE_WARM_BOOT;
     event.dsp_steps = 34000u;
     event.release_count = 2;
@@ -136,12 +100,6 @@ int main(void)
 
     memset(&event, 0, sizeof event);
     event.kind = DSP54_RESET_TRACE_LOADER_PRESENT;
-    dsp54_reset_trace_emit(&event);
-
-    memset(&event, 0, sizeof event);
-    event.kind = DSP54_RESET_TRACE_RELEASE_HEADER;
-    for (unsigned i = 0; i < DSP54_RESET_TRACE_RELEASE_WORDS; ++i)
-        event.release_header[i] = (uint16_t)(0x1001u + i);
     dsp54_reset_trace_emit(&event);
 
     memset(&event, 0, sizeof event);

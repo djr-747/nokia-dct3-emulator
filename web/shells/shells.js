@@ -56,7 +56,11 @@ window.DCT3_SHELL_ALIASES = { "3390": "3310", "3395": "3310" };
 (function (v, p) {
   document.write('<scr' + 'ipt src="' + p + 'shells/render.js?v=' + v + '"></scr' + 'ipt>');
   document.write('<scr' + 'ipt src="' + p + 'shells/input.js?v=' + v + '"></scr' + 'ipt>');
+  document.write('<scr' + 'ipt src="' + p + 'shells/power.js?v=' + v + '"></scr' + 'ipt>');
+  document.write('<scr' + 'ipt src="' + p + 'shells/supply.js?v=' + v + '"></scr' + 'ipt>');
+  document.write('<scr' + 'ipt src="' + p + 'shells/pacing.js?v=' + v + '"></scr' + 'ipt>');
   document.write('<scr' + 'ipt src="' + p + 'shells/firmware-id.js?v=' + v + '"></scr' + 'ipt>');
+  document.write('<scr' + 'ipt src="' + p + 'shells/nvram.js?v=' + v + '"></scr' + 'ipt>');
   document.write('<scr' + 'ipt src="' + p + 'shells/nhm5.js?v=' + v + '"></scr' + 'ipt>');
   document.write('<scr' + 'ipt src="' + p + 'shells/slide.js?v=' + v + '"></scr' + 'ipt>');
   ["3310", "3410", "5210"].forEach(function (m) {

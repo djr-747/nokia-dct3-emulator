@@ -73,6 +73,10 @@ typedef struct Dsp54SynthTraceEvent {
     uint64_t generation;
 } Dsp54SynthTraceEvent;
 
+/* Bridge and formatter sample the presence of DSP54_SYNTHTRACE once,
+ * on the first routine query. Fault records bypass this switch. */
+int dsp54_synth_trace_routine_enabled(void);
+
 /* Format one copied event synchronously; no event pointer is retained. */
 void dsp54_synth_trace_emit(const Dsp54SynthTraceEvent *event);
 

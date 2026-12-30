@@ -23,6 +23,7 @@
 #ifdef DCT3_SDL
 
 #include <SDL.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -37,6 +38,7 @@
 #include "host/rf_sideband_queue.h"
 #include "host/pcm_input.h"   // host microphone -> codec-rate adapter
 #include "models/model.h"     // struct ModelProfile: lcd.width/height/banks
+#include "harness/handset_dump.h"
 #include "harness/harness.h"  // heap_shadow_used_d() — the clean heap-used accessor
 #include <mgba/internal/arm/arm.h>  // struct ARMCore: cycles
 #include "gui_rf_monitor.h"
@@ -1867,16 +1869,15 @@ static void gui_apply_key_command(Dct3Machine *mach, const GuiKeyCommand *key)
 
     if (key->bridge_raw >= 0) {
         machine_extui_key_event(mach, (uint8_t)key->bridge_raw, key->down);
+    } else if (key->special) {
+        emu_key_special(m, key->special, key->down);
     } else {
-        uint8_t *cols = key->special ? &m->keypad.special_cols : &m->keypad.norm_cols[key->row];
-        const uint8_t bit = key->special ? key->special : (uint8_t)(1u << key->col);
+        uint8_t *cols = &m->keypad.norm_cols[key->row];
+        const uint8_t bit = (uint8_t)(1u << key->col);
         if (key->down) *cols |= bit;
         else           *cols &= (uint8_t)~bit;
-
-        // Special and matrix interrupts differ across UIF and MAD models.
-        if (key->special && !m->keypad.uif_irq) m->irq_pending |= 0x01;
-        else mad2_keypad_irq(&m->keypad, m->mem, m->mem_mask,
-                             m->model ? m->model->mem.mmio_base : 0, &m->irq_pending);
+        mad2_keypad_irq(&m->keypad, m->mem, m->mem_mask,
+                        m->model ? m->model->mem.mmio_base : 0, &m->irq_pending);
     }
     if (!g_keylog)
         return;
@@ -1976,14 +1977,9 @@ static void gui_boot_hold_before_key(struct Mad2* m, long long step) {
         gui_release_boot_hold(m, step, "first user key");
 }
 
-// Flash+NVRAM dump (diag-panel button + F9): writes the live flash image and the
-// NVRAM/EEPROM partition to disk so a good provisioned state can be re-used as an
-// .fls (e.g. after a factory reset + re-registration). Paths from GUIDUMP=<prefix>
-// (default build/gui_dump): <prefix>.fls + <prefix>-nvram.bin. Bounds come from the
-// model profile; nothing is written when geometry is missing. No emulator state is
-// touched, so dumping mid-run is safe (a torn write mid-flash-program is the only
-// caveat — dump at idle/standby).
-static char g_dump_status[96] = "";
+// F9 captures flash at the current step. Dump at standby to avoid
+// recording a program operation in progress. The panel shows 28 characters.
+static const char *g_dump_status = "";
 static SDL_Rect g_dump_btn = { 0, 0, 0, 0 };
 static SDL_Rect g_charger_btn;
 static SDL_Rect g_jack_btn[3]; /* mono, stereo, line-in */
@@ -1995,46 +1991,33 @@ static void gui_toggle_charger(Dct3Machine *mach)
     gui_controls_manual(GUI_HOST_POWER);
     gui_change_supply(mach, !mach->mad2.ccont.charger_present);
 }
-static void gui_dump_flash(struct Mad2* m, long long step) {
-    const char* pre = getenv("GUIDUMP");
-    char fls[256], nvm[256];
-    if (!m || !m->mem || !m->model) {
-        snprintf(g_dump_status, sizeof g_dump_status, "dump: no mem/model");
-        fprintf(stderr, "[gui-dump] %s @step %lld\n", g_dump_status, step);
-        return;
+static void gui_dump_flash(const struct Mad2 *m, long long step) {
+    const char *prefix = getenv("GUIDUMP");
+    if (!prefix || !*prefix) prefix = "build/gui_dump";
+    HandsetDumpResult result = handset_dump(prefix, m && m->model ? &m->model->mem : NULL,
+                                             m ? m->mem : NULL, m ? (size_t)m->mem_mask + 1 : 0);
+    switch (result) {
+    case HANDSET_DUMP_FAILED:
+        g_dump_status = "Flash save failed";
+        fprintf(stderr, "[gui-dump] cannot save %s%s @step %lld (%s)\n",
+                prefix, HANDSET_FLASH_SUFFIX, step, strerror(errno));
+        break;
+    case HANDSET_DUMP_FLASH_ONLY:
+        g_dump_status = "Flash saved, EEPROM separate";
+        fprintf(stderr, "[gui-dump] saved %s%s @step %lld (flash only)\n",
+                prefix, HANDSET_FLASH_SUFFIX, step);
+        break;
+    case HANDSET_DUMP_NVRAM_FAILED:
+        g_dump_status = "Flash saved, NVRAM failed";
+        fprintf(stderr, "[gui-dump] saved %s%s @step %lld, cannot save %s%s (%s)\n",
+                prefix, HANDSET_FLASH_SUFFIX, step, prefix, HANDSET_NVRAM_SUFFIX, strerror(errno));
+        break;
+    case HANDSET_DUMP_FLASH_AND_NVRAM:
+        g_dump_status = "Flash and NVRAM saved";
+        fprintf(stderr, "[gui-dump] saved %s%s and %s%s @step %lld\n",
+                prefix, HANDSET_FLASH_SUFFIX, prefix, HANDSET_NVRAM_SUFFIX, step);
+        break;
     }
-    uint32_t fb = m->model->mem.flash_base, fs = m->model->mem.flash_size;
-    uint32_t eb = m->model->mem.eeprom_base, es = m->model->mem.eeprom_size;
-    uint32_t mem_end = m->mem_mask + 1u;
-    if (!fb || !fs || fb + fs < fb || fb + fs > mem_end) {
-        snprintf(g_dump_status, sizeof g_dump_status, "dump: bad flash geometry");
-        fprintf(stderr, "[gui-dump] %s @step %lld\n", g_dump_status, step);
-        return;
-    }
-    snprintf(fls, sizeof fls, "%s.fls", (pre && *pre) ? pre : "build/gui_dump");
-    snprintf(nvm, sizeof nvm, "%s-nvram.bin", (pre && *pre) ? pre : "build/gui_dump");
-    FILE* f = fopen(fls, "wb");
-    if (!f) {
-        snprintf(g_dump_status, sizeof g_dump_status, "dump: cannot write %s", fls);
-        fprintf(stderr, "[gui-dump] %s @step %lld\n", g_dump_status, step);
-        return;
-    }
-    size_t wn = fwrite(m->mem + fb, 1, fs, f);
-    fclose(f);
-    int ok = (wn == fs);
-    // NVRAM slice is best-effort (some profiles leave eeprom bounds zero).
-    if (ok && eb && es && eb + es >= eb && eb + es <= mem_end) {
-        f = fopen(nvm, "wb");
-        if (f) { ok = (fwrite(m->mem + eb, 1, es, f) == es); fclose(f); }
-        else ok = 0;
-    }
-    if (ok)
-        snprintf(g_dump_status, sizeof g_dump_status, "dumped %s + nvram @step %lld",
-                 fls, step);
-    else
-        snprintf(g_dump_status, sizeof g_dump_status, "dump FAILED @step %lld", step);
-    fprintf(stderr, "[gui-dump] %s (flash %uKB%s)\n", g_dump_status,
-            fs / 1024u, (eb && es) ? "+nvram" : "");
 }
 
 // Key+network timeline dump (diag-panel button): writes the always-on

@@ -33,11 +33,11 @@ const ModelProfile model_8250 = {
     },
     .keypad = {
         // NSM Family-A keypad, shared with the 8850. 8250 is a candybar (no slide).
-        .power_special_cols = 0x02,
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
-        .scan = KP_SCAN_DIR_AWARE,
+        .scan = KP_SCAN_DIR_AWARE_ROW0,
         .uif_irq = 1,
     },
     // Factory identity — MINTED, pinned; see tools/dct3_identity.py and
@@ -60,8 +60,9 @@ const ModelProfile model_8250 = {
         .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
         .pack = DCT3_BATTERY_PACK_BLB2_650,
     },
-    .ccont_poweron_int = 0x02, // RM7LD power key S330 signals CCONT PWRONX.
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX, // RM7LD power key S330 signals CCONT PWRONX.
     .asic = {
+        .has_irda = 1,
         .irq_sources = 16,
     },
     .fw = {

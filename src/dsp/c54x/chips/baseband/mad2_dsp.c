@@ -163,10 +163,24 @@ static void port_limit(Mad2Dsp *chip, C54 *cpu)
     }
 }
 
+/* The 6110 and 8210 agree on SWWSR timing. Only the 8210 has
+ * measured low-byte port aliases. Keep full addresses on ROM4. */
+static uint16_t port_address(const Mad2Dsp *chip, uint16_t address)
+{
+    return chip->image.die == MAD2_DSP_ROM6 ? (uint8_t)address : address;
+}
+
+static unsigned port_wait(const Mad2Dsp *chip)
+{
+    return (chip->data[SWWSR] >> 12) & 7;
+}
+
 static uint16_t port_read(void *context, C54 *cpu, uint16_t address)
 {
     Mad2Dsp *chip = context;
     Mad2DspPorts *ports = &chip->ports;
+    c54_wait(cpu, 1 + port_wait(chip));
+    address = port_address(chip, address);
     uint16_t value = ports->read ? ports->read(ports->opaque, address, cpu->pc)
                                  : chip->bus.open_io;
     port_limit(chip, cpu);
@@ -177,28 +191,13 @@ static void port_write(void *context, C54 *cpu, uint16_t address, uint16_t value
 {
     Mad2Dsp *chip = context;
     Mad2DspPorts *ports = &chip->ports;
-    if (ports->write)
-        ports->write(ports->opaque, address, value, cpu->pc);
-    port_limit(chip, cpu);
-}
-
-/* Measured on the 8210 at both SWWSR=2000 and 7fff. The low byte
- * selects the peripheral. A posted write blocks the next transfer,
- * with an additional turnaround clock if it is a read. */
-static uint16_t rom6_input(void *context, C54 *cpu, uint16_t address)
-{
-    Mad2Dsp *chip = context;
-    c54_wait(cpu, 1 + ((chip->data[SWWSR] >> 12) & 7));
-    return port_read(chip, cpu, (uint8_t)address);
-}
-
-static void rom6_output(void *context, C54 *cpu, uint16_t address, uint16_t value)
-{
-    Mad2Dsp *chip = context;
     c54_wait(cpu, 1);
-    chip->bus.io_write_at = cpu->cycles + 2 + ((chip->data[SWWSR] >> 12) & 7);
+    /* A posted write holds the bus one clock longer for a read. */
+    chip->bus.io_write_at = cpu->cycles + 2 + port_wait(chip);
     chip->bus.io_read_at = chip->bus.io_write_at + 1;
-    port_write(chip, cpu, (uint8_t)address, value);
+    if (ports->write)
+        ports->write(ports->opaque, port_address(chip, address), value, cpu->pc);
+    port_limit(chip, cpu);
 }
 
 static uint16_t rom6_final_read(void *context, C54 *cpu, uint16_t address);
@@ -209,20 +208,18 @@ static const struct {
     void (*fetch)(void *, uint32_t);
     uint16_t (*read)(void *, C54 *, uint32_t);
     void (*write)(void *, C54 *, uint32_t, uint16_t);
-    uint16_t (*input)(void *, C54 *, uint16_t);
-    void (*output)(void *, C54 *, uint16_t, uint16_t);
     uint16_t (*final_read)(void *, C54 *, uint16_t);
     void (*power_on)(Mad2Dsp *);
     unsigned max_words, overlay_limit;
 } dies[] = {
     [MAD2_DSP_ROM4] = {
         .fetch = rom4_fetch, .read = rom4_read, .write = rom4_write,
-        .input = port_read, .output = port_write, .power_on = rom4_power_on,
+        .power_on = rom4_power_on,
         .max_words = 4 * 65536, .overlay_limit = MAD2_PRAM_FIRST,
     },
     [MAD2_DSP_ROM6] = {
         .fetch = rom6_fetch, .read = rom6_read, .write = write_overlay,
-        .input = rom6_input, .output = rom6_output, .final_read = rom6_final_read,
+        .final_read = rom6_final_read,
         .power_on = rom6_power_on, .max_words = 2 * 65536, .overlay_limit = BANK_START,
     },
 };
@@ -297,8 +294,19 @@ static uint16_t read_data(void *context, C54 *cpu, uint16_t address)
         return value;
     if (mad2_serial_address(address))
         return mad2_serial_read(&chip->serial[address >= MAD2_SP1], address & 3);
-    if (address == CLKMD)
-        return dsp_pll_read(&chip->pll, cpu->cycles);
+    if (address == SWWSR && chip->image.die == MAD2_DSP_ROM4)
+        c54_wait(cpu, 1);
+    if (address == CLKMD) {
+        uint64_t sample = cpu->cycles;
+        if (chip->image.die == MAD2_DSP_ROM4) {
+            /* NSE-3 rx_ramp. A read costs one extra clock and returns
+             * the count before the current countdown edge. */
+            c54_wait(cpu, 1);
+            if (sample)
+                --sample;
+        }
+        return dsp_pll_read(&chip->pll, sample);
+    }
     if (address >= DSP_TIM && address <= DSP_TCR)
         return dsp_timer_port_read(&chip->timer, cpu, address);
     uint32_t offset = (uint32_t)address - chip->image.drom_first;
@@ -337,6 +345,8 @@ static void write_data(void *context, C54 *cpu, uint16_t address, uint16_t value
         write_ram(chip, address, value);
         return;
     }
+    if (address == SWWSR && chip->image.die == MAD2_DSP_ROM4)
+        c54_wait(cpu, 1);
     if (address == CLKMD) {
         write_clock(chip, value);
         return;
@@ -375,8 +385,8 @@ void mad2_dsp_rebind(Mad2Dsp *chip)
     chip->bus.fetch.count = 0;
     chip->bus.map_fetch = dies[chip->image.die].fetch;
     chip->bus.read_program = dies[chip->image.die].read;
-    chip->bus.read_io = dies[chip->image.die].input;
-    chip->bus.write_io = dies[chip->image.die].output;
+    chip->bus.read_io = port_read;
+    chip->bus.write_io = port_write;
     chip->bus.write_program = dies[chip->image.die].write;
     chip->bus.read_data = read_data;
     chip->bus.read_final = dies[chip->image.die].final_read;
@@ -408,6 +418,25 @@ void mad2_dsp_reset(Mad2Dsp *chip)
     mad2_dsp_rebind(chip);
 }
 
+/* Both the first insertion and a restart after removing the supply
+ * begin with the die's cold memory, before any MCU loader writes. */
+static void power_on(Mad2Dsp *chip, Mad2DspImage image,
+                     Mad2DspPorts ports, Mad2DspStores stores)
+{
+    memset(chip, 0, sizeof *chip);
+    chip->image = image;
+    chip->ports = ports;
+    chip->stores = stores;
+    if (dies[image.die].power_on)
+        dies[image.die].power_on(chip);
+    mad2_dsp_reset(chip);
+}
+
+void mad2_dsp_power_cycle(Mad2Dsp *chip)
+{
+    power_on(chip, chip->image, chip->ports, chip->stores);
+}
+
 bool mad2_dsp_init(Mad2Dsp *chip, const Mad2DspImage *image)
 {
     if (!chip || !image || !image->program || (unsigned)image->die >= sizeof dies / sizeof dies[0] ||
@@ -417,11 +446,7 @@ bool mad2_dsp_init(Mad2Dsp *chip, const Mad2DspImage *image)
         image->drom_first > 65536u || image->drom_words > 65536u - image->drom_first ||
         (!!image->drom != !!image->drom_words))
         return false;
-    memset(chip, 0, sizeof(*chip));
-    chip->image = *image;
-    if (dies[image->die].power_on)
-        dies[image->die].power_on(chip);
-    mad2_dsp_reset(chip);
+    power_on(chip, *image, (Mad2DspPorts){0}, (Mad2DspStores){0});
     return true;
 }
 

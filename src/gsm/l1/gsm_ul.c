@@ -2,6 +2,7 @@
 
 #include "gsm/l1/gsm_ul.h"
 #include "gsm/l1/gsm_dl.h"
+#include "gsm/l1/gsm_softbit.h"
 
 #include <limits.h>
 #include <string.h>
@@ -12,16 +13,6 @@ static uint32_t gsm_ul_expected_burst_fn(uint32_t block_fn,
                                          unsigned lane)
 {
     return (block_fn + lane) % GSM_FN_MODULUS;
-}
-
-static unsigned branch_cost(int8_t sample, unsigned expected)
-{
-    int value = sample;
-
-    /* Positive soft values favour zero; negative values favour one. */
-    if (expected == 0u)
-        return value < 0 ? (unsigned)-value : 0u;
-    return value > 0 ? (unsigned)value : 0u;
 }
 
 /* FIRE parity: 40-bit LFSR as a masked uint64 (bit i = old reg[i]);
@@ -191,8 +182,8 @@ static void viterbi_decode(const int8_t *coded, unsigned steps, uint8_t *uncoded
     for (unsigned step = 0; step < steps; step++) {
         unsigned pair_cost[4];
         for (unsigned pair = 0; pair < 4u; pair++)
-            pair_cost[pair] = branch_cost(coded[2u * step], pair >> 1) +
-                              branch_cost(coded[2u * step + 1u], pair & 1u);
+            pair_cost[pair] = gsm_softbit_cost(coded[2u * step], pair >> 1) +
+                              gsm_softbit_cost(coded[2u * step + 1u], pair & 1u);
         for (unsigned state = 0; state < STATES; state++)
             next[state] = inf;
 

@@ -64,7 +64,7 @@ static void submit_target_facch(const uint8_t l2[GSM_UL_L2_BYTES],
         uint64_t now = (uint64_t)(base_fn + lane_offset[lane]) *
                        5000u * 12u;
         CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner, now, NULL);
+        cobba_rf_master_cycle(&cobba_owner, now);
         publish_control_bits(current, coded[lane],
                              lane < 4u ? 0x0400u : 0x0200u);
         timing = timing_at(now);
@@ -292,7 +292,7 @@ static void test_pending_tch_facch_real_iq_receive(void)
     for (unsigned lane = 0u; lane < 8u; ++lane) {
         uint64_t now = (uint64_t)(26u + lane_offset[lane]) * 5000u * 12u;
         CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner, now, NULL);
+        cobba_rf_master_cycle(&cobba_owner, now);
         publish_facch_lane(current, lane, lane < 4u ? 0x0400u : 0x0200u);
         timing = timing_at(now);
         CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&g_test_rf_state);

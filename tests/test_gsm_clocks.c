@@ -10,7 +10,26 @@
 
 #include "gsm/radio/clocks.h"
 
+static void test_frame_order(void)
+{
+    const uint32_t end = 2715647u, half = 1357824u;
+    assert(gsm_fn_strictly_after(0, end));
+    assert(!gsm_fn_strictly_after(end, 0));
+    assert(!gsm_fn_strictly_after(0, 0));
+    assert(!gsm_fn_strictly_after(end, end));
+    assert(gsm_fn_strictly_after(half - 1u, 0));
+    assert(!gsm_fn_strictly_after(half, 0));
+    assert(!gsm_fn_strictly_after(0, half));
+    assert(!gsm_fn_strictly_after(half + 1u, 0));
+    assert(gsm_fn_strictly_after(0, half + 1u));
+    assert(!gsm_fn_strictly_after(end + 1u, end));
+    assert(!gsm_fn_strictly_after(1, end + 1u));
+    assert(!gsm_fn_strictly_after(UINT32_MAX, 0));
+    assert(!gsm_fn_strictly_after(0, UINT32_MAX));
+}
+
 int main(void) {
+    test_frame_order();
     McuCycles m0 = { 0u };
     assert(mcu_to_air_qs(m0).qs == 0u);
     McuCycles m11 = { 11u };

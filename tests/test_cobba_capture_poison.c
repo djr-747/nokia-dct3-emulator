@@ -95,7 +95,7 @@ static void poison_advance_to_airframe(uint32_t frame)
     const uint64_t air = (uint64_t)frame * 5000u + 700u;
 
     CobbaRfOwner cycle_owner = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_master_cycle(&cycle_owner, poison_cycle_for(air), NULL);
+    cobba_rf_master_cycle(&cycle_owner, poison_cycle_for(air));
 }
 
 static void poison_advance_to_burst(void)

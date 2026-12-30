@@ -48,11 +48,8 @@ const ModelProfile model_6210 = {
         // Scan = DIR_AWARE: RAW_READ 0x4F84C8 writes DIR 0xE0 to I/O 0xA8, reads col 0x2A, isolates
         // the active row. uif_irq=1: the ISR saves/acks IM_C (I/O 0x6B) — the source-decode hallmark.
         // The Navi-roller is a separate rotary encoder (not in the matrix) — KK_WHEEL_* unmapped.
-        // power_special_cols: the firmware SPEC table @0x2869D4 decodes POWER (0x0D) at special-scan
-        // bit4 (raw 0x84 → mask 0x10). Kept at 0x02 (the 5110/3310 neighbour value) because cold
-        // power-on is driven by the reason chain, NOT this special-scan, so 0x02 is not load-bearing;
-        // 0x10 is the strictly-faithful mask if the held-power special-scan path is ever exercised.
-        .power_special_cols = 0x02,
+        // The fifth dedicated key is power (raw 0x84).
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,    // GUI visual layout only (2 soft keys + send/end + vol present)
         .lines   = keylines_nsm_a,    // shared MAD2 (row,col) table — content == 6210 KEYMAP_NORM
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
@@ -87,6 +84,7 @@ const ModelProfile model_6210 = {
     },
     .audio_connector = DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM,
     .asic = {
+        .has_irda = 1, .irda_vr1_sw = 1,
         .irq_sources = 8,
         .hookdet_mask = 0x02,
         .headdet_mask = 0x04,
@@ -101,7 +99,9 @@ const ModelProfile model_6210 = {
     },
     // SD4 V19 sheets 2 and 5 connect S402 to CCONT PWRONX and to the
     // keypad through V400. A cold GUI boot represents pressing S402.
-    .ccont_poweron_int = 0x02,
+    // Bit 0 is the persistent CCONT ready status sampled by the
+    // clock record check. Bit 1 is the independent PWRONX cause.
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX,
     .fw = {
         // HW-fixed MAD2 HPI mailbox / MDIRCV (shared across MAD2 DCT3).
         .cobba        = 0x000100E0u,

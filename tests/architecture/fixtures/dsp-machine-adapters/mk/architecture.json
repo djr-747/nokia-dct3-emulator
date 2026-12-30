@@ -1,0 +1,20 @@
+{
+  "components": [
+    {
+      "id": "dsp-hle",
+      "paths": ["src/dsp/hle/*.c"],
+      "exports": [],
+      "may_depend_on": [],
+      "forbidden_identifiers": ["Mad2"],
+      "forbidden_calls": []
+    },
+    {
+      "id": "dsp-contract",
+      "paths": ["src/dsp/host/*.h"],
+      "exports": [],
+      "may_depend_on": [],
+      "forbidden_identifiers": ["Mad2"],
+      "forbidden_calls": []
+    }
+  ]
+}

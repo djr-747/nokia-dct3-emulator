@@ -44,28 +44,6 @@ void rf_tx_emission_note(CobbaRadio *radio, uint64_t start_cycle,
     event->steal_mask = steal_mask;
 }
 
-/* TX records are bound to the current BTS IA generation at P39 commit.  A
- * monitor or scheduler must not recover the tuple from the native MDI mirror. */
-static const GsmBtsRxAssignment *rf_tx_sched_active_assignment(
-    const GsmBtsState *bts, const CobbaRadio *radio)
-{
-    const GsmBtsRxAssignment *a;
-
-    if (!bts || !radio)
-        return NULL;
-    a = &radio->rx_assignment;
-    if (!bts->frozen || !a->valid || !a->locked || !a->config_frozen ||
-        !a->generation || !a->config_epoch || a->config_epoch != bts->epoch ||
-        a->generation != bts->assignment_generation || !a->source_seq ||
-        !a->transaction_seq || a->tn >= 8u || a->tsc >= 8u ||
-        a->arfcn == 0u || a->arfcn > 1023u || a->bsic >= 64u ||
-        !((a->channel_type == 1u && a->subslot == 0u) ||
-          (a->channel_type >= 4u && a->channel_type <= 15u &&
-           a->subslot < 8u)))
-        return NULL;
-    return a;
-}
-
 static int rf_tx_schedule_reject_on(
     GsmBtsState *bts, CobbaRadio *radio, CobbaObserverState *obs,
     const CobbaRfTxLaneRecord *record, CobbaRfTxScheduler *scheduler,
@@ -135,7 +113,7 @@ static int rf_tx_air_enqueue_impl(
             emit_channel = &target_channel;
         }
     } else {
-        assignment = rf_tx_sched_active_assignment(bts, radio);
+        assignment = rf_tx_active_assignment(bts, radio);
         if (!assignment ||
             pending->record.config_epoch != assignment->generation)
             return rf_tx_schedule_reject(
@@ -775,7 +753,7 @@ static int rf_tx_schedule_record_impl(
     if (record->stream)
         return rf_tx_schedule_target_record(
             bts, radio, obs, record, timing, monitor, channel);
-    assignment = rf_tx_sched_active_assignment(bts, radio);
+    assignment = rf_tx_active_assignment(bts, radio);
     if (!assignment)
         return rf_tx_schedule_reject(bts, radio, obs, record,
                                      COBBA_RF_TX_REASON_NO_CONFIG);
@@ -942,7 +920,7 @@ int rf_tx_schedule_diagnostic_xcch(
         for (unsigned bit = 0u; bit < 114u; ++bit)
             if (lanes[i][bit] > 1u)
                 return -1;
-    assignment = rf_tx_sched_active_assignment(bts, radio);
+    assignment = rf_tx_active_assignment(bts, radio);
     if (!assignment || assignment->channel_type == 1u ||
         assignment->generation != assignment_generation ||
         assignment->config_epoch != assignment_config_epoch ||

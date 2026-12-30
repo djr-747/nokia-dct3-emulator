@@ -66,12 +66,28 @@ typedef struct ModelDspBoard {
     uint8_t external_identity_format;
 } ModelDspBoard;
 
-/* Both late boards drive receive events through the PA09 comparator.
- * The serial synthesizer behind their timed output is different. */
+/* P09 and COBBA reset wiring belong to the RF board. NSE-3 showed
+ * a flag at +110 even when P03 closed at that count. Both measured
+ * 8210 assemblies polled at +113. SUMMA timing remains unmeasured. */
+typedef struct Dsp54RfReceiveClock {
+    uint8_t p09;
+    uint8_t first_block_qs;
+    uint16_t reset_release_mask;
+} Dsp54RfReceiveClock;
+
+static inline Dsp54RfReceiveClock dsp54_rf_receive_clock(Dsp54RfTopology topology)
+{
+    switch (topology) {
+    case DSP54_RF_TOPOLOGY_PLUSSA_CRFU: return (Dsp54RfReceiveClock){ 1, 110, 0x0020 };
+    case DSP54_RF_TOPOLOGY_HAGAR:       return (Dsp54RfReceiveClock){ 1, 113, 0x0010 };
+    case DSP54_RF_TOPOLOGY_SUMMA_CRFU3: return (Dsp54RfReceiveClock){ 1,   0, 0 };
+    default:                            return (Dsp54RfReceiveClock){ 0,   0, 0 };
+    }
+}
+
 static inline int dsp54_rf_topology_has_pa09(Dsp54RfTopology topology)
 {
-    return topology == DSP54_RF_TOPOLOGY_HAGAR ||
-           topology == DSP54_RF_TOPOLOGY_SUMMA_CRFU3;
+    return dsp54_rf_receive_clock(topology).p09;
 }
 
 #endif /* DCT3_DSP54_MODEL_CONTRACT_H */

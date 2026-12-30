@@ -21,6 +21,7 @@ extern "C" {
 #endif
 
 #define GSM_BTS_SI_L2_BYTES 23u
+#define GSM_BTS_SI2_RACH_OFFSET 20u
 #define GSM_BTS_CBCH_TN 3u
 #define GSM_BTS_CBCH_BLOCKS 4u
 

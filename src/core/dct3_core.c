@@ -9,6 +9,7 @@
 // is big-endian; the vendored fetch macros are set to BE accordingly).
 
 #include "core/dct3_core.h"
+#include "core/dct3_clock.h"
 #include "core/mad_arm_boot.h"
 
 #include <stdlib.h>
@@ -153,11 +154,6 @@ static inline void io_wr(DCT3Core* c, uint32_t addr, int size, uint32_t v) {
     }
 }
 
-// Fire the read trace hook (loads only, opt-in) with the delivered value.
-static inline void trace_rd(DCT3Core* c, uint32_t addr, int size, uint32_t value) {
-    if (c->mem_trace && c->mem_trace_reads)
-        c->mem_trace(c->mem_trace_ctx, instr_pc(&c->cpu), addr, size, value, value, 0);
-}
 static inline bool sram_address(uint32_t addr)
 {
     /* External SRAM occupies bank 1, selected by A23..A20. */
@@ -192,51 +188,72 @@ static uint32_t mem_load32(struct ARMCore* cpu, uint32_t address, int* cycles) {
     uint32_t value = ram_rd32(c, address);
     unsigned rot = (address & 3u) << 3;   // ARMv4 unaligned LDR rotate
     if (rot) value = (value >> rot) | (value << (32 - rot));
-    value = io_rd(c, address, 4, value);
-    trace_rd(c, address, 4, value);
-    return value;
+    return io_rd(c, address, 4, value);
 }
 static uint32_t mem_load16(struct ARMCore* cpu, uint32_t address, int* cycles) {
     DCT3Core* c = CORE(cpu);
     if (cycles) *cycles += transfer_periods(c, address, 2);
-    uint32_t value = io_rd(c, address, 2, ram_rd16(c, address));
-    trace_rd(c, address, 2, value);
-    return value;
+    return io_rd(c, address, 2, ram_rd16(c, address));
 }
 static uint32_t mem_load8(struct ARMCore* cpu, uint32_t address, int* cycles) {
     DCT3Core* c = CORE(cpu);
     if (cycles) *cycles += transfer_periods(c, address, 1);
-    uint32_t value = io_rd(c, address, 1, ram_rd8(c, address));
-    trace_rd(c, address, 1, value);
-    return value;
+    return io_rd(c, address, 1, ram_rd8(c, address));
 }
 static void mem_store32(struct ARMCore* cpu, uint32_t address, int32_t value, int* cycles) {
     // The ISA store post-body already includes the first data cycle.
     DCT3Core* c = CORE(cpu);
     if (cycles) *cycles += transfer_periods(c, address, 4) - 1;
-    if (c->mem_trace)
-        c->mem_trace(c->mem_trace_ctx, instr_pc(&c->cpu), address, 4,
-                     ram_rd32(c, address), (uint32_t)value, 1);
     if (!in_io2(c, address) && !boot_address(c, address)) ram_wr32(c, address, (uint32_t)value);
     io_wr(c, address, 4, (uint32_t)value);
 }
 static void mem_store16(struct ARMCore* cpu, uint32_t address, int16_t value, int* cycles) {
     DCT3Core* c = CORE(cpu);
     if (cycles) *cycles += transfer_periods(c, address, 2) - 1;
-    if (c->mem_trace)
-        c->mem_trace(c->mem_trace_ctx, instr_pc(&c->cpu), address, 2,
-                     ram_rd16(c, address), (uint16_t)value, 1);
     if (!in_io2(c, address) && !boot_address(c, address)) ram_wr16(c, address, (uint16_t)value);
     io_wr(c, address, 2, (uint16_t)value);
 }
 static void mem_store8(struct ARMCore* cpu, uint32_t address, int8_t value, int* cycles) {
     DCT3Core* c = CORE(cpu);
     if (cycles) *cycles += transfer_periods(c, address, 1) - 1;
-    if (c->mem_trace)
-        c->mem_trace(c->mem_trace_ctx, instr_pc(&c->cpu), address, 1,
-                     ram_rd8(c, address), (uint8_t)value, 1);
     if (!in_io2(c, address) && !boot_address(c, address)) ram_wr8(c, address, (uint8_t)value);
     io_wr(c, address, 1, (uint8_t)value);
+}
+
+// The observer is installed between instructions. Plain handlers never
+// consult it or read the old contents of a store destination.
+static uint32_t trace_read(DCT3Core* c, uint32_t addr, int size, uint32_t value) {
+    c->mem_trace(c->mem_trace_ctx, instr_pc(&c->cpu), addr, size, value, value, 0);
+    return value;
+}
+
+static uint32_t traced_load32(struct ARMCore* cpu, uint32_t addr, int* cycles) {
+    return trace_read(CORE(cpu), addr, 4, mem_load32(cpu, addr, cycles));
+}
+static uint32_t traced_load16(struct ARMCore* cpu, uint32_t addr, int* cycles) {
+    return trace_read(CORE(cpu), addr, 2, mem_load16(cpu, addr, cycles));
+}
+static uint32_t traced_load8(struct ARMCore* cpu, uint32_t addr, int* cycles) {
+    return trace_read(CORE(cpu), addr, 1, mem_load8(cpu, addr, cycles));
+}
+
+static void traced_store32(struct ARMCore* cpu, uint32_t addr, int32_t value, int* cycles) {
+    DCT3Core* c = CORE(cpu);
+    c->mem_trace(c->mem_trace_ctx, instr_pc(cpu), addr, 4,
+                 ram_rd32(c, addr), (uint32_t)value, 1);
+    mem_store32(cpu, addr, value, cycles);
+}
+static void traced_store16(struct ARMCore* cpu, uint32_t addr, int16_t value, int* cycles) {
+    DCT3Core* c = CORE(cpu);
+    c->mem_trace(c->mem_trace_ctx, instr_pc(cpu), addr, 2,
+                 ram_rd16(c, addr), (uint16_t)value, 1);
+    mem_store16(cpu, addr, value, cycles);
+}
+static void traced_store8(struct ARMCore* cpu, uint32_t addr, int8_t value, int* cycles) {
+    DCT3Core* c = CORE(cpu);
+    c->mem_trace(c->mem_trace_ctx, instr_pc(cpu), addr, 1,
+                 ram_rd8(c, addr), (uint8_t)value, 1);
+    mem_store8(cpu, addr, value, cycles);
 }
 
 // Starting address for an LDM/STM block. The lowest-numbered register always
@@ -255,19 +272,28 @@ static uint32_t lsm_writeback(uint32_t base, int count, enum LSMDirection dir) {
     return (dir & LSM_D) ? base - (uint32_t)count * 4 : base + (uint32_t)count * 4;
 }
 
-static uint32_t mem_loadMultiple(struct ARMCore* cpu, uint32_t base, int mask,
-                                 enum LSMDirection dir, int* cycles) {
+// LDM aligns the bus transfer without scalar LDR rotation. Deliver the
+// original address to the observer before a PC load changes the pipeline.
+static uint32_t load_block_word(DCT3Core* c, uint32_t addr) {
+    return io_rd(c, addr & ~3u, 4, ram_rd32(c, addr));
+}
+
+static uint32_t traced_block_word(DCT3Core* c, uint32_t addr) {
+    return trace_read(c, addr, 4, load_block_word(c, addr));
+}
+
+// Specialise both block loops at their call sites. The word operation is
+// a compile-time choice, independent of the current observer state.
+static inline __attribute__((always_inline))
+uint32_t load_multiple(struct ARMCore* cpu, uint32_t base, int mask,
+                       enum LSMDirection dir, int* cycles,
+                       uint32_t (*word)(DCT3Core*, uint32_t)) {
     DCT3Core* c = CORE(cpu);
     int count = __builtin_popcount((unsigned)(mask & 0xFFFF));
     uint32_t addr = lsm_start(base, count, dir);
     for (int i = 0; i < 16; ++i) {
         if (mask & (1 << i)) {
-            // Each block word uses the device/read-observer path, like LDR.
-            // Keep LDM's aligned backing read (no scalar-LDR rotation) and
-            // trace before assigning PC; the ISA's POST_BODY reloads it.
-            uint32_t value = io_rd(c, addr & ~3u, 4, ram_rd32(c, addr));
-            trace_rd(c, addr, 4, value);
-            cpu->gprs[i] = (int32_t)value;
+            cpu->gprs[i] = (int32_t)word(c, addr);
             if (cycles) *cycles += transfer_periods(c, addr, 4);
             addr += 4;
         }
@@ -275,32 +301,44 @@ static uint32_t mem_loadMultiple(struct ARMCore* cpu, uint32_t base, int mask,
     return lsm_writeback(base, count, dir);
 }
 
-static uint32_t mem_storeMultiple(struct ARMCore* cpu, uint32_t base, int mask,
-                                  enum LSMDirection dir, int* cycles) {
+static inline __attribute__((always_inline))
+uint32_t store_multiple(struct ARMCore* cpu, uint32_t base, int mask,
+                        enum LSMDirection dir, int* cycles,
+                        void (*word)(struct ARMCore*, uint32_t, int32_t, int*)) {
     DCT3Core* c = CORE(cpu);
     int count = __builtin_popcount((unsigned)(mask & 0xFFFF));
     uint32_t addr = lsm_start(base, count, dir);
     if (cycles && count && c->timed_fetch) *cycles -= 1;  // STM's shared post-body
     for (int i = 0; i < 16; ++i) {
         if (mask & (1 << i)) {
-            // STM is N×STR: each word must take the SAME path as mem_store32 — write RAM (unless the
-            // device owns it, in_io2) AND dispatch to the platform io_write. The old code wrote RAM
-            // ONLY, so an STM into a device register never reached the handler. That silently lost the
-            // MCU's 32-bit STM upload of the DSP loader into the HPI window (PC 0x2936F4
-            // `stmia r1!,{r3-r12}` → 0x10E00): the bytes hit raw RAM, not the DSP DARAM the window
-            // maps to. (STR/STRH already dispatched, which is why only the STM-staged loader was lost.)
-            // Keep optional memory observers equivalent to STR as well. In particular, a disabled
-            // observer must add no RAM reads or callback work to the normal store path.
-            if (c->mem_trace)
-                c->mem_trace(c->mem_trace_ctx, instr_pc(&c->cpu), addr, 4,
-                             ram_rd32(c, addr), (uint32_t)cpu->gprs[i], 1);
-            if (!in_io2(c, addr) && !boot_address(c, addr)) ram_wr32(c, addr, (uint32_t)cpu->gprs[i]);
-            io_wr(c, addr, 4, (uint32_t)cpu->gprs[i]);
+            // Like STR, each word must reach device-owned flash and HPI.
+            // STM accounts for its cycles here, once per transferred word.
+            word(cpu, addr, cpu->gprs[i], NULL);
             if (cycles) *cycles += transfer_periods(c, addr, 4);
             addr += 4;
         }
     }
     return lsm_writeback(base, count, dir);
+}
+
+static uint32_t mem_loadMultiple(struct ARMCore* cpu, uint32_t base, int mask,
+                                 enum LSMDirection dir, int* cycles) {
+    return load_multiple(cpu, base, mask, dir, cycles, load_block_word);
+}
+
+static uint32_t traced_loadMultiple(struct ARMCore* cpu, uint32_t base, int mask,
+                                    enum LSMDirection dir, int* cycles) {
+    return load_multiple(cpu, base, mask, dir, cycles, traced_block_word);
+}
+
+static uint32_t mem_storeMultiple(struct ARMCore* cpu, uint32_t base, int mask,
+                                  enum LSMDirection dir, int* cycles) {
+    return store_multiple(cpu, base, mask, dir, cycles, mem_store32);
+}
+
+static uint32_t traced_storeMultiple(struct ARMCore* cpu, uint32_t base, int mask,
+                                     enum LSMDirection dir, int* cycles) {
+    return store_multiple(cpu, base, mask, dir, cycles, traced_store32);
 }
 
 static int32_t mem_stall(struct ARMCore* cpu, int32_t wait) {
@@ -365,17 +403,8 @@ void dct3_map_arm_boot_rom(DCT3Core *core, bool mapped) {
 
 static void irq_reset(struct ARMCore* cpu) { (void)cpu; }
 
-// No scheduled devices yet: push the next event far out so ARMRun's event loop
-// (`while (cycles >= nextEvent) processEvents`) terminates after one call.
-// cpu->cycles is a signed int32 with no real events to rebase it, so it grows
-// unbounded — and `cycles + SLICE` overflows int32 (signed UB -> a wasm trap,
-// observed ~398M instructions) once cycles passes the slice. Use a half-int32
-// slice and rebase cycles down each window so `cycles` stays in [0, SLICE] and
-// `cycles + SLICE` <= 0x40000000 < INT32_MAX. The only cycle-derived consumers
-// (mad2 FIQ4 / Timer0) edge-detect and tolerate the periodic rebase (~one
-// extra benign tick per window, ~every 40 s of emulated time).
-#define DCT3_EVENT_SLICE 0x20000000
-
+// Leave room for the next event in the signed ARM clock. The machine
+// and browser measure elapsed time across the same rebase in dct3_clock.h.
 static void irq_processEvents(struct ARMCore* cpu) {
     if (cpu->cycles >= DCT3_EVENT_SLICE) cpu->cycles -= DCT3_EVENT_SLICE;
     cpu->nextEvent = cpu->cycles + DCT3_EVENT_SLICE;
@@ -409,14 +438,7 @@ DCT3Core* dct3_core_create(void) {
     if (!core->ram) { free(core); return NULL; }
 
     struct ARMCore* cpu = &core->cpu;
-    cpu->memory.load32 = mem_load32;
-    cpu->memory.load16 = mem_load16;
-    cpu->memory.load8 = mem_load8;
-    cpu->memory.store32 = mem_store32;
-    cpu->memory.store16 = mem_store16;
-    cpu->memory.store8 = mem_store8;
-    cpu->memory.loadMultiple = mem_loadMultiple;
-    cpu->memory.storeMultiple = mem_storeMultiple;
+    dct3_set_mem_trace(core, NULL, NULL, 0);
     cpu->memory.stall = mem_stall;
     cpu->memory.setActiveRegion = mem_setActiveRegion;
     cpu->memory.accessSource = mACCESS_PROGRAM;
@@ -621,7 +643,17 @@ void dct3_set_mem_trace(DCT3Core* core, void* ctx,
                         int reads) {
     core->mem_trace_ctx = ctx;
     core->mem_trace = cb;
-    core->mem_trace_reads = (uint8_t)(reads ? 1 : 0);
+    core->mem_trace_reads = cb && reads;
+
+    struct ARMMemory* mem = &core->cpu.memory;
+    mem->load32 = core->mem_trace_reads ? traced_load32 : mem_load32;
+    mem->load16 = core->mem_trace_reads ? traced_load16 : mem_load16;
+    mem->load8 = core->mem_trace_reads ? traced_load8 : mem_load8;
+    mem->loadMultiple = core->mem_trace_reads ? traced_loadMultiple : mem_loadMultiple;
+    mem->store32 = cb ? traced_store32 : mem_store32;
+    mem->store16 = cb ? traced_store16 : mem_store16;
+    mem->store8 = cb ? traced_store8 : mem_store8;
+    mem->storeMultiple = cb ? traced_storeMultiple : mem_storeMultiple;
 }
 
 // Force PC + CPSR — the resume primitive for reset-reason recovery (see mad2's

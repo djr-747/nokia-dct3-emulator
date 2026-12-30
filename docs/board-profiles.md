@@ -38,11 +38,10 @@ Ordinary startup rejects the unsupported ROM3 configuration.
 ## Native startup
 
 Run from the repository root with the local firmware and DSP files in place.
-These examples use the same NSM-3 v5.31 A image. The ROM5 example uses the
-signal level at which the receiver acquired the test cell.
+These examples use the same NSM-3 v5.31 A image and the default test cell.
 
 ```sh
-./run 8210 boot COSIM=1 BOARD=8210-r5-sharp DSP54_RF_CELLS=1:-84 60000000
+./run 8210 boot COSIM=1 BOARD=8210-r5-sharp 60000000
 ./run 8210 boot COSIM=1 BOARD=8210-r6-intel 60000000
 ./run 8210 boot COSIM=1 BOARD=8210-legacy 60000000
 ```
@@ -242,21 +241,19 @@ read those records. Changing the length of the journal can shift
 the first receive window by enough to miss a synchronisation
 burst.
 
-Use the normal firmware clock for these tests. On the observed
-A1 receiver, `BOARD=5210-r6-intel` supplies background noise
-during a vacant-channel measurement. This keeps the single test
-carrier at the head of a list of one. The compatibility preset
-retains the earlier receiver setting. Specifying a flash chip
-alone leaves the receiver unchanged.
+Use the firmware clock. Both presets measure receiver noise on
+vacant channels. In each of the following tests the MCU selected
+only the transmitted carrier. The counts give the first registered
+state in ARM instructions after reloading a new handset save.
 
-All four original service saves registered within 57 million
-instructions on both presets. For a new handset with the
-embedded settings, the first save behaved differently. On
-reload the legacy receiver missed the first synchronisation
-burst and tried 548 channels before returning to the test
-cell. It registered after 1,649,633,144 instructions. The
-A1 receiver registered after 55,328,462. Allow two billion
-instructions for that one legacy comparison.
+| NSM-5 v5.40 A preset | Save from factory settings | Save from embedded settings |
+| --- | ---: | ---: |
+| `5210-legacy` | 55,340,509 | 50,182,911 |
+| `5210-r6-intel` | 55,322,303 | 55,354,632 |
+
+Each full backup and its settings-only counterpart gave the same
+registration step, final flash and display. All eight reloads held
+service through 80 million instructions without a reset.
 
 With both original NSM-5 settings sources installed, run
 `tests/nsm5_reload.py` with Python 3. Pass `--settings` to
@@ -274,9 +271,12 @@ when the DSP starts. Even an explicit 7/2 disables the normal PLL
 timing. A reset that recreates the core on the same board keeps the
 selected clock source. A new handset reads its own configuration.
 
-Recreate DSP snapshots made before D54SNAP version 76. A restore
-requires the original clock source and ratio. A whole NOR image
-and a partition backup do not contain the DSP scheduler state.
+The current machine snapshot format is 23. The C54x section uses
+D54SNAP version 79. Recreate older snapshots from the original
+handset data. A restore requires the original clock source and
+ratio. Logging settings and trace counts stay with the receiving
+process. A whole NOR image and a partition backup do not contain
+the DSP scheduler state.
 
 ## Reset and exception vectors
 
@@ -445,6 +445,73 @@ Other settings and unmeasured boards complete reads immediately. The
 measurements cover reads. They leave CCONT writes and display
 transfers untimed.
 
+### Clock validity and power-on cause
+
+The real-time clock keeps running with the main battery connected
+while the processor is off. At the programmed minute the clock can
+start the handset. The processor then reads the cause of the start
+and checks the saved time before presenting the alarm.
+
+CCONT register 0Eh supplies both pieces of information. Bit 0 reports
+ready. Bit 1 records a press of Power on boards wired to PWRONX.
+Bit 7 records the alarm. Writing a one clears the corresponding
+cause. The ready indication remains available after acknowledgement
+and does not generate an interrupt.
+
+One group of clock routines compares the interrupt mask, wake time
+and clock control with the stored record. Another group also checks
+the ready indication. A missing indication sets bit 3 of its
+comparison result. On the 6150, for example, this led the firmware to
+discard a valid alarm and switch off again. The board profile now
+supplies ready independently of the switch. An alarm can therefore
+start the processor with Power released.
+
+The tests used factory settings and an emulated main battery.
+On each of the 29 configurations that reached standby, the test
+set the clock to 07:43 and switched the handset off for at least
+one minute. Pressing Power brought back the standby display at
+07:44. A separate run switched off with an alarm set for 07:44.
+The tests checked the wake time, acknowledgement, alarm keys and
+sound on HLE v2 and C54x after a completed shutdown. Measurements
+of the supply and tests with a separate backup cell are outside
+this check.
+
+The first group checks the ready indication in the clock routine.
+These profiles report bit 0 at startup and after an alarm.
+
+| Product | Type and software | Power-key restart and alarm |
+| --- | --- | --- |
+| 3390 | NPB-1 v7.16 | Register test only. The factory image requests a security code. |
+| 5110, 5110i, 5130, 5190 | NSE-1 v5.30, NSE-2 v5.53, NSK-1 v5.30, NSB-1 v6.71 | Single Snooze key |
+| 5210 | NSM-5 v5.40 | Stop and Snooze |
+| 6110, 6130, 6150, 6190 | NSE-3 v5.48, NSK-3 v5.61, NSM-1 v5.23, NSB-3 v6.13 | Stop and Snooze |
+| 6210, 6250, 7110 | NPE-3 v5.56, NHM-3 v5.00, NSE-5 v5.01 | Stop and Snooze |
+| 8210, 8250, 8290 | NSM-3 v5.31, NSM-3D v6.02, NSB-7 v5.22 | Stop and Snooze |
+| 8810, 8850, 8855, 8890 | NSE-6 v6.02, NSM-2 v5.31, NSM-4 v5.13, NSB-6 v12.16 | Stop and Snooze |
+
+The 3390 profile uses the keypad for Power and supplies bit 0 alone
+on a cold start. On the 8855 the standby digits give way to an
+analogue clock. Both displays showed 07:44 during the restart test.
+
+The remaining clock routines compare three fields. The 3210 checks
+ready separately at startup. Register 0Eh read B1h on alarm wake
+there and B0h on the other products below. Both values have bit 1
+clear. On the 2100, 3350, 3410 and 3610 the date editor started
+blank. The replay entered 1 January 2002 and selected **Alarm once**.
+
+| Product | Type and software | Power input | Alarm |
+| --- | --- | --- | --- |
+| 2100, 3610 | NAM-2 v5.84, NAM-1 v5.11 | PWRONX | Stop and Snooze |
+| 3210 | NSE-8 v6.00 | PWRONX | Single Snooze key |
+| 3310, 3315, 3330 | NHM-5 v5.79 for both variants, NHM-6 v4.50 | Keypad | Single Snooze key |
+| 3350, 3410 | NHM-9 v5.22, NHM-2 v5.46 | Keypad | Stop and Snooze |
+| 3395 | NPB-1BB v4.03 | Keypad | Single Snooze key |
+| 5510 | NPM-5 v3.50 | PWRONX | Single Snooze key |
+
+On the 5510, firmware acknowledged the alarm and second together
+with 90h and then the minute with 20h. The other tested handsets cleared
+the alarm and minute together.
+
 ### Analogue inputs
 
 Bit 3 of a write to CCONT register 0 requests a conversion on the
@@ -476,6 +543,73 @@ window on these boards. The scratch-word measurement covers those
 addresses. The Intel 8210 NSM-3 v5.31 also passed the byte-load
 checksum control. Its test did not include the four byte stores.
 
+## Noise during channel search
+
+A receiver tuned away from the test cell still supplies samples.
+Every handset profile uses a deterministic noise floor during a
+vacant-channel measurement. The serving carrier supplies its scheduled
+bursts and idle fill. Receiver gain and ADC conversion apply before
+the DSP estimates power. Setting `DSP54_RF_SYNTHDISC=0` selects the
+older silent input for a diagnostic comparison.
+
+The DSP reports 40 channel numbers and signed power readings. The
+MCU decides which channels to try. A second entry in the search
+list need not represent a second transmitter. The measured values
+below are raw DSP results from a single emulated cell. A calibrated
+RF source would be needed to determine the noise level at the antenna.
+
+| Firmware | Strongest reading | Vacant readings | Entries in the first ranked list |
+| --- | ---: | ---: | ---: |
+| 3310 NHM-5 v5.79 | −37 | −113 to −110 | 1 |
+| 8250 NSM-3D v6.02 | −36 | −107 to −104 | 2 |
+| 6250 NHM-3 v5.00 | −30 | −105 to −103 | 32 |
+| 8290 NSB-7 v5.22 | −68 | −133 to −131 | 40 |
+| 8890 NSB-6 v12.16 | −67 | −134 to −131 | 30 |
+
+In the NHM-5 and NPM-5 search routine the MCU compares the signed
+low byte with −104. A reading of −104 remains eligible. A reading of
+−105 ends the search through the sorted results. A reading of −133
+has low byte 7Bh, which the MCU reads as +123. This comparison also
+predicts the observed order and lengths above, with a 30-entry limit
+in the NSB-6 test. It belongs to the firmware. The emulator supplies
+the samples and leaves the choice to the handset.
+
+## Receive block timing
+
+COBBA supplies digitised samples to MAD. The DSP opens the receive
+window with bit 0 of port 03h and programs the start count at port
+09h. When the first 32 words are ready, MAD raises INT0. The DSP
+reads the block at port 27h and acknowledges the interrupt. Further
+blocks follow every 32 quarter-symbols, about 29.5 µs.
+
+The interval between blocks stayed the same when the RF front end
+changed from PLUSSA to HAGAR. The first block took slightly longer
+and the output that releases COBBA reset moved from bit 5 to bit 4
+of port 0Ch. Moving the serial command at port 0Ah alone did not
+change the receive timing.
+
+| Receive-only RAM test | Front end | First flag after target, in quarter-symbols | First count for target 4968 |
+| --- | --- | ---: | ---: |
+| 6110 NSE-3 v5.48, Intel, ROM4 | PLUSSA and CRFU | 110–111 | 78–79 |
+| 8210 NSM-3 v5.21, Sharp, ROM5 | HAGAR | 113 | 81 |
+| 8210 board running 8290 NSB-7 v5.22, Intel, ROM6 | HAGAR | 113 | 81 |
+
+With port 0Eh set to 4999, the counter wraps at 5000. The recorded
+values include the time to poll the flag and read the counter.
+On the early board, closing the window at count 900 after a target
+of 790 left one flag pending. Closing it earlier during the transfer
+could prevent that first flag. Rewriting the target after the match
+left the transfer running.
+
+The emulator uses one block clock and selects the initial delay
+from the board profile. It uses 110 counts for PLUSSA and CRFU
+and 113 for HAGAR. Other assemblies with these front ends share
+their respective timings by inference. SUMMA retains its earlier
+schedule. A read before INT0 can show a partly filled block on the
+handset. The emulator transfers complete blocks. The tests measure
+the digital interface and leave antenna sensitivity, receiver gain
+and the cause of the timing difference undetermined.
+
 ## Timed serial output and completion
 
 The DSP prepares a serial command at ports 30h to 32h and sets a
@@ -503,6 +637,10 @@ The general pin list on page 32 numbers these outputs differently.
 The NHM-5 UB4 V09/V10 drawing, 4 May 2001, sheet 3, has the same
 two pad assignments as the RM7L CPU drawing.
 
+On the Sharp assembly with NSM-3 v5.21, setting bit 7 of port 00h
+also set PA1.12 with port 0Ch at zero. The program issued no serial
+command in that test. PA1.12 alone does not confirm delivery.
+
 On boards with HAGAR the ROM5 and ROM6 bridge models a provisional
 condition for reporting completion. Bit 5 must have been set while
 that command was pending. Replacing the compare starts a fresh
@@ -527,8 +665,8 @@ two compatible 2 MiB parts in the emulator. The factory populations
 of individual layout 16 sets remain unconfirmed.
 
 ```sh
-./run 8210 boot COSIM=1 BOARD=8210-b017 FLASHCHIP=00B00048 DSP54_RF_CELLS=1:-84
-./run 8210 boot COSIM=1 BOARD=8210-b017 FLASHCHIP=008988C2 DSP54_RF_CELLS=1:-84
+./run 8210 boot COSIM=1 BOARD=8210-b017 FLASHCHIP=00B00048
+./run 8210 boot COSIM=1 BOARD=8210-b017 FLASHCHIP=008988C2
 ```
 
 ## Selecting a NOR device

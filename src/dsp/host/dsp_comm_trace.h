@@ -31,6 +31,14 @@ typedef struct Dsp54CommTraceEvent {
     uint16_t pa;
 } Dsp54CommTraceEvent;
 
+/* DSPIFAUDIT: every MCU access to the DSPIF/CTSI MMIO blocks
+ * (DSP54_DSPIFAUDIT). */
+int dsp54_dspif_audit_requested(void);
+void dsp54_dspif_hint_emit(uint64_t dsp_steps, uint64_t edge);
+void dsp54_dspif_audit_emit(uint64_t dsp_steps, uint32_t mcu_pc,
+                            const char* dir,
+                            uint32_t addr, int size, uint32_t value);
+
 int dsp54_comm_trace_level(void);
 int dsp54_cold_upload_trial_enabled(void);
 int dsp54_resident_hpi_trial_enabled(void);

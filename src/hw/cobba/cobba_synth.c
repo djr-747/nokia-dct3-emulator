@@ -1,13 +1,11 @@
-/* COBBA synth programming (refactor Phase 9.8x).
- * Builder begin/path, queue invalidate/write/path, and synth commit —
- * extracted verbatim from cobba.c. Port narrowing is a later slice
- * with its own tests. */
+/* COBBA synthesizer programming, receiver gain and ADC conversion. */
 
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "mad2/cobba.h"
+#include "cobba_capture_internal.h"
 #include "gsm/radio/radio_ports.h"
 
 void cobba_rf_receiver_gain_set(CobbaRfOwner *o, uint32_t gain_q15)
@@ -23,19 +21,99 @@ uint32_t cobba_rf_receiver_gain_q15(const CobbaHandset *handset)
     return handset && handset->rx_gain_valid ? handset->rx_gain_q15 : 32768u;
 }
 
-int16_t cobba_rf_adc_scale(const CobbaHandset *handset, int32_t sample)
+static int16_t adc_clip(int64_t scaled)
 {
-    uint32_t gain_q15 = cobba_rf_receiver_gain_q15(handset);
+    if (scaled > INT16_MAX)
+        return INT16_MAX;
+    if (scaled < INT16_MIN)
+        return INT16_MIN;
+    return (int16_t)scaled;
+}
+
+/* Six dB halves amplitude. Store the remaining dB as Q15. */
+static const uint16_t attenuation_q15[6] = {32767, 29204, 26028, 23197, 20675, 18426};
+
+uint16_t rf_amp_for_dbm(const CobbaObserverState *obs, int dbm)
+{
+    int64_t att = (int64_t)obs->fs_dbm - dbm;
+    if (att <= 0) return 32767;
+    if (att >= 90) return 0;
+    return attenuation_q15[att % 6] >> (att / 6);
+}
+
+/* An empty channel has no carrier. Feed the full fractional noise
+ * amplitude through the programmed analogue gain, then round once
+ * at the ADC. Rounding earlier biases small negative samples and
+ * makes equivalent full-scale and gain settings disagree. */
+int16_t rf_noise_adc_sample(const CobbaHandset *handset, const CobbaObserverState *obs,
+                            int16_t word)
+{
+    int64_t att = (int64_t)obs->fs_dbm - obs->noise_dbm;
+    if (att < 0) att = 0;
+    /* |word| * Q15 amplitude * uint32 gain is below 2^62. Even
+     * maximum gain rounds to zero for shifts of 63 or more. */
+    if (att >= 198) return 0;
+    const unsigned shift = 30u + (unsigned)att / 6u;
+    const int64_t value = (int64_t)word * attenuation_q15[att % 6] *
+                          cobba_rf_receiver_gain_q15(handset);
+    const int64_t magnitude = value < 0 ? -value : value;
+    const int64_t rounded = (magnitude + (INT64_C(1) << (shift - 1))) >> shift;
+    return adc_clip(value < 0 ? -rounded : rounded);
+}
+
+static int16_t adc_scale(uint32_t gain_q15, int32_t sample, bool dedicated)
+{
     int64_t scaled = sample;
-    /* One ADC amplitude seam for every physical waveform/noise producer.
-     * Unity avoids rounding changes in unprogrammed/legacy receivers. */
+    /* The multiplier acts after signed division truncates toward zero. */
     if (gain_q15 != 32768u)
         scaled = (scaled * (int64_t)gain_q15) / 32768;
-    if (scaled > 32767)
-        return 32767;
-    if (scaled < -32768)
-        return -32768;
-    return (int16_t)scaled;
+    if (dedicated)
+        scaled *= 16;
+    return adc_clip(scaled);
+}
+
+int16_t cobba_rf_adc_scale(const CobbaHandset *handset, int32_t sample)
+{
+    return adc_scale(cobba_rf_receiver_gain_q15(handset), sample, false);
+}
+
+/* The diagnostic offset can span the entire signed input range. Limit
+ * the sum to the multiplier input width. Any larger magnitude clips at
+ * the ADC for every nonzero Q15 gain, and zero gain still gives zero. */
+static int32_t add_dc_offset(int32_t sample, int offset)
+{
+    int64_t adjusted = (int64_t)sample + offset;
+    if (adjusted > INT32_MAX) return INT32_MAX;
+    if (adjusted < INT32_MIN) return INT32_MIN;
+    return (int32_t)adjusted;
+}
+
+int16_t rf_burst_adc_sample(const CobbaRadio *radio, const CobbaHandset *handset,
+                            const CobbaObserverState *obs, int16_t word, uint16_t amplitude)
+{
+    /* UNFAITHFULL legacy gain for receivers without a programmed gain.
+     * Carrying FCCH hunt level into the resident STH ...,2 overdrives
+     * SCH/xCCH by four. BURSTAMP overrides this post-acquisition level.
+     * The silicon gain control for these receivers remains unresolved. */
+    if (radio->acquisition.agc_settled && !handset->rx_gain_valid)
+        amplitude = obs->burst_amp >= 0 ? (uint16_t)obs->burst_amp : amplitude / 4u;
+    int32_t sample = ((int32_t)word * amplitude) >> 15;
+
+    /* Optional post-sync ADC offsets precede the resident mode-2 FIR.
+     * These are applied by physical port parity, before digital gain. */
+    if (radio->last_burst == 'S' && radio->acquisition.sch_capture_armed) {
+        if (radio->last_sched_pos & 1u) {
+            if (handset->schdc_q_set)
+                sample = add_dc_offset(sample, handset->schdc_q);
+        } else if (handset->schdc_i_set) {
+            sample = add_dc_offset(sample, handset->schdc_i);
+        }
+    }
+    /* ROM6 dedicated gain ends at the handset's BCCH/CCCH change even
+     * if the BTS retains the assignment until its release timer expires. */
+    bool dedicated = handset->rx_gain_valid && radio->rx_assignment.valid &&
+                     radio->rx_assignment.locked && !rf_native_channel_idle_configured(radio);
+    return adc_scale(cobba_rf_receiver_gain_q15(handset), sample, dedicated);
 }
 
 void cobba_rf_receiver_untune(CobbaHandset *handset)
@@ -44,11 +122,60 @@ void cobba_rf_receiver_untune(CobbaHandset *handset)
         handset->synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
 }
 
+/* A scan-time transmit pair can outlive the last SCH mapping. Once
+ * assigned, or after the first RACH, there may be no new SCH handoff.
+ * Keep that lock, and never retune RX on a transmit command. */
+void cobba_rf_expire_scan_lock(CobbaRfOwner *o)
+{
+    if (!o || !o->radio || !*o->bts_locked ||
+        o->radio->rx_assignment.valid || o->bts->rach.request_count)
+        return;
+    uint32_t now = o->radio->fn, lock = *o->bts_lock_fn;
+    if (now > lock && now - lock > 51u)
+        *o->bts_locked = 0;
+}
+
+CobbaRfTune cobba_rf_receiver_apply(CobbaRfOwner *o, DspRadioRxEffect effect)
+{
+    CobbaRfTune result = {0};
+    if (!o || !o->handset)
+        return result;
+    switch (effect.kind) {
+    case DSP_RADIO_RX_GAIN:
+        cobba_rf_receiver_gain_set(o, effect.gain_q15);
+        break;
+    case DSP_RADIO_RX_UNTUNE:
+        cobba_rf_receiver_untune(o->handset);
+        break;
+    case DSP_RADIO_RX_TUNE_STROBE:
+    case DSP_RADIO_RX_TUNE:
+    case DSP_RADIO_RX_NO_CARRIER: {
+        uint16_t channel = effect.kind == DSP_RADIO_RX_NO_CARRIER
+            ? COBBA_RF_ARFCN_NO_MATCH : effect.channel;
+        uint16_t before = o->handset->synth_arfcn;
+        if (before == channel && effect.kind != DSP_RADIO_RX_TUNE_STROBE)
+            break;
+        bool assigned = o->radio->rx_assignment.valid;
+        cobba_rf_receiver_tune(o, channel);
+        result.delivered = true;
+        result.channel = channel;
+        result.changed_unassigned = !assigned && o->radio->on &&
+                                    before != o->handset->synth_arfcn;
+        result.mapped = *o->bts_lock_fn || *o->bts_lock_read;
+        result.locked = *o->bts_locked != 0;
+        break;
+    }
+    case DSP_RADIO_RX_NONE:
+        break;
+    }
+    return result;
+}
+
 int cobba_rf_receiver_incoherent(const CobbaHandset *handset,
                                  const GsmBtsState *bts)
 {
     /* A known unmatched selection suppresses every scheduled coherent
-     * waveform even when the legacy discriminator opt-in is disabled. */
+     * waveform even when the discriminator is disabled. */
     if (handset && handset->synth_arfcn == COBBA_RF_ARFCN_NO_MATCH)
         return 1;
     return handset && bts &&
@@ -155,24 +282,12 @@ enum CobbaRfSynthPath cobba_rf_synth_queue_path(const CobbaRfSynthProvenance *pr
 }
 
 void cobba_rf_synth(CobbaRfOwner *o, uint16_t lo, uint16_t hi, uint16_t cfg, uint16_t off, enum CobbaRfSynthPath path) {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
     int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    int *bts_locked = o->bts_locked;
     uint64_t bts_emit_qs = *o->bts_emit_qs;
-    int *ctsi_sync_pending = o->ctsi_sync_pending;
-    int *ctsi_release_resync = o->ctsi_release_resync;
-    int *master_dirty = o->rf_master_service_dirty;
-    uint64_t *master_qs = o->rf_master_service_qs;
-    int *master_valid = o->rf_master_service_valid;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (!radio->on) return;
     long n = -1;
     if (cfg & 4u) {                          // dual-modulus packing (0x402E)
@@ -211,22 +326,6 @@ void cobba_rf_synth(CobbaRfOwner *o, uint16_t lo, uint16_t hi, uint16_t cfg, uin
      * receiver_tune call does.  A by-value snapshot would discard the
      * release_resync half of the arm. */
     CobbaRfOwner cobba_owner = *o;
-    cobba_owner.bts = bts;
-    cobba_owner.radio = radio;
-    cobba_owner.handset = handset;
-    cobba_owner.observer = obs;
-    cobba_owner.bts_on = bts_on;
-    cobba_owner.bts_phase_qs = bts_phase_qs;
-    cobba_owner.ctsi_oracle = ctsi_oracle;
-    cobba_owner.ctsi_bcch_sch = ctsi_bcch_sch;
-    cobba_owner.log_on = log_on;
-    cobba_owner.lcg = lcg;
-    cobba_owner.bts_locked = bts_locked;
     cobba_owner.bts_emit_qs = &(bts_emit_qs);
-    cobba_owner.ctsi_sync_pending = ctsi_sync_pending;
-    cobba_owner.ctsi_release_resync = ctsi_release_resync;
-    cobba_owner.rf_master_service_dirty = master_dirty;
-    cobba_owner.rf_master_service_qs = master_qs;
-    cobba_owner.rf_master_service_valid = master_valid;
     cobba_rf_receiver_tune(&cobba_owner, (uint16_t)arfcn);
 }

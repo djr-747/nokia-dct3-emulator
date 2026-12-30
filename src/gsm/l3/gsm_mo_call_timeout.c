@@ -1,4 +1,4 @@
-#include "gsm/l3/gsm_mo_call.h"
+#include "gsm/l3/gsm_mo_call_internal.h"
 #include "gsm/l3/gsm_mo_call_lapdm.h"
 #include <string.h>
 
@@ -19,8 +19,7 @@ int gsm_mo_call_prepare_timeout(const GsmMoCall *c, GsmCallTimeout t,
     if (!c || !r || !c->cc_ti_pd_valid) return 0;
     memset(r, 0, sizeof *r);
     r->before = c->state;
-    r->source_sequence = c->source_sequence + 1u;
-    if (!r->source_sequence) r->source_sequence = 1u;
+    r->source_sequence = gsm_mo_call_i_next_sequence(c);
     if (t == GSM_CALL_TIMEOUT_CONNECT) {
         if (!gsm_mo_call_prepare_network_disconnect_early(c, r) ||
             c->state != GSM_MO_CALL_WAIT_CONNECT_ACK) return 0;

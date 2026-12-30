@@ -1,5 +1,6 @@
 /* Pure CM Service Request validation and SETUP called-party decoding. */
 #include "gsm/l3/gsm_mo_call_setup.h"
+#include "gsm/l3/gsm_mm.h"
 #include "gsm/l3/gsm_mo_call.h"
 #include <string.h>
 
@@ -12,20 +13,6 @@ static int mobile_identity_imsi_valid(const uint8_t *identity, unsigned octets) 
     return odd || (identity[octets - 1u] >> 4) == 0x0Fu;
 }
 
-static int classmark2_valid(const uint8_t *cm)
-{
-    /* GSM 04.08 10.5.1.6 (fig 10.5.6/24.008): classmark 2 advertises
-     * capabilities (octet 3 = 0|Revision|ES IND|A5/1|RF power, octet 5
-     * bit 8 = CM3), so the 6150's ES IND + CM3 bits are negotiated,
-     * not rejected; only spare-0 bit 8 of octet 3, and of octet 4
-     * unless octet-3 bits 8-6 are 000 (spec NOTE), gate acceptance. */
-    if (!cm || (cm[0] & 0x80u))
-        return 0;
-    if ((cm[0] & 0xe0u) && (cm[1] & 0x80u))
-        return 0;
-    return 1;
-}
-
 GsmMoService gsm_mo_call_service_request(const uint8_t *frame)
 {
     /* Both calls use CM SERVICE REQUEST in a SAPI-0 SABM. Validate
@@ -33,7 +20,7 @@ GsmMoService gsm_mo_call_service_request(const uint8_t *frame)
     static const uint8_t prefix[] = {0x01u, 0x3fu, 0x41u, 0x05u, 0x24u};
     if (!frame || memcmp(frame, prefix, sizeof prefix) ||
         (frame[5] != GSM_MO_SERVICE_ORDINARY && frame[5] != GSM_MO_SERVICE_EMERGENCY) ||
-        frame[6] != 0x03u || !classmark2_valid(frame + 7u) || frame[10] != 0x08u ||
+        frame[6] != 0x03u || !gsm_mm_classmark2_valid(frame + 7u) || frame[10] != 0x08u ||
         !mobile_identity_imsi_valid(frame + 11u, 8u))
         return GSM_MO_SERVICE_INVALID;
     for (unsigned i = 19u; i < GSM_MO_CALL_FRAME_BYTES; ++i) {

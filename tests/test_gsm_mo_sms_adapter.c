@@ -1,5 +1,6 @@
 #include "harness/scenarios/gsm_mo_sms_adapter.h"
 #include "gsm/radio/clocks.h"
+#include "test_gsm_sms_assignment.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -403,12 +404,70 @@ static void sabm_prelude(GsmMoSmsAdapter *a, uint64_t *seq)
     assert(gsm_mo_sms_adapter_service_event(a, &e));
 }
 
+static void assignment_evidence(void)
+{
+    GsmMoSmsAdapter a;
+    uint64_t seq;
+    uint32_t fn;
+    uint8_t f[23];
+
+    sabm_prelude(&a, &seq);
+    service_sabm(f);
+    CobbaRfP1Event e = ul(seq, 300u, 0u, GSM_UL_LAPDM_SABM, f);
+    for (unsigned i = 0; ; i++) {
+        CobbaRfP1Event bad = e;
+        if (!vary_sms_uplink(&bad, i)) break;
+        bad.sequence = seq++;
+        assert(!gsm_mo_sms_adapter_service_event(&a, &bad));
+        assert(a.state == GSM_MO_SMS_ADAPTER_WAIT_SAPI0_SABM);
+    }
+    e.sequence = seq++;
+    assert(gsm_mo_sms_adapter_service_event(&a, &e));
+    assert(gsm_ua_next_sdcch8_block(300u, &fn));
+
+    /* The UA has no uplink metadata to hide an assignment comparison bug.
+     * Each wrong identity or missing validity flag must fail on its own. */
+    CobbaRfP1Event ua = ev(seq, COBBA_RF_P1_UA, fn);
+    ua.delivery_fn = (fn + 3u) % GSM_UA_FN_MODULUS;
+    for (unsigned i = 0; ; i++) {
+        CobbaRfP1Event bad = ua;
+        if (!vary_sms_assignment(&bad, i)) break;
+        bad.sequence = seq++;
+        assert(!gsm_mo_sms_adapter_service_event(&a, &bad));
+        assert(a.state == GSM_MO_SMS_ADAPTER_WAIT_SAPI0_UA && !a.contention_ua_seen);
+    }
+    a.assigned = 0;
+    ua.sequence = seq++;
+    assert(!gsm_mo_sms_adapter_service_event(&a, &ua));
+    assert(a.state == GSM_MO_SMS_ADAPTER_WAIT_SAPI0_UA && !a.contention_ua_seen);
+    a.assigned = 1;
+    ua.sequence = seq++;
+    ua.native_config_epoch = 13u;
+    ua.native_config_valid = 1u;
+    assert(gsm_mo_sms_adapter_service_event(&a, &ua));
+    assert(a.contention_ua_seen);
+}
+
 static void classmark_negotiation(void)
 {
     GsmMoSmsAdapter a;
     CobbaRfP1Event e;
     uint8_t f[23];
     uint64_t seq;
+
+    // Phase 1 ignores the high bit of the second Classmark 2 octet.
+    service_sabm_5110(f);
+    f[7] = 0x03u;
+    f[8] |= 0x80u;
+    assert(gsm_mo_sms_adapter_service_sabm_valid(f));
+    f[7] = 0x23u;
+    assert(!gsm_mo_sms_adapter_service_sabm_valid(f));
+    f[8] &= 0x7fu;
+    assert(gsm_mo_sms_adapter_service_sabm_valid(f));
+    // SMS still requires the odd-length subscriber identity.
+    f[11] &= 0xf7u;
+    f[18] |= 0xf0u;
+    assert(!gsm_mo_sms_adapter_service_sabm_valid(f));
 
     /* 6150 classmark (ES IND + CM3) must negotiate, not reject. */
     sabm_prelude(&a, &seq);
@@ -896,6 +955,7 @@ int main(void)
     cursor_replay_checks();
     native_ua_is_observer_only();
     queued_ua_cursor_regression();
+    assignment_evidence();
     classmark_negotiation();
     baselines = 0;
     assert(gsm_mo_sms_adapter_init_config(

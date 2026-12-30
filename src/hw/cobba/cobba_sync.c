@@ -16,7 +16,7 @@
 
 void cobba_rf_sync_advance(CobbaRfOwner *o, uint32_t quarter_symbols) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     /* In independent-BTS mode the handset's timing estimate belongs to the
      * CTSI mapping, not to the network clock.  The source is derived from the
      * master cycle and has a fixed BTS phase for this zero-drift baseline. */
@@ -32,7 +32,7 @@ void cobba_rf_sync_advance(CobbaRfOwner *o, uint32_t quarter_symbols) {
 
 void cobba_rf_sync_fcch(CobbaRfOwner *o, uint32_t quarter_symbols_until_burst) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     /*
      * The confirmation table starts on the frame-30 FCCH: its following gaps are
      * 10,11,10,10,10,10,11 frames, exactly the sequence block03 schedules.  Put
@@ -49,7 +49,7 @@ void cobba_rf_sync_fcch(CobbaRfOwner *o, uint32_t quarter_symbols_until_burst) {
 
 void cobba_rf_detector_sync(CobbaRfOwner *o, uint16_t now_block, uint16_t target_block) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (rf->radio.acquisition.detector_synced)
         return;
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
@@ -113,14 +113,14 @@ void rf_refresh_air_cursor(GsmBtsState *bts, CobbaRadio *radio,
 
 uint32_t cobba_rf_last_frame(CobbaRfOwner *o) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (rf->bts_on) rf_refresh_air_cursor(&rf->bts, &rf->radio, rf->bts_on, rf->bts_phase_qs);
     return rf->radio.fn;
 }
 
 uint32_t cobba_rf_last_pos(CobbaRfOwner *o) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (rf->bts_on) rf_refresh_air_cursor(&rf->bts, &rf->radio, rf->bts_on, rf->bts_phase_qs);
     return rf->radio.last_sched_pos;
 }
@@ -129,7 +129,7 @@ uint32_t cobba_rf_last_pos(CobbaRfOwner *o) {
 
 void cobba_rf_advance(CobbaRfOwner *o, uint32_t quarter_symbols) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (rf->bts_on) {
         /* CTSI expiry is a local timer event.  The independent BTS clock has
          * already advanced from cobba_rf_master_cycle(st); do not reconcile or

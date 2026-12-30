@@ -2,6 +2,7 @@
 
 extern bool dsp_boot_rom6_release_contract_test(void);
 extern bool dsp_boot_rom6_ccch_reopen_contract_test(void);
+extern bool dsp_boot_rom6_tuning_contract_test(void);
 extern bool dsp_boot_rom6_direct_sch_contract_test(void);
 extern bool dsp_boot_rom6_stopped_xcch_contract_test(void);
 extern bool dsp_boot_rom6_traffic_sacch_contract_test(void);
@@ -23,6 +24,7 @@ static void test_rom6_traffic_contracts(void)
 {
     CHECK(dsp_boot_rom6_release_contract_test());
     CHECK(dsp_boot_rom6_ccch_reopen_contract_test());
+    CHECK(dsp_boot_rom6_tuning_contract_test());
     CHECK(dsp_boot_rom6_direct_sch_contract_test());
     CHECK(dsp_boot_rom6_stopped_xcch_contract_test());
     CHECK(dsp_boot_rom6_traffic_sacch_contract_test());
@@ -78,105 +80,7 @@ static void test_rf_temperature_sample(void)
     }
 }
 
-static void test_rom6_pcs_sweep_and_serving(void)
-{
-    uint16_t shared[BOOT_MDI_SEND_HEAD + 1u] = {0};
-    const unsigned head = BOOT_MDI_SEND_TAIL - 1u;
-    DspBootRom6SweepMode mode;
-    shared[BOOT_MDI_SEND_HEAD] = head;
-    shared[head] = mdi_frame_word(0x55, 4);
-    shared[0] = 0x0408u;
-    shared[BOOT_MDI_SEND_TAIL] = 1u;
-    CHECK(!dsp_boot_mdi_rom6_sweep_words(shared, &mode));
-    shared[BOOT_MDI_SEND_TAIL] = 2u;
-    CHECK(dsp_boot_mdi_rom6_sweep_words(shared, &mode) == 3u);
-    CHECK(mode == BOOT_ROM6_SWEEP_PCS);
-
-    /* The 2100 uses the automatic sweep without a trailing zero word. */
-    shared[head] = mdi_frame_word(0x55, 2);
-    shared[0] = 0x0305u;
-    shared[1] = mdi_frame_word(0x20, 68);
-    shared[BOOT_MDI_SEND_TAIL] = 0u;
-    CHECK(!dsp_boot_mdi_rom6_sweep_words(shared, &mode));
-    shared[BOOT_MDI_SEND_TAIL] = 2u;
-    CHECK(dsp_boot_mdi_rom6_sweep_words(shared, &mode) == 2u);
-    CHECK(mode == BOOT_ROM6_SWEEP_AUTOMATIC);
-    CHECK(shared[BOOT_MDI_SEND_HEAD] == head);
-    shared[0] = 0x0408u;
-    CHECK(!dsp_boot_mdi_rom6_sweep_words(shared, &mode));
-
-    shared[head] = mdi_frame_word(0x57, 4);
-    shared[0] = 0x0305u;
-    shared[1] = 0;
-    shared[BOOT_MDI_SEND_TAIL] = 1u;
-    CHECK(!dsp_boot_mdi_rom6_sweep_words(shared, &mode));
-    shared[BOOT_MDI_SEND_TAIL] = 2u;
-    CHECK(dsp_boot_mdi_rom6_sweep_words(shared, &mode) == 3u);
-    CHECK(mode == BOOT_ROM6_SWEEP_SERVING);
-    shared[0] = 0x0303u;
-    CHECK(dsp_boot_mdi_rom6_sweep_words(shared, &mode) == 3u);
-    CHECK(mode == BOOT_ROM6_SWEEP_MANUAL);
-    CHECK(shared[BOOT_MDI_SEND_HEAD] == head);
-
-    DspBootMdi mdi = {0};
-    shared[head] = mdi_frame_word(0x46, 8);
-    shared[0] = 0;
-    shared[1] = 0;
-    shared[2] = 1u;
-    shared[BOOT_MDI_SEND_TAIL] = 4u;
-    CHECK(!dsp_boot_mdi_serving_request(&mdi, shared, 586u, 6, false));
-    CHECK(shared[BOOT_MDI_SEND_HEAD] == head);
-    CHECK(dsp_boot_mdi_serving_request(&mdi, shared, 586u, 6, true));
-    CHECK(mdi.msi_carrier == 586u && shared[BOOT_MDI_SEND_HEAD] == 4u);
-
-    /* The 2100 and 3410 select the serving carrier with three words. */
-    shared[BOOT_MDI_SEND_HEAD] = head;
-    shared[head] = mdi_frame_word(0x46, 6);
-    shared[2] = 1u;
-    shared[3] = mdi_frame_word(0x20, 68);
-    shared[BOOT_MDI_SEND_TAIL] = 2u;
-    CHECK(!dsp_boot_mdi_serving_request(&mdi, shared, 1u, 6, false));
-    shared[BOOT_MDI_SEND_TAIL] = 4u;
-    CHECK(!dsp_boot_mdi_serving_request(&mdi, shared, 586u, 6, false));
-    CHECK(!dsp_boot_mdi_serving_request(&mdi, shared, 1u, 4, false));
-    CHECK(shared[BOOT_MDI_SEND_HEAD] == head);
-    CHECK(dsp_boot_mdi_serving_request(&mdi, shared, 1u, 6, false));
-    CHECK(mdi.msi_carrier == 1u && shared[BOOT_MDI_SEND_HEAD] == 3u);
-
-    shared[BOOT_MDI_SEND_HEAD] = head;
-    shared[head] = mdi_frame_word(0x0f, 66);
-    shared[0] = 0x8400u;
-    for (unsigned i = 1; i < 33u; ++i)
-        shared[i] = 0xffffu;
-    shared[33] = mdi_frame_word(0x20, 68);
-    shared[BOOT_MDI_SEND_TAIL] = 32u;
-    CHECK(!dsp_boot_mdi_serving_request(&mdi, shared, 1u, 6, false));
-    shared[BOOT_MDI_SEND_TAIL] = 34u;
-    shared[32] = 0;
-    CHECK(!dsp_boot_mdi_serving_request(&mdi, shared, 1u, 6, false));
-    CHECK(shared[BOOT_MDI_SEND_HEAD] == head);
-    shared[32] = 0xffffu;
-    CHECK(dsp_boot_mdi_serving_request(&mdi, shared, 1u, 6, false));
-    CHECK(mdi.neighbour_control == 0x8400u && shared[BOOT_MDI_SEND_HEAD] == 33u);
-
-    shared[BOOT_MDI_SEND_HEAD] = head;
-    shared[head] = mdi_frame_word(0x0c, 6);
-    shared[0] = 1u;
-    shared[1] = 0x1201u;
-    shared[2] = 0x08a7u;
-    shared[3] = mdi_frame_word(0x20, 68);
-    shared[BOOT_MDI_SEND_TAIL] = 2u;
-    DspBootAccess access = {0};
-    CHECK(!dsp_boot_mdi_peek_access(shared, 6, &access));
-    shared[BOOT_MDI_SEND_TAIL] = 4u;
-    CHECK(!dsp_boot_mdi_peek_access(shared, 4, &access));
-    const unsigned access_words = dsp_boot_mdi_peek_access(shared, 6, &access);
-    CHECK(access_words == 4u);
-    CHECK(access.mode == 1u && access.ra == 0x12u &&
-          access.count == 1u && access.base_frame == 0x08a7u);
-    dsp_boot_mdi_consume_access(shared, access_words);
-    CHECK(shared[BOOT_MDI_SEND_HEAD] == 3u);
-}
+#include "test_dsp54_bridge_contracts_rom6_sweep.h"
 
 static void test_rom6_noncombined_paging_and_aux_setup(void)
 {
@@ -318,6 +222,37 @@ extern bool dsp_boot_rom4_empty_search_contract_test(void);
 extern bool dsp_boot_rom4_gsm_selection_contract_test(void);
 extern bool dsp_boot_rom4_pcs_selection_contract_test(void);
 
+extern bool dsp_boot_rom4_saved_carrier_contract_test(const DspBootSearch *, uint16_t);
+
+/* On the next start the first 1A can contain only the saved channel.
+ * Exercise the ring import and receiver without a preceding sweep. */
+static void test_rom4_saved_carrier(void)
+{
+    static const struct { uint16_t mode, bit, channel; } cases[] = {
+        {0x10, 0, 1}, {0x10, 123, 124}, {0x10, 128, 0},
+        {0x80, 123, 124}, {0x80, 124, 0}, {0x80, 127, 0}, {0x80, 128, 512},
+        {0x20, 0, 0}, {0x20, 128, 512}, {0x20, 216, 600}, {0x20, 501, 885},
+        {0x20, 502, 0}, {0x40, 128, 512}, {0x40, 216, 600}, {0x40, 426, 810},
+        {0x40, 427, 0}, {0x40, 0, 0},
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        DspBootMdi mdi = {0};
+        Dsp54CobbaRegs cobba = {0};
+        uint8_t reply[BOOT_MDI_SIMLOCK_SIZE], serial[4] = {0};
+        uint16_t shared[BOOT_MDI_SEND_HEAD + 1u] = {0};
+        unsigned bit = cases[i].bit;
+        shared[0] = mdi_frame_word(0x1a, 68);
+        shared[1] = cases[i].mode;
+        shared[2] = 0x9800;
+        shared[2 + 31 - bit / 16] |= 1u << (bit % 16);
+        shared[BOOT_MDI_SEND_TAIL] = 35;
+        CHECK(dsp_boot_mdi_dispatch(&mdi, &cobba, shared, 4, serial, 0, reply) ==
+              DSP_BOOT_MDI_SEARCH_STARTED);
+        CHECK(mdi.search.rom4.channels == 1u);
+        CHECK(dsp_boot_rom4_saved_carrier_contract_test(&mdi.search, cases[i].channel));
+    }
+}
+
 static void test_rom4_dual_band_setup(void)
 {
     DspBootRfCalibration calibration = {0};
@@ -352,6 +287,7 @@ static void test_rom4_dual_band_setup(void)
 
     CHECK(dsp_boot_rom4_empty_search_contract_test());
     test_rom4_search_retry();
+    test_rom4_saved_carrier();
     CHECK(dsp_boot_rom4_gsm_selection_contract_test());
     CHECK(dsp_boot_rom4_pcs_selection_contract_test());
 
@@ -534,16 +470,28 @@ static void test_rom6_voice_cancel(Dct3Machine *mach, const DspOps *ops,
     free(before);
 }
 
+#include "test_dsp54_bridge_event_irda.h"
+
 static void test_event_cold_boot(bool fault_case)
 {
-    const ModelProfile *profiles[] = { &model_5110, &model_3310 };
+    const ModelProfile *profiles[] = {
+        &model_5110, &model_3310, model_by_name("8210"), model_by_name("6210"),
+        model_by_name("6250"), model_by_name("6110"), model_by_name("7110")
+    };
     const uint16_t trailer[2] = {0, 0};
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < sizeof profiles / sizeof profiles[0]; ++i) {
+        if (profiles[i]->asic.has_irda && fault_case)
+            continue;
         Dct3Machine mach = {0};
         const uint32_t control = 0x20002u;
         const uint32_t hpi = DSP_HPI_HOST_BASE;
-        const uint32_t version = 4u + i * 2u;
+        const uint32_t version = model_defaults_to_rom6(profiles[i]) ? 6u : 4u;
+        mach.dsp_image.protocol = version == 6 ? DSP54_RF_PROTOCOL_ROM6 : DSP54_RF_PROTOCOL_ROM4;
+        /* This fixture attaches the event backend without machine_init.
+         * Reset control uses ordinary MMIO and IrDA uses the CCONT port. */
         mach.mad2.model = profiles[i];
+        mach.mad2.ccont_serial = &machine_ccont_serial;
+        mach.mad2.ports = mad2_register_ports();
         CHECK(machine_attach_dsp_cold_boot(&mach, version, trailer) == 0);
         CHECK((mach.mad2.fiq_pending & 3u) == 2u);
         const DspOps *ops = machine_active_dsp(&mach);
@@ -624,6 +572,11 @@ static void test_event_cold_boot(bool fault_case)
         mad2_write(&mach, 0, 0x20009u, 1, 1u << 4);
         mach.mad2.rtc_mono = warm_release;
         CHECK(ops->snapshot_load(ctx, snapshot, snapshot_size - 1, &svc) != 0);
+        DspSnapshotRestore pending_restore = {0};
+        CHECK(ops->snapshot_prepare(ctx, snapshot, snapshot_size, &svc, &pending_restore) == 0);
+        /* Cancelling restore must leave the processed warm request intact. */
+        dsp_snapshot_discard(&pending_restore);
+        CHECK(mad2_read(&mach, 0, reply, 2, 0) == 0);
         CHECK(ops->snapshot_load(ctx, snapshot, snapshot_size, &svc) == 0);
         const uint32_t pre_mu4_registration = 110u;
         const uint32_t pre_mu4_keys = 111u;
@@ -895,6 +848,12 @@ static void test_event_cold_boot(bool fault_case)
             continue;
         }
 
+        if (mach.mad2.model->asic.has_irda) {
+            test_event_irda(&mach, ops, ctx, &svc);
+            mad2_dsp_backend_destroy(&mach.mad2, ops);
+            continue;
+        }
+        CHECK(!ops->irda_attach(ctx, NULL));
         test_event_aux_control(&mach, ops, ctx, &svc, version);
         if (version == 6)
             test_rom6_voice_cancel(&mach, ops, ctx, &svc);
@@ -1075,17 +1034,17 @@ static void test_mdi_aux_control(void)
         [0] = 0x0080u, [1] = 0x0104u,
         [BOOT_MDI_SEND_HEAD] = BOOT_MDI_SEND_TAIL - 1u, [BOOT_MDI_SEND_TAIL] = 1,
     };
-    CHECK(!dsp_boot_mdi_aux_control_ready(shared));
-    CHECK(!dsp_boot_mdi_aux_control(&control, shared));
+    CHECK(!dsp_boot_mdi_aux_control_ready(shared, false));
+    CHECK(!dsp_boot_mdi_aux_control(&control, shared, false));
     CHECK(control.edge == 0 && shared[BOOT_MDI_SEND_HEAD] == BOOT_MDI_SEND_TAIL - 1u);
     shared[BOOT_MDI_SEND_TAIL] = 2;
     shared[0] |= 0x0100u;
-    CHECK(!dsp_boot_mdi_aux_control_ready(shared));
-    CHECK(!dsp_boot_mdi_aux_control(&control, shared));
+    CHECK(!dsp_boot_mdi_aux_control_ready(shared, false));
+    CHECK(!dsp_boot_mdi_aux_control(&control, shared, false));
     shared[0] &= (uint16_t)~0x0100u;
-    CHECK(dsp_boot_mdi_aux_control_ready(shared));
+    CHECK(dsp_boot_mdi_aux_control_ready(shared, false));
     CHECK(shared[BOOT_MDI_SEND_HEAD] == BOOT_MDI_SEND_TAIL - 1u);
-    CHECK(dsp_boot_mdi_aux_control(&control, shared));
+    CHECK(dsp_boot_mdi_aux_control(&control, shared, false));
     CHECK(shared[BOOT_MDI_SEND_HEAD] == 2u && control.mode == 2u);
     CHECK(control.pending == 0x0880u && control.scale_slow == 21u && control.scale_fast == 866u);
     unsigned rtc = 5u;

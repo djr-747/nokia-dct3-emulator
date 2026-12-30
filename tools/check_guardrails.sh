@@ -24,18 +24,18 @@
 # ROM4 holds check staging, service, the full standby display and zero
 # resets. The cases below specify the windows and firmware revisions.
 # Serial profiles use the factory EEPROM and a 65,000-clock write.
-#   5110cosim  NSE-1 v5.30, latch 68.55M, registration complete 72.67M
-#   6110cosim  NSE-3 v5.48, latch 57.71M, registration complete 61.82M
+#   5110cosim  NSE-1 v5.30, latch 69.57M, registration complete 73.69M
+#   6110cosim  NSE-3 v5.48, latch 58.73M, registration complete 62.84M
 #   5130cosim  NSK-1 v5.30, latch 58.10M, registration complete 62.23M
 #   6130cosim  NSK-3 v5.61, latch 57.81M, registration complete 61.93M
 #   6150cosim  NSM-1 v5.23, latch 59.41M, registration complete 63.54M
-#   8810cosim  NSE-6 v6.02, latch 61.57M, registration complete 65.69M
+#   8810cosim  NSE-6 v6.02, latch 62.59M, registration complete 66.71M
 #   7110cosim  NSE-5 v5.01, DSP54_COSIM=1 150M + nse-5-rom4-nvram.bin sidecar,
 #              latch~71.0M headless, win[50M,75M], lcd e0f37c9aae97ba54f5dce1ed90203f32
 #   5110icosim NSE-2 v5.53, DSP54_COSIM=1 120M, stock COBBA,
-#              stage 0D->02 @15.36M (win[12M,18M]), latch~57.84M win[55M,60M],
+#              stage 0D->02 @15.36M (win[12M,18M]), latch~58.86M win[55M,60M],
 #              lcd a29602151818e644989129665d31aa73
-#   3210cosim  NSE-8 v6.00 with rf_offchannel_noise, latch 58.17M,
+#   3210cosim  NSE-8 v6.00 with the standard receiver floor, latch 58.17M,
 #              registration complete 62.28M and held through 150M
 #   5190cosim  NSB-1 v6.71, DSP54_COSIM=1 75M, latch~57.2M win[51M,63M],
 #              COMPLETE~61.3M win[55M,67M], lcd b1f344e2c47d68d1895f3e424247b3ad
@@ -138,8 +138,7 @@ cosim_registration_gate() { # rom name model steps latch_lo latch_hi comp_lo com
     local keyseq_env=()
     local lcd
     lcd=$(mktemp "$GUARD_TMP/guard_${name}.XXXXXXXX.pgm") || return 1
-    # Only export KEYSEQ when a sequence is pinned: an empty-but-set knob would
-    # needlessly arm the probe bypass on every gate.
+    # Only supply scripted input to gates with a pinned key sequence.
     [ -n "$keyseq" ] && keyseq_env=("KEYSEQ=$keyseq")
     # Use the firmware-programmed PLL and a fresh LCD capture for every board.
     tools/cap.sh -m 32 "$log" -- \
@@ -204,7 +203,7 @@ nsm3_rom5_upload_gate() {
         SIM_OUT="$run_dir/sim.swiccfs" LCDOUT="$run_dir/lcd.pgm" \
         GSM_LINK=0 MDILOG=1 ROM6_IDENTITY=0 \
         stdbuf -oL -eL ./run fubu boot FW="$fw" FLASHASIC=A1 FLASHCHIP=00B00048 \
-        COSIM=1 DSP54_IMAGE=firmware/dsp/rom5/program.be16 DSP54_RF_CELLS=1:-84 4000000 || {
+        COSIM=1 DSP54_IMAGE=firmware/dsp/rom5/program.be16 4000000 || {
         echo "GUARD 8210upload: FAIL — v5.21 launch failed (log: $log)"; return 1
     }
     if ! awk '
@@ -227,7 +226,6 @@ dual_rom_registration_gate() { # rom model name
     local args=()
     if [ "$rom" = rom5 ]; then
         args+=(DSP54_IMAGE=firmware/dsp/rom5/program.be16)
-        [ "$model" != 8210 ] || args+=(DSP54_RF_CELLS=1:-84)
     fi
     case "$model" in
         8210) type=NSM-3; embedded=ab558fdd8c3316f212654b8935512e0d ;; # Silent
@@ -443,8 +441,8 @@ for g in $GATES; do
         rom6_registration_gate 6250reg 6250 60000000 0 0 40000000 54000000 \
                   fa4115b4cbdf6d8d14868c4685fd1e0d || FAILED=1 ;;
     5110cosim)
-        # NSE-1 v5.30. The longer power scan moves service to 57.33M
-        # and registration to 61.45M. Keep the exact service PC and step.
+        # NSE-1 v5.30. Keep the exact service PC and step after the
+        # serial EEPROM writes and ROM4 I/O wait states.
         steps=75000000
         native_log=${GUARD_TMP}/guard_5110_registration_setup.log
         oracle_log=${GUARD_TMP}/guard_5110_registration_setup_oracle.log
@@ -496,7 +494,7 @@ for g in $GATES; do
                   f2678728cea5d45c2c2775b008eceb2e 0x10FF26 15000000 21000000 57000000 62000000 || FAILED=1 ;;
     8810cosim)
         rom4_cosim_gate 8810cosim "firmware/8810/NSE-6/v6.02/Nokia 8810 NSE-6 v6.02 A.fls" 120000000 \
-                  f2678728cea5d45c2c2775b008eceb2e 0x11F315 18000000 25000000 45000000 62000000 || FAILED=1 ;;
+                  f2678728cea5d45c2c2775b008eceb2e 0x11F315 18000000 25000000 61000000 63000000 || FAILED=1 ;;
     7110cosim)
         # NSE-5 v5.01: latch 02->80 at 71.0M and hold to 150M. The
         # archived and clean partitions have the same standby display.

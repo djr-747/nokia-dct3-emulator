@@ -1,5 +1,7 @@
 #include "harness/scenarios/gsm_mo_sms_adapter.h"
+#include "gsm/l3/gsm_mm.h"
 #include "harness/scenarios/gsm_mo_sms_native.h"
+#include "harness/scenarios/gsm_p1_assignment.h"
 #include "mad2/cobba.h"
 
 /* NOTE: the exact-fn +17 DL->UL offsets below are measured
@@ -32,48 +34,18 @@ enum {
     PROV_DISC_UA = 0x73u
 };
 
-static int tuple_valid(const CobbaRfP1Event *e)
-{
-    return e && e->assignment_valid && e->config_valid &&
-           e->assignment_generation && e->config_epoch && e->arfcn_valid &&
-           e->bsic_valid && e->channel_type_valid && e->tn_valid &&
-           e->subslot_valid && e->tsc_valid && e->arfcn && e->arfcn <= 1023u &&
-           e->bsic < 64u && e->channel_type == 8u && e->tn < 8u &&
-           e->subslot == 0u && e->tsc < 8u;
-}
-
 static int assignment_match(const GsmMoSmsAdapter *a,
                             const CobbaRfP1Event *e)
 {
-    return a && e && a->assigned && tuple_valid(e) &&
-           e->assignment_generation == a->assignment_generation &&
-           e->config_epoch == a->config_epoch &&
-           e->arfcn == a->arfcn && e->bsic == a->bsic &&
-           e->channel_type == a->channel_type && e->tn == a->tn &&
-           e->subslot == a->subslot && e->tsc == a->tsc;
+    return a && a->assigned && gsm_p1_sms_assignment_matches(e, (GsmP1AssignmentId){
+               a->assignment_generation, a->config_epoch, a->arfcn, a->bsic,
+               a->channel_type, a->tn, a->subslot, a->tsc});
 }
 
 static int ul_valid(const GsmMoSmsAdapter *a, const CobbaRfP1Event *e)
 {
-    const GsmUlBlockMeta *m;
-    if (!assignment_match(a, e) || e->type != COBBA_RF_P1_UL_BLOCK ||
-        e->ul.decode_result != GSM_UL_DECODE_OK || !e->ul.meta.source_seq ||
-        e->ul.meta.cfg_epoch != a->assignment_generation ||
-        e->ul.meta.block_fn >= GSM_UA_FN_MODULUS ||
-        e->ul.meta.arfcn != a->arfcn || e->ul.meta.bsic != a->bsic ||
-        e->ul.meta.tn != a->tn || e->ul.meta.subslot != a->subslot ||
-        e->ul.meta.tsc != a->tsc)
-        return 0;
-    m = &e->ul.meta;
-    return e->block_fn == m->block_fn;
-}
-
-static int fill_tail(const uint8_t *p, unsigned at)
-{
-    if (!p || at > GSM_UA_L2_BYTES) return 0;
-    for (unsigned i = at; i < GSM_UA_L2_BYTES; ++i)
-        if (p[i] != 0x2Bu) return 0;
-    return 1;
+    return assignment_match(a, e) && e->type == COBBA_RF_P1_UL_BLOCK &&
+           gsm_p1_sms_uplink_matches(e);
 }
 
 static uint64_t deadline_after(const GsmMoSmsAdapter *a, uint64_t cycles)
@@ -159,18 +131,6 @@ static void service_timers(GsmMoSmsAdapter *a)
         physical_complete(a);
 }
 
-static int classmark2_valid(const uint8_t *cm)
-{
-    /* Mirror of the MO-call negotiator (gsm_mo_call.c): classmark 2
-     * advertises per-phone capabilities (GSM 04.08 10.5.1.6), so ES IND /
-     * CM3 bits negotiate; only the spare-0 gates reject. */
-    if (!cm || (cm[0] & 0x80u))
-        return 0;
-    if ((cm[0] & 0xe0u) && (cm[1] & 0x80u))
-        return 0;
-    return 1;
-}
-
 int gsm_mo_sms_adapter_service_sabm_valid(const uint8_t *l2)
 {
     /* Parse, don't allowlist: framing + CM service type 04 (SMS) match
@@ -180,7 +140,7 @@ int gsm_mo_sms_adapter_service_sabm_valid(const uint8_t *l2)
     };
     if (!l2 || l2[0] != 0x01u || l2[1] != 0x3Fu || l2[2] != 0x41u ||
         memcmp(l2 + 3u, prefix, sizeof prefix) ||
-        !classmark2_valid(l2 + 7u) || l2[10] != 0x08u)
+        !gsm_mm_classmark2_valid(l2 + 7u) || l2[10] != 0x08u)
         return 0;
     /* The CM SERVICE REQUEST carries an eight-octet Mobile Identity LV.
      * The identity is runtime data (the 5110 capture is 59 50 10 00 00 00
@@ -193,20 +153,13 @@ int gsm_mo_sms_adapter_service_sabm_valid(const uint8_t *l2)
         if ((l2[i] >> 4) > 9u || (i > 11u && (l2[i] & 0x0Fu) > 9u))
             return 0;
     }
-    return fill_tail(l2, 19u);
-}
-
-static int cipher_complete_valid(const uint8_t *l2)
-{
-    return l2 && l2[0] == 0x01u && (l2[1] & 0xEFu) == 0x20u &&
-           l2[2] == 0x09u && l2[3] == 0x06u && l2[4] == 0x32u &&
-           fill_tail(l2, 5u);
+    return gsm_ua_fill_tail_valid(l2, 19u);
 }
 
 static int sapi3_sabm_valid(const uint8_t *l2)
 {
     return l2 && l2[0] == 0x0Du && l2[1] == 0x3Fu && l2[2] == 0x01u &&
-           fill_tail(l2, 3u);
+           gsm_ua_fill_tail_valid(l2, 3u);
 }
 
 /* First uplink opportunity at this leg's grid phase after a downlink fn.
@@ -428,7 +381,7 @@ static int service_cancel_ul(GsmMoSmsAdapter *a, const CobbaRfP1Event *e)
     uint8_t kind = 0u;
     if (!a->contention_ua_seen || a->physical_complete) return 0;
     if (e->ul.lapdm.kind == GSM_UL_LAPDM_DISC && l2[1] == 0x53u &&
-        l2[2] == 1u && fill_tail(l2, 3u)) {
+        l2[2] == 1u && gsm_ua_fill_tail_valid(l2, 3u)) {
         if (e->ul.lapdm.sapi == 0u && l2[0] == 1u)
             kind = GSM_MO_SMS_CANCEL_SAPI0_DISC;
         if (e->ul.lapdm.sapi == 3u && l2[0] == 0x0Du && a->link_established)
@@ -442,7 +395,7 @@ static int service_cancel_ul(GsmMoSmsAdapter *a, const CobbaRfP1Event *e)
         ((l2[1] >> 1) & 7u) == a->sms.rx_next &&
         (l2[1] >> 5) == a->sms.tx_ns && l2[2] == 0x0Du &&
         l2[3] == (uint8_t)((a->sms.cp_ti << 4) | 9u) &&
-        l2[4] == 0x10u && l2[5] < 128u && fill_tail(l2, 6u)) {
+        l2[4] == 0x10u && l2[5] < 128u && gsm_ua_fill_tail_valid(l2, 6u)) {
         kind = GSM_MO_SMS_CANCEL_CP_ERROR;
         a->cancel_rr_control = (uint8_t)(1u |
             (((a->sms.rx_next+1u) & 7u) << 5) | (l2[1] & 0x10u));
@@ -846,7 +799,7 @@ int gsm_mo_sms_adapter_service_event(GsmMoSmsAdapter *a,
         a->agch_seen=1u; a->last_sequence=e->sequence; a->state=GSM_MO_SMS_ADAPTER_WAIT_ASSIGNMENT; return 1;
     }
     if (a->state == GSM_MO_SMS_ADAPTER_WAIT_ASSIGNMENT && e->type == COBBA_RF_P1_ASSIGNMENT &&
-        a->agch_seen && tuple_valid(e)) {
+        a->agch_seen && gsm_p1_sms_assignment_valid(e)) {
         a->assigned=1u; a->assignment_generation=e->assignment_generation;
         a->config_epoch=e->config_epoch; a->native_config_epoch=e->native_config_epoch;
         a->arfcn=e->arfcn; a->bsic=e->bsic; a->channel_type=e->channel_type;
@@ -898,7 +851,7 @@ int gsm_mo_sms_adapter_service_event(GsmMoSmsAdapter *a,
          * phone signalled on SAPI0 with plain UI frames at 17611=17595+16
          * and the old CC-only gate starved it of RR until it went silent.) */
         a->last_sequence=e->sequence;
-        if (cipher_complete_valid(e->ul.l2)) {
+        if (gsm_ua_sms_ciphering_complete_valid(e->ul.l2)) {
             a->sapi0_tx_ns=1u; a->sapi0_rx_nr=1u; a->cipher_complete_seen=1u;
             a->cipher_complete_anchor_fn=e->ul.meta.block_fn;
             a->cipher_rr_ready=1u;

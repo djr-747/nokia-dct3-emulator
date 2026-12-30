@@ -1,32 +1,12 @@
-// Boot-trace frontend configuration (Phase-2 piece J).
-//
-// Every environment knob read by tools/boot_trace.c lives here: one
-// BootTraceConfig struct holds the raw string value of each knob, populated
-// once at startup from a single name->field table (boot_trace_config.c).
-// Use sites keep their exact historical parse expressions (presence checks,
-// atoi/atol/strtoul/strtoull/sscanf, empty-string handling); only the value
-// source changes from an inline environment lookup to a struct field, so
-// parse semantics are identical by construction.
-//
-// Read-timing proof (late/re-read sites): the historical code re-read a few
-// knobs after startup -- lazy statics (WRWATCH/WRWATCH_MAX/FLASHLOG in
-// the bus hooks; KEYSEQ/MBUSFRAME/MBUSAT/SENDLOG*/CHARGERAT/WATCHVAL*/
-// DSP54_SNAPSHOT_FIDELITY in the run loop), per-hit WATCHBUF/WATCHBUFLEN,
-// trigger-time REPROVISION, and the TRACE=sim SIMLOG presence check. The
-// process environment is stable across all of these: the mutations in the
-// native link are the TRACE=sim setenv("SIMLOG","1",1) (kept verbatim at
-// its original site) and the pre-boot ROM6 identity hook's DSP54_COBBA_REG5/6
-// publish (which runs after populate and after the hook's own reads of those
-// names, so the snapshotted values are the pre-publish ones). SIMLOG itself
-// is consumed by src/hw/sim/sim.c through
-// the real lookup, so the kept setenv preserves that path exactly. Early
-// population is therefore observationally identical for every knob.
-//
-// Release builds (-DDCT3_RELEASE) filter settings through the allowlist in
-// boot_trace_config.c.
+// Native runner settings shared by the headless and SDL frontends.
+// Capture the environment before machine setup. In particular, the ROM6
+// identity service may subsequently publish new COBBA register values.
+// A missing setting is NULL. An empty string remains present so each
+// parser can distinguish it from an omitted value.
 #ifndef BOOT_TRACE_CONFIG_H
 #define BOOT_TRACE_CONFIG_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -49,7 +29,6 @@ typedef struct BootTraceConfig {
     const char *callr2; /* CALLR2 */
     const char *callr3; /* CALLR3 */
     const char *callsteps; /* CALLSTEPS */
-    const char *ccverbose; /* CCVERBOSE */
     const char *cftrace; /* CFTRACE */
     const char *cftrace_after; /* CFTRACE_AFTER */
     const char *cftrace_cap; /* CFTRACE_CAP */
@@ -60,6 +39,7 @@ typedef struct BootTraceConfig {
     const char *unchargerat; /* UNCHARGERAT */
     const char *rechargerat; /* RECHARGERAT */
     const char *battery_remove_at; /* BATTERY_REMOVE_AT */
+    const char *power_on_after_ms; /* POWER_ON_AFTER_MS */
     const char *dsp54_cobba_reg5; /* DSP54_COBBA_REG5 */
     const char *dsp54_cobba_reg6; /* DSP54_COBBA_REG6 */
     const char *dsp54_cosim; /* DSP54_COSIM */
@@ -84,14 +64,6 @@ typedef struct BootTraceConfig {
     const char *dsp54_snapshot_fidelity; /* DSP54_SNAPSHOT_FIDELITY */
     const char *dsp54_bench_mcu_cycles;
     const char *dsp54_sync_stats; /* DSP54_SYNC_STATS */
-    const char *dsp54_pcwhen;
-    const char *dsp54_pchist;
-    const char *dsp54_snapshot;
-    const char *dsp54_waittrace;
-    const char *dsp54_pctrace;
-    const char *dsp54_hslog;
-    const char *dsp54_hshalt;
-    const char *dsp54_hsstop;
     const char *rf_cell_dbm_at; /* RF_CELL_DBM_AT */
     const char *rf_bts_phase_at; /* RF_BTS_PHASE_AT */
     const char *dump; /* DUMP */
@@ -173,6 +145,8 @@ typedef struct BootTraceConfig {
     const char *fbusport; /* FBUSPORT */
     const char *fbuspty; /* FBUSPTY */
     const char *fbusbridge; /* FBUSBRIDGE */
+    const char *irdaport; /* IRDAPORT */
+    const char *irdapty; /* IRDAPTY */
     const char *mbusat; /* MBUSAT */
     const char *mbusbridge; /* MBUSBRIDGE */
     const char *mbusecho; /* MBUSECHO */
@@ -220,7 +194,6 @@ typedef struct BootTraceConfig {
     const char *sendlog_bytes; /* SENDLOG_BYTES */
     const char *sendlog_max; /* SENDLOG_MAX */
     const char *sendlog_pc; /* SENDLOG_PC */
-    const char *simlog; /* SIMLOG */
     const char *sim_events; /* SIM_EVENTS */
     const char *sim_in; /* SIM_IN */
     const char *sim_out; /* SIM_OUT */
@@ -255,21 +228,200 @@ typedef struct BootTraceConfig {
     const char *watchval; /* WATCHVAL */
     const char *wrwatch; /* WRWATCH */
     const char *wrwatch_max; /* WRWATCH_MAX */
+    bool tick_diagnostics;
 } BootTraceConfig;
 
-typedef enum BootTraceConfigType {
-    BOOT_TRACE_CONFIG_STR = 0, /* raw string; parsing stays at the use site */
-    BOOT_TRACE_CONFIG_DSP_ADMISSION, /* presence disables quiet grants */
-} BootTraceConfigType;
-
 typedef struct BootTraceConfigEntry {
-    const char *name;      /* environment name */
-    size_t offset;         /* offsetof(BootTraceConfig, field) */
-    BootTraceConfigType type;
-    const char *dflt;      /* NULL for every knob (absent == NULL) */
+    const char *name;
+    size_t offset;
+    bool release; /* Also accepted by DCT3_RELEASE. */
 } BootTraceConfigEntry;
 
-#define BOOT_TRACE_CONFIG_KNOB_COUNT 223
+#define BOOT_TRACE_CONFIG_KNOB_COUNT 216
+
+/* One-shot input deadlines are absolute rtc_mono cycles. UINT64_MAX
+ * leaves an edge unscheduled. The hold also supplies the replay default. */
+typedef struct {
+    uint64_t power_release;
+    uint64_t slide_open;
+    uint64_t slide_close;
+    uint64_t key_down;
+    uint64_t key_up;
+    uint64_t hold;
+    unsigned row, col;
+} BootTraceInputs;
+
+BootTraceInputs boot_trace_config_inputs(const BootTraceConfig *cfg, bool serial_keypad);
+
+#define BOOT_TRACE_KEYSEQ_MAX 64u
+
+typedef enum {
+    BOOT_KEY_PRESS,
+    BOOT_KEY_RELEASE,
+    BOOT_ROLL_UP,
+    BOOT_ROLL_DOWN
+} BootTraceKeyAction;
+
+typedef struct {
+    uint64_t cycle;
+    uint64_t release_cycle;
+    BootTraceKeyAction action;
+    bool power;  // pwr@cycle[:hold] uses the active model’s PWR line.
+    uint8_t row;
+    uint8_t col;
+} BootTraceKeyEvent;
+
+/* Read the first 64 valid entries in input order. Cycles use rtc_mono. */
+size_t boot_trace_config_parse_keyseq(const char *text,
+                                      BootTraceKeyEvent events[BOOT_TRACE_KEYSEQ_MAX]);
+
+typedef struct {
+    uint32_t from;
+    long after, count;
+    long irq2_after, irq2_count;
+    unsigned edge_capacity;
+    long edge_first, edge_last;
+    bool strings;
+    long string_limit;
+} BootTracePcProbes;
+
+BootTracePcProbes boot_trace_config_pc_probes(const BootTraceConfig *cfg);
+
+/* Branch and interrupt delivery share the CFTRACE budget. INTFIRE
+ * has its own budget. The upper step bound is inclusive, zero is open. */
+typedef struct {
+    bool enabled;
+    long after, until;
+    long remaining;
+} BootTraceWindow;
+
+typedef struct {
+    BootTraceWindow flow, interrupts;
+} BootTraceControlFlow;
+
+BootTraceControlFlow boot_trace_config_control_flow(const BootTraceConfig *cfg);
+
+#define BOOT_TRACE_POKE_MAX 64
+
+typedef struct {
+    uint32_t address[BOOT_TRACE_POKE_MAX];
+    uint8_t value[BOOT_TRACE_POKE_MAX];
+    unsigned count;
+    long after;
+    uint8_t irq_mask;
+    long irq_period, irq_after;
+} BootTraceOverrides;
+
+const char *boot_trace_config_overrides(const BootTraceConfig *cfg, BootTraceOverrides *out);
+
+#define BOOT_TRACE_CALL_LIST_MAX 32
+
+/* Native CALL command. Deadlines are absolute instruction steps.
+ * Each optional list overrides the corresponding scalar for its prefix. */
+typedef struct {
+    uint32_t function, args[4];
+    uint32_t functions[BOOT_TRACE_CALL_LIST_MAX], r0[BOOT_TRACE_CALL_LIST_MAX];
+    unsigned function_count, r0_count;
+    long count, due, interval, window;
+} BootTraceFirmwareCall;
+
+bool boot_trace_config_firmware_call(const BootTraceConfig *cfg, BootTraceFirmwareCall *call);
+long boot_trace_next_call(long due, long interval);
+
+#define BOOT_TRACE_CALL_DWELL_STEPS UINT64_C(5000000)
+
+typedef struct {
+    bool enabled;
+    unsigned count;
+    uint64_t after;
+    uint64_t rearm_steps;
+} BootTraceCallSchedule;
+
+typedef struct {
+    BootTraceCallSchedule p1, mo;
+    bool mixed;
+    bool mo_options;
+    bool network_clear;
+    unsigned alert_frames;
+    unsigned peer_alert_frames;
+} BootTraceCalls;
+
+BootTraceCalls boot_trace_config_calls(const BootTraceConfig *cfg, bool live_peer, bool gui_3310);
+uint64_t boot_trace_call_rearm_step(uint64_t completed, uint64_t delay);
+
+typedef enum {
+    BOOT_PROVISION_OFF,
+    BOOT_PROVISION_VERIFY,
+    BOOT_PROVISION_WRITE,
+    BOOT_PROVISION_UI_RESET,
+    BOOT_PROVISION_INVALID
+} BootTraceProvision;
+
+typedef struct {
+    BootTraceProvision provision;
+    long provision_step;
+    bool page_pending;
+    bool page_nonempty;
+    uint64_t page_cycle;
+    uint64_t mbus_period;
+} BootTraceHostCommands;
+
+BootTraceHostCommands boot_trace_config_commands(const BootTraceConfig *cfg);
+
+#define BOOT_TRACE_MBUS_FRAMES 8u
+#define BOOT_TRACE_MBUS_BYTES 256u
+
+typedef struct {
+    uint8_t bytes[BOOT_TRACE_MBUS_BYTES];
+    size_t length;
+    long step;
+} BootTraceMbusFrame;
+
+typedef struct {
+    BootTraceMbusFrame frames[BOOT_TRACE_MBUS_FRAMES];
+    size_t count;
+    long gap;
+    bool log;
+} BootTraceMbusScript;
+
+/* Return the offending setting or NULL. A rejected script has no frames. */
+const char *boot_trace_config_mbus(const BootTraceConfig *cfg, BootTraceMbusScript *script);
+
+typedef struct {
+    uint32_t pc;
+    uint32_t r0;
+    bool filter_r0;
+    bool buffer;
+    unsigned bytes;
+    long limit;
+    long tail;
+} BootTraceWatch;
+
+#define BOOT_TRACE_RAM_WATCH_BYTES 256u
+
+typedef struct {
+    uint32_t address;
+    unsigned length;
+    long after;
+    long limit;
+} BootTraceRamWatch;
+
+BootTraceWatch boot_trace_config_watch(const BootTraceConfig *cfg);
+BootTraceRamWatch boot_trace_config_ram_watch(const BootTraceConfig *cfg);
+
+#define BOOT_TRACE_SENDLOG_MAX_BYTES 32u
+
+typedef struct {
+    uint32_t pc[3];
+    long after;
+    long remaining;
+    unsigned bytes;
+    bool enabled;
+    bool invalid_pc;
+    bool invalid_bytes;
+} BootTraceSendLog;
+
+BootTraceSendLog boot_trace_config_sendlog(const BootTraceConfig *cfg, uint32_t mmi_send);
 
 #define BOOT_TRACE_EXEC_TOGGLE_MAX 16u
 
@@ -287,13 +439,13 @@ typedef struct BootTraceRfCellDbmChange {
 
 extern BootTraceConfig g_boot_trace_config;
 
-/* Legacy diagnostics and timing overrides that require every tick. */
+/* The backend reads its PC observers independently of the frontend. */
 int boot_trace_config_tick_diagnostics_requested(void);
 
 /* Populate every field from the environment (one lookup per knob). Call
  * once at startup; forked children inherit the populated struct. */
 void boot_trace_config_populate(void);
-/* Read-only access to the table (tests + future pieces). */
+/* Read-only access to the frontend settings. */
 const BootTraceConfigEntry *boot_trace_config_table(void);
 size_t boot_trace_config_parse_rf_cell_dbm_at(
     const char *text, BootTraceRfCellDbmChange *changes, size_t capacity);
@@ -301,6 +453,7 @@ int boot_trace_config_parse_rf_bts_phase_at(
     const char *text, uint64_t *cycle_out, uint32_t *phase_qs_out);
 int boot_trace_config_parse_sendlog_pcs(const char *text, uint32_t pcs[3]);
 int boot_trace_config_parse_u64_decimal(const char *text, uint64_t *value_out);
+bool boot_trace_config_parse_fidelity(const char *text, uint64_t *step);
 int boot_trace_config_parse_exec_toggles(const char *text,
                                          BootTraceExecToggle *out,
                                          size_t capacity,

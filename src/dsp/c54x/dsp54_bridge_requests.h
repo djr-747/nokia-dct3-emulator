@@ -13,6 +13,9 @@ enum {
     DSP54_REQUEST_PAIRED = 0x0010u,   /* both equal */
     DSP54_REQUEST_TIMERS = 0x001cu,   /* shared INT1 */
     DSP54_REQUEST_BIT10 = 0x0400u,    /* vector 24 */
+    DSP54_REQUEST_OUTPUT_COMPLETE_BIT = 0x1000u,
+    /* Maskable request lines. Status bits 11 and 13..15 do not contribute. */
+    DSP54_REQUEST_DISPATCH = 0x17FFu,
 };
 typedef enum Dsp54BridgeRequestLine {
     DSP54_REQUEST_LINE_LOW,

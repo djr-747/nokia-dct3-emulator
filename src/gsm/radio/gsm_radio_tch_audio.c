@@ -1,4 +1,5 @@
 #include "gsm/radio/gsm_radio_tch_audio.h"
+#include "gsm/l1/gsm_dl.h"
 
 #include <string.h>
 
@@ -37,16 +38,6 @@ static uint64_t latest_seq(const GsmBtsState *bts)
     slot = (bts->tch_fs_ul.head + bts->tch_fs_ul.count - 1u) %
            GSM_BTS_TCH_FS_UL_QUEUE;
     return bts->tch_fs_ul.frames[slot].seq;
-}
-
-static uint32_t group_for_fn(uint32_t fn)
-{
-    uint32_t mf = fn / 26u;
-    uint32_t mod = fn % 26u;
-    uint32_t traffic_index = mf * 24u +
-        (mod < 12u ? mod : mod - 1u);
-
-    return traffic_index / 4u;
 }
 
 int gsm_radio_tch_audio_bind(GsmBtsState *bts, CobbaRadio *radio)
@@ -228,7 +219,7 @@ int gsm_radio_tch_audio_echo_accept(CobbaRadio *radio,
     /* All eight UL bursts must have arrived before decoding. The group
      * containing the last four has already aired; return this speech in
      * the following four-traffic-burst DL group, including SACCH/idle holes. */
-    *group = group_for_fn(frame->burst_fn[GSM_TCH_FS_BURSTS - 1u]) + 1u;
+    *group = gsm_tch_fs_group_for_fn(frame->burst_fn[GSM_TCH_FS_BURSTS - 1u]) + 1u;
     return 1;
 }
 

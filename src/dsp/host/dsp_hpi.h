@@ -9,9 +9,25 @@ enum {
     DSP_HPI_HOST_BASE = 0x10000,
     DSP_HPI_DATA_BASE = 0x0800,
     DSP_HPI_WORD_COUNT = 0x0800,
+    /* Word addresses in DSP data space. Each tail is followed by its head. */
+    DSP_HPI_MDISND_TAIL = 0x0852,
+    DSP_HPI_MDIRCV_TAIL = 0x08E4,
     DSP_HPI_HOST_BYTES = 2 * DSP_HPI_WORD_COUNT,
     DSP_HPI_HOST_LAST = DSP_HPI_HOST_BASE + DSP_HPI_HOST_BYTES - 1,
 };
+
+/* MCU byte addresses of the shared COBBA tone registers. Oscillator 1
+ * carries a beep or the DTMF column, oscillator 2 the DTMF row.
+ * A zero amplitude silences both oscillators. */
+#define DCT3_TONE_OSC1 0x000100AEu   // reg 0x21 — osc1 freq (1/4 Hz)
+#define DCT3_TONE_OSC2 0x000100B0u   // reg 0x22 — osc2 freq (1/4 Hz)
+#define DCT3_TONE_AMP  0x000100B6u   // reg 0x25 — amplitude gate
+
+static inline int dsp_hpi_mdi_cursor(uint16_t word)
+{
+    return (word & ~1u) == DSP_HPI_MDISND_TAIL ||
+           (word & ~1u) == DSP_HPI_MDIRCV_TAIL;
+}
 
 static inline uint32_t dsp_hpi_host_address(uint32_t address, uint32_t alias_base)
 {

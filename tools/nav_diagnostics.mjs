@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { writeFileSync, mkdirSync } from 'node:fs';
 
 export function parseSnapshotPc(value) {
@@ -157,4 +158,32 @@ export function writeWatchSequence(C, watch) {
       console.log(rows.join('\n'));
     } else console.log('WATCH-SEQ: no watched PC was reached');
   }
+}
+
+export function displayProbe(M, C, outDir) {
+  const W = C.lcdW() || 84, H = C.lcdH() || 48;
+  function render(name) {
+    const fbp = C.fb(); const px = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const byte = M.HEAPU8[fbp + (y >> 3) * W + x]; px[y * W + x] = ((byte >> (y & 7)) & 1) ? 0 : 255;
+    }
+    const pgm = `${outDir}/${name}.pgm`;
+    writeFileSync(pgm, Buffer.concat([Buffer.from(`P5\n${W} ${H}\n255\n`, 'ascii'), Buffer.from(px)]));
+    // Keep wall-clock timestamps out of replay artefacts. PGM is still
+    // available on hosts without ImageMagick.
+    try {
+      execFileSync('convert', [pgm, '-scale', '400%', '-strip', `${outDir}/${name}.png`],
+                   { stdio: 'ignore' });
+    } catch {}
+  }
+
+  // Compare the packed LCD before and after a key press.
+  function fbHash() {
+    const fbp = C.fb();
+    let h = 0x811c9dc5 >>> 0;
+    const nbytes = (W * H / 8) | 0;
+    for (let i = 0; i < nbytes; i++) { h ^= M.HEAPU8[fbp + i]; h = Math.imul(h, 0x01000193) >>> 0; }
+    return h >>> 0;
+  }
+  return { render, fbHash };
 }

@@ -15,10 +15,11 @@ static const char *const kAllKnobs[] = {
     "DSP54_P1_STREAM_TRACE", "DSP54_P1_STREAM_TRACE_MAX",
     "MO_TCH_DIAG", "NATIVE_D2M_LOG",
     "DSP54_HPI_OBSERVE", "DSP54_HPI_REPORT", "DSP54_HPI_SHIFT",
+    "DSP54_COMMLOG", "DSP54_DSPIFAUDIT",
     "DSP54_CELLWATCH", "DSP54_RF_MONITOR", "DSP54_RF_WINDOW",
     "REPLAY", "REPLAYDUR", "REPLAYSHOT",
     "REPLAY_AT", "REPLAY_AFTER", "REPLAY_RUNS", "REPLAY_OUTDIR",
-    "IOHIST", "VERBOSE",
+    "IOHIST", "VERBOSE", "CCLOG", "CCONT_WRITE_COUNTS", "DSPIF_LOG", "MMIOAUDIT",
     NULL
 };
 
@@ -47,6 +48,13 @@ static void test_each_knob_maps_to_its_feature(void)
 {
     static const struct { const char *knob; ObservationFeature feature; } map[] = {
         { "MDILOG", OBS_FEATURE_MDI_TRACE },
+        { "CCLOG", OBS_FEATURE_CCONT },
+        { "CCONT_WRITE_COUNTS", OBS_FEATURE_CCONT_WRITES },
+        { "MMIOAUDIT", OBS_FEATURE_MMIO_AUDIT },
+        { "DSP54_COMMLOG", OBS_FEATURE_DSP_BUS },
+        { "DSP54_DSPIFAUDIT", OBS_FEATURE_DSP_BUS },
+        { "DSP54_CELLWATCH", OBS_FEATURE_DSP_BUS },
+        { "DSPIF_LOG", OBS_FEATURE_DSPIF_LOG },
         { "MEMLOGRD", OBS_FEATURE_MEMLOG },
         { "CALLLOG", OBS_FEATURE_CALLLOG },
         { "RAMWATCH", OBS_FEATURE_WATCHPOINTS },
@@ -78,10 +86,14 @@ static void test_zero_disables(void)
 {
     ObservationRequest r;
     clear_all_knobs();
+    setenv("DSP54_COMMLOG", "0", 1);
     setenv("MDILOG", "0", 1);
     setenv("MEMLOG", "", 1);
     observation_request_resolve(&r);
     assert(r.mask == OBSERVE_NONE && !r.has_session);
+    setenv("DSP54_DSPIFAUDIT", "0", 1);
+    observation_request_resolve(&r);
+    assert(observation_wants(&r, OBS_FEATURE_DSP_BUS));
     clear_all_knobs();
 }
 

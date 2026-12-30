@@ -1,6 +1,7 @@
 #ifndef GSM_RADIO_OWNER_H
 #define GSM_RADIO_OWNER_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "gsm/bts/gsm_bts.h"
@@ -63,6 +64,11 @@ typedef struct CobbaRfOwner CobbaRfOwner;
 struct DspRadioPort;
 CobbaRfOwner cobba_rf_owner_from_radio(const struct DspRadioPort *radio);
 CobbaRfOwner cobba_rf_owner_from_state(CobbaRfState *rf);
+
+/* Advance the BTS clock. True means the timeline was serviced.
+ * After initialisation, callers can skip the lazy configuration check. */
+bool cobba_rf_master_cycle(CobbaRfOwner *owner, uint64_t cycle);
+bool cobba_rf_master_cycle_after_init(CobbaRfOwner *owner, uint64_t cycle);
 
 /* Snapshot the immutable local/phase origin used by coded xCCH producers.
  * The caller receives only a value object; aggregate clock/radio state stays

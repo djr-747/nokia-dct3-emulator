@@ -47,11 +47,6 @@ void cobba_p39_write_core(CobbaP39State *state, uint16_t val);
 int cobba_p39_read_core(CobbaP39State *state, uint16_t *value);
 void cobba_p39_block_commit(void *opaque);
 
-/* Assigned-channel capture-setup lifecycle predicates shared by the bridge
- * and the focused transport test. */
-int rf_capture_setup32_resolve(void);
-int rf_capture_setup32_trace_enabled(void);
-
 int mad2_dsp_c54x_p39_unit_transaction(const uint16_t *words, unsigned count,
                                        uint16_t readback[3], uint8_t parity[5],
                                        int reset_before_read);

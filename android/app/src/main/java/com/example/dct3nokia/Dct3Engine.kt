@@ -13,11 +13,17 @@ object Dct3Engine {
         System.loadLibrary("dct3jni")
     }
 
-    /** 0 on success; negative on failure (bad path, empty/short file, alloc failure). */
-    fun boot(firmwarePath: String): Int = nativeBoot(firmwarePath)
+    /** -1 uses the normal default for each optional startup input. */
+    fun boot(firmwarePath: String, rtcSeconds: Int = -1, powerOnAfterMs: Long = -1L): Int =
+        nativeBoot(firmwarePath, rtcSeconds, powerOnAfterMs)
 
     /** Advance the emulated clock by ~[cycles] CPU cycles (13 MHz — see [ArmHz]). */
+    @Synchronized
     fun runCycles(cycles: Int) = nativeRunCycles(cycles)
+
+    /** Keep a batch from waking by alarm between the power check and the key. */
+    @Synchronized
+    fun wakeIfOff(): Boolean = nativeIsPoweredOff() && nativeKeyEvent(Key.PWR, true)
 
     val lcdWidth: Int get() = nativeLcdWidth()
     val lcdHeight: Int get() = nativeLcdHeight()
@@ -79,7 +85,7 @@ object Dct3Engine {
         const val PWR = 21
     }
 
-    private external fun nativeBoot(path: String): Int
+    private external fun nativeBoot(path: String, rtcSeconds: Int, powerOnAfterMs: Long): Int
     private external fun nativeRunCycles(cycles: Int)
     private external fun nativeLcdWidth(): Int
     private external fun nativeLcdHeight(): Int

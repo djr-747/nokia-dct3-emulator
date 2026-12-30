@@ -572,40 +572,17 @@ static void test_lu_current_predicate(void)
     assert(gsm_bts_registration_lu_current(&ledger) == 0);
 }
 
-static void test_served_cell_evident_key_fields(void)
+static void test_served_cell_without_host_lock(void)
 {
-    /* Contract for the tools/boot_trace.c serving-valid fallback cache:
-     * served_cell_evident() is a pure function of seven slow-moving
-     * scalars (epoch, arfcn, bsic, timeline, assignment.valid+generation,
-     * lu.seq). Every key field is load-bearing (1->0 direction), and no
-     * non-key field can flip a 0 verdict to 1 (0->1 direction). If this
-     * predicate ever reads another ledger field, the cache key in
-     * boot_trace_reg_serving_valid() must grow with it. */
-    GsmBtsRegistrationLedger ledger = base_ledger();
-    install_assignment(&ledger, 9u);
-    install_lu(&ledger, 22u, 32u);
-    /* Zero every non-key field: a 1 verdict here proves none of them
-     * are read, so the tools/ cache key omits nothing load-bearing. */
-    ledger.cell.lac = 0u;
-    ledger.cell.cid = 0u;
-    memset(ledger.cell.plmn, 0, sizeof ledger.cell.plmn);
-    ledger.bts_locked = 0u;
-    ledger.bts_cfg_frozen = 0u;
-    ledger.assignment.config_epoch = 0u;
-    ledger.assignment.locked = 0u;
-    ledger.assignment.config_frozen = 0u;
-    ledger.assignment.channel_type = 0u;
-    ledger.assignment.tn = 0u;
-    ledger.assignment.subslot = 0u;
-    ledger.assignment.tsc = 0u;
-    ledger.lu_accept.delivered = 0u;
-    ledger.lu_accept.history_valid = 0u;
-    ledger.lu_accept.source_seq = 0u;
-    ledger.lu_accept.cfg_epoch = 0u;
-    ledger.master_cycle = 0u;
+    /* A live cell, channel assignment and accepted LU can establish
+     * service even before a host-side lock or delivery history exists. */
+    GsmBtsRegistrationLedger ledger = {
+        .config_epoch = 7u, .bts_timeline = 1u,
+        .cell = {.arfcn = 1u, .bsic = 5u},
+        .assignment = {.valid = 1u, .generation = 9u},
+        .lu_accept = {.seq = 22u},
+    };
     assert(gsm_bts_registration_served_cell_evident(&ledger) == 1);
-
-    /* 1->0: each key field alone sustains the verdict. */
     ledger.config_epoch = 0u;
     assert(gsm_bts_registration_served_cell_evident(&ledger) == 0);
     ledger.config_epoch = 7u;
@@ -629,29 +606,10 @@ static void test_served_cell_evident_key_fields(void)
     ledger.lu_accept.seq = 22u;
     assert(gsm_bts_registration_served_cell_evident(&ledger) == 1);
 
-    /* 0->1: non-key fields cannot flip a zero verdict. Start from a
-     * zero verdict (lu.seq == 0) and set every other field to its most
-     * valid-looking value. */
-    ledger.lu_accept.seq = 0u;
-    ledger.cell.lac = 234u;
-    ledger.cell.cid = 5678u;
-    ledger.cell.plmn[0] = 0x21u;
-    ledger.cell.plmn[1] = 0x43u;
-    ledger.cell.plmn[2] = 0x65u;
-    ledger.bts_locked = 1u;
-    ledger.bts_cfg_frozen = 1u;
-    ledger.assignment.config_epoch = ledger.config_epoch;
-    ledger.assignment.locked = 1u;
-    ledger.assignment.config_frozen = 1u;
-    ledger.assignment.channel_type = 8u;
-    ledger.assignment.tn = 1u;
-    ledger.assignment.subslot = 0u;
-    ledger.assignment.tsc = 5u;
-    ledger.lu_accept.delivered = 1u;
-    ledger.lu_accept.history_valid = 1u;
-    ledger.lu_accept.source_seq = 44u;
-    ledger.lu_accept.cfg_epoch = ledger.config_epoch;
-    ledger.master_cycle = 12345678u;
+    /* Host lock and delivery flags cannot substitute for an LU sequence. */
+    ledger = base_ledger();
+    install_assignment(&ledger, 9u);
+    install_lu(&ledger, 0u, 44u);
     assert(gsm_bts_registration_served_cell_evident(&ledger) == 0);
 }
 
@@ -683,7 +641,7 @@ int main(void)
 {
     test_reused_lu_sequences_after_cell_change();
     test_lu_current_predicate();
-    test_served_cell_evident_key_fields();
+    test_served_cell_without_host_lock();
     test_tch_assignment_same_cell_stable();
     test_first_terminal_snapshot_rejected();
     test_normal_order_and_post_disc_clear();

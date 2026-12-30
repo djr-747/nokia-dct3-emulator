@@ -1,0 +1,9 @@
+{
+  "exit": 1,
+  "match": "dsp-radio-boundary",
+  "rules": [
+    "raw radio access 'CobbaRfState'",
+    "raw radio access 'rf_endpoint'",
+    "raw radio access 'DspRadioEndpoint'"
+  ]
+}

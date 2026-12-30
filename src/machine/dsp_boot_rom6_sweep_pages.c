@@ -22,8 +22,9 @@ static int rom6_sweep_compare_rank(const void *left, const void *right)
 void dsp_boot_radio_rom6_sweep_page(DspBootRadio *radio, uint8_t operand, uint64_t now)
 {
     DspBootRom6Sweep *sweep = &radio->rom6_sweep;
-    if ((sweep->mode == BOOT_ROM6_SWEEP_PCS) || sweep->phase != ROM6_SWEEP_DONE || !sweep->report_count ||
-        (operand & 0x0fu) >= ROM6_SWEEP_REPORT_PAGES)
+    if (dsp_boot_rom6_pcs_sweep(sweep->mode) || sweep->phase != ROM6_SWEEP_DONE ||
+        !sweep->report_count ||
+        (operand & 0x0fu) >= rom6_sweep_channel_count(sweep) / DSP_BOOT_SWEEP_REPORT_ENTRIES)
         return;
 
     /* The resident dispatcher answers short command 0x4b on the same frame
@@ -55,12 +56,15 @@ bool dsp_boot_radio_rom6_sweep_report(const DspBootRadio *radio, uint16_t comman
     switch (sweep->mode) {
     case BOOT_ROM6_SWEEP_GSM900: mode = 0x10; break;
     case BOOT_ROM6_SWEEP_PCS: mode = 0x40; break;
+    case BOOT_ROM6_SWEEP_SERVING_GSM900:
+    case BOOT_ROM6_SWEEP_SERVING_PCS:
     case BOOT_ROM6_SWEEP_SERVING:
     case BOOT_ROM6_SWEEP_MANUAL: mode = 0x80; break;
     }
     if (sweep->report_count) {
         page = (command >> 8) & 0x0fu;
-        if ((uint8_t)command != DSP_BOOT_ROM6_SWEEP_PAGE_COMMAND || page >= ROM6_SWEEP_REPORT_PAGES)
+        if ((uint8_t)command != DSP_BOOT_ROM6_SWEEP_PAGE_COMMAND ||
+            page >= rom6_sweep_channel_count(sweep) / DSP_BOOT_SWEEP_REPORT_ENTRIES)
             return false;
         mode = (command >> 8) & 0xf0u;
         if (mode == 0x30 || mode == 0x50)
@@ -132,5 +136,38 @@ bool dsp_boot_radio_rom6_candidate_report(const DspBootRadio *radio, uint8_t rep
     memcpy(report, result, sizeof result);
     return true;
 }
+
+#ifdef DSP54_TEST_HOOKS
+bool dsp_boot_rom6_serving_bands_contract_test(void)
+{
+    DspBootRadio radio = {0};
+    radio.rom6_profile.high_base = DSP54_HAGAR_XD4;
+    if (rom6_pcs_carrier(&radio, 586))
+        return false;
+    radio.rom6_profile.high_base = DSP54_HAGAR_PCS_BASE;
+    if (rom6_pcs_carrier(&radio, 511) || !rom6_pcs_carrier(&radio, 512) ||
+        !rom6_pcs_carrier(&radio, 810) || rom6_pcs_carrier(&radio, 811))
+        return false;
+    DspBootRom6Sweep *sweep = &radio.rom6_sweep;
+    sweep->mode = BOOT_ROM6_SWEEP_SERVING_PCS;
+    if (!rom6_sweep_uses_serving_clock(sweep->mode) || rom6_sweep_channel_count(sweep) != 299u ||
+        rom6_sweep_channel(sweep, 0) != 512u || rom6_sweep_channel(sweep, 298) != 810u)
+        return false;
+    sweep->mode = BOOT_ROM6_SWEEP_SERVING_GSM900;
+    if (!rom6_sweep_uses_serving_clock(sweep->mode) || rom6_sweep_channel_count(sweep) != 174u ||
+        rom6_sweep_channel(sweep, 124) != 124u || rom6_sweep_channel(sweep, 125) != 975u ||
+        rom6_sweep_channel(sweep, 173) != 1023u)
+        return false;
+
+    /* A 174-channel scan cannot supply a fifth 40-entry page. */
+    sweep->phase = ROM6_SWEEP_DONE;
+    sweep->report_count = 1;
+    dsp_boot_radio_rom6_sweep_page(&radio, 4u, 1u);
+    sweep->report_ready = 1;
+    uint8_t report[DSP_BOOT_SWEEP_REPORT_BYTES];
+    return sweep->phase == ROM6_SWEEP_DONE && !dsp_boot_radio_rom6_sweep_report(
+        &radio, (4u << 8) | DSP_BOOT_ROM6_SWEEP_PAGE_COMMAND, report);
+}
+#endif
 
 #endif

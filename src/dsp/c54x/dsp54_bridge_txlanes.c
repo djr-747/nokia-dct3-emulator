@@ -4,7 +4,6 @@
 #include "dsp54_bridge_txlanes.h"
 #include <stdio.h>
 #include <string.h>
-#include <stdlib.h>
 #include "mad2/cobba.h"
 #include "dct3_dsp54.h"
 #include "gsm/l1/gsm_dl.h"
@@ -297,22 +296,10 @@ int mad2_dsp_c54x_p39_unit_transaction_with_cb(
 
 void cobba_p39_block_commit(void *opaque)
 {
-    CobbaRfState *rf = (CobbaRfState *)opaque;
-    /* The first complete native 12-word P39 transaction arms an ordinary
-     * four-lane block.  Later P39 edges continue that immutable generation;
-     * the lane collector validates their first-write frame before publishing. */
-    if (!rf)
-        return;
-    cobba_rf_tx_lanes_p39_arm(&rf->bts, &rf->radio, &rf->observer);
-}
-
-int rf_capture_setup32_resolve(void)
-{
-    return dsp54_faithful("DSP54_RF_CAPTURE_SETUP32");
-}
-
-int rf_capture_setup32_trace_enabled(void)
-{
-    const char *e = getenv("DSP54_RF_CAPTURE_SETUP32_TRACE");
-    return e && *e && strtol(e, NULL, 0) != 0;
+    /* The port is part of the bridge and survives a change of receiver.
+     * A complete 12-word transaction arms the radio selected at commit. */
+    const struct DspRadioPort *port = opaque;
+    CobbaRfOwner owner = cobba_rf_owner_from_radio(port);
+    if (owner.radio)
+        cobba_rf_tx_lanes_p39_arm(owner.bts, owner.radio, owner.observer);
 }

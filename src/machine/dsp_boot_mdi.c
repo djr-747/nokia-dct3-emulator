@@ -651,27 +651,25 @@ unsigned dsp_boot_mdi_rom6_sweep_words(const uint16_t *shared, DspBootRom6SweepM
     if (available < 2u)
         return 0;
     const uint16_t mode = ring_word(shared, head, 1);
-    if (shared[head] == mdi_frame_word(0x55, 2) && mode == 0x0305u) {
-        *request = BOOT_ROM6_SWEEP_AUTOMATIC;
-        return 2;
-    }
-    if (available < 3u || ring_word(shared, head, 2))
+    const uint16_t frame = shared[head];
+    const bool serving = frame == mdi_frame_word(0x57, 2) || frame == mdi_frame_word(0x57, 4);
+    if (!serving && frame != mdi_frame_word(0x55, 2) && frame != mdi_frame_word(0x55, 4))
         return 0;
-    if (shared[head] == mdi_frame_word(0x57, 4) && (mode == 0x0303u || mode == 0x0305u)) {
-        *request = mode == 0x0303u ? BOOT_ROM6_SWEEP_MANUAL : BOOT_ROM6_SWEEP_SERVING;
-        return 3;
-    }
-    if (shared[head] != mdi_frame_word(0x55, 4))
+    const unsigned words = 1u + mdi_frame_len(frame) / 2u;
+    if (available < words || (words == 3u && ring_word(shared, head, 2)))
         return 0;
-    if (mode == 0x0114) {
-        *request = BOOT_ROM6_SWEEP_GSM900;
-        return 3;
-    }
-    if (mode == 0x0305 || mode == 0x0408) {
-        *request = mode == 0x0408 ? BOOT_ROM6_SWEEP_PCS : BOOT_ROM6_SWEEP_AUTOMATIC;
-        return 3;
-    }
-    return 0;
+
+    if (mode == 0x0305u)
+        *request = serving ? BOOT_ROM6_SWEEP_SERVING : BOOT_ROM6_SWEEP_AUTOMATIC;
+    else if (words == 3u && mode == 0x0114u)
+        *request = serving ? BOOT_ROM6_SWEEP_SERVING_GSM900 : BOOT_ROM6_SWEEP_GSM900;
+    else if (words == 3u && mode == 0x0408u)
+        *request = serving ? BOOT_ROM6_SWEEP_SERVING_PCS : BOOT_ROM6_SWEEP_PCS;
+    else if (words == 3u && serving && mode == 0x0303u)
+        *request = BOOT_ROM6_SWEEP_MANUAL;
+    else
+        return 0;
+    return words;
 }
 
 unsigned dsp_boot_mdi_candidate_words(const uint16_t *shared,

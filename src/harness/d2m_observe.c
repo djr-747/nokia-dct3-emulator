@@ -89,7 +89,7 @@ static uint16_t visible_word_view(D2mView *v, uint32_t addr)
         /* Const Mad2* in, machine-rooted dispatch out: the cast recovers the
          * owning machine; the projection itself is read-only, so const-ness
          * is preserved.  The observer must remain side-effect free, so it
-         * bypasses the generic bus wrapper (which writes cur_io_pc). */
+         * bypasses both the bus observers and the active read handler. */
         Mad2 *mu = (Mad2 *)m;
         v->svc = machine_dsp_services(machine_from_mad2(mu));
         v->svc_valid = 1;

@@ -4,7 +4,6 @@
 #include <string.h>
 
 #include "mad2/cobba.h"
-#include "harness/diagnostics/dsp54_rf_signal_join.h"
 
 static void physical_consumption_clear(CobbaRadioAcquisition *acquisition)
 {
@@ -33,8 +32,7 @@ void cobba_rf_physical_consumption_observe(
                            COBBA_RF_SAMPLE_STATUS_DIAGNOSTIC |
                            COBBA_RF_SAMPLE_STATUS_DIRECT |
                            COBBA_RF_SAMPLE_STATUS_DISABLED)) ||
-        cobba_rf_fcch_sample_eligibility_reason(sample) !=
-            COBBA_RF_FCCH_ELIGIBILITY_NONE) {
+        !cobba_rf_fcch_sample_eligible(sample)) {
         physical_consumption_clear(acquisition);
         return;
     }
@@ -88,94 +86,20 @@ int cobba_rf_physical_consumption_covers(
            ledger->source == (uint8_t)source;
 }
 
-CobbaRfFcchEligibilityReason cobba_rf_fcch_sample_eligibility_reason(
-    const CobbaRfSampleResult *sample)
+bool cobba_rf_fcch_sample_eligible(const CobbaRfSampleResult *sample)
 {
-    if (!sample ||
-        !(sample->status & COBBA_RF_SAMPLE_STATUS_PROVENANCE))
-        return COBBA_RF_FCCH_ELIGIBILITY_PROVENANCE;
-    if (sample->status & COBBA_RF_SAMPLE_STATUS_RX_CLOSED)
-        return COBBA_RF_FCCH_ELIGIBILITY_RX_CLOSED;
-    if (sample->status & COBBA_RF_SAMPLE_STATUS_UNDERRUN)
-        return COBBA_RF_FCCH_ELIGIBILITY_UNDERRUN;
-    if ((sample->status & COBBA_RF_SAMPLE_STATUS_DIAGNOSTIC) ||
-        sample->source == COBBA_RF_SAMPLE_SOURCE_DIAGNOSTIC ||
-        sample->source == COBBA_RF_SAMPLE_SOURCE_DIRECT)
-        return COBBA_RF_FCCH_ELIGIBILITY_DIAGNOSTIC_OR_DIRECT;
-    if (sample->status & (COBBA_RF_SAMPLE_STATUS_FIFO_DROP |
-                          COBBA_RF_SAMPLE_STATUS_SOURCE_GAP))
-        return COBBA_RF_FCCH_ELIGIBILITY_DROP_OR_GAP;
-    /* Only the clocked RF FIFO/capture path is authoritative.  The legacy
-     * pre-clock direct generator is intentionally not allowed to publish a
-     * production FCCH anchor. */
-    if (sample->source != COBBA_RF_SAMPLE_SOURCE_FIFO &&
-        sample->source != COBBA_RF_SAMPLE_SOURCE_CAPTURE)
-        return COBBA_RF_FCCH_ELIGIBILITY_DIAGNOSTIC_OR_DIRECT;
-    /* Power-scan FIFO words carry a provenance record but no timed air
-     * coordinate.  They are not physical FCCH evidence. */
-    if ((sample->burst == 'P' && sample->source_qs == 0u) ||
-        sample->source_qs == UINT64_MAX)
-        return COBBA_RF_FCCH_ELIGIBILITY_MISSING_QS;
-    if (sample->source_arfcn > 1023u ||
-        sample->arfcn > 1023u ||
-        sample->source_arfcn != sample->arfcn ||
-        (sample->lane != 'I' && sample->lane != 'Q'))
-        return (sample->source_arfcn > 1023u ||
-                sample->arfcn > 1023u ||
-                sample->source_arfcn != sample->arfcn)
-             ? COBBA_RF_FCCH_ELIGIBILITY_INVALID_ARFCN
-             : COBBA_RF_FCCH_ELIGIBILITY_NON_IQ;
-    return COBBA_RF_FCCH_ELIGIBILITY_NONE;
-}
-
-const char *cobba_rf_fcch_eligibility_reason_name(
-    CobbaRfFcchEligibilityReason reason)
-{
-    switch (reason) {
-    case COBBA_RF_FCCH_ELIGIBILITY_NONE: return "none";
-    case COBBA_RF_FCCH_ELIGIBILITY_PROVENANCE: return "provenance";
-    case COBBA_RF_FCCH_ELIGIBILITY_RX_CLOSED: return "rx-closed";
-    case COBBA_RF_FCCH_ELIGIBILITY_UNDERRUN: return "underrun";
-    case COBBA_RF_FCCH_ELIGIBILITY_DIAGNOSTIC_OR_DIRECT:
-        return "diagnostic/direct";
-    case COBBA_RF_FCCH_ELIGIBILITY_DROP_OR_GAP: return "drop/gap";
-    case COBBA_RF_FCCH_ELIGIBILITY_MISSING_QS: return "missing-qs";
-    case COBBA_RF_FCCH_ELIGIBILITY_INVALID_ARFCN:
-        return "invalid/mismatched-arfcn";
-    case COBBA_RF_FCCH_ELIGIBILITY_NON_IQ: return "non-iq";
-    default: return "unknown";
-    }
-}
-
-void fcch_eligibility_observe(
-    const CobbaRadioFcchSignal *signal,
-    const CobbaRfSampleResult *sample,
-    uint32_t current_capture_epoch,
-    uint32_t current_fifo_generation,
-    CobbaRfFcchEligibilityReason reason)
-{
-    Dsp54FcchEligibilityEvent event;
-
-    if (!signal || !sample || reason == COBBA_RF_FCCH_ELIGIBILITY_NONE)
-        return;
-    memset(&event, 0, sizeof event);
-    event.reason = cobba_rf_fcch_eligibility_reason_name(reason);
-    event.owner_epoch = signal->owner_epoch;
-    event.counter_epoch = signal->counter_epoch;
-    event.capture_epoch = sample->capture_epoch
-                        ? sample->capture_epoch : current_capture_epoch;
-    event.fifo_generation = sample->source_block
-                          ? sample->source_block : current_fifo_generation;
-    event.fifo_dropped = sample->fifo_dropped;
-    event.fifo_underruns = sample->fifo_underruns;
-    event.source_qs = sample->source_qs;
-    event.arfcn = sample->arfcn;
-    event.source_arfcn = sample->source_arfcn;
-    event.status = sample->status;
-    event.source = (uint8_t)sample->source;
-    event.burst = sample->burst ? sample->burst : '-';
-    event.lane = sample->lane ? sample->lane : '-';
-    dsp54_rf_signal_join_fcch_eligibility_observe(&event);
+    const unsigned invalid = COBBA_RF_SAMPLE_STATUS_RX_CLOSED |
+                             COBBA_RF_SAMPLE_STATUS_UNDERRUN |
+                             COBBA_RF_SAMPLE_STATUS_DIAGNOSTIC |
+                             COBBA_RF_SAMPLE_STATUS_FIFO_DROP |
+                             COBBA_RF_SAMPLE_STATUS_SOURCE_GAP;
+    /* A power scan can have a FIFO source but no timed air coordinate. */
+    return sample && (sample->status & COBBA_RF_SAMPLE_STATUS_PROVENANCE) &&
+           !(sample->status & invalid) && fcch_physical_source(sample->source) &&
+           sample->source_qs != UINT64_MAX &&
+           !(sample->burst == 'P' && sample->source_qs == 0) &&
+           sample->arfcn <= 1023u && sample->source_arfcn == sample->arfcn &&
+           (sample->lane == 'I' || sample->lane == 'Q');
 }
 
 void fcch_pending_store(CobbaRadioFcchSignal *signal,

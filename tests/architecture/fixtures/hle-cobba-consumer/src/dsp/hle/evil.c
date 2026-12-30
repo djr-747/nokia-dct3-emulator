@@ -1,10 +1,12 @@
 #include "rom.h"
 
-// Regression probe: a new HLE consumer of the raw RF escape hatch.
-// Rule hle-raw-rf-quarantine must reject the rf-> dereference.
-typedef struct CobbaRfState CobbaRfState;
+// A forward declaration, access through a port alias and a local
+// pointer dereference must each fail independently.
+struct CobbaRfState;
 void hle_evil_consumer(void) {
-    CobbaRfState *rf = 0;
+    struct { void *rf; } port = {0};
+    void *ptr = port. /* port alias */
+        rf;
+    struct { int bts_on; } *rf = ptr;
     rf->bts_on = 1;
-    rf->bts_phase_qs = 0;
 }

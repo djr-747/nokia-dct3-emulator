@@ -1428,6 +1428,29 @@ static void test_local_sms_waits(void)
     assert(!gsm_live_peer_sms_poll_quiet(&peer, 59));
 }
 
+static void test_local_ready_wait(void)
+{
+    GsmLivePeer peer;
+    make_local_ring(&peer);
+    assert(!gsm_live_peer_ready_poll_quiet(&peer));
+    peer.state = GSM_LIVE_PEER_READY;
+    assert(!gsm_live_peer_ready_poll_quiet(&peer));
+    peer.link_was_in_call = peer.link_notify_mask = 0;
+    assert(gsm_live_peer_ready_poll_quiet(&peer));
+    peer.link_mt_adapter_wanted = 1;
+    assert(!gsm_live_peer_ready_poll_quiet(&peer));
+    peer.link_mt_adapter_wanted = 0;
+    peer.sms_link.terminal_count = 1;
+    assert(!gsm_live_peer_ready_poll_quiet(&peer));
+    peer.sms_link.terminal_count = 0;
+    peer.audio_bound = 0;
+    assert(!gsm_live_peer_ready_poll_quiet(&peer));
+    peer.audio_bound = 1;
+    assert(gsm_live_peer_ready_poll_quiet(&peer));
+    peer.audio_connected = 1;
+    assert(!gsm_live_peer_ready_poll_quiet(&peer));
+}
+
 static void test_local_access_wait(void)
 {
     GsmLivePeer peer;
@@ -1470,6 +1493,7 @@ static void test_local_access_wait(void)
 int main(void)
 {
     test_local_sms_waits();
+    test_local_ready_wait();
     test_local_access_wait();
     test_local_alerting_poll();
     test_local_control_waits();

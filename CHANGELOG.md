@@ -1,6 +1,83 @@
 # Emulator change log
 
-[27 December 2026](#2026-12-27) · [Earlier releases](#earlier-releases) · [Upgrade guide](docs/upgrading-from-july-2026.md)
+[30 December 2026](#2026-12-30) · [27 December 2026](#2026-12-27) · [Earlier releases](#earlier-releases) · [Upgrade guide](docs/upgrading-from-july-2026.md)
+
+## 2026-12-30
+
+### Clock and alarm
+
+Set the clock and alarm in the phone's own menus. Switch off with
+the phone's Power key and leave the emulator running with its
+battery connected. The clock keeps time while the phone is off.
+At the alarm time the handset starts with Power released. Closing
+the app or browser tab ends the session.
+
+- The [clock and alarm tests](docs/board-profiles.md#clock-validity-and-power-on-cause)
+  covered 29 factory configurations on HLE v2 and C54x. Each phone
+  showed the new time after a manual restart and rang in a separate
+  alarm test. The 3390 NPB-1 v7.16 asked for a security code. Its
+  checks covered the clock registers and wake signal only.
+- The 6110, 6130 and 6150 now read a valid clock at alarm startup.
+  The 6150 previously switched off again almost immediately.
+- On the [5510](docs/5510-controller.md#power-return), an alarm can
+  arrive during shutdown. The controller and baseband now restart
+  together so the phone can ring even in that interval.
+
+### Infrared contacts
+
+[Exchange a business card](docs/irda.md) with a local peer on 14
+handsets, including the 6110, 6130, 6150 and 7110. Use **Infrared**
+in either browser layout. The phone decides which fields to save.
+
+The native GUI and headless runner can [open a pseudo-terminal](docs/irda.md#use-a-terminal-with-the-native-emulator)
+with `IRDAPTY=1` or use an existing serial TTY with
+`IRDAPORT=/dev/ttyUSB0`. Both carry serial infrared (SIR) frames.
+
+Reception is on Menu 9 on most of the tested phones. Use Menu 8 on
+the 5210 and 8855 and Menu 1 then 2 on the 6250. The 6190 uses Menu 9
+for keypad lock. The tests covered the default DSP configurations
+and seven ROM5 combinations with C54x.
+
+### Radio, timing and resets
+
+- During a channel search, every profile now supplies a repeatable
+  [noise floor on vacant channels](docs/board-profiles.md#noise-during-channel-search).
+  The receiver applies gain before converting the samples. On the
+  serving channel it receives the scheduled bursts and idle fill.
+- The GUI, headless runner and WebAssembly now share a scheduler
+  that tracks the next device event in emulated CPU cycles. It
+  caches the earliest deadline so the processor can advance through
+  a wait without missing a timer interrupt or a serial transfer.
+- The emulator reads [Timer 0](docs/board-profiles.md#timer-register-accesses)
+  one byte at a time. As observed on the 6110 and 8210, the count
+  can change between the two reads in a single instruction. On
+  the 6110, the DSP can still read the previous frame count just
+  after writing a new one.
+- In [receive-only bench tests](docs/board-profiles.md#receive-block-timing),
+  the first block interrupt appeared 110–111 GSM quarter-symbols
+  after the programmed start on the 6110 (ROM4) and 113 on two
+  8210 boards (ROM5 and ROM6). The emulator now selects the initial
+  delay by RF front end. Subsequent blocks averaged 32 quarter-symbols
+  (about 29.5 µs) on all three boards, even across a frame boundary.
+- Native execution spends less host time in repeated waits during
+  boot and registration. On phones with a separate EEPROM, the
+  processor can advance through a recognised delay loop up to the
+  next device event. This also reduces the work during paging.
+- The CCONT and MAD watchdogs have separate deadlines. An unfed
+  watchdog restarts the emulated handset, including while a flash
+  loader is waiting. A normal power-off still leaves the phone off
+  until a wake source arrives.
+- The native launcher reports whether it loaded a local 256-byte
+  ARM boot ROM from `firmware/bootrom/bootrom.bin` or used the
+  built-in reset page.
+
+### Upgrading
+
+Keep your handset, EEPROM and SIM saves. Start a new session and
+make fresh snapshots. Machine snapshots now use format 23 and the
+C54x section uses version 79. The emulator checks the RAM image
+before replacing a running session. A firmware software restart
+retains powered external SRAM and reports the software reset cause.
 
 ## 2026-12-27
 

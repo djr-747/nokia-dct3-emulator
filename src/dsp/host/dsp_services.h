@@ -11,22 +11,17 @@
 //   - no Mad2 (not even opaquely),
 //   - no concrete backend types,
 //   - no backend self-identity,
-//   - no individual pointers into machine field layout (state crosses by
-//     value; mutation stays with the owning dispatcher), with one recorded
-//     exception: the DspObserverPort identity token (opaque, fwd-declared
-//     only — dereference is a compile error wherever machine.h is absent).
-//     Observer samples carried beside that token are immutable scalar values;
-//     they do not expose machine storage or grant mutation authority.
+//   - no direct pointers into the device layout. Board facts and observer
+//     samples travel by value. The radio endpoint and observer identity
+//     are opaque tokens. Only the owning component interprets each one.
 //   - any transitional Mad2 projector stays private at the machine/bus
 //     composition edge (static, never declared here).
 //
-// The radio port is the whole CobbaRfState aggregate (machine-owned), not
-// individual member pointers: bridge code consumes bts/radio/observer/
-// oracle/scheduler members together, and splitting them further is 9B's
-// owner-method work, not this interface.
+// The high-level engines and the C54x bridge share the radio port.
 #pragma once
 
 #include "dsp_mu4_jacks.h"
+#include "dsp_radio.h"
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -119,24 +114,6 @@ typedef struct DspMdiPort {
     void *ctx;
 } DspMdiPort;
 
-// Radio port: the whole machine-owned COBBA/RF aggregate. Bridge code
-// consumes its bts/radio/observer/oracle/scheduler members together;
-// per-member splitting is 9B owner-method work.
-struct CobbaRfState;
-typedef struct DspRadioPort {
-    struct CobbaRfState *rf;
-    uint8_t rf_synth_model;
-    /* Value-only image/profile facts projected by the machine composition
-     * edge.  Their numeric domains are Dsp54ImageId,
-     * Dsp54ImageResolveError, Dsp54RfProtocol and Dsp54RfTopology from the
-     * model contract; keeping this backend-neutral avoids a dsp-contract ->
-     * model dependency and duplicates no enum definitions. */
-    uint8_t dsp_image_id;
-    uint8_t dsp_image_error;
-    uint8_t dsp_image_protocol;
-    uint8_t rf_topology;
-} DspRadioPort;
-
 // Observer port: the harness-owned D2M observer identity. The bridge tick
 // supplies the MCU-visible ring snapshot here and lifecycle boundaries
 // invalidate it; both need the machine ONLY as an identity token (the
@@ -175,6 +152,7 @@ struct GsmRadioTxIqObserver;
 struct TxEventMonitor;
 struct Mu4Board;
 struct DspFbus;
+struct DspIrda;
 typedef struct DspRfObservers {
     struct CobbaRfSampleObserverContext *rx;
     const struct GsmRadioTxIqObserver *tx_iq;
@@ -196,6 +174,35 @@ typedef struct DspEventStatus {
     bool mdi_posted;
     bool halted;
 } DspEventStatus;
+
+/* Prepare all fallible work while the live backend is untouched. Install
+ * only after the host has rebound its services. The caller keeps the input
+ * bytes alive until install or discard. Both paths release the plan once. */
+typedef struct DspSnapshotRestore {
+    void *data;
+    void (*install)(void *ctx, void *data, const DspHostServices *svc);
+    void (*release)(void *data);
+} DspSnapshotRestore;
+
+typedef int (*DspSnapshotPrepare)(void *ctx, const void *buf, size_t len,
+                                  const DspHostServices *svc, DspSnapshotRestore *out);
+
+static inline void dsp_snapshot_discard(DspSnapshotRestore *restore) {
+    if (restore->release) restore->release(restore->data);
+    *restore = (DspSnapshotRestore){0};
+}
+static inline void dsp_snapshot_install(DspSnapshotRestore *restore, void *ctx,
+                                        const DspHostServices *svc) {
+    restore->install(ctx, restore->data, svc);
+    dsp_snapshot_discard(restore);
+}
+static inline int dsp_snapshot_load_now(DspSnapshotPrepare prepare, void *ctx,
+                                         const void *buf, size_t len, const DspHostServices *svc) {
+    DspSnapshotRestore restore = {0};
+    if (prepare(ctx, buf, len, svc, &restore) != 0) return -1;
+    dsp_snapshot_install(&restore, ctx, svc);
+    return 0;
+}
 
 typedef struct DspOps {
     const char* name;
@@ -236,6 +243,7 @@ typedef struct DspOps {
     /* Optional backwards-compatible payload sizes. */
     bool (*snapshot_accepts_size)(void *ctx, size_t size);
     int  (*snapshot_save)(void* ctx, void* buf, size_t len);
+    DspSnapshotPrepare snapshot_prepare;
     int  (*snapshot_load)(void* ctx, const void* buf, size_t len,
                           const DspHostServices* svc);
     // Optional post-write notification for IO_FIQ_ACT. The bus dispatcher
@@ -258,6 +266,9 @@ typedef struct DspOps {
     /* Borrow the board at a joined machine boundary. The native shell owns it. */
     bool (*mu4_attach)(void *ctx, struct Mu4Board *board);
     bool (*fbus_attach)(void *ctx, struct DspFbus *bus);
+    bool (*irda_attach)(void *ctx, struct DspIrda *wire);
+    /* Switched infrared supply change at a joined machine boundary. */
+    void (*irda_power)(void *ctx, bool on);
     /* Queue an edge from the MU4 keyboard controller at the current RTC. */
     bool (*mu4_key)(void *ctx, const DspHostServices *svc, uint8_t raw, bool down);
     bool (*mu4_jack)(const void *ctx, Mu4Jack jack, bool *inserted);
@@ -268,7 +279,6 @@ typedef struct DspOps {
  * from DspHostServices lets the scheduler avoid rebuilding SIM/configuration
  * and immutable firmware facts for every emulated MCU instruction. */
 typedef struct DspTickServices {
-    DspMem mem;
     DspClock clock;
     DspIrq irq;
     DspRadioPort radio;

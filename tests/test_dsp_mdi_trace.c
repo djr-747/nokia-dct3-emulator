@@ -63,14 +63,92 @@ static void put_be16(uint8_t *mem, uint32_t mask, uint32_t addr, uint16_t value)
     mem[(addr + 1u) & mask] = (uint8_t)value;
 }
 
+static uint8_t count_peek(const struct Mad2 *m, void *ctx, uint32_t addr)
+{
+    if (ctx)
+        ++*(unsigned *)ctx;
+    return m->mem[addr & m->mem_mask];
+}
+
+static const MdiTraceView hle_view = { MDI_VIEW_HLE_RAM, 0 };
+static const MdiTraceView ram_view = { MDI_VIEW_C54X_RAM, 412 };
+static const MdiTraceView hpi_view = { MDI_VIEW_C54X_HPI, 789 };
+
+/* Five words at the usual absolute MDIRCV base. Start on an untouched
+ * word, then cross the wrap first on a gap and next inside a payload. */
+static void test_wrapped_receive(struct Mad2 *m)
+{
+    m->fw.mdircv_q = 0x100;
+    m->fw.mdircv_tail = 0x10A;
+    MdiTrace last = { .rcv_tail = 0x84, .valid = 1 };
+    MdiCursorSnapshot sample = last;
+    unsigned reads = 0;
+
+    put_be16(m->mem, m->mem_mask, 0x100, 0x02A1);
+    put_be16(m->mem, m->mem_mask, 0x102, 0xAABB);
+    sample.rcv_tail = 0x82;
+    mdi_trace_poll_snapshot(m, &last, hle_view, count_peek, &reads, &sample);
+    assert(reads == 6 && last.rcv_tail == 0x82);
+
+    put_be16(m->mem, m->mem_mask, 0x108, 0x02A2);
+    put_be16(m->mem, m->mem_mask, 0x100, 0xCCDD);
+    sample.rcv_tail = 0x81;
+    mdi_trace_poll_snapshot(m, &last, hle_view, count_peek, &reads, &sample);
+    assert(reads == 14 && last.rcv_tail == 0x81);
+
+    /* No payload reads outside the producer's published interval. */
+    last.rcv_tail = 0x84;
+    sample.rcv_tail = 0x80;
+    mdi_trace_poll_snapshot(m, &last, hle_view, count_peek, &reads, &sample);
+    assert(reads == 16 && last.rcv_tail == 0x80);
+    sample.rcv_tail = 0x85;
+    mdi_trace_poll_snapshot(m, &last, hle_view, count_peek, &reads, &sample);
+    sample.rcv_tail = 0x80;
+    mdi_trace_poll_snapshot(m, &last, hle_view, count_peek, &reads, &sample);
+    assert(reads == 16 && last.rcv_tail == 0x80);
+
+    /* A masked send still advances this view's cursor without ring I/O. */
+    last.snd_tail = 0x10;
+    sample.snd_tail = 0x12;
+    mdi_trace_poll_snapshot(m, &last, ram_view, count_peek, &reads, &sample);
+    assert(reads == 16 && last.snd_tail == 0x12);
+}
+
+static void test_mcu_sample(void)
+{
+    struct Mad2 m = {0};
+    uint8_t mem[32] = {0};
+    MdiTrace view = {0};
+    m.mem = mem;
+    m.mem_mask = sizeof mem - 1;
+    assert(!mdi_trace_poll_mcu(&m, &view, hle_view));
+    assert(!view.valid);
+    m.fw.mdisnd_q = 2;
+    m.fw.mdircv_q = 4;
+    m.fw.mdisnd_tail = 0x3F;
+    m.fw.mdircv_tail = 0x47;
+    put_be16(mem, m.mem_mask, 0x3F, 0x1234);
+    put_be16(mem, m.mem_mask, 0x41, 0x5678);
+    put_be16(mem, m.mem_mask, 0x47, 0x9ABC);
+    put_be16(mem, m.mem_mask, 0x49, 0xDEF0);
+    for (int i = 0; i < 2; ++i) {
+        const MdiCursorSnapshot *sample = mdi_trace_poll_mcu(&m, &view, hle_view);
+        assert(sample && sample->valid);
+        assert(sample->snd_tail == 0x1234 && sample->snd_head == 0x5678);
+        assert(sample->rcv_tail == 0x9ABC && sample->rcv_head == 0xDEF0);
+    }
+}
+
 static void test_cosim_producer_mask(void)
 {
     static const char expected[] =
-        "[mdi] cosim m2d snd op=55 len=2   word=16  step=0 mcu=0 data=AABB backend=cosim model=3310 rom=05.79\n"
-        "[mdi] mcu   m2d snd CONSUMED 16->18 step=0 mcu=0 backend=cosim model=3310 rom=05.79\n"
-        "[mdi] cosim m2d snd CONSUMED 16->18 step=0 mcu=0 backend=cosim model=3310 rom=05.79\n"
-        "[mdi] cosim d2m rcv op=8B len=1   word=64  step=0 mcu=0 data=CC backend=cosim model=3310 rom=05.79\n"
-        "[mdi] mcu   m2d snd op=66 len=2   word=18  step=0 mcu=0 data=DEAF backend=hle model=3310 rom=05.79\n";
+        "[mdi] cosim m2d snd op=55 len=2   word=16  step=0 mcu=789 data=AABB backend=cosim model=3310 rom=rom6\n"
+        "[mdi] mcu   m2d snd CONSUMED 16->18 step=412 mcu=0 backend=cosim model=3310 rom=rom6\n"
+        "[mdi] cosim m2d snd CONSUMED 16->18 step=0 mcu=789 backend=cosim model=3310 rom=rom6\n"
+        "[mdi] cosim d2m rcv op=8B len=1   word=64  step=0 mcu=789 data=CC backend=cosim model=3310 rom=rom6\n"
+        "[mdi] mcu   m2d snd op=66 len=2   word=18  step=0 mcu=0 data=DEAF backend=hle model=3310 rom=rom6\n"
+        "[mdi] mcu   d2m rcv op=A1 len=2   word=128 step=0 mcu=0 data=AABB backend=hle model=3310 rom=rom6\n"
+        "[mdi] mcu   d2m rcv op=A2 len=2   word=132 step=0 mcu=0 data=CCDD backend=hle model=3310 rom=rom6\n";
     struct Mad2 m;
     uint8_t mem[0x200] = {0};
     MdiTrace mcu = {0};
@@ -99,43 +177,43 @@ static void test_cosim_producer_mask(void)
     assert(dup2(fileno(capture), STDOUT_FILENO) >= 0);
 
     (void)setenv("MDILOG", "2", 1);
-    mdi_trace_set_origin("cosim", "3310", "05.79");
-    mdi_trace_poll(&m, &mcu, "mcu", mdi_trace_peek_mem, NULL);
-    mdi_trace_poll_producer_mask(&m, &cosim, "cosim", mdi_trace_peek_mem, NULL,
-                                 MDI_TRACE_PRODUCER_D2M);
+    (void)unsetenv("DSPROMVER");
+    const ModelProfile profile = { .name = "3310" };
+    m.model = &profile;
+    m.board_protocol = DSP54_RF_PROTOCOL_ROM6;
+    assert(mdi_trace_poll_mcu(&m, &mcu, ram_view) == &mcu);
+    mdi_trace_poll_snapshot(&m, &cosim, hpi_view, count_peek, NULL, NULL);
 
     mem[0x20u] = 0x02u;
     mem[0x21u] = 0x55u;
     mem[0x22u] = 0xAAu;
     mem[0x23u] = 0xBBu;
     put_be16(mem, m.mem_mask, m.fw.mdisnd_tail, 0x12u);
-    /* The MCU copy still decodes and advances its send cursor, but COSIM's
+    /* The MCU copy advances its send cursor, but COSIM's
      * HPI view owns the canonical producer record and its DSP clock. */
-    mdi_trace_poll_producer_mask(&m, &mcu, "mcu", mdi_trace_peek_mem, NULL,
-                                 MDI_TRACE_PRODUCER_D2M);
-    mdi_trace_poll(&m, &cosim, "cosim", mdi_trace_peek_mem, NULL);
+    assert(mdi_trace_poll_mcu(&m, &mcu, ram_view) == &mcu);
+    mdi_trace_poll_snapshot(&m, &cosim, hpi_view, count_peek, NULL, NULL);
 
     put_be16(mem, m.mem_mask, m.fw.mdisnd_tail + 2u, 0x12u);
-    mdi_trace_poll_producer_mask(&m, &mcu, "mcu", mdi_trace_peek_mem, NULL,
-                                 MDI_TRACE_PRODUCER_D2M);
-    mdi_trace_poll(&m, &cosim, "cosim", mdi_trace_peek_mem, NULL);
+    assert(mdi_trace_poll_mcu(&m, &mcu, ram_view) == &mcu);
+    mdi_trace_poll_snapshot(&m, &cosim, hpi_view, count_peek, NULL, NULL);
 
     mem[0x80u] = 0x01u;
     mem[0x81u] = 0x8Bu;
     mem[0x82u] = 0xCCu;
     put_be16(mem, m.mem_mask, m.fw.mdircv_tail, 0x42u);
-    mdi_trace_poll(&m, &cosim, "cosim", mdi_trace_peek_mem, NULL);
+    mdi_trace_poll_snapshot(&m, &cosim, hpi_view, count_peek, NULL, NULL);
 
     /* A direct HLE observer keeps the MCU-side M2D producer ownership. */
     MdiTrace hle = {0};
-    mdi_trace_set_origin("hle", "3310", "05.79");
-    mdi_trace_poll(&m, &hle, "mcu", mdi_trace_peek_mem, NULL);
+    assert(mdi_trace_poll_mcu(&m, &hle, hle_view) == &hle);
     mem[0x24u] = 0x02u;
     mem[0x25u] = 0x66u;
     mem[0x26u] = 0xDEu;
     mem[0x27u] = 0xAFu;
     put_be16(mem, m.mem_mask, m.fw.mdisnd_tail, 0x14u);
-    mdi_trace_poll(&m, &hle, "mcu", mdi_trace_peek_mem, NULL);
+    assert(mdi_trace_poll_mcu(&m, &hle, hle_view) == &hle);
+    test_wrapped_receive(&m);
 
     assert(fflush(stdout) == 0);
     assert(dup2(saved_stdout, STDOUT_FILENO) >= 0);
@@ -152,6 +230,31 @@ static void test_cosim_producer_mask(void)
     assert(cosim.snd_head == 0x12u);
     assert(cosim.rcv_tail == 0x42u);
     assert(mcu.snd_tail == 0x12u);
+}
+
+static void test_device_origins(void)
+{
+    const ModelProfile a = { .name = "8210" }, b = { .name = "5110" };
+    struct Mad2 first = { .model = &a, .board_protocol = DSP54_RF_PROTOCOL_ROM5 };
+    struct Mad2 second = { .model = &b, .board_protocol = DSP54_RF_PROTOCOL_ROM4 };
+    char text[DSP_MDI_TRACE_ORIGIN_MAX];
+    mdi_trace_origin_fields(&first, true, text, sizeof text);
+    assert(!strcmp(text, "backend=cosim model=8210 rom=rom5"));
+    mdi_trace_origin_fields(&second, false, text, sizeof text);
+    assert(!strcmp(text, "backend=hle model=5110 rom=rom4"));
+    first.board_protocol = DSP54_RF_PROTOCOL_ROM6;
+    mdi_trace_origin_fields(&first, true, text, sizeof text);
+    assert(!strcmp(text, "backend=cosim model=8210 rom=rom6"));
+    first.board_protocol = DSP54_RF_PROTOCOL_UNKNOWN;
+    first.fw.dsp_boot_ready = 4;
+    mdi_trace_origin_fields(&first, true, text, sizeof text);
+    assert(!strcmp(text, "backend=cosim model=8210 rom=?"));
+    mdi_trace_origin_fields(&first, false, text, sizeof text);
+    assert(!strcmp(text, "backend=hle model=8210 rom=rom4"));
+    (void)setenv("DSPROMVER", "5", 1);
+    mdi_trace_origin_fields(&second, false, text, sizeof text);
+    assert(!strcmp(text, "backend=hle model=5110 rom=rom5"));
+    (void)unsetenv("DSPROMVER");
 }
 
 int main(void)
@@ -225,6 +328,8 @@ int main(void)
     assert(memcmp(actual, expected, sizeof expected - 1u) == 0);
 
     test_cosim_producer_mask();
+    test_device_origins();
+    test_mcu_sample();
     puts("test_dsp_mdi_trace: OK");
     return 0;
 }

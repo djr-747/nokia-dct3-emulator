@@ -13,7 +13,6 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared MAD2 RTOS firmware-address signatures
-#define NSM_A_POWER_MASK 0x10  // The fifth special-table entry decodes POWER in this build.
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (shared with the 8850)
 
 const ModelProfile model_8210 = {
@@ -45,7 +44,7 @@ const ModelProfile model_8210 = {
         .family  = KP_FAMILY_8210,
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
-        .scan = KP_SCAN_DIR_AWARE,
+        .scan = KP_SCAN_DIR_AWARE_ROW0,
         .uif_irq = 1,
     },
     // Factory identity — MINTED, pinned; see tools/dct3_identity.py and
@@ -61,8 +60,9 @@ const ModelProfile model_8210 = {
         .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
         .pack = DCT3_BATTERY_PACK_BLB2_650,
     },
-    .ccont_poweron_int = 0x02, // The RM7L physical power key drives CCONT PWRONX.
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX, // The RM7L physical power key drives CCONT PWRONX.
     .asic = {
+        .has_irda = 1,       // RM7L layouts 11 and 19, N400 on AccIF, SD on PCMIO.
         .irq_sources = 16,   // NSM Family-A 16-source IRQ model (like the 8850)
         .asic_version = 0xA2,    // MAD2 rev 2 (DSP PROM + blocksets CMPM *(0x8F1),#0xA2)
     },

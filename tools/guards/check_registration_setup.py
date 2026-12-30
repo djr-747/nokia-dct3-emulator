@@ -19,9 +19,10 @@ EXPECTED_LCD_MD5 = "a29602151818e644989129665d31aa73"
 EXPECTED_STATE_PC = 0x0022205A
 EXPECTED_SERVICE_PC = 0x0021FFA0
 # NSE-1 v5.30 with factory settings, BLS-2 and the empty connector.
-# With 5 ms serial writes, RAMWATCH observes the same store one
-# step after servewatch. The BTS completes registration at 72,669,597.
-EXPECTED_SERVICE_STEP = 68_546_281
+# RAMWATCH with 5 ms serial writes and the PLUSSA P09 receive clock.
+# CCONT reports ready alongside PWRONX. The saved-clock check then
+# takes the ready branch. The BTS completes registration at 73,689,515.
+EXPECTED_SERVICE_STEP = 69_566_263
 EXPECTED_STEPS = 75_000_000
 EXPECTED_3310_STEPS = 100_000_000
 

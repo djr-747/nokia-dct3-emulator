@@ -38,7 +38,7 @@ def require(condition, message):
 
 
 @contextmanager
-def virtual_phone(mib, chip, **extra):
+def virtual_phone(mib, chip, *, program=b"", gui=False, **extra):
     model, asic = BOARDS[mib]
     tmp = Path(tempfile.mkdtemp(prefix=f"nor-{chip}.", dir=os.environ["TMPDIR"])).resolve()
     image = tmp / "original.fls"
@@ -46,6 +46,10 @@ def virtual_phone(mib, chip, **extra):
     data[:8] = b"hardware"
     data[0xfffc:0x10004] = bytes(8)
     data[-8:] = b"settings"
+    if program:
+        require(len(program) <= 0xfffc - 0x40, "test program too large")
+        data[:4] = bytes.fromhex("20650f59")
+        data[0x40:0x40 + len(program)] = program
     image.write_bytes(data)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -55,9 +59,16 @@ def virtual_phone(mib, chip, **extra):
                TMPDIR=str(tmp), FUBU="1", MODEL=model, FLASHPORT=str(port), FLASHWAIT="1",
                SIM_OUT=str(tmp / "sim.swiccfs"), LCDOUT=str(tmp / "lcd.pgm"), GSM_LINK="0",
                EE5110SAVE=str(tmp / "serial.bin"), FLASHCHIP=chip, FLASHASIC=asic, DSP54_COSIM="1")
+    runner = "build/dct3_boot_trace"
+    if gui:
+        runner += "_gui"
+        env.update(GUI="1", SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
+                   GUI_RENDERER="software", GUIAUDIO="0", GUIREALTIME="0", GUIVSYNC="0")
     env.update(extra)
+    # A parked GUI does not exit and flush its report until after the test.
+    launch = ["stdbuf", "-oL", "-eL", runner] if gui else [runner]
     server = subprocess.Popen(["tools/cap.sh", "-m", "8", log, "--",
-                               "build/dct3_boot_trace", image, "100000"], cwd=ROOT, env=env)
+                               *launch, image, "100000"], cwd=ROOT, env=env)
     try:
         for _ in range(300):
             require(server.poll() is None, "emulator exited")

@@ -3,13 +3,8 @@
 #include <string.h>
 
 #include "dsp54_bridge_txlanes.h"
+#include "dsp54_rx_sequence.h"
 #include "fixtures/xcch_si3.h"
-
-extern uint16_t mad2_dsp_c54x_test_fcch_close_stage(
-    uint16_t current_stage, int detector_terminal);
-extern int mad2_dsp_c54x_test_fcch_refinement_complete(
-    uint16_t epoch_stage, uint16_t p04, uint16_t active_p0f,
-    int phasebank);
 
 int test_c54x_fcch_lifecycle(void)
 {
@@ -18,17 +13,17 @@ int test_c54x_fcch_lifecycle(void)
 
     /* The positive tuple is deliberately an acquisition profile other than
      * the two special P04 values excluded by the seam. */
-    if (!mad2_dsp_c54x_test_fcch_refinement_complete(
+    if (!ctsi_fcch_refinement_complete(
             1u, 0x0834u, 0x3A98u, 0)) {
         fprintf(stderr, "FCCH refinement completion positive tuple rejected\n");
         return 1;
     }
-    if (!mad2_dsp_c54x_test_fcch_refinement_complete(
+    if (!ctsi_fcch_refinement_complete(
             1u, 0x0299u, 0x3A98u, 0)) {
         fprintf(stderr, "FCCH refinement completion accepted-profile tuple rejected\n");
         return 1;
     }
-    if (!mad2_dsp_c54x_test_fcch_refinement_complete(
+    if (!ctsi_fcch_refinement_complete(
             2u, 0x08D4u, 0x3A98u, 0)) {
         fprintf(stderr, "FCCH READY refinement refresh tuple rejected\n");
         return 1;
@@ -36,34 +31,34 @@ int test_c54x_fcch_lifecycle(void)
 
     /* READY retains an acquisition origin; idle and post-capture stages do
      * not claim another refinement close. */
-    if (mad2_dsp_c54x_test_fcch_refinement_complete(
+    if (ctsi_fcch_refinement_complete(
             0u, 0x0834u, 0x3A98u, 0) ||
-        mad2_dsp_c54x_test_fcch_refinement_complete(
+        ctsi_fcch_refinement_complete(
             3u, 0x0834u, 0x3A98u, 0) ||
-        mad2_dsp_c54x_test_fcch_refinement_complete(
+        ctsi_fcch_refinement_complete(
             4u, 0x0834u, 0x3A98u, 0) ||
-        mad2_dsp_c54x_test_fcch_refinement_complete(
+        ctsi_fcch_refinement_complete(
             5u, 0x0834u, 0x3A98u, 0) ||
-        mad2_dsp_c54x_test_fcch_refinement_complete(
+        ctsi_fcch_refinement_complete(
             1u, 0x3A98u, 0x3A98u, 0) ||
-        mad2_dsp_c54x_test_fcch_refinement_complete(
+        ctsi_fcch_refinement_complete(
             1u, 0x0032u, 0x3A98u, 0) ||
-        mad2_dsp_c54x_test_fcch_refinement_complete(
+        ctsi_fcch_refinement_complete(
             1u, 0x0834u, 0x01F4u, 0) ||
-        mad2_dsp_c54x_test_fcch_refinement_complete(
+        ctsi_fcch_refinement_complete(
             1u, 0x0834u, 0x3A98u, 1)) {
         fprintf(stderr, "FCCH refinement completion admitted an invalid tuple\n");
         return 1;
     }
 
-    complete = mad2_dsp_c54x_test_fcch_refinement_complete(
+    complete = ctsi_fcch_refinement_complete(
         stage, 0x0884u, 0x3A98u, 0);
     if (!complete ||
-        (stage = mad2_dsp_c54x_test_fcch_close_stage(stage, complete)) != 2u ||
-        (stage = mad2_dsp_c54x_test_fcch_close_stage(stage, 0)) != 2u ||
-        !mad2_dsp_c54x_test_fcch_refinement_complete(
+        (stage = ctsi_fcch_close_stage(stage, complete)) != 2u ||
+        (stage = ctsi_fcch_close_stage(stage, 0)) != 2u ||
+        !ctsi_fcch_refinement_complete(
             stage, 0x08D4u, 0x3A98u, 0) ||
-        (stage = mad2_dsp_c54x_test_fcch_close_stage(stage, 1)) != 2u) {
+        (stage = ctsi_fcch_close_stage(stage, 1)) != 2u) {
         fprintf(stderr, "FCCH READY refinement lifecycle mismatch\n");
         return 1;
     }

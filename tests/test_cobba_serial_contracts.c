@@ -1,5 +1,6 @@
 /* Focused COBBA serial contract extracted from the bridge contract suite. */
 #include "dsp54_bridge_test_common.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,7 +73,7 @@ static void test_backend_lazy_config_reinit(void)
         "DSP54_COSIM", "DSP54_RATIO", "DSP54_RATIO_NUM", "DSP54_RATIO_DEN",
         "DSP54_IMAGE", "DSP54_NODROM", "DSP54_FCCH_EPOCH_TRACE",
         "DSP54_P03_COMPLETION_TRACE", "DSP54_CTSI_P29_SWEEP_TRACE",
-        "DSP54_CTSI_P03_CAPTURE_HOLD_TRACE", "DSP54_RX_ADMISSION_TRACE",
+        "DSP54_RX_ADMISSION_TRACE_AFTER", "DSP54_RX_ADMISSION_TRACE",
         "DSP54_RACH_TX_TIMING_TRACE"
     };
     Dct3Machine mach;
@@ -98,7 +99,7 @@ static void test_backend_lazy_config_reinit(void)
     setenv("DSP54_FCCH_EPOCH_TRACE", "1", 1);
     setenv("DSP54_P03_COMPLETION_TRACE", "1", 1);
     setenv("DSP54_CTSI_P29_SWEEP_TRACE", "1", 1);
-    setenv("DSP54_CTSI_P03_CAPTURE_HOLD_TRACE", "1", 1);
+    setenv("DSP54_RX_ADMISSION_TRACE_AFTER", "0x64", 1);
     setenv("DSP54_RX_ADMISSION_TRACE", "1", 1);
     setenv("DSP54_RACH_TX_TIMING_TRACE", "1", 1);
     memset(&g_hot_env, 0, sizeof g_hot_env);
@@ -115,7 +116,7 @@ static void test_backend_lazy_config_reinit(void)
     CHECK(g_hot_env.ctsi_fcch_epoch_trace == 1);
     CHECK(g_hot_env.ctsi_p03_completion_trace == 1);
     CHECK(g_hot_env.ctsi_p29_sweep_trace == 1);
-    CHECK(g_hot_env.ctsi_p03_capture_hold_trace == 1);
+    CHECK(g_hot_env.rx_admission_trace_after == 100u);
     CHECK(g_hot_env.rx_admission_trace == 1);
     CHECK(g_hot_env.rach_tx_timing_trace == 1);
 
@@ -149,7 +150,7 @@ static void test_backend_lazy_config_reinit(void)
     CHECK(g_hot_env.ctsi_fcch_epoch_trace == 1);
     CHECK(g_hot_env.ctsi_p03_completion_trace == 1);
     CHECK(g_hot_env.ctsi_p29_sweep_trace == 1);
-    CHECK(g_hot_env.ctsi_p03_capture_hold_trace == 1);
+    CHECK(g_hot_env.rx_admission_trace_after == 100u);
     CHECK(g_hot_env.rx_admission_trace == 1);
     CHECK(g_hot_env.rach_tx_timing_trace == 1);
     { DspHostServices svc = machine_dsp_services(&mach);
@@ -165,8 +166,8 @@ static void test_backend_lazy_config_reinit(void)
     second->rf_block_generation = 7u;
     second->sch_frame_origin = 1234u;
     second->rx_frame_next = 5678u;
-    second->ctsi_rx_capture_selected = 1;
-    second->ctsi_rx_compare_selected = 1;
+    second->rx.capture_selected = 1;
+    second->rx.compare_selected = 1;
     second->cobba_par.iq = 0x1234u;
     second->p39.phase = 2u;
     second->p27_tx.active = 2u;
@@ -182,7 +183,7 @@ static void test_backend_lazy_config_reinit(void)
     CHECK(second->rf_block_next == 0u &&
           second->rf_block_generation == 0u);
     CHECK(!second->sch_frame_origin && !second->rx_frame_next);
-    CHECK(!second->ctsi_rx_capture_selected && !second->ctsi_rx_compare_selected);
+    CHECK(!second->rx.capture_selected && !second->rx.compare_selected);
     CHECK(second->cobba_par.iq == 0u && second->p39.phase == 0u);
     CHECK(second->p27_tx.active == 0u && second->p27_tx.count == 0u);
     mad2_dsp_c54x_ensure_init(m);
@@ -192,7 +193,7 @@ static void test_backend_lazy_config_reinit(void)
     CHECK(g_hot_env.ctsi_fcch_epoch_trace == 1);
     CHECK(g_hot_env.ctsi_p03_completion_trace == 1);
     CHECK(g_hot_env.ctsi_p29_sweep_trace == 1);
-    CHECK(g_hot_env.ctsi_p03_capture_hold_trace == 1);
+    CHECK(g_hot_env.rx_admission_trace_after == 100u);
     CHECK(g_hot_env.rx_admission_trace == 1);
     CHECK(g_hot_env.rach_tx_timing_trace == 1);
     /* Reset/release may expose the valid bootstrap F273 at 0xF00; only the
@@ -287,6 +288,62 @@ static void test_backend_lazy_config_reinit(void)
 }
 
 
+static uint16_t join_serial_reg(Dsp54BridgeCtx *c, unsigned reg)
+{
+    c54x_port_write(c, 0x2C, (uint16_t)(0x10u | (reg & 0x0Fu)));
+    return c54x_port_read(c, 0x2D);
+}
+
+/* Each new backend samples the override and its pin together. An empty
+ * variable uses the normal measurement path, while "0" pins a real zero. */
+static void test_cobba_register_pins(Dct3Machine *mach)
+{
+    static const struct {
+        const char *reg5, *reg6;
+        uint16_t word5, word6;
+        uint8_t pin5, pin6;
+    } cases[] = {
+        { "0", "", 0, COBBA_REG6_DEFAULT, 1, 0 },
+        { "", "0x042", COBBA_REG5_DEFAULT, 0x042, 0, 1 },
+        { "0x521", "66", 0x521, 0x042, 1, 1 },
+        { "", "", COBBA_REG5_DEFAULT, COBBA_REG6_DEFAULT, 0, 0 },
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        setenv("DSP54_COBBA_REG5", cases[i].reg5, 1);
+        setenv("DSP54_COBBA_REG6", cases[i].reg6, 1);
+        machine_init(mach, &model_5110);
+        Mad2 *m = &mach->mad2;
+        Dsp54BridgeCtx *attached = m->dsp_backend;
+        CHECK(attached && attached->cobba_regs.init && attached->cobba_par.init);
+        if (cases[i].pin5 || cases[i].pin6) {
+            /* A supplied pin wins even if the board also provides a pair. */
+            const uint8_t selected[4] = { 0, 3, 2, 1 };
+            machine_set_runtime_identity(mach, NULL, 0, selected, 1);
+        }
+        /* The current handset has already sampled these inputs. */
+        setenv("DSP54_COBBA_REG5", "0x0f3", 1);
+        setenv("DSP54_COBBA_REG6", "0x012", 1);
+        mad2_dsp_c54x_ensure_init(m);
+        Dsp54BridgeCtx *c = m->dsp_backend;
+        CHECK(c != NULL);
+        if (!c)
+            return;
+        CHECK(join_serial_reg(c, 5) == cases[i].word5);
+        CHECK(join_serial_reg(c, 6) == cases[i].word6);
+        CHECK(c->cobba_regs.pin_reg5 == cases[i].pin5);
+        CHECK(c->cobba_regs.pin_reg6 == cases[i].pin6);
+        c54x_port_write(c, 0x2D, 4);
+        c54x_port_write(c, 0x2C, 0);
+        CHECK(join_serial_reg(c, 5) == cases[i].word5);
+        CHECK(join_serial_reg(c, 6) == cases[i].word6);
+        c54x_reset_ctx(c, NULL);
+        CHECK(c->cobba_regs.init && c->cobba_par.init);
+        CHECK(c->cobba_regs.reg[5] == 0x0f3u && c->cobba_regs.reg[6] == 0x012u);
+        mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
+    }
+}
+
 int cobba_serial_contract_test(void)
 {
     test_backend_lazy_config_reinit();
@@ -321,12 +378,45 @@ int cobba_serial_contract_test(void)
         DspHostServices svc;
         machine_set_runtime_identity(&mach, resolved_msid, 1,
                                      resolved_cobba, 1);
+        /* The browser installs the final board after loading saved flash.
+         * Exercise the same order before the first DSP access. */
+        c = mach.mad2.dsp_backend;
+        CHECK(c && c->cobba_regs.init);
+        if (c) {
+            uint16_t word5, word6;
+            cobba_serial_regs(resolved_cobba, &word5, &word6);
+            const Dsp54CobbaPar parallel = c->cobba_par;
+            c->cobba_regs.reg[8] = 0x123u;
+            machine_set_runtime_identity(&mach, NULL, 0, NULL, 0);
+            CHECK(!c->cobba_regs.pin_reg5 && !c->cobba_regs.pin_reg6);
+            CHECK(c->cobba_regs.reg[5] == COBBA_REG5_DEFAULT);
+            CHECK(c->cobba_regs.reg[6] == COBBA_REG6_DEFAULT);
+            machine_set_runtime_identity(&mach, resolved_msid, 1, resolved_cobba, 1);
+            CHECK(c->cobba_regs.reg[8] == 0x123u);
+            CHECK(!memcmp(&c->cobba_par, &parallel, sizeof parallel));
+            for (unsigned boot = 0; boot < 2; ++boot) {
+                if (boot)
+                    machine_dsp_backend_reset(&mach, machine_active_dsp(&mach));
+                mad2_dsp_c54x_ensure_init(&mach.mad2);
+                CHECK(join_serial_reg(c, 5) == word5);
+                CHECK(join_serial_reg(c, 6) == word6);
+                /* Normal writes must leave the board bank alone. */
+                c54x_port_write(c, 0x2D, 2);
+                c54x_port_write(c, 0x2C, 6);
+                CHECK(join_serial_reg(c, 6) == 2);
+                c54x_port_write(c, 0x2D, 4);
+                c54x_port_write(c, 0x2C, 0);
+                CHECK(join_serial_reg(c, 5) == word5);
+                CHECK(join_serial_reg(c, 6) == word6);
+            }
+        }
         svc = machine_dsp_services(&mach);
         CHECK(svc.sim.has_msid_override == 1);
         CHECK(svc.sim.msid_runtime_identity == 1);
         CHECK(memcmp(svc.sim.msid_override, resolved_msid, 13) == 0);
         CHECK(memcmp(svc.sim.cobba_serial, resolved_cobba, 4) == 0);
     }
+    mad2_dsp_backend_destroy(&mach.mad2, mad2_active_dsp(&mach.mad2));
     /* The following COBBA register fixture tests modeled defaults; rebuild
      * the machine so the runtime identity above cannot leak into it. */
     machine_init(&mach, &model_5110);
@@ -372,8 +462,24 @@ int cobba_serial_contract_test(void)
     c54x_port_write(c, 0x2C, 0x0016);
     CHECK(c54x_port_read(c, 0x2D) == 0x0002);
 
+    /* P38 always exposes the path selector. Disabling transfers suppresses
+     * data reads and further latch writes without erasing the status. */
+    c->cobba_par.status = 0x0040u;
+    c->cobba_par.on = 1;
+    c->cobba_par.iq = 0x0123u;
+    c54x_port_write(c, 0x38u, 0x10u);
+    CHECK(c54x_port_read(c, 0x38u) == 0x0050u);
+    CHECK(c54x_port_read(c, 0x39u) == 0x0123u);
+    c->cobba_par.on = 0;
+    c54x_port_write(c, 0x38u, 0u);
+    CHECK(c54x_port_read(c, 0x38u) == 0x0050u);
+    CHECK(c54x_port_read(c, 0x39u) == 0u);
+    CHECK(c54x_port_read(c, 0x3au) == 0u);
+    CHECK(c54x_port_read(c, 0x3bu) == 0u);
+
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
     CHECK(dsp54_bridge_active_ctx() != c);
+    test_cobba_register_pins(&mach);
 
     if (saved_cosim) { setenv("DSP54_COSIM", saved_cosim, 1); free(saved_cosim); }
     else unsetenv("DSP54_COSIM");
@@ -402,12 +508,6 @@ int cobba_serial_contract_test(void)
  * presents meas 0x0000 with reg5/6 at their defaults. The ROM4 P0D frame
  * phase is programmed independently below; it must not be replaced by the
  * COBBA's separate AGC state (whose default remains 0x0160). */
-static uint16_t join_serial_reg(Dsp54BridgeCtx *c, unsigned reg)
-{
-    c54x_port_write(c, 0x2C, (uint16_t)(0x10u | (reg & 0x0Fu)));
-    return c54x_port_read(c, 0x2D);
-}
-
 static void join_tune(Dsp54BridgeCtx *c, uint16_t lo)
 {
     c54x_port_write(c, 0x31, lo);
@@ -437,7 +537,7 @@ static void join_attach_serving_rf(Dsp54BridgeCtx *c, const char *cells)
           join_rf.radio.cell_arfcn[1] == 2 &&
           join_rf.radio.cell_dbm[1] == -80);
     join_rf.bts_on = 1;
-    c->tick_svc.radio.rf = &join_rf;
+    cobba_rf_bind_radio(&c->tick_svc.radio, &join_rf);
 }
 
 static void join_lock(CobbaRfState *rf)
@@ -594,7 +694,18 @@ int cobba_meas_join_contract_test(void)
     join_check_next_p0d_phase(c, 1241u);
     CHECK((dsp54_data_peek(c->dsp, 0x195Du) & 0x0300u) == 0x0000u);
 
-    c->tick_svc.radio.rf = NULL;
+    /* Extreme configured levels must saturate both 12-bit conversions
+     * before narrowing. An unbound port cannot replace the result. */
+    join_rf.radio.cell_arfcn[0] = 3;
+    join_rf.radio.cell_dbm[0] = INT_MAX;
+    join_rf.observer.noise_dbm = INT_MIN;
+    cobba_meas_join_update(c, 3);
+    CHECK(c54x_port_read(c, 0x3A) == 0x0FFF);
+    CHECK(join_serial_reg(c, 5) == 0x0FFF);
+    CHECK(join_serial_reg(c, 6) == 0x0FFF);
+    cobba_rf_bind_radio(&c->tick_svc.radio, NULL);
+    cobba_meas_join_update(c, 3);
+    CHECK(c54x_port_read(c, 0x3A) == 0x0FFF);
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 
     /* Never-valid COBBA conversion: the independent programmed phase still
@@ -617,7 +728,7 @@ int cobba_meas_join_contract_test(void)
     CHECK(c54x_port_read(c, 0x38) == 0x0040);
     CHECK(join_serial_reg(c, 5) == COBBA_REG5_DEFAULT);
     CHECK(join_serial_reg(c, 6) == COBBA_REG6_DEFAULT);
-    c->tick_svc.radio.rf = NULL;
+    cobba_rf_bind_radio(&c->tick_svc.radio, NULL);
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 
     /* Explicit overrides pin their field: an unlocked serving tune joins
@@ -634,7 +745,7 @@ int cobba_meas_join_contract_test(void)
     CHECK(join_rf.bts_locked == 0);
     CHECK(c54x_port_read(c, 0x3A) == 0x0123);
     CHECK(c54x_port_read(c, 0x3B) == 0x02F0);
-    c->tick_svc.radio.rf = NULL;
+    cobba_rf_bind_radio(&c->tick_svc.radio, NULL);
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
     for (size_t i = 0; i < sizeof knob_names / sizeof knob_names[0]; ++i) {
         if (saved[i]) { setenv(knob_names[i], saved[i], 1); free(saved[i]); }
@@ -661,8 +772,45 @@ static uint16_t engine_195d(Dsp54BridgeCtx *c)
     return (uint16_t)(dsp54_data_peek(c->dsp, 0x195Du) & 0x0300u);
 }
 
+static void measurement_clock_test(void)
+{
+    Dsp54MeasEngine eng = {0};
+    /* Both gaps can reach the inclusive limit. The dwell wraps to 0. */
+    cobba_meas_engine_on_write(&eng, 0x31, UINT32_MAX - 36u);
+    cobba_meas_engine_on_write(&eng, 0x32, UINT32_MAX - 20u);
+    cobba_meas_engine_on_write(&eng, 0x04, UINT32_MAX - 4u);
+    CHECK(eng.armed && eng.deadline_clock == 0);
+    CHECK(!cobba_meas_take_completion(&eng, UINT32_MAX));
+    CHECK(cobba_meas_take_completion(&eng, 0));
+    CHECK(!cobba_meas_take_completion(&eng, 1));
+
+    /* A fresh complete prefix supersedes a pending conversion. */
+    for (unsigned t = 10; t <= 13; t += 3) {
+        cobba_meas_engine_on_write(&eng, 0x31, t);
+        cobba_meas_engine_on_write(&eng, 0x32, t + 1);
+        cobba_meas_engine_on_write(&eng, 0x04, t + 2);
+    }
+    CHECK(!cobba_meas_take_completion(&eng, 17));
+    CHECK(cobba_meas_take_completion(&eng, 20));
+    CHECK(!cobba_meas_take_completion(&eng, 20));
+
+    /* Reject stale prefixes on either link, including across wrap. */
+    for (unsigned gap = 0; gap < 2; ++gap) {
+        cobba_meas_engine_on_write(&eng, 0x31, UINT32_MAX - 7u);
+        cobba_meas_engine_on_write(&eng, 0x32, gap ? 8u : 9u);
+        cobba_meas_engine_on_write(&eng, 0x04, 25u);
+        CHECK(!eng.armed && !eng.stage);
+    }
+    Dsp54CobbaPar par = {0};
+    Dsp54CobbaRegs regs = {0};
+    dsp54_cobba_measure(&par, &regs, true, UINT32_MAX);
+    CHECK(par.meas_a == 0xfff && par.meas_b == 0xfff);
+    CHECK(regs.reg[5] == 0xfff && regs.reg[6] == 0xfff);
+}
+
 int cobba_meas_engine_contract_test(void)
 {
+    measurement_clock_test();
     static const char *const knob_names[] = {
         "DSP54_COSIM", "DSP54_COBBA", "DSP54_RF_CELLS",
         "DSP54_COBBA_AGC", "DSP54_COBBA_STATUS", "DSP54_COBBA_MEASA",
@@ -721,7 +869,7 @@ int cobba_meas_engine_contract_test(void)
     /* The bridge never advances the result pointer: live AR3 untouched. */
     dsp54_status(c->dsp, &ar_after);
     CHECK(ar_after.ar[3] == ar_before.ar[3]);
-    c->tick_svc.radio.rf = NULL;
+    cobba_rf_bind_radio(&c->tick_svc.radio, NULL);
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 
     /* No-strobe frozen: tune only, then drain far in the future. */
@@ -741,11 +889,11 @@ int cobba_meas_engine_contract_test(void)
      * production tune above leaves a live prefix at this test's frozen
      * core clock, so a production pa4 write here would genuinely complete
      * the strobe signature — the stale gap is the point under test. */
-    cobba_meas_engine_on_write(c, 0x04, t + 1000000u);
+    cobba_meas_engine_on_write(&c->meas_engine, 0x04, t + 1000000u);
     cobba_meas_engine_drain(c,
                             t + 1000000u + COBBA_MEAS_ENGINE_DWELL_CLOCKS);
     CHECK(engine_195d(c) == 0x0000u);
-    c->tick_svc.radio.rf = NULL;
+    cobba_rf_bind_radio(&c->tick_svc.radio, NULL);
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 
     /* Dead-air strobe: tuned channel unknown (below floor) completes the
@@ -775,7 +923,7 @@ int cobba_meas_engine_contract_test(void)
     CHECK(join_serial_reg(c, 6) == COBBA_REG6_DEFAULT);
     dsp54_status(c->dsp, &ar_after);
     CHECK(ar_after.ar[3] == ar_before.ar[3]);
-    c->tick_svc.radio.rf = NULL;
+    cobba_rf_bind_radio(&c->tick_svc.radio, NULL);
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 
     /* 3210 camped-neighbor-excursion shape on the bridge side: camped on
@@ -809,7 +957,7 @@ int cobba_meas_engine_contract_test(void)
     CHECK(c54x_port_read(c, 0x3B) == 0x0000);
     dsp54_status(c->dsp, &ar_after);
     CHECK(ar_after.ar[3] == ar_before.ar[3]);
-    c->tick_svc.radio.rf = NULL;
+    cobba_rf_bind_radio(&c->tick_svc.radio, NULL);
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 
     for (size_t i = 0; i < sizeof knob_names / sizeof knob_names[0]; ++i) {

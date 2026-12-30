@@ -166,7 +166,7 @@ dct3 launcher — ./run <model> <scenario> [steps] [extra passthrough args]
     Optional FLASHWAIT=1 parks the phone at startup. For an unlabelled
     full-size image set MODEL or choose the receiving BOARD.
 
-  fitted board   ./run 8210 boot COSIM=1 BOARD=8210-r5-sharp DSP54_RF_CELLS=1:-84
+  fitted board   ./run 8210 boot COSIM=1 BOARD=8210-r5-sharp
     BOARD=8210-r6-intel selects the other measured handset.
     See docs/board-profiles.md for presets, detection and compatibility.
 
@@ -192,6 +192,7 @@ EOF
     ./run 5510 fbus               # pre-boot UART firmware and identity check
     ./run 3310 fbus cosim=0 --warm --repeat 2
     ./run 3310 gammu              # external Gammu --identify over a Unix PTY
+    ./run 8210 gui IRDAPTY=1      # virtual infrared peer port, Menu 9 to receive
     ./run 5510 gui FBUSPTY=1      # 115200 8N1 service UART, prints the peer path
     ./run 3310 gui FBUSBRIDGE=1   # tty0tty or PTY, FBUSPORT=/dev/ttyUSB0 for a device
     ./run 5510 music /path/to/flash  # one-time setup from a local DSP Repair Tool

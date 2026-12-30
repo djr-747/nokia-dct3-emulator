@@ -61,7 +61,7 @@ void test_cobba_tx_facch_schedule(void)
                        5000u * 12u;
         uint16_t steal_mask = lane < 4u ? 0x0400u : 0x0200u;
 
-        cobba_rf_master_cycle(&owner, now, NULL);
+        cobba_rf_master_cycle(&owner, now);
         cobba_tx_test_publish_facch_lane(current, lane, steal_mask);
         timing = cobba_tx_test_timing_at(now);
         cobba_rf_tx_service(&owner, &timing);
@@ -162,7 +162,7 @@ void test_cobba_tx_facch_schedule(void)
      * gain kept nonzero in main(), a nonzero word here can only come from the
      * queued FACCH waveform. */
     cobba_rf_arm_xcch(&owner);
-    cobba_rf_master_cycle(&owner, (dl.block_start_qs + 1u) * 12u, NULL);
+    cobba_rf_master_cycle(&owner, (dl.block_start_qs + 1u) * 12u);
     for (unsigned burst = 0; burst < COBBA_RF_FACCH_DL_BURSTS; ++burst) {
         uint64_t capture_qs = (uint64_t)dl.burst_fn[burst] * 5000u +
                               (uint64_t)dl.tn * 625u + 625u + 32u;
@@ -181,7 +181,7 @@ void test_cobba_tx_facch_schedule(void)
             assert(capture_qs < dl.capture_deadline_qs);
         }
 
-        cobba_rf_master_cycle(&owner, capture_qs * 12u, NULL);
+        cobba_rf_master_cycle(&owner, capture_qs * 12u);
         cobba_rf_latch_frame_capture(&owner, dl.arfcn, legacy_capture_geometry);
         assert(cobba_rf_capture_peek_fn(&owner, 64u) == dl.burst_fn[burst]);
         assert(cobba_rf_capture_peek_burst(&owner, 64u) == 'D');
@@ -245,7 +245,7 @@ void test_cobba_tx_facch_schedule(void)
         uint64_t capture_qs = (uint64_t)dl.burst_fn[burst] * 5000u +
                               (uint64_t)dl.tn * 625u + 625u + 32u;
 
-        cobba_rf_master_cycle(&owner, capture_qs * 12u, NULL);
+        cobba_rf_master_cycle(&owner, capture_qs * 12u);
         cobba_rf_latch_frame_capture(&owner, dl.arfcn, legacy_capture_geometry);
         assert(cobba_rf_capture_peek_fn(&owner, 64u) == dl.burst_fn[burst]);
         assert(cobba_rf_capture_peek_burst(&owner, 64u) == 'D');
@@ -263,7 +263,7 @@ void test_cobba_tx_facch_schedule(void)
                 g_test_rf_state.radio.capture_count -
                     g_test_rf_state.radio.capture_cursor);
     }
-    cobba_rf_master_cycle(&owner, (dl.capture_deadline_qs + 1u) * 12u, NULL);
+    cobba_rf_master_cycle(&owner, (dl.capture_deadline_qs + 1u) * 12u);
     cobba_rf_facch_dl_ledger(&owner, &dl);
     assert(dl.pending == 0u && dl.air_pending == 0u &&
            dl.delivered == 2u &&
@@ -300,12 +300,12 @@ void test_cobba_tx_facch_schedule(void)
     request.externally_validated = 1u;
     assert(cobba_rf_bts_queue_facch_dl(&owner, &request) == 1);
     cobba_rf_facch_dl_ledger(&owner, &dl);
-    cobba_rf_master_cycle(&owner, (dl.block_start_qs + 1u) * 12u, NULL);
+    cobba_rf_master_cycle(&owner, (dl.block_start_qs + 1u) * 12u);
     for (unsigned burst = 0; burst < COBBA_RF_FACCH_DL_BURSTS; ++burst) {
         uint64_t capture_qs = (uint64_t)dl.burst_fn[burst] * 5000u +
                               (uint64_t)dl.tn * 625u + 625u + 32u;
 
-        cobba_rf_master_cycle(&owner, capture_qs * 12u, NULL);
+        cobba_rf_master_cycle(&owner, capture_qs * 12u);
         cobba_rf_latch_frame_capture(&owner, dl.arfcn, legacy_capture_geometry);
         assert(cobba_rf_capture_peek_fn(&owner, 64u) == dl.burst_fn[burst]);
         assert(cobba_rf_capture_peek_burst(&owner, 64u) == 'D');
@@ -314,11 +314,11 @@ void test_cobba_tx_facch_schedule(void)
     assert(g_test_rf_state.handset.last_sample_capture_epoch == consumed_epoch);
     assert(g_test_rf_state.handset.last_sample_capture_index == consumed_index);
     assert(g_test_rf_state.handset.last_sample_src_qs == consumed_qs);
-    cobba_rf_master_cycle(&owner, (dl.block_active_end_qs - 1u) * 12u, NULL);
+    cobba_rf_master_cycle(&owner, (dl.block_active_end_qs - 1u) * 12u);
     cobba_rf_facch_dl_ledger(&owner, &dl);
     assert(dl.delivered == 2u && dl.air_pending == 1u);
     assert(cobba_rf_p1_stream_pop(&owner, &event) == 0);
-    cobba_rf_master_cycle(&owner, dl.block_active_end_qs * 12u, NULL);
+    cobba_rf_master_cycle(&owner, dl.block_active_end_qs * 12u);
     cobba_rf_facch_dl_ledger(&owner, &dl);
     assert(dl.delivered == 3u && dl.air_pending == 0u &&
            dl.missed_count == 0u && dl.rejected_count == 0u);
@@ -337,7 +337,7 @@ void test_cobba_tx_facch_schedule(void)
                                        &request.block_fn) == 1);
     assert(cobba_rf_bts_queue_facch_dl(&owner, &request) == 1);
     cobba_rf_facch_dl_ledger(&owner, &dl);
-    cobba_rf_master_cycle(&owner, (dl.block_start_qs + 1u) * 12u, NULL);
+    cobba_rf_master_cycle(&owner, (dl.block_start_qs + 1u) * 12u);
     cobba_rf_fifo_flush_capture(&owner);
     assert(cobba_rf_activate_latched_capture_offset(&owner, 64u) == 1);
     cobba_rf_clock_block(&owner, dl.arfcn, 1u);
@@ -350,7 +350,7 @@ void test_cobba_tx_facch_schedule(void)
     assert(cobba_rf_p1_stream_pop(&owner, &event) == 0);
     /* No fresh receiver image is required for network transmission, and
      * the stale receiver observation must not be relabelled by the clock. */
-    cobba_rf_master_cycle(&owner, dl.block_active_end_qs * 12u, NULL);
+    cobba_rf_master_cycle(&owner, dl.block_active_end_qs * 12u);
     cobba_rf_facch_dl_ledger(&owner, &dl);
     assert(dl.delivered == 4u && dl.air_pending == 0u &&
            dl.missed_count == 0u && dl.rejected_count == 0u);
@@ -386,7 +386,7 @@ void test_cobba_tx_facch_schedule(void)
         (staged_request.block_fn + GSM_UA_FN_MODULUS - 11u) %
         GSM_UA_FN_MODULUS;
     assert(cobba_rf_bts_queue_facch_dl_chained(&owner, &staged_request) == 1);
-    cobba_rf_master_cycle(&owner, (dl.block_start_qs + 1u) * 12u, NULL);
+    cobba_rf_master_cycle(&owner, (dl.block_start_qs + 1u) * 12u);
     {
         CobbaRfBtsConfig changed = cobba_tx_test_bts();
         changed.cid++;

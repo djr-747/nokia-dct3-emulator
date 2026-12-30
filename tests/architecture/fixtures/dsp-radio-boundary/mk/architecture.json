@@ -1,0 +1,20 @@
+{
+  "components": [
+    {
+      "id": "dsp-contract",
+      "paths": ["src/dsp/host/*.h"],
+      "exports": ["src/dsp/host/dsp_radio.h"],
+      "may_depend_on": [],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    },
+    {
+      "id": "dsp-c54x",
+      "paths": ["src/dsp/c54x/*.c"],
+      "exports": [],
+      "may_depend_on": ["dsp-contract"],
+      "forbidden_identifiers": [],
+      "forbidden_calls": []
+    }
+  ]
+}

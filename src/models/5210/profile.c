@@ -79,11 +79,11 @@ const ModelProfile model_5210 = {
     .keypad = {
         // NSM Family-A keypad, SHARED with the 8850 (5210/82xx/8855 all match
         // the 8850 matrix). The 5210 is a candybar, not a slide -> has_slide stays 0.
-        .power_special_cols = 0x02,   // PWR special-scan bit1
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,    // Family A: soft keys, up/down, send/end, volume
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
-        .scan = KP_SCAN_DIR_AWARE,
+        .scan = KP_SCAN_DIR_AWARE_ROW0,
         .uif_irq = 1,                 // matrix IRQ-source decode (8850-class)
     },
     // Factory identity — MINTED, pinned; see tools/dct3_identity.py and
@@ -105,9 +105,10 @@ const ModelProfile model_5210 = {
         .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
         .pack = DCT3_BATTERY_PACK_BLB2_650,
     },
-    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX,
     .audio_connector = DCT3_AUDIO_CONNECTOR_GENIO_JANETTE,
     .asic = {
+        .has_irda = 1,
         .irq_sources = 8,           // MAD2 default
         .asic_version = 0,          // unknown for 5210 -> read falls through to RAM
         // DSP-release quirk UNKNOWN for the 5210. Start at the defaults (3310 bit0

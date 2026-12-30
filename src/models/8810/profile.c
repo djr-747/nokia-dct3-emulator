@@ -41,7 +41,7 @@ const ModelProfile model_8810 = {
         .io_data = 0x2B, .io_cmd = 0x2C,
     },
     .keypad = {
-        .power_special_cols = 0x02,
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,   // Family-A layout on the serial-bus scan HW (== 6110)
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
@@ -74,10 +74,11 @@ const ModelProfile model_8810 = {
         .charger_circuit = DCT3_CHARGER_CHAPS_GENOUT,
         .pack = DCT3_BATTERY_PACK_BMP1,
     },
-    .ccont_poweron_int = 0x02, // US8 power key asserts CCONT PWRONX.
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX, // US8 power key asserts CCONT PWRONX.
     .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,
     .asic = {
+        .has_irda = 1,
         .irq_sources = 8,
         .hookdet_mask = 0x02,
         .headdet_mask = 0x04,   // NSE-6 System Module §Headset Detection

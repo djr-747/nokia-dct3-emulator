@@ -7,16 +7,6 @@
 
 #include "mad2/cobba.h"
 #include "gsm/radio/clocks.h"
-#include "dsp/host/dsp_services.h"
-
-/* Perf: every owner field is &rf->x — the result is a pure function of the
- * rf POINTER, identical on every call for the same object (consumers
- * dereference the pointers live; nothing is cached by value). The per-step
- * readiness path rebuilds this ~1x/step (Callgrind ~10% with the return
- * copy), so reuse it on a pointer hit. Single-threaded harness use only. */
-static void *last_rf = NULL;
-static CobbaRfOwner last_owner;
-static int have_owner = 0;
 
 static CobbaRfOwner cobba_rf_owner_make(CobbaRfState *rf) {
     CobbaRfOwner o;
@@ -51,20 +41,68 @@ static CobbaRfOwner cobba_rf_owner_make(CobbaRfState *rf) {
     return o;
 }
 
-CobbaRfOwner cobba_rf_owner_from_state(CobbaRfState *rf) {
+CobbaRfOwner cobba_rf_owner_from_state(CobbaRfState *rf)
+{
+    /* The per-step readiness check repeatedly borrows the same pointers.
+     * A process-wide cache can mix different machines' pointers while
+     * another worker switches handsets. No device values are cached. */
+    static _Thread_local CobbaRfOwner last;
     if (!rf) return (CobbaRfOwner){0};
-    if (!have_owner || rf != last_rf) {
-        last_owner = cobba_rf_owner_make(rf);
-        last_rf = rf;
-        have_owner = 1;
-    }
-    return last_owner;
+    if (last.state != rf)
+        last = cobba_rf_owner_make(rf);
+    return last;
 }
 
+/* Reverse the binding conversion here, inside the hardware owner. */
+static CobbaRfState *radio_state(const DspRadioPort *port)
+{
+    return port ? (CobbaRfState *)(void *)port->rf_endpoint : NULL;
+}
 
 CobbaRfOwner cobba_rf_owner_from_radio(const DspRadioPort *radio)
 {
-    return cobba_rf_owner_make(radio->rf);
+    return cobba_rf_owner_from_state(radio_state(radio));
+}
+
+void cobba_rf_sample_observer_bind_owner(CobbaRfSampleObserverContext *context,
+                                         const CobbaRfOwner *owner)
+{
+    if (context)
+        context->rf = owner ? owner->state : NULL;
+}
+
+bool cobba_rf_sample_observer_owns(const CobbaRfSampleObserverContext *context,
+                                   const CobbaRfOwner *owner)
+{
+    return context && context->rf && owner && context->rf == owner->state;
+}
+
+bool dsp_radio_read_receiver(const DspRadioPort *port, DspRadioReceiver *out)
+{
+    const CobbaRfState *rf = radio_state(port);
+    if (!rf || !out)
+        return false;
+    const CobbaHandset *handset = &rf->handset;
+    out->channel = handset->synth_arfcn;
+    out->on = rf->radio.on != 0;
+    out->gain_valid = handset->rx_gain_valid != 0;
+    out->legacy_rf_rx_window = rf->radio.legacy_rf_rx_window != 0;
+    out->gain_q15 = handset->rx_gain_q15;
+    return true;
+}
+
+bool dsp_radio_read_carrier(const DspRadioPort *radio, DspRadioCarrier *out)
+{
+    const CobbaRfState *rf = radio_state(radio);
+    if (!rf || !out)
+        return false;
+    uint16_t arfcn = rf->handset.synth_arfcn;
+    int i = cobba_rf_cell_index(&rf->radio, arfcn);
+    int floor = rf->observer.noise_dbm;
+    int power = i < 0 ? floor : rf->radio.cell_dbm[i];
+    out->arfcn = arfcn;
+    out->margin_db = power > floor ? (uint32_t)((int64_t)power - floor) : 0;
+    return true;
 }
 
 int cobba_rf_coded_xcch_stamp(CobbaRfOwner *owner,

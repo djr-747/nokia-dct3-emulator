@@ -39,7 +39,7 @@ const ModelProfile model_6150 = {
         .io_data = 0x2B, .io_cmd = 0x2C,
     },
     .keypad = {
-        .power_special_cols = 0x02,
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,   // Family-A layout on the serial-bus scan HW (== 6110)
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
@@ -62,11 +62,12 @@ const ModelProfile model_6150 = {
         .charger_circuit = DCT3_CHARGER_CHAPS_GENOUT,
         .pack = DCT3_BATTERY_PACK_BLS2_900,
     },
-    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX,
     .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
     .asic = {
+        .has_irda = 1,
         .hookdet_mask = 0x02,
         .irq_sources = 8,
     },
@@ -115,6 +116,7 @@ const ModelProfile model_6150 = {
      * separate from the shared DSP image; the topology remains unknown until
      * its RF capture establishes the corresponding board contract. */
     .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_irda_mcu_framing = 1,
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
     .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
     .dual_band = 1,                 // NSM-1 dual-band 900/1800: slow initial scan holds service

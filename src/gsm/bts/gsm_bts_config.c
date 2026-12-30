@@ -209,11 +209,6 @@ void cobba_rf_install_bts_config(CobbaRfOwner *o, const CobbaRfBtsConfig *config
     CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int bts_locked = *o->bts_locked;
     uint64_t bts_emit_qs = *o->bts_emit_qs;
     int ctsi_sync_pending = *o->ctsi_sync_pending;
@@ -223,7 +218,7 @@ void cobba_rf_install_bts_config(CobbaRfOwner *o, const CobbaRfBtsConfig *config
     int *master_valid = o->rf_master_service_valid;
     CobbaRfBtsConfig normalized;
 
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (!config)
         return;
     if (!rf_bts_config_normalize(config, &normalized)) {
@@ -256,16 +251,10 @@ void cobba_rf_set_rx_enabled(CobbaRfOwner *o, int enabled)
     CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     uint64_t bts_emit_qs = *o->bts_emit_qs;
     int ctsi_sync_pending = *o->ctsi_sync_pending;
     int ctsi_release_resync = *o->ctsi_release_resync;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     int was = handset->rx_enabled;
     int next = enabled ? 1 : 0;
     if (!next)

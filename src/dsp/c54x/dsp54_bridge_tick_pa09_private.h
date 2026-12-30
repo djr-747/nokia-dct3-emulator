@@ -1,8 +1,14 @@
 #ifndef DSP54_BRIDGE_TICK_PA09_PRIVATE_H
 #define DSP54_BRIDGE_TICK_PA09_PRIVATE_H
 
-#include "dsp54_bridge_prelude.h"
+#include <stdint.h>
+
 #include "dsp54_bridge_rf_edge.h"
+#include "hw/cobba/cobba_rf_fcch.h"
+
+typedef struct CobbaHandset CobbaHandset;
+typedef struct CobbaRfOwner CobbaRfOwner;
+typedef struct Dsp54BridgeCtx Dsp54BridgeCtx;
 
 typedef struct Dsp54Pa09FifoEntry {
     uint16_t word;
@@ -24,42 +30,11 @@ typedef struct Dsp54Pa09FifoEntry {
 
 void pa09_test_publish_confirmed_edge(
     CobbaRadioAcquisition *acquisition, CobbaRfOwner *owner);
-void pa09_phase_trace_origin_latch_event(
-    const Dsp54RfProducerRequest *request, const Dsp54BridgeCtx *bridge,
-    CobbaRfOwner *owner, const Dsp54Pa09AcquisitionBlock *block,
-    Dsp54Pa09AcquisitionBlockResult result,
-    uint8_t acquisition_invalid_before, uint8_t acquisition_pending_before,
-    uint8_t acquisition_valid_before, uint8_t phase_capture_pending,
-    uint64_t bts_clock_qs, uint64_t bts_phase_qs, uint64_t bts_emit_qs,
-    uint64_t source_window_qs, uint64_t source_current_qs,
-    int source_window_valid);
-uint8_t pa09_live_edge_trace_reason_code(const char *reason);
 int pa09_acquisition_window_collect(
     Dsp54BridgeCtx *bridge, CobbaRfOwner *owner,
     const Dsp54Pa09AcquisitionBlock *block,
     const Dsp54Pa09AcquisitionWord *words,
     Dsp54Pa09AcquisitionBlockResult result, uint16_t previous_words);
-void pa09_phase_trace_query_event(
-    Dsp54MachineStamp now, uint64_t host_cycle, CobbaRfOwner *owner,
-    uint64_t request_qs, uint64_t origin_qs, int origin_valid,
-    uint64_t source_window_qs, uint64_t target_qs,
-    uint64_t fifo_first_qs, uint64_t fifo_last_qs, uint32_t fifo_generation,
-    int source_ok, int query_ok, const CobbaRfFcchPhaseAnchor *anchor,
-    const CobbaRfPhaseRequest *request,
-    const CobbaRfPhaseProjection *projection,
-    CobbaRfFcchPhaseQueryFailure failure, const char *reason);
-void pa09_phase_trace_fifo_event(
-    Dsp54FcchPhaseTraceKind kind, Dsp54MachineStamp now,
-    uint64_t host_cycle, const Dsp54Pa09CompareState *state,
-    uint64_t origin_qs, uint64_t source_window_qs,
-    const CobbaRfFcchPhaseAnchor *anchor,
-    const CobbaRfPhaseProjection *projection, uint64_t target_qs,
-    uint64_t first_qs, uint64_t last_qs, uint32_t generation,
-    Dsp54FcchPhaseDisposition disposition, const char *reason);
-void pa09_phase_trace_defer_event(
-    Dsp54FcchPhaseTraceKind kind, Dsp54MachineStamp now,
-    uint64_t host_cycle, uint64_t window_qs,
-    const Dsp54Pa09CompareState *state, const char *reason);
 
 int pa09_phase_queued_anchor_continuous(
     const Dsp54Pa09CompareState *state,
@@ -84,11 +59,19 @@ void pa09_phase_fifo_entry_restore(
     CobbaHandset *handset, unsigned slot, const Dsp54Pa09FifoEntry *entry);
 void pa09_acquisition_window_load(
     Dsp54Pa09FifoEntry *dst, const Dsp54Pa09AcquisitionWord *src);
-int pa09_phase_capture_service(
+/* A captured block can be ready between two ordinary P09 deadlines. */
+typedef enum {
+    PA09_CAPTURE_CONTINUE,
+    PA09_CAPTURE_CONSUMED,
+    PA09_CAPTURE_PUBLISHED
+} Pa09CaptureResult;
+
+bool pa09_notify_block(Dsp54MachineStamp now, Dsp54RfProducerResult *result);
+Pa09CaptureResult pa09_phase_capture_service(
     Dsp54BridgeCtx *bridge, Dsp54MachineStamp now, uint64_t host_cycle,
     CobbaRfOwner *owner, Dsp54RfProducerResult *result);
 int pa09_phase_ordinary_recover(
-    Dsp54BridgeCtx *bridge, Dsp54MachineStamp now, uint64_t host_cycle,
+    Dsp54BridgeCtx *bridge, Dsp54MachineStamp now,
     CobbaRfOwner *owner, uint64_t window_qs, uint64_t origin_qs,
     uint64_t origin_owner_epoch, uint32_t origin_counter_epoch,
     uint32_t origin_stream_epoch, uint16_t channel,
@@ -97,12 +80,8 @@ Dsp54RfProducerOwnership dsp54_bridge_rf_emit_producer(
     Dsp54BridgeCtx *bridge, CobbaRfOwner *owner,
     const Dsp54RfProducerRequest *request,
     Dsp54RfRxBlockGateVector producer_gates);
-const char *pa09_acquisition_block_result_name(
-    Dsp54Pa09AcquisitionBlockResult result);
-Dsp54Pa09OriginLifecycleReason
-pa09_origin_lifecycle_reason_from_live_edge(const char *reason);
 int pa09_phase_live_edge_attempt(
-    Dsp54BridgeCtx *bridge, Dsp54MachineStamp now, uint64_t host_cycle,
+    Dsp54BridgeCtx *bridge, Dsp54MachineStamp now,
     CobbaRfOwner *owner, uint16_t channel, Dsp54RfProducerResult *result);
 
 #if defined(DSP54_TEST_HOOKS)

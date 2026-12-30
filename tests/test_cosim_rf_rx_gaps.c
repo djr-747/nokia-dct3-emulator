@@ -606,12 +606,20 @@ static void test_cobba_typed_sample_result(void)
     cobba_rf_sample_observer_context_init(&context,
                                           record_cobba_rf_sample,
                                           &recorder);
-    cobba_rf_sample_observe_returned(
-        &closed, 1u, 0u,
-        COBBA_RF_SAMPLE_STATUS_DISABLED | COBBA_RF_SAMPLE_STATUS_ZERO,
-        &context);
+    closed.handset.synth_arfcn = 17;
+    cobba_rf_sample_observer_bind_owner(&context, &owner);
+    CHECK(cobba_rf_sample_observer_owns(&context, &owner));
+    CHECK(!cobba_rf_sample_observer_owns(&context, &bare_owner));
+    CHECK(!cobba_rf_sample_observer_owns(&context, NULL));
+    cobba_rf_sample_observe_returned(&bare_owner, 1u, COBBA_RF_SAMPLE_STATUS_DISABLED, &context);
+    cobba_rf_sample_observe_returned(NULL, 1u, COBBA_RF_SAMPLE_STATUS_DISABLED, &context);
+    CHECK(!recorder.count && !context.sequence);
+    cobba_rf_sample_observe_returned(&owner, 0u,
+        COBBA_RF_SAMPLE_STATUS_DISABLED | COBBA_RF_SAMPLE_STATUS_ZERO, &context);
+    CHECK(closed.radio.nreads == reads_before);
     CHECK(recorder.count == 1u);
     if (recorder.count == 1u) {
+        CHECK(recorder.event.arfcn == 17u);
         CHECK(recorder.event.reason == COBBA_RF_SAMPLE_REASON_DISABLED);
         CHECK(recorder.event.status & COBBA_RF_SAMPLE_STATUS_DISABLED);
     }

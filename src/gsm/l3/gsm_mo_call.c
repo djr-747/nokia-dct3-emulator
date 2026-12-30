@@ -1,35 +1,18 @@
-#include "gsm/l3/gsm_mo_call.h"
+#include "gsm/l3/gsm_mo_call_internal.h"
 #include "gsm/l3/gsm_mo_call_lapdm.h"
 #include "gsm/l3/gsm_mo_call_setup.h"
 #include "gsm/l2/gsm_ua.h"
 
 #include <string.h>
 
-static void fill(uint8_t *frame)
-{
-    memset(frame, GSM_MO_CALL_FILL, GSM_MO_CALL_FRAME_BYTES);
-}
-
 static void i_frame(uint8_t *frame, unsigned ns, unsigned nr,
                     const uint8_t *info, unsigned length)
 {
-    fill(frame);
+    memset(frame, GSM_MO_CALL_FILL, GSM_MO_CALL_FRAME_BYTES);
     frame[0] = 0x03u; /* network-side SAPI-0 address */
     frame[1] = (uint8_t)(((ns & 7u) << 1) | ((nr & 7u) << 5));
     frame[2] = (uint8_t)((length << 2) | 1u);
     memcpy(frame + 3u, info, length);
-}
-
-static int sabm_traffic_valid(const uint8_t *frame)
-{
-    if (!frame || frame[0] != 0x01u || frame[1] != 0x3fu ||
-        frame[2] != 0x01u)
-        return 0;
-    for (unsigned i = 3u; i < GSM_MO_CALL_FRAME_BYTES; ++i) {
-        if (frame[i] != GSM_MO_CALL_FILL)
-            return 0;
-    }
-    return 1;
 }
 
 static int cm_complete_valid(const uint8_t *info, unsigned length)
@@ -175,12 +158,6 @@ static void build_assignment(unsigned ns, unsigned nr, const GsmMoCall *call,
     i_frame(frame, ns, nr, info, sizeof info);
 }
 
-static unsigned next_sequence(const GsmMoCall *call)
-{
-    unsigned sequence = call->source_sequence + 1u;
-    return sequence ? sequence : 1u;
-}
-
 void gsm_mo_call_init(GsmMoCall *call)
 {
     if (!call)
@@ -313,7 +290,7 @@ int gsm_mo_call_prepare_held_alerting(GsmMoCall *call,
              (uint8_t)(call->cc_mobile_ti_pd ^ 0x80u), 0x01u,
              result->outbound);
     result->outbound_valid = 1u;
-    result->source_sequence = next_sequence(call);
+    result->source_sequence = gsm_mo_call_i_next_sequence(call);
     result->before = call->state;
     result->after = GSM_MO_CALL_WAIT_ALERTING_DWELL;
     result->reason = GSM_MO_CALL_REASON_NONE;
@@ -342,7 +319,7 @@ int gsm_mo_call_prepare_held_connect(GsmMoCall *call,
              (uint8_t)(call->cc_mobile_ti_pd ^ 0x80u), 0x07u,
              result->outbound);
     result->outbound_valid = 1u;
-    result->source_sequence = next_sequence(call);
+    result->source_sequence = gsm_mo_call_i_next_sequence(call);
     result->before = call->state;
     result->after = GSM_MO_CALL_WAIT_CONNECT_ACK;
     result->reason = GSM_MO_CALL_REASON_NONE;
@@ -376,10 +353,7 @@ int gsm_mo_call_prepare_ciphering(const GsmMoCall *call,
 {
     if (!call || !result)
         return 0;
-    memset(result, 0, sizeof *result);
-    result->before = call->state;
-    result->after = call->state;
-    result->source_sequence = next_sequence(call);
+    gsm_mo_call_i_init_result(call, result);
     if (call->state != GSM_MO_CALL_WAIT_CIPHER_COMMAND) {
         result->reason = GSM_MO_CALL_REASON_OUT_OF_ORDER;
         return 0;
@@ -397,10 +371,7 @@ int gsm_mo_call_prepare_assignment(const GsmMoCall *call,
 {
     if (!call || !result)
         return 0;
-    memset(result, 0, sizeof *result);
-    result->before = call->state;
-    result->after = call->state;
-    result->source_sequence = next_sequence(call);
+    gsm_mo_call_i_init_result(call, result);
     if (call->state != GSM_MO_CALL_WAIT_ALERTING_DWELL || !call->tch_valid) {
         result->reason = GSM_MO_CALL_REASON_OUT_OF_ORDER;
         return 0;
@@ -417,10 +388,7 @@ int gsm_mo_call_prepare_network_disconnect(const GsmMoCall *call,
 {
     if (!call || !result)
         return 0;
-    memset(result, 0, sizeof *result);
-    result->before = call->state;
-    result->after = call->state;
-    result->source_sequence = next_sequence(call);
+    gsm_mo_call_i_init_result(call, result);
     if (call->state != GSM_MO_CALL_ACTIVE || !call->cc_ti_pd_valid) {
         result->reason = GSM_MO_CALL_REASON_OUT_OF_ORDER;
         return 0;
@@ -446,10 +414,7 @@ int gsm_mo_call_prepare_network_disconnect_early(const GsmMoCall *call,
 {
     if (!call || !result)
         return 0;
-    memset(result, 0, sizeof *result);
-    result->before = call->state;
-    result->after = call->state;
-    result->source_sequence = next_sequence(call);
+    gsm_mo_call_i_init_result(call, result);
     if ((call->state != GSM_MO_CALL_WAIT_PROCEEDING_ACK &&
          call->state != GSM_MO_CALL_WAIT_ALERTING_DWELL &&
          call->state != GSM_MO_CALL_WAIT_ASSIGNMENT &&
@@ -473,10 +438,7 @@ int gsm_mo_call_prepare_network_channel_release(const GsmMoCall *call,
 {
     if (!call || !result)
         return 0;
-    memset(result, 0, sizeof *result);
-    result->before = call->state;
-    result->after = call->state;
-    result->source_sequence = next_sequence(call);
+    gsm_mo_call_i_init_result(call, result);
     if (call->state != GSM_MO_CALL_WAIT_NETWORK_CHANNEL_RELEASE ||
         !call->cc_ti_pd_valid) {
         result->reason = GSM_MO_CALL_REASON_OUT_OF_ORDER;
@@ -496,10 +458,7 @@ int gsm_mo_call_prepare_network_channel_release_from_active(
 {
     if (!call || !result)
         return 0;
-    memset(result, 0, sizeof *result);
-    result->before = call->state;
-    result->after = call->state;
-    result->source_sequence = next_sequence(call);
+    gsm_mo_call_i_init_result(call, result);
     if (call->state != GSM_MO_CALL_ACTIVE || !call->cc_ti_pd_valid) {
         result->reason = GSM_MO_CALL_REASON_OUT_OF_ORDER;
         return 0;
@@ -569,6 +528,69 @@ static GsmMoCallReason prepare_setup(const GsmMoCall *call,
     return GSM_MO_CALL_REASON_NONE;
 }
 
+/* Accept the assignment even while waiting for the remote answer. An RR
+ * acknowledges ASSIGNMENT COMPLETE without sending CONNECT prematurely. */
+static void assignment_reply(const GsmMoCall *call, unsigned pf,
+                             GsmMoCallResult *result)
+{
+    if (call->answer_hold) {
+        gsm_mo_lapdm_rr_response(result->outbound, 1u, pf);
+        result->after = GSM_MO_CALL_WAIT_ASSIGNMENT;
+    } else {
+        build_cc(0u, 1u, (uint8_t)(call->cc_mobile_ti_pd ^ 0x80u),
+                 0x07u, result->outbound);
+        result->after = GSM_MO_CALL_WAIT_CONNECT_ACK;
+    }
+    result->outbound_valid = 1u;
+}
+
+GsmMoCallReason gsm_mo_call_i_assignment_complete(const GsmMoCall *call,
+    const uint8_t uplink[GSM_MO_CALL_FRAME_BYTES], GsmMoCallResult *result)
+{
+    unsigned ns, nr, length, pf;
+    GsmMoCallReason why = gsm_mo_lapdm_parse_i(uplink, &ns, &nr, &length, &pf);
+    if (why != GSM_MO_CALL_REASON_NONE)
+        return why;
+    if (ns != 0u || nr != 0u)
+        return GSM_MO_CALL_REASON_BAD_SEQUENCE;
+    if (!assignment_complete_valid(uplink + 3u, length))
+        return GSM_MO_CALL_REASON_BAD_MESSAGE;
+    assignment_reply(call, pf, result);
+    return GSM_MO_CALL_REASON_NONE;
+}
+
+/* RR assignment and waiting for the remote answer are independent.
+ * The handset may repeat its ASSIGNMENT COMPLETE or clear the call
+ * before CONNECT, on either the original or a promoted traffic channel. */
+GsmMoCallReason gsm_mo_call_i_held_uplink(const GsmMoCall *call,
+    const uint8_t uplink[GSM_MO_CALL_FRAME_BYTES], GsmMoCallResult *result)
+{
+    unsigned ns, nr, length, pf;
+    if (uplink[0] == 0x03u)
+        return gsm_mo_lapdm_supervisory_rr(call, uplink, result);
+
+    GsmMoCallReason why = gsm_mo_lapdm_parse_i(uplink, &ns, &nr, &length, &pf);
+    if (why != GSM_MO_CALL_REASON_NONE)
+        return why;
+    if (ns == 0u && nr == 0u && assignment_complete_valid(uplink + 3u, length)) {
+        /* A retransmitted COMPLETE earns an RR without consuming another
+         * receive slot or lifting the answer hold. */
+        gsm_mo_lapdm_rr_response(result->outbound, 1u, pf);
+        result->outbound_valid = 1u;
+    } else if (ns == call->rx_ns && nr == call->tx_ns &&
+               disconnect_valid(call, uplink + 3u, length)) {
+        build_release(call, call->tx_ns, (ns + 1u) & 7u, pf, result->outbound);
+        result->outbound_valid = 1u;
+        result->delivery = GSM_MO_CALL_DELIVERY_RELEASE;
+        result->after = GSM_MO_CALL_WAIT_RELEASE_DELIVERY;
+    } else if (connect_ack_valid(call, uplink + 3u, length)) {
+        return GSM_MO_CALL_REASON_OUT_OF_ORDER;
+    } else {
+        return GSM_MO_CALL_REASON_BAD_MESSAGE;
+    }
+    return GSM_MO_CALL_REASON_NONE;
+}
+
 int gsm_mo_call_prepare(const GsmMoCall *call,
                         const uint8_t uplink[GSM_MO_CALL_FRAME_BYTES],
                         GsmMoCallResult *result)
@@ -578,10 +600,7 @@ int gsm_mo_call_prepare(const GsmMoCall *call,
 
     if (!call || !uplink || !result)
         return 0;
-    memset(result, 0, sizeof *result);
-    result->before = call->state;
-    result->after = call->state;
-    result->source_sequence = next_sequence(call);
+    gsm_mo_call_i_init_result(call, result);
 
     switch (call->state) {
     case GSM_MO_CALL_READY:
@@ -677,7 +696,7 @@ int gsm_mo_call_prepare(const GsmMoCall *call,
     case GSM_MO_CALL_WAIT_ASSIGNMENT:
         if (call->target_stage != GSM_MO_CALL_TARGET_STAGE_NONE) { why = GSM_MO_CALL_REASON_OUT_OF_ORDER; break; }
         if (!call->traffic_link_admitted) {
-            if (sabm_traffic_valid(uplink)) {
+            if (gsm_mo_lapdm_traffic_sabm_valid(uplink)) {
                 gsm_mo_call_build_ua(uplink, result->outbound);
                 result->outbound_valid = 1u;
                 result->rebase_traffic = 1u;
@@ -703,96 +722,18 @@ int gsm_mo_call_prepare(const GsmMoCall *call,
                 } else if (why == GSM_MO_CALL_REASON_NONE && ns == 0u &&
                     nr == 0u &&
                     assignment_complete_valid(uplink + 3u, length)) {
-                    /* The commit applies the rebase (admits the traffic
-                     * link, zeroes both sequence spaces).  Under answer
-                     * hold the bearer is real but the remote has not
-                     * answered, so the network CONNECT waits for the
-                     * service release (gsm_mo_call_emit_held_connect).
-                     * The assignment still needs its LAPDm acknowledgement
-                     * (GSM 04.06 section 5.5.2): the RR frame below acks
-                     * the COMPLETE independently so a long ringing period
-                     * does not drive the handset into T200 recovery. */
+                    /* Commit admits the link and rebases both sequences. */
                     result->rebase_traffic = 1u;
-                    if (call->answer_hold) {
-                        gsm_mo_lapdm_rr_response(result->outbound, 1u, pf);
-                        result->outbound_valid = 1u;
-                        result->after = GSM_MO_CALL_WAIT_ASSIGNMENT;
-                    } else {
-                        build_cc(0u, 1u,
-                                 (uint8_t)(call->cc_mobile_ti_pd ^ 0x80u),
-                                 0x07u, result->outbound);
-                        result->outbound_valid = 1u;
-                        result->after = GSM_MO_CALL_WAIT_CONNECT_ACK;
-                    }
+                    assignment_reply(call, pf, result);
                 } else if (why == GSM_MO_CALL_REASON_NONE) {
                     why = GSM_MO_CALL_REASON_BAD_MESSAGE;
                 }
             }
             break;
         }
-        if (!call->answer_hold) {
-            why = gsm_mo_lapdm_parse_i(uplink, &ns, &nr, &length, &pf);
-            if (why == GSM_MO_CALL_REASON_NONE && (ns != 0u || nr != 0u))
-                why = GSM_MO_CALL_REASON_BAD_SEQUENCE;
-            if (why == GSM_MO_CALL_REASON_NONE &&
-                !assignment_complete_valid(uplink + 3u, length))
-                why = GSM_MO_CALL_REASON_BAD_MESSAGE;
-            if (why == GSM_MO_CALL_REASON_NONE) {
-                build_cc(0u, 1u,
-                         (uint8_t)(call->cc_mobile_ti_pd ^ 0x80u),
-                         0x07u, result->outbound);
-                result->outbound_valid = 1u;
-                result->after = GSM_MO_CALL_WAIT_CONNECT_ACK;
-            }
-            break;
-        }
-        /* Answer hold with an admitted bearer: assignment completion and
-         * waiting for the remote answer are distinct conditions (TS 24.008
-         * section 5.2.1.9 keeps the RR assignment separate from CC state).
-         * The bearer stands while the network CONNECT waits for the
-         * service release, and the held link stays live: supervisory
-         * RR acks are absorbed, retransmitted ASSIGNMENT COMPLETEs are
-         * absorbed, and handset pre-answer clearing runs the normal
-         * DISCONNECT/RELEASE exchange.  A valid CC message that has no
-         * business arriving before CONNECT (e.g. an early CONNECT ACK)
-         * is rejected as out of order, not as a malformed frame. */
-        if (uplink[0] == 0x03u) {
-            why = gsm_mo_lapdm_parse_rr(uplink, &nr, &pf);
-            if (why == GSM_MO_CALL_REASON_NONE && nr != call->tx_ns)
-                why = GSM_MO_CALL_REASON_BAD_SEQUENCE;
-            if (why == GSM_MO_CALL_REASON_NONE) {
-                result->supervisory = 1u;
-                result->source_sequence = call->source_sequence;
-                result->after = GSM_MO_CALL_WAIT_ASSIGNMENT;
-            }
-            break;
-        }
-        why = gsm_mo_lapdm_parse_i(uplink, &ns, &nr, &length, &pf);
-        if (why == GSM_MO_CALL_REASON_NONE && ns == 0u && nr == 0u &&
-            assignment_complete_valid(uplink + 3u, length)) {
-            /* Retransmitted ASSIGNMENT COMPLETE: the handset repeats it
-             * because no CONNECT has aired yet.  Answer each repost with
-             * the LAPDm RR acknowledgement (GSM 04.06 section 5.5.2); the
-             * bearer and the hold are unchanged. */
-            gsm_mo_lapdm_rr_response(result->outbound, 1u, pf);
-            result->outbound_valid = 1u;
-            result->after = GSM_MO_CALL_WAIT_ASSIGNMENT;
-        } else if (why == GSM_MO_CALL_REASON_NONE &&
-                   ns == call->rx_ns && nr == call->tx_ns &&
-                   disconnect_valid(call, uplink + 3u, length)) {
-            /* Assignment was already acknowledged.  DISCONNECT consumes
-             * the current receive slot, as on the ACTIVE exchange. */
-            build_release(call, call->tx_ns, (unsigned)(ns + 1u) & 7u, pf,
-                          result->outbound);
-            result->outbound_valid = 1u;
-            result->delivery = GSM_MO_CALL_DELIVERY_RELEASE;
-            result->after = GSM_MO_CALL_WAIT_RELEASE_DELIVERY;
-        } else if (why == GSM_MO_CALL_REASON_NONE &&
-                   connect_ack_valid(call, uplink + 3u, length)) {
-            why = GSM_MO_CALL_REASON_OUT_OF_ORDER;
-        } else if (why == GSM_MO_CALL_REASON_NONE) {
-            why = GSM_MO_CALL_REASON_BAD_MESSAGE;
-        }
+        why = call->answer_hold
+            ? gsm_mo_call_i_held_uplink(call, uplink, result)
+            : gsm_mo_call_i_assignment_complete(call, uplink, result);
         break;
 
     case GSM_MO_CALL_WAIT_CONNECT_ACK:
@@ -937,7 +878,7 @@ int gsm_mo_call_prepare(const GsmMoCall *call,
 
     case GSM_MO_CALL_WAIT_RELEASE_DELIVERY:
         if (uplink[0] == 0x03u) {
-            why = gsm_mo_lapdm_release_rr(call, uplink, result);
+            why = gsm_mo_lapdm_supervisory_rr(call, uplink, result);
             break;
         }
         /* LAPDm checkpoint recovery: the handset T200-reposts DISCONNECT
@@ -984,7 +925,7 @@ int gsm_mo_call_prepare(const GsmMoCall *call,
 
     case GSM_MO_CALL_WAIT_RELEASE_COMPLETE:
         if (uplink[0] == 0x03u) {
-            why = gsm_mo_lapdm_release_rr(call, uplink, result);
+            why = gsm_mo_lapdm_supervisory_rr(call, uplink, result);
             break;
         }
         /* RELEASE COMPLETE is accepted only after physical RELEASE
@@ -1121,7 +1062,7 @@ int gsm_mo_call_admit_traffic_link(GsmMoCall *call,
 {
     if (!call || call->state != GSM_MO_CALL_WAIT_ASSIGNMENT ||
         call->traffic_link_admitted || call->target_stage != GSM_MO_CALL_TARGET_STAGE_NONE ||
-        !sabm_traffic_valid(sabm))
+        !gsm_mo_lapdm_traffic_sabm_valid(sabm))
         return 0;
     call->traffic_link_admitted = 1u;
     call->tx_ns = 0u;
@@ -1154,7 +1095,7 @@ int gsm_mo_call_commit(GsmMoCall *call, const GsmMoCallResult *result)
         return 1;
     }
     if (result->source_sequence == 0u ||
-        result->source_sequence != next_sequence(call))
+        result->source_sequence != gsm_mo_call_i_next_sequence(call))
         return 0;
     if (!gsm_mo_call_target_result_valid(call, result)) return 0;
     if (call->state == GSM_MO_CALL_WAIT_ALERTING_DWELL &&

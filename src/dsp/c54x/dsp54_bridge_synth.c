@@ -10,15 +10,6 @@
 #include "dsp/host/dsp54_synth_trace.h"
 #include "hw/cobba/cobba.h"
 #include <stdio.h>
-#include <stdlib.h>
-
-static int synth_trace(void)
-{
-    static int enabled = -1;
-    if (enabled < 0)
-        enabled = getenv("DSP54_SYNTHTRACE") ? 1 : 0;
-    return enabled;
-}
 
 /* A retune starts a new front-end dwell on real hardware: the synthesizer
  * settles on the new carrier and the 32-qs RX producer restarts.  DISARM
@@ -32,10 +23,9 @@ static int synth_trace(void)
  * wedges the boot handshake.  Post-acquisition scan retunes always find a
  * mapping, and the mapping (written once by the SCH handoff, preserved
  * across retune resets) outlives every excursion. */
-static void synth_reseed_dwell(struct Dsp54BridgeCtx *ctx, uint32_t lock_fn,
-                              uint64_t lock_read)
+static void synth_reseed_dwell(struct Dsp54BridgeCtx *ctx)
 {
-    if ((!lock_fn && !lock_read) || ctx->rf_block_next)
+    if (ctx->rf_block_next)
         return;
     Dsp54RfScheduleSnapshot rf_before = dsp54_bridge_rf_schedule_snapshot(ctx);
     dsp54_bridge_rf_block_deadline_set(
@@ -82,7 +72,7 @@ static void synth_reseed_dwell(struct Dsp54BridgeCtx *ctx, uint32_t lock_fn,
  * swallow), covered by their MT/MO E2E controls.
  * The NSK/NSB arming below extends this caveat to those models: same four
  * words, same fail-safe shape, no new private-RAM reads. */
-static void synth_tx_release_stale_lock(struct Dsp54BridgeCtx *ctx);
+
 /* Camped-cell TX shares the live-divider reads below (no new private-RAM
  * words): a genuine serving-cell uplink pair (6150 MO RACH-TX 27AC/0030,
  * N=5100) misses the N == [0x1931] + [0x216C] formula, whose mapping mirrors
@@ -101,132 +91,62 @@ static Dsp54RfSynthSelector synth_selector_read(
     selector.tx_channel = dsp54_data_peek(ctx->dsp, 0x1931u);
     selector.tx_flags_a = dsp54_data_peek(ctx->dsp, 0x194Au);
     selector.tx_flags_b = dsp54_data_peek(ctx->dsp, 0x194Bu);
-    if (ctx->tick_svc.radio.rf) {
+    DspRadioReceiver rx;
+    if (dsp_radio_read_receiver(&ctx->tick_svc.radio, &rx)) {
         selector.rx_available = 1u;
-        selector.rx_channel = ctx->tick_svc.radio.rf->handset.synth_arfcn;
+        selector.rx_channel = rx.channel;
     }
     return selector;
 }
 
-/* A TX-builder pair is latched consumed like any tuned pair, but it must
- * never tune nor untune the receiver: only the RX-side tune is skipped, so
- * latch bytes and freshness match the legacy path and a later P0C edge
- * still sees a consumed pair.  Join-as-lock-only: release a stale
- * synth-lock mapping in acquisition/scan only (fresh locks preserved, and
- * in dedicated/assigned mode the swallow is a pure no-op consume with the
- * lock untouched — real HW keeps the RX synth on the assigned ARFCN while
- * TX-slot programming targets the TX path). */
-static void synth_swallow_tx_pair(struct Dsp54BridgeCtx *ctx)
+/* The ROM4 divider test consumes TX pairs without changing the RX
+ * synthesizer. Only a search probe may expire the old acquisition lock.
+ * A camped uplink burst must keep its lock until the next SCH handoff. */
+static void synth_consume_tx_pair(struct Dsp54BridgeCtx *ctx, bool search)
 {
-    Dsp54RfSynthState *s = &ctx->sem.synth;
-    s->pll_valid = 1u;
-    synth_tx_release_stale_lock(ctx);
-    s->staged_lo = 0u;
+    ctx->sem.synth.pll_valid = 1u;
+    if (search) {
+        CobbaRfOwner owner = cobba_rf_owner_from_radio(&ctx->tick_svc.radio);
+        cobba_rf_expire_scan_lock(&owner);
+    }
+    ctx->sem.synth.staged_lo = 0u;
 }
 
-/* Camped-cell TX consume: latch bookkeeping exactly like
- * synth_swallow_tx_pair, but no stale-lock release.  The release mirrors
- * the off-channel reset the scan-time TX pairs used to cause (blanket RX
- * decode dragging the receiver to dead air, lock cleared, ROM re-locking
- * on the next SCH commit).  An on-channel uplink pair causes no such
- * reset — the dedicated-mode lock is live (captures publishing) though
- * its FN timestamp predates the quiet establishment window — and no SCH
- * commit promptly restores it, so releasing drops every later capture
- * and stalls the very establishment the swallow was meant to unblock.
- * Real TX programming leaves the RX lock alone; so does this. */
-static void synth_consume_camped_tx_pair(struct Dsp54BridgeCtx *ctx)
+static int synth_apply_effect(struct Dsp54BridgeCtx *ctx, DspRadioRxEffect effect)
 {
-    Dsp54RfSynthState *s = &ctx->sem.synth;
-    s->pll_valid = 1u;
-    s->staged_lo = 0u;
-}
+    CobbaRfOwner owner = cobba_rf_owner_from_radio(&ctx->tick_svc.radio);
+    if (!owner.radio)
+        return -1;
+    bool stream_open = ctx->sem.rxstream_on != 0;
+    CobbaRfTune tune = cobba_rf_receiver_apply(&owner, effect);
+    if (!tune.delivered)
+        return 1;
 
-/* Join-as-lock-only (6150 original-table TX pairs, N=5051 = ch1 + TX offset):
- * a TX-built pair must never retune RX, but in acquisition/scan the stale
- * synth-lock mapping must not survive it either.  Pre-tag code
- * blanket-decoded the pair as RX ch11, whose off-channel reset cleared
- * bts_locked; the ROM's next SCH commit then took a fresh mapping lock
- * (epoch 3->4, word187 reference form).  Mirror the lock effect alone:
- * when the held lock mapping is stale — older than one 51-multiframe
- * against the live air FN — release the flag so the ROM's own SCH handoff
- * re-locks fresh through the existing align_sch sites.  A fresh lock (e.g.
- * post-commit TX pairs) is preserved, as is an already-unlocked receiver.
- * In dedicated/assigned mode the swallow is a pure no-op consume: the
- * SCH re-lock rationale is acquisition/camping-era logic, and on real HW
- * the RX synth stays on the assigned ARFCN while TX-slot programming
- * targets the TX path.  Past first network access the same no-op applies:
- * a genuine RACH burst on the air (exact sync + CRC + re-encode match at
- * emission, or a lock-gated W0 request) proves the camping lock is
- * synchronized, and no SCH handoff follows a clear there — the release
- * tail would only strand post-release idle deaf on the camping cell.
- * Nothing else moves: no RF retune/untune (synth_arfcn kept), no
- * meas/AGC/status/serial change, no counter/clock/FN touch.  Legacy
- * models and RX ties retain the ROM4 adapter's RX decode. */
-static void synth_tx_release_stale_lock(struct Dsp54BridgeCtx *ctx)
-{
-    uint32_t now_fn, lock_fn;
+    /* Packed writes restart the search count even on the same channel.
+     * Reseed the deadline only on a real unassigned change with a prior
+     * SCH mapping. Open streams and timed output retain their cadence. */
+    ctx->search_serve_n = 0;
+    if (tune.changed_unassigned && tune.mapped && !stream_open &&
+        !dsp54_bridge_timed_output_selected(ctx))
+        synth_reseed_dwell(ctx);
 
-    /* Reuse the bridge-owned radio reference the tune path below reads;
-     * no new aggregate spelling, no new consumer.  The dedicated gate is
-     * the same rx_assignment.valid the tune path reads as was_assigned;
-     * the post-access gate is the BTS RACH request count, which scans
-     * (always pre-first-RACH) and fresh fixtures (zero) leave clear. */
-    if (!ctx || !ctx->tick_svc.radio.rf ||
-        !ctx->tick_svc.radio.rf->bts_locked)
-        return;
-    if (ctx->tick_svc.radio.rf->radio.rx_assignment.valid)
-        return;
-    if (ctx->tick_svc.radio.rf->bts.rach.request_count)
-        return;
-    now_fn = ctx->tick_svc.radio.rf->radio.fn;
-    lock_fn = ctx->tick_svc.radio.rf->bts_lock_fn;
-    if (now_fn > lock_fn && now_fn - lock_fn > 51u)
-        ctx->tick_svc.radio.rf->bts_locked = 0;
+    RfSynthModel model = (RfSynthModel)ctx->tick_svc.radio.rf_synth_model;
+    if (!tune.locked && (model == RF_SYNTH_NSK || model == RF_SYNTH_NSB))
+        ctsi_search_dwell_record_tune(ctx, tune.channel);
+    cobba_meas_join_update(ctx, tune.channel);
+    return 1;
 }
 
 static void synth_tune(struct Dsp54BridgeCtx *ctx, uint16_t channel)
 {
-    CobbaRfState *rf = ctx->tick_svc.radio.rf;
-    uint16_t old_arfcn;
-    int was_assigned;
-    int stream_was_open;
-    if (!rf)
-        return;
-    /* Every completed retune restarts the pre-P04 dwell persistence count:
-     * power-scan dwells stay on tone; only a retune-free persistent hunt
-     * reaches live air. Unconditional: the count is read solely by the
-     * NSK/NSB dwell serve. */
-    ctx->search_serve_n = 0;
-    old_arfcn = rf->handset.synth_arfcn;
-    was_assigned = rf->radio.rx_assignment.valid;
-    stream_was_open = ctx->sem.rxstream_on != 0u;
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
-    cobba_rf_receiver_tune(&cobba_owner, channel);
-    /* Only a genuine unassigned retune into a closed stream restarts the
-     * dwell: replaying the completed PLL pair for the current carrier
-     * (scan scripts replay tables) keeps the cadence the ARM path
-     * selected; dedicated-mode neighbour measurements (assignment valid)
-     * and tunes with the stream already open keep theirs — a spurious
-     * deadline there breaks the MM exchange (5110 service latch).  The
-     * radio-off early return above leaves synth_arfcn unchanged, so it is
-     * excluded here as well. */
-    if (rf->radio.on && rf->handset.synth_arfcn != old_arfcn && !was_assigned &&
-        !stream_was_open && !dsp54_bridge_timed_output_selected(ctx))
-        synth_reseed_dwell(ctx, rf->bts_lock_fn, rf->bts_lock_read);
-    /* NSK/NSB search-dwell channel walk: record unlocked tunes only (a
-     * locked serving-cell camp is not search), on these models only. The
-     * walk is read solely by the verify-revisit predicate, so recording
-     * is behavior-free everywhere else. */
-    {
-        unsigned model = (unsigned)ctx->tick_svc.radio.rf_synth_model;
-        if ((model == (unsigned)RF_SYNTH_NSK ||
-             model == (unsigned)RF_SYNTH_NSB) && !rf->bts_locked)
-            ctsi_search_dwell_record_tune(ctx, channel);
-    }
-    /* Tuned-power carrier→measurement join: latches this ARFCN's
-     * carrier-derived codes when it is on the air above the floor
-     * (locked or not), restores defaults otherwise. */
-    cobba_meas_join_update(ctx, channel);
+    synth_apply_effect(ctx, (DspRadioRxEffect){
+        .kind = DSP_RADIO_RX_TUNE_STROBE, .channel = channel,
+    });
+}
+
+static void synth_untune(struct Dsp54BridgeCtx *ctx)
+{
+    synth_apply_effect(ctx, (DspRadioRxEffect){ .kind = DSP_RADIO_RX_UNTUNE });
 }
 
 /* Retain P31/P32 for diagnostics. Only the timed output can deliver the
@@ -239,7 +159,7 @@ static int synth_serial_write(struct Dsp54BridgeCtx *ctx,
 
     if (pa == 0x31u) {
         s->staged_lo = value;
-        if (synth_trace())
+        if (dsp54_synth_trace_routine_enabled())
             fprintf(stderr, "[synth] %s-OPAQUE P31<=%04X pc=%04X dsp=%llu\n",
                     chip, value, dsp54_diag_pc(),
                     (unsigned long long)ctx->tick_svc.clock.dsp_steps);
@@ -256,7 +176,7 @@ static int synth_serial_write(struct Dsp54BridgeCtx *ctx,
     s->pll_lo = s->staged_lo;
     s->pll_hi = value;
     s->pll_valid = 2u;
-    if (synth_trace())
+    if (dsp54_synth_trace_routine_enabled())
         fprintf(stderr,
                 "[synth] %s-OPAQUE pair lo=%04X hi=%04X p0c=%04X pc=%04X dsp=%llu\n",
                 chip, s->staged_lo, value, s->band_control, dsp54_diag_pc(),
@@ -329,6 +249,23 @@ void dsp54_rf_synth_trace_resolution(const struct Dsp54BridgeCtx *ctx,
     event->gain_q15 = chip->gain_q15;
 }
 
+Dsp54RxPath dsp54_bridge_rx_path(const Dsp54BridgeCtx *ctx)
+{
+    if (!ctx)
+        return DSP54_RX_NORMAL;
+    const Dsp54RfTopology topology = ctx->tick_svc.radio.rf_topology;
+    const uint16_t reset = dsp54_rf_receive_clock(topology).reset_release_mask;
+    if (!reset || (topology == DSP54_RF_TOPOLOGY_HAGAR && !dsp54_bridge_timed_output_selected(ctx)))
+        return DSP54_RX_NORMAL;
+    if (!(ctx->port0c_latch & reset))
+        return DSP54_RX_COBBA_RESET;
+    if (topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU)
+        return ctx->sem.synth.pll_valid ? DSP54_RX_NORMAL : DSP54_RX_UNPROGRAMMED;
+    const Dsp54Rom6SynthState *chip = &ctx->sem.synth.rom6;
+    return chip->pll_valid || chip->config_valid || chip->gain_present
+        ? DSP54_RX_NORMAL : DSP54_RX_UNPROGRAMMED;
+}
+
 void dsp54_rf_synth_require_receiver(struct Dsp54BridgeCtx *ctx,
                                     const char *boundary)
 {
@@ -337,15 +274,12 @@ void dsp54_rf_synth_require_receiver(struct Dsp54BridgeCtx *ctx,
     if (!dsp54_bridge_timed_output_selected(ctx))
         return;
     r = synth_resolve(ctx);
-    if (ctx->tick_svc.radio.rf &&
-        (!ctx->sem.synth.rom6.gain_valid ||
-         (ctx->tick_svc.radio.rf->handset.rx_gain_valid &&
-          cobba_rf_receiver_gain_q15(&ctx->tick_svc.radio.rf->handset) ==
-              ctx->sem.synth.rom6.gain_q15)) &&
-        ((r.status == DSP54_ROM6_SYNTH_RESOLVED &&
-          ctx->tick_svc.radio.rf->handset.synth_arfcn == r.channel) ||
-         (r.status == DSP54_ROM6_SYNTH_NO_MATCH &&
-          ctx->tick_svc.radio.rf->handset.synth_arfcn == COBBA_RF_ARFCN_NO_MATCH)))
+    const Dsp54Rom6SynthState *chip = &ctx->sem.synth.rom6;
+    DspRadioReceiver rx;
+    if (dsp_radio_read_receiver(&ctx->tick_svc.radio, &rx) &&
+        (!chip->gain_valid || (rx.gain_valid && rx.gain_q15 == chip->gain_q15)) &&
+        ((r.status == DSP54_ROM6_SYNTH_RESOLVED && rx.channel == r.channel) ||
+         (r.status == DSP54_ROM6_SYNTH_NO_MATCH && rx.channel == COBBA_RF_ARFCN_NO_MATCH)))
         return;
     event.kind = DSP54_SYNTH_TRACE_RF_CONSUMPTION_FAULT;
     event.boundary_label = boundary;
@@ -360,36 +294,6 @@ void dsp54_rf_synth_require_receiver(struct Dsp54BridgeCtx *ctx,
     /* An unresolved receiver must not enter COBBA's existing last-channel or
      * BTS fallback. Observation and staging alone never invoke this guard. */
     dsp54_rf_edge_fault_terminate();
-}
-
-static int synth_apply_effect(struct Dsp54BridgeCtx *ctx, Dsp54Rom6RxEffect effect)
-{
-    if (!ctx->tick_svc.radio.rf)
-        return -1;
-    switch (effect.kind) {
-    case DSP54_ROM6_RX_EFFECT_GAIN: {
-        CobbaRfOwner owner = cobba_rf_owner_from_state(ctx->tick_svc.radio.rf);
-        cobba_rf_receiver_gain_set(&owner, effect.gain_q15);
-        break;
-    }
-    case DSP54_ROM6_RX_EFFECT_TUNE:
-    case DSP54_ROM6_RX_EFFECT_NO_CARRIER: {
-        const uint16_t selection = effect.kind == DSP54_ROM6_RX_EFFECT_NO_CARRIER
-            ? COBBA_RF_ARFCN_NO_MATCH : effect.channel;
-        /* Replaying an unchanged PLL/configuration must not restart dwell,
-         * acquisition, or FIFO state. Apply only a needed sink selection.
-         * A known unmatched count is never an untuned/BTS fallback. */
-        if (ctx->tick_svc.radio.rf->handset.synth_arfcn != selection)
-            synth_tune(ctx, selection);
-        break;
-    }
-    case DSP54_ROM6_RX_EFFECT_UNTUNE:
-        cobba_rf_receiver_untune(&ctx->tick_svc.radio.rf->handset);
-        break;
-    case DSP54_ROM6_RX_EFFECT_NONE:
-        break;
-    }
-    return 1;
 }
 
 int dsp54_rf_synth_timed_output_apply(struct Dsp54BridgeCtx *ctx,
@@ -420,7 +324,7 @@ int dsp54_rf_synth_port_write(struct Dsp54BridgeCtx *ctx,
     RfSynthModel model;
     int valid;
 
-    if (!ctx || !ctx->tick_svc.radio.rf)
+    if (!ctx || !dsp_radio_bound(&ctx->tick_svc.radio))
         return 0;
     route = dsp54_rf_synth_classify(
         (Dsp54RfProtocol)ctx->tick_svc.radio.dsp_image_protocol);
@@ -444,14 +348,14 @@ int dsp54_rf_synth_port_write(struct Dsp54BridgeCtx *ctx,
 
     if (pa == 0x31u) {
         s->staged_lo = value;
-        if (synth_trace())
+        if (dsp54_synth_trace_routine_enabled())
             fprintf(stderr, "[synth] P31<=%04X pc=%04X dsp=%llu\n", value,
                     dsp54_diag_pc(), (unsigned long long)ctx->tick_svc.clock.dsp_steps);
         return 1;
     }
     if (pa == 0x0Cu) {
         uint16_t old = s->band_control;
-        uint16_t old_synth;
+        DspRadioReceiver before = {0};
         int trace;
         s->band_control = value;
         /* P0C remains an ordinary peripheral write for generic readback. */
@@ -463,9 +367,10 @@ int dsp54_rf_synth_port_write(struct Dsp54BridgeCtx *ctx,
                 DSP54_RF_SYNTH_COMMAND_BAND_RESELECT, NULL);
             valid = action.kind == DSP54_RF_SYNTH_ACTION_RX_TUNE;
             trace = (valid || model == RF_SYNTH_DUAL_IF71_187 ||
-                     model == RF_SYNTH_DUAL_IF73_193) ? synth_trace() : 0;
-            old_synth = trace && !valid ?
-                ctx->tick_svc.radio.rf->handset.synth_arfcn : 0u;
+                     model == RF_SYNTH_DUAL_IF73_193) &&
+                    dsp54_synth_trace_routine_enabled();
+            if (trace && !valid)
+                dsp_radio_read_receiver(&ctx->tick_svc.radio, &before);
             if (valid)
                 synth_tune(ctx, action.channel);
             if (trace)
@@ -478,18 +383,18 @@ int dsp54_rf_synth_port_write(struct Dsp54BridgeCtx *ctx,
                         (unsigned)value,
                         (unsigned long long)ctx->tick_svc.clock.dsp_steps,
                         (unsigned)s->pll_lo, (unsigned)s->pll_hi,
-                        (unsigned)old_synth,
+                        (unsigned)before.channel,
                         valid ? (unsigned)action.channel :
                                 (unsigned)COBBA_RF_ARFCN_UNTUNED);
             if (action.kind == DSP54_RF_SYNTH_ACTION_RX_UNTUNE)
-                cobba_rf_receiver_untune(&ctx->tick_svc.radio.rf->handset);
+                synth_untune(ctx);
         }
         return 0;
     }
     if (pa != 0x32u)
         return 0;
 
-    if (synth_trace())
+    if (dsp54_synth_trace_routine_enabled())
         fprintf(stderr, "[synth] P32<=%04X lo=%04X p0c=%04X pc=%04X dsp=%llu\n",
                 value, s->staged_lo, s->band_control, dsp54_diag_pc(),
                 (unsigned long long)ctx->tick_svc.clock.dsp_steps);
@@ -506,20 +411,18 @@ int dsp54_rf_synth_port_write(struct Dsp54BridgeCtx *ctx,
         s->pll_valid = 2u;
         switch (action.kind) {
         case DSP54_RF_SYNTH_ACTION_TX_CONSUME:
-            synth_swallow_tx_pair(ctx);
-            return 1;
         case DSP54_RF_SYNTH_ACTION_CAMPED_TX_CONSUME:
-            synth_consume_camped_tx_pair(ctx);
+            synth_consume_tx_pair(ctx, action.kind == DSP54_RF_SYNTH_ACTION_TX_CONSUME);
             return 1;
         case DSP54_RF_SYNTH_ACTION_RX_TUNE:
             s->pll_valid = 1u;
             synth_tune(ctx, action.channel);
-            if (synth_trace())
+            if (dsp54_synth_trace_routine_enabled())
                 fprintf(stderr, "[synth] TUNE ch=%u\n", action.channel);
             break;
         case DSP54_RF_SYNTH_ACTION_RX_UNTUNE:
-            cobba_rf_receiver_untune(&ctx->tick_svc.radio.rf->handset);
-            if (synth_trace())
+            synth_untune(ctx);
+            if (dsp54_synth_trace_routine_enabled())
                 fprintf(stderr,
                         "[synth] REJECT lo=%04X hi=%04X p0c=%04X\n",
                         s->staged_lo, value, s->band_control);

@@ -342,6 +342,40 @@ static void test_rom6_candidate_space(void)
         passes++;
 }
 
+static void test_rom6_uploaded_profile(void)
+{
+    /* NPB-1BB and NAM-2 share the two path words but tune different bands. */
+    uint16_t data[0x3f11] = {
+        [0x3e7f] = 0x1243, [0x3ed4] = 0x23b3, [0x3f0f] = 0x0402, [0x3f10] = 0x0208,
+    };
+    const unsigned count = sizeof data / sizeof *data;
+    const Dsp54Rom6RxProfile pcs = dsp54_rf_synth_rom6_profile(data, count);
+    data[0x3ed4] = 0x2142;
+    const Dsp54Rom6RxProfile dcs = dsp54_rf_synth_rom6_profile(data, count);
+    if (pcs.high_base != DSP54_HAGAR_PCS_BASE || dcs.high_base != DSP54_HAGAR_XD4 ||
+        pcs.gsm_path != 0x0402 || pcs.high_path != 0x0208 ||
+        pcs.gsm_path != dcs.gsm_path || pcs.high_path != dcs.high_path ||
+        dsp54_rf_synth_rom6_profile(data, count - 1).high_base) {
+        fprintf(stderr, "FAIL ROM6 divider and switch profile\n");
+        failures++;
+    } else
+        passes++;
+
+    const unsigned offsets[] = {0x3e7f, 0x3ed4, 0x3f0f, 0x3f10};
+    for (unsigned i = 0; i < sizeof offsets / sizeof *offsets; ++i) {
+        const unsigned offset = offsets[i];
+        const uint16_t saved = data[offset];
+        data[offset] = i < 2 ? 0 : data[offsets[i == 2 ? 3 : 2]];
+        const Dsp54Rom6RxProfile invalid = dsp54_rf_synth_rom6_profile(data, count);
+        if (invalid.high_base || invalid.gsm_path || invalid.high_path) {
+            fprintf(stderr, "FAIL invalid ROM6 profile field %u accepted\n", i);
+            failures++;
+        } else
+            passes++;
+        data[offset] = saved;
+    }
+}
+
 static void test_rom6_delivered_configuration(void)
 {
     static const uint16_t gsm_configs[] = {
@@ -762,6 +796,7 @@ static void test_rom6_actions(void)
     Dsp54Rom6SynthState rx_state;
 
     test_rom6_candidate_space();
+    test_rom6_uploaded_profile();
     test_rom6_delivered_configuration();
     test_rom6_delivered_gain_words();
     expect_rom6_candidates("unique RT GSM ch38", 0x4952u,
@@ -809,7 +844,7 @@ static void test_first_acquisition_receiver_effects(void)
 {
     Dsp54Rom6SynthState state = {0};
     Dsp54Rom6SynthResult result = {0};
-    Dsp54Rom6RxEffect effect;
+    DspRadioRxEffect effect;
 
     expect_action("5110 setup pair leaves the receiver unchanged",
         dsp54_rf_synth_rom4_action(RF_SYNTH_LEGACY, 0x0020u,
@@ -824,17 +859,17 @@ static void test_first_acquisition_receiver_effects(void)
         dsp54_rf_synth_rom6_deliver(&state, 0x9044u, 0x4400u, &result), 1);
     effect = dsp54_rf_synth_rom6_rx_effect(&state, 0x4400u, &result);
     expect("3310 startup PLL leaves the path unresolved",
-        effect.kind, DSP54_ROM6_RX_EFFECT_UNTUNE);
+        effect.kind, DSP_RADIO_RX_UNTUNE);
     expect("3310 first RX configuration is delivered",
         dsp54_rf_synth_rom6_deliver(&state, 0x0422u, 0x4a80u, &result), 1);
     effect = dsp54_rf_synth_rom6_rx_effect(&state, 0x4a80u, &result);
     expect("3310 first RX configuration has no carrier",
-        effect.kind, DSP54_ROM6_RX_EFFECT_NO_CARRIER);
+        effect.kind, DSP_RADIO_RX_NO_CARRIER);
     expect("3310 first RX gain is delivered",
         dsp54_rf_synth_rom6_deliver(&state, 0x0024u, 0x4680u, &result), 1);
     effect = dsp54_rf_synth_rom6_rx_effect(&state, 0x4680u, &result);
     expect("3310 gain write leaves carrier selection alone",
-        effect.kind, DSP54_ROM6_RX_EFFECT_GAIN);
+        effect.kind, DSP_RADIO_RX_GAIN);
     expect("3310 first gain Q15", effect.gain_q15, 4096u);
 }
 
@@ -868,7 +903,7 @@ static void test_summa_timed_serial(void)
     expect_rom6_result("SUMMA 6000 is not HAGAR hold", r, DSP54_ROM6_SYNTH_NO_MATCH,
                        DSP54_ROM6_RX_GSM900, UINT16_MAX);
     expect("SUMMA unmatched gives no carrier", dsp54_rf_synth_pll_effect(&r).kind,
-           DSP54_ROM6_RX_EFFECT_NO_CARRIER);
+           DSP_RADIO_RX_NO_CARRIER);
 }
 
 int main(void)

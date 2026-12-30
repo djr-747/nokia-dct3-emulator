@@ -5,13 +5,24 @@
 #include <stddef.h>
 #include <string.h>
 
-/* GSM 04.08 Mobility Management network-originated encoders (refactor
- * Phase 8.6). Pure protocol: stdint-only, no clock/environment/host-I/O.
- * The caller samples wall time; this module owns only the wire layout. */
+/* GSM 04.08 Mobility Management wire fields. The caller supplies any
+ * clock or handset data needed to build the messages. */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Classmark 2 in a CM Service Request (GSM 04.08, 10.5.1.6).
+ * ES IND and CM3 describe capabilities. Octet 3 bit 8 is spare. Octet
+ * 4 bit 8 is also spare unless octet 3 bits 8 through 6 are all zero. */
+static inline int gsm_mm_classmark2_valid(const uint8_t cm[3])
+{
+    if (!cm || (cm[0] & 0x80u))
+        return 0;
+    if ((cm[0] & 0xe0u) && (cm[1] & 0x80u))
+        return 0;
+    return 1;
+}
 
 /* MM INFORMATION (0x32) with the Universal-time IE (0x47): fixed 10 bytes.
  * The trailing 0x00 is the zero quarter-hour offset the UTC sampling in

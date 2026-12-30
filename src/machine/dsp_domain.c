@@ -12,7 +12,6 @@
 
 #if DCT3_HAS_C54X
 #include "dsp/c54x/dsp54_bridge_tick.h"
-#include "dsp/c54x/dsp54_bridge_diag.h"
 #include "dsp/host/dsp_comm_trace.h"
 #include "dsp/host/dsp_hpi.h"
 #endif
@@ -24,8 +23,6 @@ void dsp_domain_init(DspDomain *dom, struct Dct3Machine *mach,
     dom->mach = mach;
     dom->backend_ctx = backend_ctx;
 }
-
-#include "machine/dsp_domain_window_probe.h"
 
 /* Both schedulers use the same tick body and service order. The worker
  * also drains deferred inputs and publishes its completed frontier. */
@@ -164,7 +161,6 @@ static inline void dsp_domain_execute_with_services(DspDomain *dom,
     domain_service_tick(dom, run, svc);
     __atomic_store_n(&run->frontier_rtc, svc->clock.rtc_mono, __ATOMIC_RELEASE);
     __atomic_store_n(&run->frontier, dom->mach->mad2.dsp_steps, __ATOMIC_RELEASE);
-    if (wprobe_on()) wprobe_after(dom->mach);
 }
 
 /* Exact rendezvous uses the captured stamp. Keep this temporary view off
@@ -261,7 +257,6 @@ void dsp_domain_tick_inline(DspDomain *dom)
 #if DCT3_HAS_C54X
     DspTickServices svc = machine_dsp_tick_services(dom->mach);
     domain_service_tick(dom, NULL, &svc);
-    if (wprobe_on()) wprobe_after(dom->mach);
     DspDomainRun *run = dom->mach->domain_rt;
     if (run && run->codec_playback_commit &&
         dom->mach->mad2.rtc_mono - run->codec_playback_frontier >= 512u) {
@@ -378,7 +373,6 @@ static int domain_sync(Dct3Machine *mach, DspSyncReason reason,
             domain_apply_upload_writes(run, run->issued);
             if (reason == DSP_SYNC_SNAPSHOT)
                 domain_apply_inputs(run, mach->mad2.rtc_mono);
-            run->parallel_memory = DOMAIN_PARALLEL_RECHECK;
             run->services_valid = 0;
             return 0;
         }
@@ -394,7 +388,6 @@ static int domain_sync(Dct3Machine *mach, DspSyncReason reason,
         domain_apply_inputs(run, mach->mad2.rtc_mono);
     /* The caller may now restore/reconfigure this same backend. Re-admit
      * actual settings before the next issue, while no work is in flight. */
-    run->parallel_memory = DOMAIN_PARALLEL_RECHECK;
     run->services_valid = 0;
     return 0;
 }
@@ -419,28 +412,6 @@ int dsp_domain_sync_access(struct Dct3Machine *mach, DspSyncReason reason,
     if (!status && mach && mach->native_d2m.poll_enabled)
         machine_observe_joined_dsp_ring(mach);
     return status;
-}
-
-uint64_t dsp_domain_frontier(struct Dct3Machine *mach)
-{
-    DspDomainRun *run;
-    if (!mach || !mach->domain_rt) return 0;
-    run = mach->domain_rt;
-    if (!run->worker) return 0;
-    return __atomic_load_n(&run->frontier, __ATOMIC_ACQUIRE);
-}
-
-uint64_t dsp_domain_causal_horizon(struct Dct3Machine *mach)
-{
-    DspDomainRun *run;
-    if (!mach) return 0;
-    run = mach->domain_rt;
-    if (!run || !run->worker) {
-        /* Inline execution applies every event synchronously, so the
-         * horizon is the owner's current emulated time. */
-        return mach->mad2.rtc_mono;
-    }
-    return __atomic_load_n(&run->frontier_rtc, __ATOMIC_ACQUIRE);
 }
 
 void dsp_domain_preempt_poll(Dct3Machine *mach, int allow_fiq, int allow_irq,
@@ -576,7 +547,6 @@ static int domain_worker_ensure(DspDomainRun *run)
         run->quiet_retry_at = 0;
         run->issuer_owns = 0;
         run->issuer_enabled = thread_window() && delay_left <= 0;
-        run->parallel_memory = DOMAIN_PARALLEL_RECHECK;
         run->services_valid = 0;
         run->exec_seq = 0;
         run->frontier_rtc = 0;   /* new generation completed nothing */
@@ -590,27 +560,25 @@ static int domain_worker_ensure(DspDomainRun *run)
     return 0;
 }
 #if DCT3_HAS_C54X
-/* RECHECK is set only at creation or a fully completed join/grant. This
- * query never samples worker-owned configuration while callbacks run. */
-static int domain_parallel_memory_safe(DspDomainRun *run)
+/* Capture only a parked, bound core. A completed join or exact cold
+ * grant invalidates the previous services. */
+static int domain_prepare_parallel(DspDomainRun *run)
 {
-    if (run->parallel_memory == DOMAIN_PARALLEL_RECHECK) {
-        run->parallel_memory = c54x_parallel_memory_safe(run->ctx)
-            ? DOMAIN_PARALLEL_ALLOWED : DOMAIN_PARALLEL_BLOCKED;
-        if (run->parallel_memory == DOMAIN_PARALLEL_ALLOWED) {
-            if (!run->services_valid) {
-                run->services_base =
-                    machine_dsp_tick_services_captured(run->mach, 0, 0);
-                run->services_base.irq.raise_irq = domain_raise_irq;
-                run->services_base.irq.raise_fiq = domain_raise_fiq;
-                run->services_base.irq.ctx = run;
-                run->services_valid = 1;
-            }
-        } else {
-            run->services_valid = 0;
-        }
-    }
-    return run->parallel_memory == DOMAIN_PARALLEL_ALLOWED;
+    if (run->services_valid)
+        return 1;
+    if (!c54x_core_bound(run->ctx))
+        return 0;
+    run->services_base = machine_dsp_tick_services_captured(run->mach, 0, 0);
+    run->services_base.irq.raise_irq = domain_raise_irq;
+    run->services_base.irq.raise_fiq = domain_raise_fiq;
+    run->services_base.irq.ctx = run;
+    /* One grant per retired MCU instruction, including quiet prefixes.
+     * Capture the pair before publishing work. A join can restore or
+     * restart either clock, so take a fresh origin on each admission. */
+    run->first_mcu_step = run->mach->mad2.mcu_steps;
+    run->first_grant = run->issued + 1u;
+    run->services_valid = 1;
+    return 1;
 }
 #endif
 static void domain_drain_codec_pcm(DspDomainRun *run)
@@ -682,14 +650,13 @@ int dsp_domain_set_codec_playback(struct Dct3Machine *mach,
 }
 
 int dsp_domain_publish_codec_frame(struct Dct3Machine *mach,
-                                   uint64_t cycle, uint32_t rate,
-                                   uint32_t legacy_rate, int16_t sample)
+                                   uint64_t cycle, uint32_t rate, int16_t sample)
 {
 #if DCT3_HAS_C54X
     DspDomainRun *run = mach ? mach->domain_rt : NULL;
     if (!run || !run->codec_playback_publish)
-        return mach && dsp_domain_publish_codec_pcm(mach, mach->mad2.rtc_mono,
-                                                   legacy_rate, sample) > 0;
+        /* Preserve the codec edge even when the issuer has advanced. */
+        return dsp_domain_publish_codec_pcm(mach, cycle, rate, sample) > 0;
     /* The first frame after a clock restart may be due on a closed
      * presentation cycle. Retire it on the first open cycle. */
     if (cycle < run->codec_playback_frontier)
@@ -697,7 +664,7 @@ int dsp_domain_publish_codec_frame(struct Dct3Machine *mach,
     run->codec_playback_publish(cycle, rate, sample);
     return 1;
 #else
-    (void)mach; (void)cycle; (void)rate; (void)legacy_rate; (void)sample;
+    (void)mach; (void)cycle; (void)rate; (void)sample;
     return 0;
 #endif
 }
@@ -937,7 +904,7 @@ int dsp_domain_try_queue_upload(struct Dct3Machine *mach, void *backend,
     DspDomainRun *run = mach->domain_rt;
     if (!run || !run->upload_writes || run->ctx != backend ||
         !run->threaded || !run->worker ||
-        run->parallel_memory != DOMAIN_PARALLEL_ALLOWED || !dsp_hpi_host_contains(address))
+        !run->services_valid || !dsp_hpi_host_contains(address))
         return 0;
     if (run->quiet_seq) domain_flush_quiet(run);
     if (!c54x_cold_upload_payload(backend, address, size) &&
@@ -971,7 +938,7 @@ int dsp_domain_read_owned_hpi(struct Dct3Machine *mach, void *backend,
 #if DCT3_HAS_C54X
     DspDomainRun *run = mach->domain_rt;
     if (!run || run->ctx != backend || !run->threaded || !run->worker ||
-        run->parallel_memory != DOMAIN_PARALLEL_ALLOWED)
+        !run->services_valid)
         return 0;
     if (!dsp_hpi_host_contains(address)) return 0;
     if (run->quiet_seq) domain_flush_quiet(run);
@@ -1054,8 +1021,7 @@ void dsp_domain_tick(DspDomain *dom)
         }
         /* Observers that sample owner state require serialized grants. */
         if (run && run->threaded && dsp_domain_sched_mode() == 1 &&
-            !dsp54_diag_initlog_enabled() && !wprobe_on() &&
-            domain_worker_ensure(run) && domain_parallel_memory_safe(run)) {
+            domain_worker_ensure(run) && domain_prepare_parallel(run)) {
             /* The worker completes grants in issue order. The issuer
              * drains outputs here and waits only at the window limit. */
             uint64_t seq = domain_record_grant(run);
@@ -1102,8 +1068,7 @@ void dsp_domain_tick(DspDomain *dom)
             (void)domain_record_grant(run);
             DspSyncReason reason = DSP_SYNC_EXACT_MODE;
             if (run->sync_observer && dsp_domain_sched_mode() == 1)
-                reason = dsp54_diag_initlog_enabled() || wprobe_on()
-                    ? DSP_SYNC_OBSERVER_EXACT : DSP_SYNC_UNSAFE_MEMORY;
+                reason = DSP_SYNC_CORE_BIND;
             if (domain_wait(run, run->issued, reason, 1, 0, 0u, 0u) == 0) {
                 /* T5b: apply the tick's timestamped IRQ/FIQ edges at
                  * the same admission point inline uses (after the
@@ -1111,7 +1076,6 @@ void dsp_domain_tick(DspDomain *dom)
                  * coalescing makes the applied set identical. */
                 domain_drain_edges(dom, run);
                 domain_drain_codec_pcm(run);
-                run->parallel_memory = DOMAIN_PARALLEL_RECHECK;
                 run->services_valid = 0;
                 return;
             }

@@ -83,10 +83,17 @@ static void radio_block(void)
     for (unsigned i = 0; i < sizeof code / sizeof *code; ++i)
         dsp54_hpi_write(dsp, DSP_HPI_HOST_BASE + 2*i, code[i]);
     dsp54_cold_release(dsp, DSP_HPI_DATA_BASE);
-    /* Split across the two-word I/O operation and its repeated issues. */
-    for (unsigned i = 0; i < 400; ++i)
-        dsp54_step_cycles(dsp, 13);
+    /* SWWSR=7fff gives nine clocks per repeated read. Split across
+     * issues and check that all words arrived before IDLE retires. */
+    for (unsigned left = SAMPLES * 9; left;) {
+        unsigned clocks = left < 13 ? left : 13;
+        dsp54_step_cycles(dsp, clocks);
+        left -= clocks;
+    }
     Dsp54Status status;
+    dsp54_status(dsp, &status);
+    assert(!status.idle && consumed == SAMPLES);
+    dsp54_step_cycles(dsp, 13);
     dsp54_status(dsp, &status);
     assert(status.idle == 1 && consumed == SAMPLES);
     assert(status.ar[6] == BUFFER + SAMPLES);

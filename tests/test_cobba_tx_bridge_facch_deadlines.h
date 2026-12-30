@@ -51,7 +51,7 @@ static void test_facch_delayed_multiframe_admission(void)
              GSM_UA_FN_MODULUS) * 5000u +
                       (uint64_t)assignment.tn * 625u;
     CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner3, (target_start_qs + 21u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner3, (target_start_qs + 21u) * 12u);
     CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&(g_test_rf_state));
     assert(cobba_rf_bts_queue_facch_dl(&cobba_owner4, &request) == 1);
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -104,9 +104,9 @@ static void test_facch_delayed_multiframe_admission(void)
     const uint64_t start = (dl.block_start_qs - clock.bts_phase_qs) * GSM_QS_PER_MCU_CYCLE;
     const uint64_t end = (dl.block_active_end_qs - clock.bts_phase_qs) * GSM_QS_PER_MCU_CYCLE;
     assert(cobba_rf_next_wake(&g_test_rf_state) == start);
-    cobba_rf_master_cycle(&cobba_owner12, start, NULL);
+    cobba_rf_master_cycle(&cobba_owner12, start);
     assert(cobba_rf_next_wake(&g_test_rf_state) == end);
-    cobba_rf_master_cycle(&cobba_owner12, end, NULL);
+    cobba_rf_master_cycle(&cobba_owner12, end);
     assert(cobba_rf_next_wake(&g_test_rf_state) == UINT64_MAX);
     CobbaRfOwner cobba_owner13 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_tx_bridge_reset(&cobba_owner13);

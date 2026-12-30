@@ -64,7 +64,7 @@
 
   // Version the wasm/data fetches too (set by the cache-busting loader in
   // index.html) so a refresh never serves a stale core.
-  const moduleArgs = window.__DCT3_LOCATE ? { locateFile: window.__DCT3_LOCATE } : {};
+  const moduleArgs = { locateFile: window.__DCT3_LOCATE, replayBtsRand: window.DCT3_REPLAY_BTS_RAND };
   DCT3Module(moduleArgs).then(async (mod) => {
     const _a = window.__DCT3_ASSETS || {};
     console.log("[DCT3] main.js loaded — wasm=" + (_a.wasmHash || "?") + " builtAt=" + (_a.builtAt || "?") + " core=" + mod.cwrap("dct3_version", "string", [])());
@@ -377,7 +377,6 @@
       for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
       return u8;
     }
-    let eeLastGeneration = -1;
     // Set during an explicit reset so the reload's beforeunload/visibility handlers
     // can't immediately re-persist the NVRAM we just wiped (the reset-undo bug).
     let eepromSuppressSave = false;
@@ -398,14 +397,28 @@
     // localStorage NVRAM. Persists across reboots within the session (Reset EEPROM
     // clears it). No blank-guard: loading a virgin/blank dump on purpose is allowed.
     let pendingEeprom = null;
-    // Power-off state. `poweringOff` = wall-clock ms when a long power-hold started the
-    // shutdown (0 = not shutting down); `halted` = the CPU is parked (phone is off).
-    let poweringOff = 0;
-    let halted = false;
-    let crashed = false;            // CPU halted on a detected crash/spin (until reboot)
+    const irda = window.DCT3IrdaUI.bind(mod);
+    const pacing = window.DCT3Pacing.bind(C, { limitFast: true });
+    const battery = window.DCT3Supply.battery(C, { format: v => "0x" + v.toString(16).toUpperCase() });
+    const power = window.DCT3Power.bind(mod, C, () => {
+      irda.reset(false);
+      saveNvram(true);
+      window.DCT3ShellInput.resetForBoot();
+      keyMatrix.reset();
+      clearTimeout(pwrRelTimer);
+      pwrDownAt = pwrRelTimer = 0;
+    }, () => {
+      irda.reset(true);
+      pcm.flush();
+      music.flush();
+      resetReplayLog();
+      pacing.reset();
+      status.textContent = "Booting…";
+    });
+    let crashed = false;            // CPU halted on a detected crash (until reboot)
     // Self-heal for a corrupt persisted NVRAM. A localStorage overlay can carry a partition
     // state that crashes the next cold boot (see eeprom-corruption notes). If a boot-time
-    // spin is detected while such an overlay was applied, we clear it once and reboot from
+    // fault is detected while such an overlay was applied, we clear it once and reboot from
     // the image's own (clean) EEPROM. eeOverlaidThisBoot is true ONLY for the localStorage
     // overlay (never a user-loaded EEPROM file). eeSkipOverlay forces the recovery boot to
     // ignore localStorage; eeRecovered makes it one-shot so we never reboot-loop.
@@ -414,28 +427,16 @@
       const base = C.ramPtr() + C.eepromOff(), size = C.eepromSize();
       return mod.HEAPU8.subarray(base, base + size);
     }
-    // A region is "blank" if every byte is erased (0xFF) or zero. That isn't real
-    // NVRAM — never persist or overlay it: injecting a blank EEPROM breaks v6.39's
-    // first-boot consistency checks (see memory firmware-inventory).
-    function eepromBlank(u8) {
-      for (let i = 0; i < u8.length; i++) { const x = u8[i]; if (x !== 0 && x !== 0xff) return false; }
-      return true;
-    }
-    // A changed generation means that settings bytes in the NOR array
-    // changed. Manual Save takes the current array, even before the first
-    // change. A word still being programmed will appear after completion.
-    function saveEeprom(force) {
-      if (eepromSuppressSave) return "off";
-      if (!force && !eepromPersist) return "off";   // auto-saves disabled by user
-      if (!force && C.eepromGeneration() === 0) return "nochange";
-      try {
-        const slice = eepromSlice();
-        if (eepromBlank(slice)) return "blank";  // never persist a blank/erased region
-        localStorage.setItem(eeKey(), b64enc(slice));            // per-image key
-        eeLastGeneration = C.eepromGeneration();
-        return "saved";
-      } catch (e) { console.warn("[DCT3] EEPROM save failed:", e); return "error"; }
-    }
+    const eepromBlank = window.DCT3Nvram.blank;
+    const nvram = window.DCT3Nvram.bind(mod, C, {
+      enabled: force => !eepromSuppressSave && (force || eepromPersist),
+      flashKey: eeKey, serialKey: i2cKey,
+      store(key, bytes) {
+        localStorage.setItem(key, b64enc(bytes));
+        return true;
+      }
+    });
+    const saveNvram = nvram.save;
     function loadEeprom() {
       if (!eepromPersist) return false;   // user opted out — boot the image's own NVRAM
       try {
@@ -469,24 +470,6 @@
     // function is a no-op when the active model has no external EEPROM (i2cEepromSize() == 0),
     // so the in-flash-EEPROM models (3310 etc.) are unaffected.
     function i2cKey() { return "dct3_i2ceeprom_" + curFwId; }
-    let i2cLastWrites = -1;
-    function i2cSlice() {
-      const sz = C.i2cEepromSize(); if (!sz) return null;
-      const base = C.i2cEepromPtr();
-      return mod.HEAPU8.subarray(base, base + sz);
-    }
-    function saveI2cEeprom(force) {
-      if (eepromSuppressSave) return "off";
-      if (!force && !eepromPersist) return "off";
-      const slice = i2cSlice(); if (!slice) return "off";        // model has no external EEPROM
-      if (!force && C.i2cEepromWrites() === 0) return "nochange"; // auto-save: real write only
-      try {
-        if (eepromBlank(slice)) return "blank";
-        localStorage.setItem(i2cKey(), b64enc(slice));
-        i2cLastWrites = C.i2cEepromWrites();
-        return "saved";
-      } catch (e) { console.warn("[DCT3] I2C EEPROM save failed:", e); return "error"; }
-    }
     function loadI2cEeprom() {
       if (!eepromPersist) return false;
       const sz = C.i2cEepromSize(); if (!sz) return false;
@@ -504,10 +487,6 @@
     }
     const tray = window.DCT3SimCards.attach(mod, () => eepromPersist);
 
-    function saveNvram(force) {
-      const r = saveEeprom(force); saveI2cEeprom(force); return r;
-    }
-
     const nhm5Booted = window.DCT3Nhm5.bind(mod, C, () => {
       saveNvram(false);
       boot();
@@ -521,7 +500,9 @@
       pcm.flush();
       clearTimeout(pwrRelTimer);
       pwrDownAt = pwrRelTimer = 0;
-      const rc = C.boot();
+      const clock = window.DCT3Power.settings();
+      const rc = window.DCT3Power.boot(C, clock);
+      irda.reset(rc === 0);
       if (rc === -1) { status.textContent = "Choose a firmware .fls file to start."; return; }
       if (rc !== 0) { status.textContent = "Boot failed (rc=" + rc + ")"; throw new Error("boot " + rc); }
       window.DCT3Mu4.refreshJacks?.();
@@ -532,7 +513,10 @@
       curFwId = nextFwId;       // identify the active image so NVRAM is keyed to it
       applyModel();                 // detected model → LCD size + keypad family (auto screen/keymat)
       applyLedColor(C);             // period-correct backlight glow (5210 orange, 8250 blue, ...)
-      halted = false; poweringOff = 0; crashed = false;   // a (re)boot powers the phone back on
+      power.reset();
+      pacing.reset(clock.scripted);
+      battery.boot(clock.scripted);
+      crashed = false;
       { const p = document.getElementById("crash-panel"); if (p) p.style.display = "none"; }
       resetReplayLog();             // step counter restarts at 0 — start a fresh replay log
       if (C.traceOn) C.traceOn(1);  // arm divergence-finder so any halt has a comparable trace
@@ -554,19 +538,15 @@
       tray.boot();
       nhm5Booted(curFwId);
       if (C.prepareRom6Identity) C.prepareRom6Identity(identityOptOut ? 1 : 0); // after all NVRAM overlays, before step 1
-      eeLastGeneration = C.eepromGeneration(); i2cLastWrites = C.i2cEepromWrites();
+      nvram.remember();
       if (!frameLoopStarted) {
         frameLoopStarted = true;
         requestAnimationFrame(frame);
       }
     }
 
-    // Keep the last saved generation until the write succeeds.
-    // A visibility change or unload can also flush the array.
-    setInterval(() => {
-      if (C.eepromGeneration() !== eeLastGeneration) saveEeprom();
-      if (C.i2cEepromWrites() !== i2cLastWrites) saveI2cEeprom();
-    }, 3000);
+    // Poll only changed settings. Visibility and unload also flush the array.
+    setInterval(nvram.poll, 3000);
     document.addEventListener("visibilitychange", () => { if (document.hidden) saveNvram(); });
     window.addEventListener("beforeunload", () => saveNvram());   // no event-as-force
     window.dct3ResetEeprom = function () {
@@ -575,7 +555,7 @@
             localStorage.removeItem(i2cKey()); } catch (e) {}
       location.reload();
     };
-    window.dct3SaveEeprom = function () { return saveNvram(true); };   // console helper
+    window.dct3SaveEeprom = options => saveNvram(true, options);
 
     // --- identity re-provisioning ("factory reset" of the phone's identity) ---------
     // Writes a complete, self-consistent identity — FLASH-ID/FAID, both SIMlock parts and
@@ -649,47 +629,23 @@
       ctx2d.putImageData(img, 0, 0);
     }
 
-    // Boot fast (~45M instructions): run as many chunks as fit a 12 ms wall
-    // budget. Once at the OS, PACE BY CYCLES to real-time: advance a fixed number
-    // of CPU cycles per animation frame so the emulated clock = 13 MHz regardless
-    // of the workload's cycles-per-instruction. Pacing by INSTRUCTION count (the
-    // old 150k/frame) assumed ~1.5 cpi, but the real cpi is ~2.7, so the phone ran
-    // ~1.8x too fast — which made v6.39's tick-based timers (Snake's move cadence)
-    // run away and crash. Cycle pacing fixes every cycle-derived timer at once.
-    // We advance (measured wall-seconds since the last frame × 13 MHz × speed) CPU
-    // cycles, NOT a fixed amount per frame — so the emulated clock tracks real time
-    // on ANY display refresh rate (60/120/144 Hz) and self-corrects after a dropped
-    // or throttled frame, instead of assuming exactly 60 fps. dt is clamped so a
-    // tab-switch/stall doesn't trigger a huge catch-up sprint (the clock just pauses
-    // for that gap). 13 MHz = the DCT3 MAD2 ARM core clock.
-    const BOOT_CHUNK = 250000, BOOT_BUDGET_MS = 12;
-    const TARGET_HZ = 13e6;            // real DCT3 ARM clock (1x)
-    const MAX_FRAME_DT = 0.05;         // s — cap catch-up after a stall
-    const FAST_BUDGET_MS = 12;         // per-frame compute cap when fast-forwarding (>1x)
-    let speedMul = 1.0;                // from the Speed slider (1.0 = 13 MHz)
-    let lastFrameT = null;             // perf timestamp of the previous frame
+    const TARGET_HZ = window.DCT3Pacing.ARM_HZ;
+    let speedMul = 1.0;
     // Effective-clock + fps readout, averaged over a ~400 ms window.
     let measT0 = 0, measC0 = 0, measFrames = 0, effMHz = 0, effFps = 0;
-    // --- Replay log + spin/crash detection ----------------------------------
-    // Every keypress is logged with the INSTRUCTION COUNTER (step) at press time, not
-    // wall clock: the emulator is deterministic given the same inputs at the same
-    // emulated time, so a step-keyed log replays EXACTLY in tools/nav.mjs (--replay)
-    // regardless of pacing — the way to reproduce a spin from a real session. The log
-    // resets each boot (step restarts at 0). A spin/crash is flagged when the PC stays
-    // pinned to one address while the LCD is frozen (covers both a tight spin loop and a
-    // crash that wedges the PC) — surfaced in the console + status line with the replay.
+    // Log keypresses by instruction count for deterministic replay in tools/nav.mjs.
+    // A valid PC can stay fixed during a wait. Only the guest watchdog times it out.
     let keyLog = [];
     function logKey(kind, label) {
       keyLog.push({ t: Math.round(performance.now()), step: Math.round(C.step()),
                     cyc: Math.round(C.cycles()), kind, key: label });
     }
-    const spinWin = [];                 // recent PC samples (one per frame)
-    let spinFired = false;              // reported the current spin already
+    let faultReported = false;
     let lastLcdSeen = -1, lastLcdChangeStep = 0;
     let outFrames = 0;                  // consecutive frames where PC is outside legit ranges
     const heapFailWin = [];             // recent heap_fail_count samples (one per frame)
     let heapWarned = false;             // surfaced the heap-exhaustion warning already
-    function resetReplayLog() { keyLog = []; spinWin.length = 0; spinFired = false; lastLcdSeen = -1; lastLcdChangeStep = 0; outFrames = 0; heapFailWin.length = 0; heapWarned = false; cancelReplay(); }
+    function resetReplayLog() { keyLog = []; faultReported = false; lastLcdSeen = -1; lastLcdChangeStep = 0; outFrames = 0; heapFailWin.length = 0; heapWarned = false; cancelReplay(); }
     window.dct3KeyLog = () => keyLog.slice();
     window.dct3SpinInfo = null;
     // Post-mortem reader. mad2 populates a UTF-8 buffer at every reset catch with the
@@ -706,7 +662,7 @@
       } catch (e) { return ""; }
     }
     window.dct3DumpPostmortem = readPostmortem;
-    // Deep crash/spin diagnostics: full registers + a backtrace. Memory is BIG-ENDIAN
+    // Deep crash diagnostics: full registers + a backtrace. Memory is BIG-ENDIAN
     // (DCT3 ARM). We read PC/LR, then walk the stack (from SP) for plausible Thumb return
     // addresses (in flash, LSB set), and for each address scan backward for the function
     // PROLOGUE (`push {..,lr}` = Thumb 0xB5xx) to mark each frame's function start.
@@ -932,7 +888,7 @@
     // fire in one frame if they were recorded close together.
     function pumpReplayQueue() {
       if (!replayQueue) return;
-      // No separate reset-detection here — checkSpin now treats firmware self-reset
+      // No separate reset-detection here — checkFaults now treats firmware self-reset
       // as its first trigger, opens the crash panel, sets crashed=true, and the frame
       // loop pauses (which cancels replay via the boot/halt path naturally). Unified.
       // Cycle-keyed dispatch is deterministic; fall back to step for older bundles
@@ -1043,11 +999,9 @@
       return null;
     };
 
-    // Sample the PC once per frame; flag a spin/crash if it pins to one address while the
-    // LCD has been frozen for a while (idle screens keep redrawing, so they don't trip it).
-    function checkSpin() {
+    function checkFaults() {
       const pc = C.pc() >>> 0, lcd = C.lcdWrites(), step = C.step();
-      if (lcd !== lastLcdSeen) { lastLcdSeen = lcd; lastLcdChangeStep = step; spinFired = false; }  // progress → re-arm
+      if (lcd !== lastLcdSeen) { lastLcdSeen = lcd; lastLcdChangeStep = step; faultReported = false; }  // progress → re-arm
       // Heap-exhaustion warning (non-halting). A sustained stream of allocation FAILURES (the
       // allocator returned NULL and parked on the memory semaphore) means the heap is starved
       // — usually the precursor to a heap-smash wild PC, which the triggers below will catch
@@ -1060,7 +1014,7 @@
           heapWarned = true;
           const hlr = (C.heapFailLr ? C.heapFailLr() : 0) >>> 0;
           console.warn(`[DCT3] ⚠ HEAP EXHAUSTION — ${hf} alloc failures (${hf - heapFailWin[0]} in the last ~240 frames), last caller LR=0x${hlr.toString(16)}. The heap is starved; a wild-PC crash often follows.`);
-          if (status && !spinFired) status.textContent = `⚠ HEAP EXHAUSTION (${hf} alloc fails) — see console`;
+          if (status && !faultReported) status.textContent = `⚠ HEAP EXHAUSTION (${hf} alloc fails) — see console`;
         }
       }
       // Legit PC ranges: ARM vectors [0,0x20), then RAM/code-copy + flash [0x100000,flashHi).
@@ -1068,23 +1022,13 @@
       // 0x400000 ceiling false-trips every call into the upper bank as a wild-PC. Mirrors the
       // C detector (fault.c / telemetry.c). Falls back to 0x400000 pre-boot.
       const flashHi = (C.flashHi && C.flashHi() >>> 0) || 0x400000;
-      const pcInLegit = pc < 0x20 || (pc >= 0x100000 && pc < flashHi);
-      // Severity split. A HIGH wild PC (≥ flashHi) is NEVER a legit transient: no code is
-      // mapped there and exceptions only ever vector LOW (0x00-0x20), so the firmware loaded
-      // a corrupt value into PC (heap-smash / bad function pointer). The core masks the fetch
-      // to 16 MiB so the CPU limps through zero-fill, but it is FATAL — on real HW the
-      // watchdog reboots and, the root cause persisting, it re-crashes. So fire on sight.
-      // A LOW out-of-bounds PC (0x20..0xFFFFF) CAN be a one-instruction exception-entry
-      // artifact (FIQ vector+4 = 0x20), so it must persist a little before we trust it.
-      const pcWildHigh = pc >= flashHi;
+      // Match the 24-bit fetch path. The NPM-5 charger UI reuses the
+      // high byte of a Thumb return address for local data.
+      const fetch = pc & 0xffffff;
+      const pcInLegit = fetch < 0x20 || (fetch >= 0x100000 && fetch < flashHi);
+      const pcWildHigh = fetch >= flashHi;
       outFrames = pcInLegit ? 0 : outFrames + 1;
-      spinWin.push(pc); if (spinWin.length > 150) spinWin.shift();
-      if (spinFired) return;
-      // Triggers in priority order — all flow through the same crash-panel path. Each one
-      // headlines its OWN fault PC: a wild-PC crash must NOT be reported as the most-common
-      // windowed PC (that mislabels a 9%-of-window housekeeping loop as "the spin"). A frozen
-      // LCD is never a trigger by itself — idle/standby screens legitimately quiet the LCD for
-      // hundreds of millions of instructions, so only a pinned PC counts as a real spin.
+      if (faultReported) return;
       let trigger = null, kind = null, faultPc = pc;
       if (C.resetReq && C.resetReq()) {
         kind = 'RESET'; faultPc = pc;
@@ -1095,17 +1039,9 @@
       } else if (!pcInLegit && outFrames >= 12) {
         kind = 'WILD-PC'; faultPc = pc;        // sustained low/MMIO-region PC — march-to-null
         trigger = `PC out of bounds (low) — sustained ${outFrames} frames at 0x${pc.toString(16)}`;
-      } else if (spinWin.length >= 150) {
-        const counts = {}; let topPc = 0, topN = 0;
-        for (const p of spinWin) { const n = (counts[p] = (counts[p] || 0) + 1); if (n > topN) { topN = n; topPc = p; } }
-        const pinnedShare = topN / spinWin.length, lcdQuiet = step - lastLcdChangeStep;
-        if (pinnedShare > 0.9 && lcdQuiet > 8e6) {   // genuinely stuck on one PC, not idle
-          kind = 'SPIN'; faultPc = topPc;
-          trigger = `tight-loop spin — PC pinned ${Math.round(pinnedShare*100)}% at 0x${topPc.toString(16)}, LCD frozen ${(lcdQuiet/1e6).toFixed(1)}M insns`;
-        }
       }
       if (!trigger) return;
-      spinFired = true;
+      faultReported = true;
       console.error(`[DCT3] ⚠ ${kind} trigger: ${trigger}`);
       // Self-heal: a boot-time fault (the LCD froze early, before the ~46M interactive
       // hand-off) while this image's localStorage NVRAM was overlaid means that saved NVRAM
@@ -1120,7 +1056,7 @@
                      `cleared it and rebooting from the image's own EEPROM (the saved settings ` +
                      `for this image were corrupt and have been reset).`);
         eeSkipOverlay = true;
-        try { boot(); } catch (e) {}                     // boot() resets crashed/spin state
+        try { boot(); } catch (e) {}                     // boot() resets crash state
         eepromSuppressSave = false;
         if (status) status.textContent = "Recovered: cleared corrupt saved settings, rebooting…";
         return;
@@ -1128,9 +1064,9 @@
       const diag = deepDiag();
       // mad2's post-mortem block (firmware's own narrative — assertion ring, caller label,
       // exception mode). Populated by mad2_render_postmortem() at the catch site for resets;
-      // empty for a pure wild-PC/spin — that's fine, the backtrace carries the call chain.
+      // empty for a pure wild PC — that's fine, the backtrace carries the call chain.
       const postmortem = readPostmortem();
-      const label = kind === 'SPIN' ? 'SPIN' : kind === 'RESET' ? 'RESET' : 'CRASH';
+      const label = kind === 'RESET' ? 'RESET' : 'CRASH';
       const info = { pc: '0x' + faultPc.toString(16), kind,
                      step: Math.round(step), cyc: Math.round(C.cycles()), keyLog: keyLog.slice(), diag,
                      postmortem };
@@ -1149,68 +1085,23 @@
     }
 
     function frame(now) {
-      // Power-off: park the CPU once the phone has switched off — either the firmware
-      // signalled the regulator cut (C.poweredOff(), e.g. a menu "Switch off") or a
-      // deliberate power-button hold has had time to run the shutdown animation + flush
-      // NVRAM. Snapshot the flushed NVRAM (per-image) so it persists. A power tap reboots.
-      if (!halted && (C.poweredOff() || (poweringOff && performance.now() - poweringOff > 2200))) {
-        saveNvram(true);
-        C.power(0);
-        halted = true; poweringOff = 0;
-        console.log("[DCT3] powered off — CPU parked, NVRAM flushed + saved");
-      }
-      if (halted) {
-        render();                          // show the (cleared) off screen
+      if (power.poll(now)) {
+        render();
         status.textContent = "Powered off — tap ⏻ Power to switch on";
         requestAnimationFrame(frame);
-        return;                            // CPU parked: do not run
+        return;
       }
-      if (crashed) {                       // crash/spin halt — freeze, keep the crash panel
+      if (crashed) {                       // crash halt — freeze, keep the crash panel
         render();
         requestAnimationFrame(frame);
         return;
       }
-      const booting = C.step() < 46e6;
-      // Replay mode: identical fixed-cycle batches per frame, no host-time pacing and
-      // no boot fast-forward differentiation. Two replays of the same bundle now run
-      // exactly the same cycle sequence → same instruction stream → same PC at halt.
-      // Trades realtime feel for determinism (the whole point of replay).
       pumpWapGw();
-      const REPLAY_CYC_PER_FRAME = 10_000_000;   // ~13× realtime, fast enough to verify
-      if (replayActive()) {
-        const rem = replayTargetCyc > 0 ? Math.max(0, replayTargetCyc - C.cycles()) : 0;
-        const batch = (replayTargetCyc > 0 && rem < REPLAY_CYC_PER_FRAME)
-          ? rem                              // last mile: aim exactly at target cycle
-          : REPLAY_CYC_PER_FRAME;            // free running: fixed batch every frame
-        if (batch > 0) C.runCyc(batch);
-        lastFrameT = now; measT0 = now; measC0 = C.cycles(); measFrames = 0;
-      } else if (booting) {
-        const t0 = performance.now();
-        do { C.run(BOOT_CHUNK); } while (performance.now() - t0 < BOOT_BUDGET_MS);
-        lastFrameT = now; measT0 = now; measC0 = C.cycles(); measFrames = 0;
+      const replay = replayActive();
+      const booting = pacing.frame(now, speedMul, replay ? replayTargetCyc : null);
+      if (replay || booting) {
+        measT0 = now; measC0 = C.cycles(); measFrames = 0;
       } else {
-        if (lastFrameT == null) { lastFrameT = now; measT0 = now; measC0 = C.cycles(); }
-        let dt = (now - lastFrameT) / 1000;
-        lastFrameT = now;
-        if (dt > MAX_FRAME_DT) dt = MAX_FRAME_DT;
-        if (dt > 0) {
-          const want = Math.round(TARGET_HZ * speedMul * dt);
-          if (speedMul <= 1.0) {
-            C.runCyc(want);            // real-time: run exactly the wall-clock amount (clock-accurate)
-          } else {
-            // Fast-forward (>1x): run toward `want`, but stop after FAST_BUDGET_MS of
-            // compute so the frame still presents on time. The phone runs as fast as the
-            // CPU allows and the frame rate stays smooth instead of collapsing; any deficit
-            // is NOT carried over (next frame recomputes from real elapsed time → no spiral).
-            const t0 = performance.now();
-            const CHUNK = 200000;
-            let done = 0;
-            do {
-              C.runCyc(Math.min(CHUNK, want - done));
-              done += CHUNK;
-            } while (done < want && performance.now() - t0 < FAST_BUDGET_MS);
-          }
-        }
         measFrames++;
         const win = (now - measT0) / 1000;
         if (win >= 0.4) {              // refresh the readout ~2.5x/s
@@ -1220,6 +1111,8 @@
         }
       }
       keyMatrix.advance();
+      battery.refresh();
+      irda.pump();
       // Always pump the replay (also during a "booting" frame — replay's own boot is
       // fast-forwarded above, and an early event could fire before step crosses 46M).
       if (replayActive() || !booting) pumpReplayQueue();
@@ -1227,14 +1120,14 @@
       renderDiag();
       renderTimers();
       updatePeripherals();
-      if (!booting) checkSpin();          // flag a stuck PC / frozen LCD (spin or crash)
+      if (!booting) checkFaults();          // report resets or invalid fetches
       if (!booting) pumpType();           // paced character injection (Type text box)
       const step = C.step();
       const h2 = (v) => v.toString(16).toUpperCase().padStart(2, "0");
       // The eight shadow bytes show the last RTC state saved by the firmware.
       let shadow = "";
       for (let i = 0x111a58; i < 0x111a60; i++) shadow += h2(C.ram(i) & 0xff);
-      if (spinFired) { requestAnimationFrame(frame); return; }   // keep the SPIN/CRASH status visible
+      if (faultReported) { requestAnimationFrame(frame); return; }   // keep the fault status visible
       status.textContent = booting
         ? "Booting… " + (step / 1e6).toFixed(1) + "M instructions"
         : effMHz.toFixed(1) + " MHz · " + effFps.toFixed(0) + " fps · " +
@@ -2164,10 +2057,12 @@
     const saveBtn = document.getElementById("btn-save-eeprom");
     if (saveBtn) saveBtn.addEventListener("click", () => {
       const r = saveNvram(true);
-      const msg = { saved: "Saved ✓", nochange: "Saved ✓", blank: "Nothing to save (blank)",
-                    error: "Save failed", off: "(reset pending)", custom: "Custom FW — not saved" }[r] || r;
-      if (r === "saved") console.log("[DCT3] manual EEPROM save: " + (C.eepromSize() / 1024).toFixed(0) + " KB -> localStorage");
-      saveBtn.textContent = msg;
+      const messages = {
+        saved: "Saved ✓", partial: "Saved one region only", nochange: "No changes",
+        blank: "Nothing to save (blank)", error: "Save failed",
+        off: eepromSuppressSave ? "Reset pending" : "No EEPROM to save"
+      };
+      saveBtn.textContent = messages[r];
       setTimeout(() => (saveBtn.textContent = "Save EEPROM"), 1200);
     });
     // Identity provisioning. Disabled outright for a model with no pinned identity, since
@@ -2475,14 +2370,14 @@
 
       // Observe the live boot result and persist it so the badge self-corrects.
       // ~8 s of real time = plenty for the frame loop to reach standby or trip the
-      // crash/spin detector. Don't downgrade a prior "boots" to "untested" on a
+      // crash detector. Don't downgrade a prior "boots" to "untested" on a
       // slow machine — only record a definite verdict.
       clearTimeout(fwStateEvalTimer);
       const evalId = item.id;
       fwStateEvalTimer = setTimeout(() => {
         if (fwActiveId !== evalId) return;                    // user moved on
         let verdict = null;
-        if (crashed || spinFired) verdict = "no-boot";
+        if (crashed || faultReported) verdict = "no-boot";
         else if (C.lcdWrites() > 0 && C.step() > 30e6) verdict = "boots";  // ran + drew
         if (verdict) {
           fwSaveState(evalId, verdict);
@@ -2597,14 +2492,10 @@
       });
     }
 
-    // --- Halt CPU: freeze the run loop on demand and emit the SAME report the spin
-    // detector drops (PC/registers + stack backtrace + keypress transcript). For crashes
-    // the auto spin-detector never catches (a wrong-but-not-pinned PC, a runaway timer, a
-    // reset-spin), this captures where the CPU is + how you got there, so it can be pasted
-    // back / replayed via `node tools/nav.mjs <fw> --replay '<json>'`. Reboot clears it.
+    // Halt manually to capture the PC, registers, stack and replay transcript.
     const haltBtn = document.getElementById("btn-halt-cpu");
     if (haltBtn) haltBtn.addEventListener("click", () => {
-      if (halted) { if (status) status.textContent = "CPU is already powered off"; return; }
+      if (power.parked) { if (status) status.textContent = "CPU is already powered off"; return; }
       const diag = deepDiag();
       const step = C.step(), cyc = C.cycles();
       const replayJson = window.dct3DumpReplay();
@@ -2768,7 +2659,6 @@
     });
     // Live timing sliders. Key hold = how long (in emulated instructions) a tap
     // is held down before auto-release; lower = fewer repeats on animated menus.
-    // Pace = instructions run per animation frame (overall emulated speed).
     function wireSlider(id, outId, onChange, fmt) {
       const el = document.getElementById(id), out = document.getElementById(outId);
       if (!el) return;
@@ -2893,33 +2783,23 @@
     const chkAudio = document.getElementById("chk-audio");
     if (chkAudio) chkAudio.addEventListener("change", (e) => e.target.checked ? enableAudio() : disableAudio());
 
-    // Power button: tap = momentary press, hold ≈ power off. The firmware decides
-    // tap (profiles) vs hold (power off) by duration; a ~150 ms min-hold guarantees a
-    // quick click is still caught by the keypad scan. A hold past POWEROFF_HOLD_MS is
-    // treated as a deliberate power-off: we let the firmware run its shutdown (animation
-    // + NVRAM flush), then the frame loop parks the CPU (see "power-off" there). When the
-    // phone is OFF (halted), a tap powers it back on (reboot).
+    // The firmware decides when to cut the supply. Use the hold threshold
+    // only for replay labels and stretch short taps past a keypad scan.
     const POWEROFF_HOLD_MS = 2500;
-    // Power tap/hold handlers — shared by the config ⏻ button and the shell's Power
-    // hit-zone. Tap = momentary power key; hold ≈ 2.5s = power off; tap while off = boot.
     let pwrDownAt = 0, pwrRelTimer = 0;
     function powerDown(e) {
       if (e) e.preventDefault();
-      if (halted) { try { boot(); } catch (err) { return; } }
       if (pwrRelTimer) { clearTimeout(pwrRelTimer); pwrRelTimer = 0; }
-      pwrDownAt = performance.now(); C.power(1);
+      power.button(true);
+      pwrDownAt = performance.now();
     }
     function powerUp() {
       if (!pwrDownAt) return;
       const held = performance.now() - pwrDownAt; pwrDownAt = 0;
-      const rel = () => { pwrRelTimer = 0; C.power(0); };
-      logKey('power', held >= POWEROFF_HOLD_MS ? 'off' : 'pwr');   // replay log
-      if (held >= POWEROFF_HOLD_MS) {        // deliberate power-off hold
-        if (!poweringOff) poweringOff = performance.now();
-        rel();                               // release the key; firmware finishes shutdown
-      } else if (held < 150) {
-        pwrRelTimer = setTimeout(rel, 150 - held);
-      } else rel();
+      const rel = () => { pwrRelTimer = 0; power.button(false); };
+      logKey('power', held >= POWEROFF_HOLD_MS ? 'off' : 'pwr');
+      if (held < 150) pwrRelTimer = setTimeout(rel, 150 - held);
+      else rel();
     }
     const pwrBtn = document.getElementById("btn-power");
     if (pwrBtn) {
@@ -2930,11 +2810,8 @@
       pwrBtn.addEventListener("touchend", powerUp);
     }
 
-    // Battery slider + charger toggle (CCONT A/D ch2 / ch5).
+    // Charger toggle (CCONT A/D channel 5).
     const CHARGER_PRESENT = 0x2c0;       // a "charger connected" Vchar reading (calibratable)
-    wireSlider("sl-battery", "out-battery",
-      (v) => C.setBattery(v),
-      (v) => "0x" + v.toString(16).toUpperCase());
     const chkCharger = document.getElementById("chk-charger");
     const outCharger = document.getElementById("out-charger");
     if (chkCharger) chkCharger.addEventListener("change", (e) => {

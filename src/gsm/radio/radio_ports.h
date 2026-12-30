@@ -48,9 +48,7 @@ typedef struct GsmRfRachServiceContext GsmRfRachServiceContext;
 typedef struct CobbaRfSampleObserverContext CobbaRfSampleObserverContext;
 #endif
 
-void rf_lazy(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset,
-             CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs,
-             int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg);
+void rf_lazy(CobbaRfOwner *owner);
 void rf_refresh_air_cursor(GsmBtsState *bts, CobbaRadio *radio,
                            int bts_on, uint32_t bts_phase_qs);
 void rf_p1_generation_bump(CobbaRadio *radio);
@@ -74,13 +72,6 @@ void cobba_rf_reset_acquisition(CobbaRfOwner *o);
  * whole TCH-era downlink family stays dark after an excursion clears the host
  * flags while the DSP keeps decoding.  Fail-closed on drifted anchors. */
 void cobba_rf_dedicated_sync_inherit(CobbaRfOwner *o);
-void cobba_rf_master_cycle_after_init(CobbaRfOwner *o, uint64_t cycle,
-                                      unsigned *master_count);
-void cobba_rf_master_cycle(CobbaRfOwner *o, uint64_t cycle,
-                           unsigned *master_count);
-#ifdef COBBA_RF_TEST_HOOKS
-unsigned cobba_rf_test_master_service_count(unsigned count);
-#endif
 void cobba_rf_set_rx_enabled(CobbaRfOwner *o, int enabled);
 int cobba_rf_bts_timeline(CobbaRfOwner *o);
 void cobba_rf_set_bcch_fn(CobbaRfOwner *o, uint32_t fn);
@@ -134,6 +125,15 @@ int rf_tx_target_refresh(GsmBtsState *bts, CobbaRadio *radio,
 int rf_tx_target_collect_commit(GsmBtsState *bts, CobbaRadio *radio,
                                 CobbaObserverState *obs,
                                 uint16_t ready_mask);
+/* Neither drain can consume a published burst without an assignment.
+ * Leave the record and its generation intact until the ordinary service
+ * can accept or reject it. Recheck on every offer and at application. */
+static inline bool rf_tx_publication_needs_service(const CobbaRadio *radio)
+{
+    return radio->rx_assignment.valid &&
+           (radio->lanes.published_count || radio->target.lanes.published_count);
+}
+
 const GsmBtsRxAssignment *rf_tx_active_assignment(
     const GsmBtsState *bts, const CobbaRadio *radio);
 int rf_tx_target_p39_data_write(GsmBtsState *bts, CobbaRadio *radio,
@@ -236,10 +236,7 @@ int rf_tx_schedule_reject(GsmBtsState *bts, CobbaRadio *radio,
                           const CobbaRfTxLaneRecord *record,
                           unsigned reason);
 int rf_tx_timing_valid(const CobbaRfTxTiming *timing);
-int rf_tx_receiver_snapshot(GsmBtsState *bts, CobbaRadio *radio,
-    CobbaHandset *handset, CobbaObserverState *obs, int *bts_on,
-    uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch,
-    int *log_on, uint32_t *lcg, CobbaRfTxReceiverState *out);
+int rf_tx_receiver_snapshot(CobbaRfOwner *owner, CobbaRfTxReceiverState *out);
 
 /* Native/assignment cluster (Phase 9B-19): capture-pipeline, assignment
  * invalidate/clear/bind/match, SDCCH/UA invalidate, TX-scheduler reset,
@@ -477,7 +474,8 @@ int rf_agch_enqueue(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, 
 /* Hub/capture sampler cluster (Phase 9B-25): the hub air-sample entry,
  * continuous-carrier sampler, SACCH consume source, capture-image save,
  * and serial-lane reader owned by the hub and capture files. */
-uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, int *bts_locked, uint64_t *bts_emit_qs, int *ctsi_sync_pending, int ctsi_release_resync, uint32_t bts_lock_fn, uint64_t bts_lock_read, int *master_dirty, uint64_t *master_qs, int *master_valid, uint32_t *transport_seq, uint32_t *transport_last_seq, uint32_t *lastch, unsigned *phase, unsigned *parity, unsigned *nlog, uint16_t cell_arfcn, char *sample_lane, CobbaRfSampleObserverContext *producer_context);
+uint16_t rf_generate_sample(CobbaRfOwner *owner, uint16_t cell_arfcn,
+                            char *sample_lane, CobbaRfSampleObserverContext *producer_context);
 int rf_bts_continuous_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int bts_on, uint32_t fn, uint32_t pos,
     int16_t *direct_sample);
 int rf_bts_ua_sample(GsmBtsState *bts, CobbaRadio *radio,

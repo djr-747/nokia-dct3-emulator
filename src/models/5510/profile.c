@@ -92,7 +92,7 @@ const ModelProfile model_5510 = {
     // [0x1267E0]=0 -> REBOOT_FN(0)) when it reads 0 — the 3210/6250-style "no valid
     // power-on cause" path. Latch bit1 ("powered on by PWR key") at cold reset; a
     // Cold boot starts with the power key held.
-    .ccont_poweron_int = 0x02,
+    .ccont_poweron_int = CCONT_BOOT_PWRONX,
     .fw = {
         // DSP shared-RAM mailbox / MDIRCV queue (MAD2 HPI layout, shared across DCT3).
         .cobba        = 0x000100E0u,
@@ -138,9 +138,6 @@ const ModelProfile model_5510 = {
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM6),
     // NPM-5 technical/troubleshooting evidence names HAGAR and its serial bus.
     .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
-    // On a vacant channel the ROM6 power estimate for all-zero samples
-    // wraps into the positive range of the MCU's signed byte comparison.
-    .rf_offchannel_noise = 1,
     // ROM6 DSP: OVLY DARAM window ends at 0x2000 (bench razor edge
     // 0x1FFF->0x2000=F074; [0x2000,0x2800) is mask ROM — see model.h).
     .dsp_ovly_end = 0x2000u,

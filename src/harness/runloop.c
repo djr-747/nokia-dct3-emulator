@@ -1,7 +1,5 @@
-// Per-step orchestrator (Phase 8, H0). The shared run-loop controller: the pre-
-// step reboot-entry snapshot + the four model-record hooks (lifted VERBATIM from
-// tools/boot_trace.c's "mirror of src/web/main.c" block) and the post-step recover
-// apply (converged on the canonical web ordering). One place, both drivers.
+// Live runners and forked replay sample the same firmware entries.
+// Only live runners run the instrumented pre-step and post-step hooks.
 //
 // Cadence rule (anti-pattern guard): all timing here uses m->rtc_mono indirectly
 // (the model owns it); this file never reads raw cpu->cycles for a period check.
@@ -18,15 +16,8 @@ void harness_init(HarnessConfig* cfg, Dct3Machine* mach, int recovery,
     if (mach) mach->diag.recover_enabled = 0;
     cfg->wild_pc_armed = 1;                 // wild-PC always armed (fires on sight)
     cfg->wild_pc_after = wild_pc_after;     // 0 = from step 0
-    cfg->spin_anchor   = 0xFFFFFFFFu;
-    cfg->spin_count    = 0;
-    // Default 16M steps (~3.3 s emulated). The old 2M (~0.4 s) was too eager — a legit tight
-    // compute loop (a checksum/scan over a large region) can run >2M same-block iterations, and
-    // such a loop makes NO peripheral progress, so duration is the only cheap signal that
-    // separates it from an infinite spin. 16M lets bounded loops finish while a true infinite
-    // spin (self-branch / poll-forever) still trips; the WDT-starvation (49 s) + wild-PC traps
-    // are the backstops for slower/other hangs. Tunable via SPINLIMIT.
-    cfg->spin_limit    = spin_limit > 0 ? spin_limit : 16000000;
+    cfg->spin_limit = HARNESS_SPIN_DIAGNOSTICS && spin_limit > 0 ? spin_limit : 0;
+    harness_reset_spin(cfg);
     cfg->fault_reason  = 0;
 }
 
@@ -85,15 +76,10 @@ harness_record_firmware_pc(Dct3Machine *mach, const struct ARMCore *cpu, uint32_
         mad2_record_heap_fail(mach, (uint32_t)cpu->gprs[ARM_LR]);
 }
 
-HarnessStatus harness_observe(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core,
-                              int64_t step) {
-    Mad2 *m = &mach->mad2;
-    struct ARMCore* cpu = &core->cpu;
-    // Stamp the MCU-step clock: both runners call once per executed MCU
-    // instruction with the loop counter, so bus/DSP observers can print the
-    // exact join key onto WATCH/SENDLOG lines (which speak MCU steps).
-    m->mcu_steps = step < 0 ? 0u : (uint64_t)step;
-    // De-pipe by the T bit — every hook starts here (== boot_trace.c:783 == main.c:694).
+/* Keep the common filter inline in the live, non-LTO runner. */
+static inline uint32_t observe_firmware_pc(Dct3Machine *mach, const struct ARMCore *cpu)
+{
+    const Mad2 *m = &mach->mad2;
     uint32_t pc = (uint32_t)cpu->gprs[15] - (cpu->cpsr.t ? 4u : 8u);
 
     /* Signature hooks are rare. Filter the live addresses together and
@@ -104,6 +90,23 @@ HarnessStatus harness_observe(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* c
         (pc == (m->fw.reason_setter & ~1u)) |
         (pc == (m->fw.malloc_fail & ~1u)))
         harness_record_firmware_pc(mach, cpu, pc);
+    return pc;
+}
+
+uint32_t harness_observe_firmware(Dct3Machine *mach, const struct ARMCore *cpu)
+{
+    return observe_firmware_pc(mach, cpu);
+}
+
+HarnessStatus harness_observe(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core,
+                              int64_t step) {
+    Mad2 *m = &mach->mad2;
+    struct ARMCore* cpu = &core->cpu;
+    // Stamp the MCU-step clock: both runners call once per executed MCU
+    // instruction with the loop counter, so bus/DSP observers can print the
+    // exact join key onto WATCH/SENDLOG lines (which speak MCU steps).
+    m->mcu_steps = step < 0 ? 0u : (uint64_t)step;
+    uint32_t pc = observe_firmware_pc(mach, cpu);
 
     // D-06 instruments (heap_shadow + telemetry + difftrace). Each is env-armed and
     // OFF by default. PERF: probe the arming set ONCE; when nothing is armed, skip all
@@ -125,7 +128,7 @@ HarnessStatus harness_observe(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* c
     }
 
     // Classify the current state into a per-step verdict.
-    return harness_classify(cfg, m, core, pc, step);
+    return harness_classify(cfg, m, pc, step);
 }
 
 void harness_post_step(HarnessConfig* cfg, Dct3Machine* mach, DCT3Core* core) {

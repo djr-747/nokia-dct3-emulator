@@ -6,6 +6,27 @@
 static Mad2Dsp chip;
 static uint16_t rom[65536];
 
+/* Compare the fast and ordinary paths at the same timer phase. */
+static void idle_grant(Mad2Dsp *m, unsigned mode)
+{
+    m->cpu.idle = mode;
+    const unsigned clocks = mad2_dsp_quiet_clocks(m, 2);
+    assert(clocks == 12);
+    C54 start = m->cpu;
+    DspTimerPort initial = m->timer;
+    assert(mad2_dsp_run_until(m, start.cycles + clocks) == C54_STOP_DEADLINE);
+    C54 end = m->cpu;
+    DspTimerPort timer = m->timer;
+    m->cpu = start;
+    m->timer = initial;
+    mad2_dsp_advance_idle(m, clocks);
+    assert(m->cpu.cycles == end.cycles && m->cpu.limit == end.limit);
+    assert(m->cpu.retired == end.retired && m->cpu.pc == end.pc);
+    assert(m->cpu.idle == end.idle && m->cpu.ifr == end.ifr);
+    assert(m->timer.clock == timer.clock && m->timer.pending == timer.pending);
+    assert(m->timer.counter.tim == timer.counter.tim);
+}
+
 int main(void)
 {
     enum { ENTRY = 0x1000, LEFT = 0x439, RIGHT = 0x315 };
@@ -72,8 +93,10 @@ int main(void)
     assert(!mad2_dsp_quiet_clocks(m, 1));
     m->pll.mode |= DSP_PLL_SELECT;
     c->pc = 0;
-    c->idle = 1;
-    assert(mad2_dsp_quiet_clocks(m, 2) == 12);
+    for (unsigned mode = 1; mode <= 3; ++mode)
+        idle_grant(m, mode);
+    assert(mad2_dsp_quiet_clocks(m, INT_MAX / 6) == (INT_MAX / 6) * 6);
+    assert(!mad2_dsp_quiet_clocks(m, INT_MAX / 6 + 1u));
     c->remaining = 1;
     assert(!mad2_dsp_quiet_clocks(m, 2));
     return 0;

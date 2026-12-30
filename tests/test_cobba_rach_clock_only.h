@@ -39,7 +39,7 @@ static void test_queued_page_wait(CobbaRfState *rf, CobbaRfState *reference)
                *owner.bts_locked, phase, "262014123456789") == 1);
     const uint64_t air = (b->page.block_start_qs - phase) * 12u;
     assert(air > 240u);
-    cobba_rf_master_cycle(&owner, air - 240u, NULL);
+    cobba_rf_master_cycle(&owner, air - 240u);
     rach_clock_full(rf);
     assert(b->page.pending && !b->page.air_pending);
     assert(rf_can_advance_quiet_frame(b, r, 1, phase, air - 1u));
@@ -72,13 +72,13 @@ static void test_queued_page_wait(CobbaRfState *rf, CobbaRfState *reference)
     assert(!rf_can_advance_quiet_frame(b, r, 1, phase, air - 1u));
     memcpy(rf, reference, sizeof *rf);
     CobbaRfOwner full = cobba_rf_owner_from_state(reference);
-    cobba_rf_master_cycle(&full, air - 1u, NULL);
+    cobba_rf_master_cycle(&full, air - 1u);
     rach_clock_full(reference);
     rf_advance_quiet_frame(b, r, owner.observer, phase, owner.rf_master_service_qs, air - 1u);
     assert(owner.observer->rach_prev_service_s == full.observer->rach_prev_service_s);
     assert(!memcmp(&b->page, &full.bts->page, sizeof b->page));
-    cobba_rf_master_cycle(&full, air, NULL);
-    cobba_rf_master_cycle(&owner, air, NULL);
+    cobba_rf_master_cycle(&full, air);
+    cobba_rf_master_cycle(&owner, air);
     rach_clock_full(reference);
     rach_clock_bridge(rf);
     assert(b->page.air_pending && !b->page.pending);
@@ -87,8 +87,8 @@ static void test_queued_page_wait(CobbaRfState *rf, CobbaRfState *reference)
     assert(!memcmp(r->page_history_wave, full.radio->page_history_wave,
                    sizeof r->page_history_wave));
     const uint64_t end = (b->page.block_slot_end_qs - phase) * 12u;
-    cobba_rf_master_cycle(&full, end, NULL);
-    cobba_rf_master_cycle(&owner, end, NULL);
+    cobba_rf_master_cycle(&full, end);
+    cobba_rf_master_cycle(&owner, end);
     rach_clock_full(reference);
     rach_clock_bridge(rf);
     assert(b->page.delivered == 1u && !b->page.air_pending);
@@ -106,7 +106,7 @@ static void test_rach_clock_only(void)
     cobba_rf_state_init(seed);
     CobbaRfOwner owner = cobba_rf_owner_from_state(seed);
     cobba_rf_install_bts_config(&owner, &cfg);
-    cobba_rf_master_cycle(&owner, 0u, NULL);
+    cobba_rf_master_cycle(&owner, 0u);
     cobba_rf_align_sch(&owner);
     assert(seed->radio.init && seed->observer.tx_trace_init && seed->bts.epoch);
     assert(seed->radio.acquisition.rpf == 5000);
@@ -182,8 +182,8 @@ static void test_rach_clock_only(void)
     for (unsigned i = 0; i < sizeof before / sizeof before[0]; ++i) {
         CobbaRfOwner a = cobba_rf_owner_from_state(reference);
         CobbaRfOwner b = cobba_rf_owner_from_state(candidate);
-        cobba_rf_master_cycle(&a, before[i] * 12u, NULL);
-        cobba_rf_master_cycle(&b, before[i] * 12u, NULL);
+        cobba_rf_master_cycle(&a, before[i] * 12u);
+        cobba_rf_master_cycle(&b, before[i] * 12u);
         rach_clock_compare(reference, candidate);
     }
     CobbaRfOwner a = cobba_rf_owner_from_state(reference);
@@ -191,12 +191,12 @@ static void test_rach_clock_only(void)
     assert(cobba_rf_rach_request(&a, 0x0400u, 0u, 2u, 3u) == 1);
     assert(cobba_rf_rach_request(&b, 0x0400u, 0u, 2u, 3u) == 1);
     assert(reference->bts.rach.target_fn == 5u);
-    cobba_rf_master_cycle(&a, 25010u * 12u, NULL);
-    cobba_rf_master_cycle(&b, 25010u * 12u, NULL);
+    cobba_rf_master_cycle(&a, 25010u * 12u);
+    cobba_rf_master_cycle(&b, 25010u * 12u);
     rach_clock_compare(reference, candidate);
     assert(candidate->bts.rach.air_pending && candidate->bts.rach.emitted == 1u);
-    cobba_rf_master_cycle(&a, 25625u * 12u, NULL);
-    cobba_rf_master_cycle(&b, 25625u * 12u, NULL);
+    cobba_rf_master_cycle(&a, 25625u * 12u);
+    cobba_rf_master_cycle(&b, 25625u * 12u);
     rach_clock_compare(reference, candidate);
     assert(!candidate->bts.rach.air_pending);
     memcpy(candidate, seed, sizeof *seed);

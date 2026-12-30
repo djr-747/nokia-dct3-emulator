@@ -22,7 +22,7 @@ void test_p1_ul_bind_sdcch_era_idempotent_repost(void);
 static void master_cycle_qs(uint64_t qs)
 {
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(rf));
-    cobba_rf_master_cycle(&cobba_owner, qs * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner, qs * 12u);
     CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(rf));
     cobba_rf_rach_service(&cobba_owner2);
 }
@@ -205,7 +205,7 @@ static void test_sacch_poll_service_and_snapshot(void)
         assert(memcmp(&event, &untouched, sizeof event) == 0);
         assert(memcmp(s, &initial_rf.bts.sacch_dl, sizeof *s) == 0);
         rf.rf_master_service_dirty = 1;
-        cobba_rf_master_cycle(&owner, rf.bts.clock.cycle, NULL);
+        cobba_rf_master_cycle(&owner, rf.bts.clock.cycle);
         if (mode == 1) assert(s->pub.pending == 1u);
         if (mode == 2) assert(s->pub.emitted == 1u && s->pub.air_pending);
         if (mode == 3) assert(s->pub.missed_count == 1u && !s->pub.pending);

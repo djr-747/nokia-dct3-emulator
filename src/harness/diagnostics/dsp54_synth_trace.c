@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static int routine_timed_output_trace_enabled(void)
+int dsp54_synth_trace_routine_enabled(void)
 {
     static int enabled = -1;
 
@@ -21,7 +21,7 @@ void dsp54_synth_trace_emit(const Dsp54SynthTraceEvent *event)
 
     if ((event->kind == DSP54_SYNTH_TRACE_TIMED_OUTPUT_TRANSFER ||
          event->kind == DSP54_SYNTH_TRACE_TIMED_OUTPUT_NO_SHIFT) &&
-        !routine_timed_output_trace_enabled())
+        !dsp54_synth_trace_routine_enabled())
         return;
 
     switch (event->kind) {

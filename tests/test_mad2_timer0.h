@@ -108,6 +108,7 @@ static void test_counter_port(void)
         mad2_timers_tick(&g_m, NULL, 379);
         mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DEST, 2, 0);
         CHECK_EQ("no skip over pending write", mad2_next_event_cycle(&g_m, NULL), 379);
+        CHECK_EQ("store completion forces a peripheral pass", g_m.peripherals.next, 379);
         CHECK_EQ("previous comparator still active", g_m.t0.dest, 0xffff);
         mad2_timers_tick(&g_m, NULL, 385);
         CHECK_EQ("new comparator latched", timer_half(IO_T0_DEST), 0);
@@ -123,6 +124,24 @@ static void test_counter_port(void)
         CHECK_EQ("ack requires low sample", g_m.t0.matches, 1);
         mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DEST + 1, 1, 42);
         CHECK_EQ("direct byte write", timer_half(IO_T0_DEST), 42);
+        /* This time the old value matches inside STRH. Count the
+         * match before the completed store acknowledges FIQ4. */
+        mad2_init(&g_m, &fit);
+        g_m.mem = g_mem;
+        g_m.mem_mask = TEST_RAM_SIZE - 1u;
+        mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DEST, 2, 0);
+        mad2_timers_tick(&g_m, NULL, 6);
+        CHECK_EQ("first sample published on commit", g_m.peripherals.next, MAD2_PULSE);
+        mad2_timers_tick(&g_m, NULL, 379);
+        mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DEST, 2, 9);
+        mad2_timers_tick(&g_m, NULL, 385);
+        CHECK_EQ("old comparator sampled during STRH", g_m.t0.matches, 1);
+        CHECK_EQ("destination transferred after match", g_m.t0.dest, 9);
+        CHECK("completion acknowledges old match", !(g_m.fiq_pending & 16) && g_m.t0.wait_low);
+        CHECK_EQ("low sample published after store", g_m.peripherals.next, 2u * MAD2_PULSE);
+        timer_pulse(2);
+        CHECK("low sample rearms new value", !g_m.t0.wait_low && g_m.t0.matches == 1);
+        CHECK_EQ("next compare follows low sample", g_m.peripherals.next, g_m.t0.sample);
         test_master_delivery();
         fixture();
     }
@@ -149,7 +168,31 @@ static void test_divider_transfer(unsigned divider, unsigned interval) {
     CHECK_EQ("new period expires", timer_half(IO_T0_VAL), count + 2u);
 }
 
+static void test_timer0_wakes(void)
+{
+    fixture();
+    mad2_timers_tick(&g_m, NULL, 7);
+    mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DIV, 1, 0);
+    CHECK_EQ("divider write publishes transfer", g_m.peripherals.next, 3u * MAD2_PULSE);
+    timer_pulse(2);
+    CHECK_EQ("no early divider transfer", g_m.t0.divider, 31);
+    timer_pulse(3);
+    CHECK_EQ("divider at transfer", g_m.t0.divider, 0);
+    mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DEST, 1, 0);
+    mad2_write(&g_tm, 0, MMIO_BASE + IO_T0_DEST + 1, 1, 0);
+    CHECK_EQ("direct byte publishes compare", g_m.peripherals.next, 4u * MAD2_PULSE);
+    timer_pulse(4);
+    CHECK_EQ("compare disarmed after match", g_m.t0.sample, UINT64_MAX);
+    CHECK_EQ("latched compare no longer limits wait", g_m.peripherals.next, DCT3_ARM_HZ);
+    mad2_write(&g_tm, 0, MMIO_BASE + IO_FIQ_ACT, 1, 16);
+    CHECK_EQ("W1C publishes low sample", g_m.peripherals.next, 5u * MAD2_PULSE);
+    timer_pulse(5);
+    CHECK_EQ("low sample retires", g_m.t0.wait_low, 0);
+    CHECK_EQ("next equality is beyond one second", g_m.peripherals.next, DCT3_ARM_HZ);
+}
+
 static void test_mad2_timer0(void) {
+    test_timer0_wakes();
     test_counter_port();
     /* Even at time zero a pending store restored from a snapshot
      * is a deadline. Use the same quiet clock state as the wait tests. */

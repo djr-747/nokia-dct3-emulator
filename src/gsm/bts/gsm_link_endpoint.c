@@ -8,23 +8,11 @@
  */
 
 #include "gsm/bts/gsm_link_endpoint.h"
+#include "gsm/l1/gsm_dl.h"
 
 #include <string.h>
 
 enum { LINK_PLAYOUT_GROW_COOLDOWN = 10u, LINK_PLAYOUT_SHRINK_COOLDOWN = 100u };
-
-/* Same traffic-group numbering as the TCH audio edge: four-burst speech
- * groups count traffic frames only (the FN12/FN25 SACCH frames do not
- * advance the diagonal interleave).  Cited from the audio source
- * selection. */
-static uint32_t link_group_for_fn(uint32_t fn)
-{
-    uint32_t mf = fn / 26u;
-    uint32_t mod = fn % 26u;
-    uint32_t traffic_index = mf * 24u + (mod < 12u ? mod : mod - 1u);
-
-    return traffic_index / 4u;
-}
 
 /* GSM 06.31 / TS 46.031 section 6.1.1: 0..1 mismatching SID bits
  * identify valid SID, 2..15 invalid SID, and >=16 speech. In the packed
@@ -328,7 +316,7 @@ void gsm_link_ul_publish(GsmLinkEndpoint *ep,
 
     if (!link_enabled(ep) || !frame)
         return;
-    group = link_group_for_fn(frame->burst_fn[4u]);
+    group = gsm_tch_fs_group_for_fn(frame->burst_fn[4u]);
     memset(&vf, 0, sizeof vf);
     vf.seq = frame->seq;
     /* Sender timeline: one traffic group per 160-sample frame. */

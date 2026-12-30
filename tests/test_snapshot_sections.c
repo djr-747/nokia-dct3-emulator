@@ -162,13 +162,15 @@ static void test_loader_rejects_noncurrent(void) {
         free(comp);
         free(old_cobba);
     }
-    // Current version but wrong section count: rejected (exactly 7).
+    // Six required sections, plus optional REPLAY and PEER.
     {
-        uint8_t hdr[36];
-        memset(hdr, 0, sizeof hdr);
+        uint8_t hdr[36] = {0};
         memcpy(hdr, "DCT3MACH", 8);
-        hdr[8] = 9;   // version 9, LE
-        hdr[12] = 6;  // nsec 6, LE (current schema carries 7)
+        put_le32(hdr + 8, MACHSNAP_VERSION);
+        put_le32(hdr + 12, 5);
+        write_tmp(path, hdr, sizeof hdr);
+        assert(machsnap_load(path, NULL, NULL) == -1);
+        put_le32(hdr + 12, 9);
         write_tmp(path, hdr, sizeof hdr);
         assert(machsnap_load(path, NULL, NULL) == -1);
     }
@@ -207,130 +209,18 @@ static void test_arm_roundtrip(void) {
     assert(c.cpu.executionMode == 1);
 }
 
-static void dummy_pcm_sink(struct Mad2* m, int ch, int16_t sample) {
-    (void)m; (void)ch; (void)sample;
-}
-
-static void test_mad2_rebind(void) {
-    Dct3Machine live, pod, m;
-    memset(&live, 0, sizeof live);
-    memset(&pod, 0x22, sizeof pod);
-    live.mad2.model = (const ModelProfile*)0xA0000001u;
-    live.mad2.dsp_override = (const struct DspOps*)0xA0000002u;
-    live.mad2.mem = (uint8_t*)0xA0000003u;
-    live.mad2.dsp_backend = (void*)0xA0000004u;
-    live.mad2.dsp_hle_quiet = 1;
-    live.mad2.intctrl_gate = 1;
-    pod.mad2.dsp_hle_quiet = 0;
-    pod.mad2.intctrl_gate = 0;
-    live.mad2.pcm_sink = dummy_pcm_sink;
-    live.mad2.pcm_source = (void*)0xA0000006u;
-    live.dsp_selected = (const struct DspOps*)0xA0000007u;
-    live.dsp_image.id = DSP54_IMAGE_ROM6_PROGRAM;
-    live.dsp_image.has_program_identity = 1u;
-    memcpy(live.dsp_image.program_path, "pinned/program.be16", 20u);
-    memcpy(live.dsp_image.program_sha1, "0123456789012345678901234567890123456789", 41u);
-    live.runtime_identity.has_msid = 1u;
-    live.runtime_identity.msid[0] = 0x83u;
-    live.runtime_identity.msid[1] = 0x42u;
-    live.runtime_identity.has_cobba_serial = 1u;
-    live.runtime_identity.cobba_serial[0] = 0x12u;
-    live.mad2.rtc_mono = 0x1122334455667788ull;
-    pod.mad2.model = NULL; pod.mad2.dsp_override = NULL;
-    pod.mad2.dsp_backend = NULL; pod.mad2.mem = NULL;
-    pod.mad2.pcm_sink = NULL; pod.mad2.pcm_source = NULL;
-    pod.dsp_selected = NULL;
-    pod.runtime_identity.has_msid = 1u;
-    pod.runtime_identity.msid[0] = 0x83u;
-    pod.runtime_identity.msid[1] = 0x77u;
-    pod.runtime_identity.has_cobba_serial = 1u;
-    pod.runtime_identity.cobba_serial[0] = 0x56u;
-    pod.mad2.rtc_mono = 0x8877665544332211ull;
-    memset(pod.mad2.pcm_source_latch, 0x33, sizeof pod.mad2.pcm_source_latch);
-    pod.mad2.pcm_source_valid_mask = 0xFFu;
-    /* A live one-tick handoff left in the pod must not survive the rebind. */
-    pod.native_d2m.supplied_owner = (struct Dct3Machine*)0xB0000001u;
-    pod.native_d2m.supplied_valid = 1;
-    memset(&m, 0, sizeof m);
-    mach_machine_rebind(&m, &pod, &live);
-    /* Image bytes win ... */
-    assert(m.mad2.rtc_mono == 0x8877665544332211ull);
-    assert(memcmp(&m.native_d2m.queue, &pod.native_d2m.queue,
-                  sizeof m.native_d2m.queue) == 0);
-    assert(memcmp(&m.mdi_gsm, &pod.mdi_gsm, sizeof m.mdi_gsm) == 0);
-    assert(memcmp(&m.diag, &pod.diag, sizeof m.diag) == 0);
-    /* ... live pointers win ... */
-    assert(m.mad2.model == live.mad2.model);
-    assert(m.mad2.dsp_override == live.mad2.dsp_override);
-    assert(m.mad2.mem == live.mad2.mem);
-    assert(m.mad2.dsp_backend == live.mad2.dsp_backend);
-    assert(m.mad2.dsp_hle_quiet == 1);
-    assert(m.mad2.intctrl_gate == 1);
-    assert(m.mad2.pcm_sink == live.mad2.pcm_sink);
-    assert(m.mad2.pcm_source == live.mad2.pcm_source);
-    assert(m.dsp_selected == live.dsp_selected);
-    assert(m.dsp_image.id == live.dsp_image.id);
-    assert(m.dsp_image.has_program_identity == 1u);
-    assert(memcmp(m.dsp_image.program_path, live.dsp_image.program_path,
-                  sizeof m.dsp_image.program_path) == 0);
-    assert(memcmp(m.dsp_image.program_sha1, live.dsp_image.program_sha1,
-                  sizeof m.dsp_image.program_sha1) == 0);
-    assert(m.runtime_identity.has_msid == 1u);
-    assert(m.runtime_identity.msid[1] == 0x77u);
-    assert(m.runtime_identity.has_cobba_serial == 1u);
-    assert(m.runtime_identity.cobba_serial[0] == 0x56u);
-    assert(m.dsp_svc_valid == 0u);
-    /* ... transport latch is cleared, never snapshot state. */
-    assert(m.mad2.pcm_source_valid_mask == 0u);
-    for (size_t i = 0; i < sizeof m.mad2.pcm_source_latch / sizeof m.mad2.pcm_source_latch[0]; i++)
-        assert(m.mad2.pcm_source_latch[i] == 0);
-    /* ... and the one-tick observer handoff is cleared, never image state. */
-    assert(m.native_d2m.supplied_owner == NULL);
-    assert(m.native_d2m.supplied_valid == 0);
-    for (size_t i = 0; i < sizeof m.native_d2m.supplied_snapshot; i++)
-        assert(((const uint8_t*)&m.native_d2m.supplied_snapshot)[i] == 0);
-}
-
-// Canary machine: every owned component gets a distinct fill byte, flat
-// scheduler fields get sentinel values, pointers stay NULL (podded).
-static void canary_machine(Dct3Machine* pod) {
-    Dct3Machine m;
-    memset(&m, 0, sizeof m);
-    memset(&m.mad2.mbus, 0xB0, sizeof m.mad2.mbus);
-    memset(&m.mad2.keypad, 0xB1, sizeof m.mad2.keypad);
-    memset(&m.mad2.flash, 0xB2, sizeof m.mad2.flash);
-    memset(&m.mad2.display, 0xB3, sizeof m.mad2.display);
-    memset(&m.mad2.ccont, 0xB4, sizeof m.mad2.ccont);
-    memset(&m.mad2.rtc, 0xB5, sizeof m.mad2.rtc);
-    memset(&m.mad2.wdt, 0xB6, sizeof m.mad2.wdt);
-    memset(&m.mad2.sim, 0xB7, sizeof m.mad2.sim);
-    memset(&m.native_d2m, 0xC0, sizeof m.native_d2m);
-    memset(&m.mdi_gsm, 0xC1, sizeof m.mdi_gsm);
-    memset(&m.diag, 0xD1, sizeof m.diag);
-    m.runtime_identity.has_msid = 1u;
-    m.runtime_identity.msid[0] = 0x83u;
-    m.runtime_identity.msid[12] = 0x5Au;
-    m.runtime_identity.has_cobba_serial = 1u;
-    m.runtime_identity.cobba_serial[3] = 0xC3u;
-    m.mad2.rtc_mono = 0x1122334455667788ull;
-    m.mad2.verbose = 7;
-    m.mad2.t0.matches = 23;
-    m.mad2.power_off = 1;
-    m.mad2.irq_pending = 0x5Au;
-    m.mad2.fiq_pending = 0xA5u;
-    mach_machine_pod(&m, pod);
-}
+#include "test_snapshot_machine.h"
 
 // Only the UART prefix belongs to the handset. The card has its own schema.
-#define MCORE_BYTES (sizeof(Dct3Machine) - sizeof(SimState) + offsetof(SimState, card))
+#define MCORE_BYTES (offsetof(Dct3Machine, mcu_mdi_trace) - sizeof(SimState) + offsetof(SimState, card))
 
 static void test_mad2_comp_registry(void) {
     // Structural registry: 11 components (MCORE + 10 owned structs), MAD2
     // one version per schema. Lengths track the live structs — see the
     // layout-change contract above.
-    assert(MACHSNAP_VERSION == 20u); // serial EEPROM programming
+    assert(MACHSNAP_VERSION == 23u); // independent watchdogs
     assert(MACHSNAP_MAD2_NCOMP == 11u);
-    assert(MACHSNAP_MAD2_VER == 13u);
+    assert(MACHSNAP_MAD2_VER == 16u);
     size_t expect = 16 + MCORE_BYTES
         + 16 + sizeof(((Dct3Machine*)0)->mad2.mbus)
         + 16 + sizeof(((Dct3Machine*)0)->mad2.keypad)
@@ -349,6 +239,9 @@ static void test_mad2_comp_roundtrip(void) {
     Dct3Machine pod;
     memset(&pod, 0xA5, sizeof pod);
     canary_machine(&pod);
+    const uint64_t now = pod.mad2.rtc_mono;
+    wdt_init(&pod.mad2.wdt, now - DCT3_ARM_HZ, false);
+    wdt_write_mad(&pod.mad2.wdt, now, 8);
     assert(pod.dsp_composition == 0);
     assert(pod.cobba_rf.rf_master_service_qs == 0);
     assert(pod.dsp_svc_magic == 0 && !pod.dsp_svc_valid && !pod.dsp_svc_mem);
@@ -361,13 +254,23 @@ static void test_mad2_comp_roundtrip(void) {
     assert(n > MCORE_BYTES);
     uint8_t* buf = malloc(n);
     assert(buf);
+    assert(!pod.mcu_mdi_trace.valid);
+    pod.mcu_mdi_trace = (MdiTrace){ .snd_tail = 7, .valid = 1 };
     assert(mach_mad2_comp_pack(&pod, buf, n) == n);
+    pod.mcu_mdi_trace = (MdiTrace){0};
     assert(mach_mad2_comp_pack(&pod, buf, n - 1) == 0);   // short cap
     assert(mach_mad2_comp_pack(&pod, NULL, n) == 0);
     Dct3Machine out;
-    memset(&out, 0, sizeof out);
+    memset(&out, 0x55, sizeof out);
     assert(mach_mad2_comp_unpack(&out, buf, n) == 0);
-    assert(memcmp(&out, &pod, sizeof pod) == 0);   // MCORE + overlays exact
+    assert(memcmp(&out, &pod, sizeof pod) == 0);   // MCORE exact, host trace clear
+    WdtState restored = out.mad2.wdt;
+    assert(wdt_advance(&restored, now + 8u * DCT3_ARM_HZ - 1) == WDT_NONE);
+    assert(wdt_advance(&restored, now + 8u * DCT3_ARM_HZ) == WDT_MAD);
+    restored = out.mad2.wdt;
+    wdt_write_mad(&restored, now, MAD_WDT_OFF);
+    assert(wdt_advance(&restored, now + 31u * DCT3_ARM_HZ - 1) == WDT_NONE);
+    assert(wdt_advance(&restored, now + 31u * DCT3_ARM_HZ) == WDT_CCONT);
     // Unknown trailing component skips forward-compatibly.
     size_t n2 = n + 16 + 4;
     uint8_t* buf2 = malloc(n2);
@@ -816,7 +719,7 @@ static void prepare_snapshot_capture(CobbaRfState *state, uint32_t frame)
     CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(state);
     cobba_rf_arm_xcch(&cobba_owner4);
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(state);
-    cobba_rf_master_cycle(&cobba_owner5, (capture_qs - 17u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner5, (capture_qs - 17u) * 12u);
     CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(state);
     CobbaRfLatchResult result = cobba_rf_latch_frame_capture(
         &cobba_owner6, cfg.arfcn, geometry);
@@ -863,17 +766,14 @@ static void test_cobba_capture_armed_snapshot_lifecycle(void)
     assert(cobba_rf_snapshot_save(after_arm, buf, size) == (int)size);
     cobba_rf_state_init(after_arm_restored);
     assert(cobba_rf_snapshot_load(after_arm_restored, buf, size, false) == 0);
-    cobba_rf_latched_capture_setup_invalidate(after_arm_restored);
-    CobbaRfOwner cobba_owner3 =
-        cobba_rf_owner_from_state(after_arm_restored);
+    CobbaRfOwner restored = cobba_rf_owner_from_state(after_arm_restored);
+    cobba_rf_latched_capture_setup_invalidate(&restored);
     assert(cobba_rf_latch_frame_capture(
-               &cobba_owner3, 1u, (GsmRadioCaptureGeometry){ 8u, 8u, 0u }) ==
+               &restored, 1u, (GsmRadioCaptureGeometry){ 8u, 8u, 0u }) ==
            COBBA_RF_LATCH_PUBLISHED);
-    CobbaRfOwner cobba_owner4 =
-        cobba_rf_owner_from_state(after_arm_restored);
-    assert(strcmp(cobba_rf_latched_capture_setup_arm_reason(&cobba_owner4),
+    assert(strcmp(cobba_rf_latched_capture_setup_arm_reason(&restored),
                   "already-armed") == 0);
-    assert(cobba_rf_latched_capture_setup_arm(&cobba_owner4) == 0);
+    assert(cobba_rf_latched_capture_setup_arm(&restored) == 0);
 
     unsetenv("DSP54_RF_BTS");
     unsetenv("DSP54_RFMODEL");
@@ -1010,6 +910,8 @@ static void test_replay_cursor_machine_snapshot(void) {
     dct3_core_destroy(core);
 }
 
+void test_snapshot_integrity(const char *path, DCT3Core *core, Dct3Machine *machine);
+
 static void test_flash_pending_machine_snapshot(void) {
     char path[256];
     snapsec_tmp_path(path, sizeof path);
@@ -1067,6 +969,7 @@ static void test_flash_pending_machine_snapshot(void) {
     assert(core->ram[addr] == 0x12 && core->ram[addr + 1u] == 0x34);
     assert(machine->mad2.flash.eeprom_generation == committed);
     assert(!machine->mad2.flash.busy);
+    test_snapshot_integrity(path, core, machine);
     unlink(path);
     machine_active_dsp(machine)->destroy(machine->mad2.dsp_backend);
     unsetenv("DSP54_COSIM");
@@ -1338,7 +1241,14 @@ static void test_jedec_machine_snapshot(void) {
     flash_write(st, core->ram, DCT3_RAM_MASK, a, 0xaa, 2);
     assert(st->jedec_step && machsnap_write(path, core, machine, 95) == 0);
     flash_write(st, core->ram, DCT3_RAM_MASK, base, 0xf0, 2);
-    assert(!st->jedec_step && machsnap_load(path, core, machine) == 95);
+    /* Same ID, different sector map. Do not resume the saved unlock step
+     * on the 39-sector revision of the 40-sector device. */
+    assert(!st->jedec_step);
+    st->geo.revision = NOR_REV_16X4A;
+    assert(machsnap_load(path, core, machine) == -1);
+    assert(st->geo.revision == NOR_REV_16X4A && !st->jedec_step);
+    st->geo.revision = NOR_REV_16X4;
+    assert(machsnap_load(path, core, machine) == 95);
     flash_write(st, core->ram, DCT3_RAM_MASK, b, 0x55, 2);
     flash_write(st, core->ram, DCT3_RAM_MASK, a, 0xa0, 2);
     core->ram[base] = core->ram[base + 1] = 0xff;
@@ -1528,6 +1438,8 @@ int main(void) {
     test_loader_rejects_noncurrent();
     test_arm_roundtrip();
     test_mad2_rebind();
+    test_bus_observer_rebind();
+    test_rtc_second_rebind();
     test_mad2_comp_registry();
     test_mad2_comp_roundtrip();
     test_mad2_comp_reject();

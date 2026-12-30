@@ -396,6 +396,28 @@ static int submit_validate_address(const GsmSmsSubmit *sms)
     return GSM_SMS_OK;
 }
 
+int gsm_sms_submit_destination(const GsmSmsSubmit *sms, char *out, size_t out_cap)
+{
+    if (!sms || !out)
+        return GSM_SMS_BAD_ARGUMENT;
+    int rc = submit_validate_address(sms);
+    if (rc != GSM_SMS_OK)
+        return rc;
+
+    size_t prefix = (sms->da_toa & 0x70u) == 0x10u;
+    if (out_cap <= prefix + sms->da_digits)
+        return GSM_SMS_TOO_LARGE;
+    if (prefix)
+        out[0] = '+';
+    for (size_t i = 0; i < sms->da_digits; ++i) {
+        uint8_t octet = sms->da[i / 2u];
+        unsigned digit = (i & 1u) ? octet >> 4 : octet & 0x0fu;
+        out[prefix + i] = (char)('0' + digit);
+    }
+    out[prefix + sms->da_digits] = '\0';
+    return GSM_SMS_OK;
+}
+
 static int submit_validate_first_octet(uint8_t first_octet)
 {
     uint8_t vpf;

@@ -386,6 +386,18 @@ int cosim_console_bind_machine(CosimConsole *console,
     return 1;
 }
 
+/* Retire both observer chains together. The next retry must use the
+ * same handset unless the caller explicitly binds a different machine. */
+static void console_suspend_monitor(CosimConsole *console)
+{
+    struct Dct3Machine *machine = console->machine;
+    if (console->attached || (console->rx_monitor && console->rx_monitor->rf) ||
+        (console->tx_monitor && tx_event_monitor_owner(console->tx_monitor))) {
+        cosim_console_detach(console);
+        console->machine = machine;
+    }
+}
+
 int cosim_console_try_attach(CosimConsole *console)
 {
     Dsp54BridgeCtx *bridge;
@@ -422,28 +434,28 @@ int cosim_console_try_attach(CosimConsole *console)
     bridge = (Dsp54BridgeCtx *)console->machine->mad2.dsp_backend;
     if (!bridge || !bridge->dsp)
         return 0;
-    /* Backend reset invalidates the DSP sidecar and clears the monitor's
-     * observer context.  Rebind the caller-owned RX monitor first so the
-     * bridge attach precondition (`observer->rf == rf_owner`) is restored;
-     * this also makes retries after a partially completed reset safe. */
-    if (!console->rx_monitor || !bridge->tick_svc.radio.rf)
+    /* A radio can be removed or replaced without replacing the core.
+     * The TX monitor always belongs to the selected machine. Only accept
+     * RX from the very same device, including on the fast retry path. */
+    DspRadioPort expected = {0};
+    cobba_rf_bind_radio(&expected, &console->machine->cobba_rf);
+    if (!dsp_radio_same_binding(&bridge->tick_svc.radio, &expected)) {
+        console_suspend_monitor(console);
         return 0;
-    tx_iq_observer = NULL;
-    tx_monitor = NULL;
-    if (monitor_active) {
-        if (!console_tx_iq_storage_enable(console))
-            return 0;
-        if (!cobba_rf_monitor_tx_iq_enabled(console->rx_monitor) &&
-            !cobba_rf_monitor_set_tx_iq_enabled(console->rx_monitor, 1))
-            return 0;
-        tx_iq_observer = cobba_rf_monitor_tx_iq_observer(console->rx_monitor);
-        tx_monitor = console->tx_monitor;
     }
-    if (console->rx_monitor->rf != bridge->tick_svc.radio.rf)
-        cobba_rf_monitor_detach(console->rx_monitor);
-    if (!cobba_rf_monitor_attach(console->rx_monitor,
-                                 bridge->tick_svc.radio.rf))
+    if (console->attached &&
+        (console->binding.bridge != bridge || console->binding.dsp != bridge->dsp ||
+         console->binding.rf_owner != &console->machine->cobba_rf)) {
+        /* Only the core changed. Keep already queued handset samples. */
+        dsp54_rf_monitor_detach(&console->binding);
+        (void)cobba_rf_monitor_set_tx_iq_observer_attached(console->rx_monitor, 0);
+        console->attached = 0u;
+    }
+    if (!cosim_console_bind_machine(console, console->machine))
         return 0;
+    tx_iq_observer = monitor_active
+        ? cobba_rf_monitor_tx_iq_observer(console->rx_monitor) : NULL;
+    tx_monitor = monitor_active ? console->tx_monitor : NULL;
     if (console->attached && console->binding.bridge == bridge &&
         console->binding.dsp == bridge->dsp &&
         console->binding.tx_monitor == tx_monitor &&
@@ -454,15 +466,8 @@ int cosim_console_try_attach(CosimConsole *console)
                 console->rx_monitor, 1);
         return 1;
     }
-    if (console->attached &&
-        (console->binding.bridge != bridge ||
-         console->binding.dsp != bridge->dsp)) {
-        dsp54_rf_monitor_detach(&console->binding);
-        (void)cobba_rf_monitor_set_tx_iq_observer_attached(
-            console->rx_monitor, 0);
-    }
     console->attached = dsp54_rf_monitor_attach_with_tx_iq(
-        bridge, bridge->dsp, bridge->tick_svc.radio.rf, &console->binding,
+        bridge, bridge->dsp, &console->machine->cobba_rf, &console->binding,
         &console->rx_monitor->observer_context, tx_monitor,
         tx_iq_observer) ? 1u : 0u;
     if (console->attached && tx_iq_observer &&
@@ -504,19 +509,12 @@ void cosim_console_detach(CosimConsole *console)
 
 void cosim_console_set_enabled(CosimConsole *console, int enabled)
 {
-    struct Dct3Machine *machine;
-
     if (!console)
         return;
     if (!enabled) {
         if (console->preclock_direct_count_enabled ||
             console->producer_observation_enabled) {
-            machine = console->machine;
-            if (console->attached ||
-                (console->rx_monitor && console->rx_monitor->rf) ||
-                (console->tx_monitor &&
-                 tx_event_monitor_owner(console->tx_monitor)))
-                cosim_console_detach(console);
+            console_suspend_monitor(console);
             console->enabled = 0u;
             console->monitor_enabled = 0u;
             if (console->rx_monitor) {
@@ -528,9 +526,8 @@ void cosim_console_set_enabled(CosimConsole *console, int enabled)
             if (console->tx_monitor)
                 tx_event_monitor_enable(console->tx_monitor, 0);
             console_tx_iq_storage_disable(console);
-            console->machine = machine;
-            if (machine)
-                (void)cosim_console_bind_machine(console, machine);
+            if (console->machine)
+                (void)cosim_console_bind_machine(console, console->machine);
             (void)cosim_console_try_attach(console);
             return;
         }
@@ -566,17 +563,7 @@ void cosim_console_set_enabled(CosimConsole *console, int enabled)
             (void)cosim_console_bind_machine(console, console->machine);
         (void)cosim_console_try_attach(console);
     } else {
-        /* The runtime policy can be refreshed while the frontend remains
-         * enabled. Retire observers while keeping machine identity for a
-         * later opt-in transition. */
-        if (console->attached ||
-            (console->rx_monitor && console->rx_monitor->rf) ||
-            (console->tx_monitor &&
-             tx_event_monitor_owner(console->tx_monitor))) {
-            struct Dct3Machine *machine = console->machine;
-            cosim_console_detach(console);
-            console->machine = machine;
-        }
+        console_suspend_monitor(console);
         if (console->rx_monitor)
             (void)cobba_rf_monitor_set_tx_iq_enabled(console->rx_monitor, 0);
         console_tx_iq_storage_disable(console);

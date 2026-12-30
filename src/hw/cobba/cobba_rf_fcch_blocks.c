@@ -5,12 +5,6 @@
 
 #include "mad2/cobba.h"
 
-static int fcch_physical_source(uint8_t source)
-{
-    return source == COBBA_RF_SAMPLE_SOURCE_FIFO ||
-           source == COBBA_RF_SAMPLE_SOURCE_CAPTURE;
-}
-
 static int fcch_block_was_just_fed(
     const CobbaRadioFcchSignal *signal, uint64_t first_qs,
     uint32_t capture_epoch, uint32_t source_block, uint16_t arfcn,
@@ -25,11 +19,10 @@ static int fcch_block_was_just_fed(
         signal->last_sample_source == source;
 }
 
-static int fcch_feed_complete_block(
+int cobba_rf_fcch_feed_hidden_block(
     CobbaRadioAcquisition *acquisition,
     const struct CobbaRfSampleResult *samples, unsigned count,
-    uint32_t current_capture_epoch, uint32_t current_fifo_generation,
-    const CobbaRfFcchTraceCoordinate *coordinate)
+    uint32_t current_capture_epoch, uint32_t current_fifo_generation)
 {
     CobbaRadioFcchSignal *signal;
     uint64_t first_qs;
@@ -60,17 +53,14 @@ static int fcch_feed_complete_block(
                                    : current_capture_epoch) != capture_epoch ||
             (sample->source_block ? sample->source_block
                                   : current_fifo_generation) != source_block ||
-            (sample->lane != 'I' && sample->lane != 'Q') ||
-            cobba_rf_fcch_sample_eligibility_reason(sample) !=
-                COBBA_RF_FCCH_ELIGIBILITY_NONE)
+            !cobba_rf_fcch_sample_eligible(sample))
             return 0;
     }
     if (!fcch_block_was_just_fed(signal, first_qs, capture_epoch,
                                  source_block, arfcn, source)) {
         for (unsigned i = 0; i < count; ++i)
-            cobba_rf_fcch_feed_at(acquisition, &samples[i],
-                                  current_capture_epoch,
-                                  current_fifo_generation, coordinate);
+            cobba_rf_fcch_feed(acquisition, &samples[i],
+                               current_capture_epoch, current_fifo_generation);
     }
     signal = &acquisition->fcch_signal;
     signal->hidden_feed_first_qs = first_qs;
@@ -82,15 +72,6 @@ static int fcch_feed_complete_block(
     signal->hidden_feed_source = source;
     signal->hidden_feed_mask = UINT32_MAX;
     return 1;
-}
-int cobba_rf_fcch_feed_hidden_block(
-    CobbaRadioAcquisition *acquisition,
-    const struct CobbaRfSampleResult *samples, unsigned count,
-    uint32_t current_capture_epoch, uint32_t current_fifo_generation,
-    const CobbaRfFcchTraceCoordinate *coordinate)
-{
-    return fcch_feed_complete_block(acquisition, samples, count,
-        current_capture_epoch, current_fifo_generation, coordinate);
 }
 
 int cobba_rf_fcch_retire_hidden_block(
@@ -135,8 +116,7 @@ int cobba_rf_fcch_validate_physical_source(
      * that block and must remain queryable before P27 consumes it. */
     if (!fcch_holdover_source_metadata_valid(
             signal, (uint8_t)source, source_arfcn, source_qs,
-            owner_epoch, counter_epoch, 32u,
-            "holdover-producer-rebind", NULL))
+            owner_epoch, counter_epoch, 32u))
         return 0;
     signal->holdover_validation_owner_epoch = owner_epoch;
     signal->holdover_validation_counter_epoch = counter_epoch;

@@ -319,7 +319,9 @@ static void test_rp_error(void)
      * Unknown values remain negative results, including zero. */
     for (unsigned direction=4u;direction<=5u;++direction) {
         for (unsigned cause=0u;cause<128u;++cause) {
-            in=(GsmSmsRpError){(uint8_t)direction,0x5au,(uint8_t)cause};
+            in = (GsmSmsRpError){
+                .mti = (uint8_t)direction, .mr = 0x5au, .cause = (uint8_t)cause
+            };
             assert(gsm_sms_rp_error_encode(&in,wire,sizeof wire,&n)==GSM_SMS_OK);
             assert(n==4u && wire[3]==cause);
             assert(gsm_sms_rp_error_decode(wire,n,&out)==GSM_SMS_OK && out.cause==cause);
@@ -329,6 +331,43 @@ static void test_rp_error(void)
             assert(gsm_sms_rp_error_encode(&in,wire,sizeof wire,&n)==GSM_SMS_INVALID);
         }
     }
+}
+
+static void test_submit_destination(void)
+{
+    GsmSmsSubmit sms = { .da_digits = 5, .da_toa = 0x81, .da_len = 3,
+                         .da = { 0x21, 0x43, 0xf5 } };
+    char number[22];
+    assert(gsm_sms_submit_destination(&sms, number, 6u) == GSM_SMS_OK);
+    assert(!strcmp(number, "12345"));
+    sms.da_toa = 0x91;
+    assert(gsm_sms_submit_destination(&sms, number, 7u) == GSM_SMS_OK);
+    assert(!strcmp(number, "+12345"));
+
+    sms.da_digits = 20u;
+    sms.da_len = 10u;
+    memset(sms.da, 0x80, sms.da_len);
+    assert(gsm_sms_submit_destination(&sms, number, sizeof number) == GSM_SMS_OK);
+    assert(!strcmp(number, "+08080808080808080808"));
+    assert(gsm_sms_submit_destination(&sms, number, sizeof number - 1u) == GSM_SMS_TOO_LARGE);
+    assert(gsm_sms_submit_destination(&sms, number, 0u) == GSM_SMS_TOO_LARGE);
+    assert(gsm_sms_submit_destination(NULL, number, sizeof number) == GSM_SMS_BAD_ARGUMENT);
+    assert(gsm_sms_submit_destination(&sms, NULL, 0u) == GSM_SMS_BAD_ARGUMENT);
+    sms.da_toa = 0xd0;
+    assert(gsm_sms_submit_destination(&sms, number, sizeof number) == GSM_SMS_UNSUPPORTED);
+    sms.da_toa = 0x81;
+    sms.da[1] = 0xf1; /* filler before the end */
+    assert(gsm_sms_submit_destination(&sms, number, sizeof number) == GSM_SMS_INVALID);
+    sms.da[1] = 0xa1;
+    assert(gsm_sms_submit_destination(&sms, number, sizeof number) == GSM_SMS_INVALID);
+    sms.da[1] = 0x1a;
+    assert(gsm_sms_submit_destination(&sms, number, sizeof number) == GSM_SMS_INVALID);
+    sms.da[1] = 0x80;
+    sms.da_digits = 19u; /* missing filler */
+    assert(gsm_sms_submit_destination(&sms, number, sizeof number) == GSM_SMS_INVALID);
+    sms.da_len = 9u;
+    assert(gsm_sms_submit_destination(&sms, number, sizeof number) == GSM_SMS_INVALID);
+    assert(!strcmp(number, "+08080808080808080808"));
 }
 
 static void test_submit(void)
@@ -689,6 +728,7 @@ int main(void)
     test_deliver();
     test_rp_error();
     test_rp_result_options();
+    test_submit_destination();
     test_submit();
     test_udh_pdu();
     test_submit_class1_picture();

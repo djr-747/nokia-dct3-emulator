@@ -18,15 +18,16 @@ void timed_output_test_clock(Dsp54BridgeCtx *c, uint64_t rtc_mono)
 int test_deliver_rom6_receiver(Dsp54BridgeCtx *c)
 {
     Dsp54Rom6SynthResult result;
+    c54x_port_write(c, 0x0Cu, 0x0030u);
     if (dsp54_rf_synth_timed_output_apply(c, 0x0100u, 0x0C22u, 0x4A80u,
                                          &result) != 1)
         return 0;
     if (dsp54_rf_synth_timed_output_apply(c, 0x0100u, 0x48C8u, 0x4400u,
                                          &result) != 1)
         return 0;
-    return result.status == DSP54_ROM6_SYNTH_RESOLVED &&
-           result.channel == 1u && c->tick_svc.radio.rf &&
-           c->tick_svc.radio.rf->handset.synth_arfcn == 1u;
+    DspRadioReceiver rx;
+    return result.status == DSP54_ROM6_SYNTH_RESOLVED && result.channel == 1u &&
+           dsp_radio_read_receiver(&c->tick_svc.radio, &rx) && rx.channel == 1u;
 }
 
 /* Deliver one complete ROM6 word pair only at its real P04 compare. This
@@ -75,10 +76,12 @@ static void rom6_unresolved_p27_child(int unknown_gain)
     c->tick_svc.radio.dsp_image_protocol =
         (uint8_t)DSP54_RF_PROTOCOL_ROM6;
     dsp54_bridge_activate_ctx(c);
-    rf = c->tick_svc.radio.rf;
+    rf = bridge_test_radio(c);
     if (!rf)
         _exit(2);
 
+    /* Exercise malformed commands on a live digitiser. */
+    c54x_port_write(c, 0x0Cu, 0x0030u);
     if (unknown_gain) {
         if (!test_deliver_rom6_tuple_p04(c, 0x48C8u, 0x4400u, 1200u) ||
             !test_deliver_rom6_tuple_p04(c, 0x0C22u, 0x4A80u, 1250u) ||
@@ -275,7 +278,7 @@ static void test_rom6_timed_output_bridge_contracts(void)
     c->selected_image_protocol_valid = 1u;
     c->tick_svc.radio.dsp_image_protocol =
         (uint8_t)DSP54_RF_PROTOCOL_ROM6;
-    rf = c->tick_svc.radio.rf;
+    rf = bridge_test_radio(c);
     CHECK(rf != NULL);
     if (!rf)
         goto cleanup;
@@ -682,11 +685,11 @@ static void test_rom6_timed_output_bridge_contracts(void)
         CobbaRfOwner owner;
         uint32_t generation = rf->handset.fifo_block_generation;
         unsigned i;
+        owner = cobba_rf_owner_from_state(rf);
         CHECK(dsp54_bridge_rf_produce_window(
-                  rf, COBBA_RF_ARFCN_NO_MATCH, 0u,
+                  &owner, COBBA_RF_ARFCN_NO_MATCH, 0u,
                   DSP54_RF_PRODUCER_TRIGGER_FRAME_EDGE) ==
               DSP54_RF_PRODUCER_PHYSICAL);
-        owner = cobba_rf_owner_from_state(rf);
         CHECK(cobba_rf_fifo_count(&owner) == 32u);
         CHECK(rf->handset.fifo_block_generation == generation + 1u);
         for (i = 0u; i < 32u; ++i) {
@@ -869,8 +872,8 @@ static void test_rom6_timed_output_bridge_contracts(void)
         CHECK(dsp54_bridge_requests_assert(c, request_now, 0x0008u) == 0u);
         CHECK(c->requests.pending == 0x0008u);
         line_before = c->requests.line;
-        cmdlevel_edges_before = c->cmdlevel_edges;
-        dspint_edges_before = c->dspint_edges;
+        cmdlevel_edges_before = c->trace.cmdlevel_edges;
+        dspint_edges_before = c->trace.dspint_edges;
         fiq2_before = (uint8_t)(mach.mad2.fiq_pending & 0x02u);
 
         dsp54_bridge_rf_counter_init(&c->rf_frame_counter);
@@ -932,8 +935,8 @@ static void test_rom6_timed_output_bridge_contracts(void)
         CHECK(c->rf_block_generation == rf_block_generation_before);
         CHECK(c->requests.pending == 0x0008u);
         CHECK(c->requests.line == line_before);
-        CHECK(c->cmdlevel_edges == cmdlevel_edges_before);
-        CHECK(c->dspint_edges == dspint_edges_before);
+        CHECK(c->trace.cmdlevel_edges == cmdlevel_edges_before);
+        CHECK(c->trace.dspint_edges == dspint_edges_before);
         CHECK((mach.mad2.fiq_pending & 0x02u) == fiq2_before);
 
         /* P30=0 did not poison retained staging or the next valid target 0. */
@@ -1003,7 +1006,7 @@ static void test_rom6_timed_output_bridge_contracts(void)
             c4->selected_image_protocol =
                 (uint8_t)DSP54_RF_PROTOCOL_ROM4;
             c4->selected_image_protocol_valid = 1u;
-            rf4 = c4->tick_svc.radio.rf;
+            rf4 = bridge_test_radio(c4);
             CHECK(rf4 != NULL);
             dsp54_bridge_rf_counter_init(&c4->rf_frame_counter);
             dsp54_bridge_timed_output_init(&c4->timed_output);
@@ -1066,7 +1069,7 @@ static void test_summa_retained_compare(void)
     c->selected_image_protocol = mach.dsp_image.protocol;
     c->selected_image_protocol_valid = 1u;
     CHECK(dsp54_bridge_summa_selected(c));
-    CobbaRfState *rf = c->tick_svc.radio.rf;
+    CobbaRfState *rf = bridge_test_radio(c);
     rf->radio.on = 1u;
     rf->handset.synth_arfcn = COBBA_RF_ARFCN_UNTUNED;
     dsp54_bridge_rf_counter_init(&c->rf_frame_counter);

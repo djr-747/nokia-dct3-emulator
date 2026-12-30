@@ -8,9 +8,6 @@
 /* Per-machine threaded runtime. Heap-owned; the machine holds only an
  * opaque pointer (Dct3Machine.domain_rt) that snapshots never copy and
  * warm-reboot/teardown detach explicitly. */
-enum { DOMAIN_PARALLEL_RECHECK, DOMAIN_PARALLEL_BLOCKED,
-       DOMAIN_PARALLEL_ALLOWED };
-
 typedef struct DspDomainRun {
     struct Dct3Machine *mach;
     void *ctx;                 /* bound by main while worker is parked */
@@ -26,6 +23,9 @@ typedef struct DspDomainRun {
     int threaded;
     int requested_threaded;
     int request_pending;
+    /* Shared read-only during a run of parallel grants. Keep clear of
+     * both the issuer writes and the executor's services_base.clock. */
+    int services_valid;
     /* T5b: worker->main timestamped IRQ/FIQ edges. The worker never
      * mutates Mad2 interrupt state directly; main applies the edges
      * at grant completion, the same admission point as inline. */
@@ -72,8 +72,7 @@ typedef struct DspDomainRun {
     /* Highest published sequence, or the issuer's completed sequence
      * while it owns the parked worker. Waits and handoffs reconcile it. */
     uint64_t issue_published;
-    /* Main-owned parked configuration admission, never serialized. */
-    uint64_t parallel_memory;
+    uint64_t quiet_retry_at;
     /* F1: emulated time captured when each tick was issued, one slot
      * per issued sequence (ring; outstanding issues are capped below
      * the ring size, so a pending tick's stamp is never overwritten).
@@ -115,7 +114,6 @@ typedef struct DspDomainRun {
     /* Bindings are composed while parked. Only the executor updates clock
      * at admission, with the captured stamp and pre-increment step count. */
     unsigned char services_padding[64];
-    uint64_t services_valid;
     DspTickServices services_base;
     /* Lifecycle-bound completion owner; append without moving hot fields. */
     DspDomainServiceFn after_tick_service;
@@ -125,7 +123,9 @@ typedef struct DspDomainRun {
     DspDomainPlaybackSampleFn codec_playback_publish;
     DspDomainPlaybackCommitFn codec_playback_commit;
     uint64_t codec_playback_frontier;
-    uint64_t quiet_retry_at;
+    /* Paired origins, immutable while parallel grants are outstanding. */
+    uint64_t first_mcu_step;
+    uint64_t first_grant;
 } DspDomainRun;
 
 #endif

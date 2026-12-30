@@ -332,8 +332,8 @@ DspBootRadioAction dsp_boot_radio_rom4_scan_advance(DspBootRadio *radio, uint64_
             const uint16_t channel = probe ? radio->rom4_fcch.channel : next;
             if (!probe)
                 radio->rom4_power = (DspBootRom4Power){ .arfcn = channel, .gain = ROM4_START_GAIN };
-            action.effect = (Dsp54Rom6RxEffect){
-                .kind = DSP54_ROM6_RX_EFFECT_TUNE,
+            action.effect = (DspRadioRxEffect){
+                .kind = DSP_RADIO_RX_TUNE,
                 .channel = channel,
             };
             radio->rom4_phase = probe ? ROM4_PROBE_OPEN : ROM4_SCAN_OPEN;
@@ -494,28 +494,37 @@ uint16_t dsp_boot_radio_rom4_scan_best(const DspBootRadio *radio)
     return scan_channel(radio, best);
 }
 
-bool dsp_boot_radio_rom4_scan_selected(const DspBootSearch *search, uint16_t channel)
+/* 1A can request a saved carrier before the first power sweep. Bits
+ * 0..123 cover GSM 900, 124..127 are reserved and 128 starts at 512.
+ * PCS firmware also sets flags outside its channel range. Count only
+ * in-band bits for that mode, including on the post-sweep selection. */
+uint16_t dsp_boot_radio_rom4_probe_channel(const DspBootSearch *search)
 {
-    unsigned bit;
-    if (search->rom4.control == 0x10u && channel <= DSP_BOOT_ROM4_GSM900_CHANNELS) {
-        bit = channel - 1u;
-    } else if (search->rom4.control == 0x20u && rom6_dcs_channel(channel)) {
-        /* The imported bitmap includes the threshold word. In the
-         * 32-word imported view, ARFCN 512 occupies bit 128. */
-        bit = channel - ROM4_DCS_SCAN_FIRST + 128u;
-    } else if (search->rom4.control == 0x40u && channel >= ROM4_DCS_SCAN_FIRST &&
-               channel < ROM4_DCS_SCAN_FIRST + ROM4_PCS_SWEEP_CHANNELS) {
-        bit = channel - ROM4_DCS_SCAN_FIRST + ROM4_PCS_BITMAP_BASE;
-        /* Only the PCS carrier range forms the bitmap for this request. */
-        for (unsigned i = ROM4_PCS_BITMAP_BASE;
-             i < ROM4_PCS_BITMAP_BASE + ROM4_PCS_SWEEP_CHANNELS; ++i)
-            if (i != bit && (search->rom4.bitmap[31u - i / 16u] & (1u << (i % 16u))))
-                return false;
-    } else {
-        return false;
+    const unsigned mode = search->rom4.control;
+    if (mode != 0x40u && search->rom4.channels != 1u)
+        return 0;
+
+    unsigned first = 0, end;
+    switch (mode) {
+    case 0x10: end = DSP_BOOT_ROM4_GSM900_CHANNELS; break;
+    case 0x20: first = ROM4_HIGH_BITMAP_BASE; end = first + ROM4_DCS_SWEEP_CHANNELS; break;
+    case 0x40: first = ROM4_HIGH_BITMAP_BASE; end = first + ROM4_PCS_SWEEP_CHANNELS; break;
+    case 0x80: end = ROM4_HIGH_BITMAP_BASE + ROM4_DCS_SWEEP_CHANNELS; break;
+    default: return 0;
     }
-    return bit < 16u * (sizeof search->rom4.bitmap / sizeof search->rom4.bitmap[0]) &&
-           (search->rom4.bitmap[31u - bit / 16u] & (1u << (bit % 16u)));
+
+    uint16_t channel = 0;
+    for (unsigned bit = first; bit < end; ++bit) {
+        if (!(search->rom4.bitmap[31u - bit / 16u] & (1u << (bit % 16u))))
+            continue;
+        if (channel)
+            return 0;
+        if (bit < DSP_BOOT_ROM4_GSM900_CHANNELS)
+            channel = bit + 1u;
+        else if (bit >= ROM4_HIGH_BITMAP_BASE)
+            channel = ROM4_DCS_SCAN_FIRST + bit - ROM4_HIGH_BITMAP_BASE;
+    }
+    return channel;
 }
 
 #ifdef DSP54_TEST_HOOKS
@@ -595,6 +604,17 @@ bool dsp_boot_rom4_empty_search_contract_test(void)
     dsp_boot_radio_start(&radio, 4, &request, 120u);
     return radio.started && !dsp_boot_radio_rom4_dual_sweep(&radio) &&
            dsp_boot_radio_rom4_probe_active(&radio) && radio.rom4_fcch.channel == 1u;
+}
+
+bool dsp_boot_rom4_saved_carrier_contract_test(const DspBootSearch *search, uint16_t channel)
+{
+    DspBootRadio radio;
+    dsp_boot_radio_init(&radio);
+    dsp_boot_radio_anchor(&radio, 500u);
+    dsp_boot_radio_start(&radio, 4, search, 1000u);
+    return !!radio.started == !!channel && radio.rom4_fcch.channel == channel &&
+           dsp_boot_radio_rom4_probe_active(&radio) == !!channel &&
+           dsp_boot_radio_valid(&radio, 4);
 }
 
 bool dsp_boot_rom4_gsm_selection_contract_test(void)

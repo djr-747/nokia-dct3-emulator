@@ -13,17 +13,16 @@ COMP_HARNESS := \
     src/harness/diagnostics/diag.c \
     src/harness/diagnostics/dsp_mdi_trace.c \
     src/harness/diagnostics/dsp_rom6_csd_trace.c \
-    src/harness/diagnostics/dsp54_sync_probe.c \
     src/harness/difftrace.c \
     src/harness/fault.c \
     src/harness/diagnostics/heap_shadow.c \
     src/harness/runloop.c \
     src/harness/observation.c \
+    src/harness/bus_observe.c \
     src/harness/seccode.c \
     src/harness/telemetry.c \
     src/harness/rf_trace.c \
     src/harness/diagnostics/rf_monitor.c \
-    src/harness/diagnostics/dsp54_rf_signal_join.c \
     src/harness/diagnostics/tx_event_monitor.c \
     src/harness/diagnostics/dsp54_rf_counter_trace.c \
     src/harness/provenance/registration_observer.c \
@@ -180,12 +179,15 @@ COMP_MACHINE := \
     src/machine/warm_reset.c \
     src/machine/dsp_image_selection.c \
     src/machine/dsp_domain.c \
+    src/machine/dsp_domain_clock.c \
     src/machine/dsp_domain_worker.c \
     src/machine/dsp_event_worker.c \
     src/machine/dsp_cold_boot.c \
     src/machine/dsp_cold_radio_reports.c \
     src/machine/dsp_cold_mu4.c \
+    src/machine/dsp_cold_serial.c \
     src/machine/dsp_cold_fbus.c \
+    src/machine/dsp_cold_irda.c \
     src/machine/dsp_cold_runtime.c \
     src/machine/dsp_rom4_gain.c \
     src/machine/dsp_cold_snapshot.c \
@@ -214,6 +216,9 @@ COMP_MACHINE := \
     src/machine/dsp_sync_observer.c \
     src/machine/dsp_transport.c \
     src/machine/charger.c \
+    src/machine/ccont_serial.c \
+    src/machine/audio_accessory.c \
+    src/machine/peripheral_events.c \
     src/machine/scheduler.c
 
 WEBAPP_SRCS := $(COMP_CORE) $(COMP_HARNESS) $(COMP_MAD2) $(COMP_MAD2_DSP) \

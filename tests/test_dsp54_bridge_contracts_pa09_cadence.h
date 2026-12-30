@@ -60,7 +60,7 @@ static void sch_window_child(int pa09_first, int close_at_offset960,
     c->tick_svc.radio.dsp_image_protocol = DSP54_RF_PROTOCOL_ROM6;
     c->tick_svc.radio.rf_topology = DSP54_RF_TOPOLOGY_HAGAR;
     searchdwell_attach_rf(c, 600u);
-    rf = c->tick_svc.radio.rf;
+    rf = bridge_test_radio(c);
     owner = cobba_rf_owner_from_state(rf);
     CHECK(rf != NULL && cobba_rf_enabled(&owner));
     if (!rf) return;
@@ -111,7 +111,7 @@ static void sch_window_child(int pa09_first, int close_at_offset960,
             dsp54_bridge_rf_block_deadline_set(c, now.mono_cycles + 384u);
             now.mono_cycles += 384u;
             now.dsp_steps += 384u;
-            ctsi_rx_block_service(now, rf, DSP54_RF_BLOCK_SERVICE_ASYNC);
+            ctsi_rx_block_service(now, &owner, DSP54_RF_BLOCK_SERVICE_ASYNC);
         }
         dsp54_status(c->dsp, &irq);
         if (block < 30u) {
@@ -290,6 +290,71 @@ typedef enum {
     PA04_AND_PA0F_ALREADY_ARMED
 } RfCompareEdgeCase;
 
+/* CLKMD locks at host clock 24. PA0F is programmed before the lock
+ * for clock 36. A later PORTR must already see the timer request. */
+static void test_pll_slot_edge(bool known, bool single, bool read_mask)
+{
+    Dct3Machine mach;
+    const uint64_t start = 1200u;
+    const unsigned end = 52u;
+    uint8_t program[160] = {
+        0x77, 0x58, 0x30, 0x0e,             /* PLL x4, lock after 12 clocks */
+        0xe8, 0x03,                         /* LD #3,A */
+        0x75, 0xf8, 0x00, 0x08, 0x00, 0x0f  /* PORTW AL,PA0F */
+    };
+    const uint8_t read[] = {0x74, 0xf8, 0x03, 0x01, 0x00, 0x01};
+    unsigned n = 12;
+    if (read_mask) {
+        for (unsigned i = 0; i < 64; ++i, n += 2)
+            program[n] = 0xe8;              /* LD #0,A */
+        memcpy(program + n, read, sizeof read);
+        n += sizeof read;
+    }
+    program[n++] = 0xf6;
+    program[n++] = 0xe1;                    /* IDLE 2 */
+    machine_init(&mach, &model_3310);
+    mach.mad2.mem = calloc(0x100000u, 1);
+    CHECK(mach.mad2.mem != NULL);
+    if (!mach.mad2.mem)
+        return;
+    mach.mad2.mem_mask = 0xfffffu;
+    mad2_dsp_c54x_ensure_init(&mach.mad2);
+    Dsp54BridgeCtx *bridge = mach.mad2.dsp_backend;
+    CHECK(bridge && bridge->dsp);
+    if (!bridge || !bridge->dsp)
+        goto cleanup;
+    mach.mad2.rtc_mono = start;
+    bridge->tick_svc = machine_dsp_tick_services(&mach);
+    CHECK(test_deliver_rom6_receiver(bridge));
+    c54x_port_write(bridge, 0x0eu, 4999u);
+    c54x_port_write(bridge, 0x0du, 0u);
+    c54x_port_write(bridge, 0x01u, 0x0008u);
+    dsp54_fixture_program(bridge->dsp, program, n);
+    dsp54_enable_mad2_clock(bridge->dsp);
+    bridge->dsp_run = 1;
+    bridge->sem.dsp_advanced_cycle = start;
+    DspTickServices svc = bridge->tick_svc;
+    if (known) {
+        svc.clock.rtc_mono = start + 4;
+        c54x_native_tick_fast(bridge, &svc);
+    }
+    do {
+        svc.clock.rtc_mono = single ? svc.clock.rtc_mono + 1 : start + end;
+        c54x_native_tick_fast(bridge, &svc);
+    } while (svc.clock.rtc_mono < start + end);
+    CHECK(!dsp54_halted(bridge->dsp));
+    CHECK(dsp54_elapsed_cycles(bridge->dsp) == 12u + 4u * (end - 24u));
+    CHECK(bridge->sem.host_cycle == start + end);
+    CHECK(bridge->tick_svc.clock.rtc_mono == start + end);
+    CHECK(bridge->rf_frame_counter.fine_matches == 1u);
+    CHECK(bridge->rf_frame_counter.fine_deadline == start + 36u + 60000u);
+    if (read_mask)
+        CHECK(dsp54_data_peek(bridge->dsp, 0x0301u) & 0x0008u);
+cleanup:
+    mad2_dsp_backend_destroy(&mach.mad2, mad2_active_dsp(&mach.mad2));
+    free(mach.mad2.mem);
+}
+
 static void rf_compare_edge_child(unsigned grant_mcu_clocks,
                                   unsigned after_qs_start, RfCompareEdgeCase edge)
 {
@@ -323,7 +388,7 @@ static void rf_compare_edge_child(unsigned grant_mcu_clocks,
         0x74, 0xf8, 0x03, 0x01, 0x00, 0x01  /* PORTR PA01, D:0301 */
     };
     Dct3Machine mach;
-    const uint64_t equality = 1200u;
+    const uint64_t equality = 1200u + TEST_RX_DELAY;
     const uint64_t now = equality + after_qs_start;
 
     setenv("DSP54_COSIM", "1", 1);
@@ -344,11 +409,14 @@ static void rf_compare_edge_child(unsigned grant_mcu_clocks,
     mach.mad2.rtc_mono = now;
     bridge->tick_svc = machine_dsp_tick_services(&mach);
     CHECK(test_deliver_rom6_receiver(bridge));
-    CobbaRfState *rf = bridge->tick_svc.radio.rf;
+    CobbaRfState *rf = bridge_test_radio(bridge);
     CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
     /* Establish count zero at equality from the prior quarter-symbol,
      * before the first DSP clock in any of these grants. */
-    timed_output_test_clock(bridge, equality - GSM_QS_PER_MCU_CYCLE);
+    /* For an existing P09 request, the grant crosses the first block
+     * boundary. For a new P09 write the compare only starts reception. */
+    uint64_t start = edge == PA09_ALREADY_ARMED ? equality - TEST_RX_DELAY : equality;
+    timed_output_test_clock(bridge, start - GSM_QS_PER_MCU_CYCLE);
     c54x_port_write(bridge, 0x0eu, 4999u);
     c54x_port_write(bridge, 0x0du, 4999u);
     c54x_port_write(bridge, 0x03u, 0x0105u);
@@ -377,7 +445,7 @@ static void rf_compare_edge_child(unsigned grant_mcu_clocks,
             c54x_port_write(bridge, 0x0fu, 1u);
     }
     if (edge == PA09_ALREADY_ARMED) {
-        timed_output_test_clock(bridge, equality);
+        timed_output_test_clock(bridge, start);
         c54x_port_write(bridge, 0x09u, 1u);
         dsp54_fixture_program(bridge->dsp, read_before_edge,
                          sizeof read_before_edge);
@@ -410,11 +478,11 @@ static void rf_compare_edge_child(unsigned grant_mcu_clocks,
     CHECK(!dsp54_halted(bridge->dsp));
     CHECK(dsp54_elapsed_cycles(bridge->dsp) == grant_mcu_clocks * 7u / 2u);
     if (grant_mcu_clocks == 2 && (pa04 || pa0f || edge == PA09_ARM_NEXT)) {
-        /* The interrupt is already visible. The second port access still
-         * owes the bus wait. Resume through its issue clock separately. */
+        /* The second port access still owes the bus wait. A new P09
+         * compare cannot have delivered the first block yet. */
         CHECK(dsp54_data_peek(bridge->dsp, 0x0301u) == before_read);
         if (edge == PA09_ARM_NEXT)
-            CHECK(cobba_rf_fifo_count(&owner) == 32u);
+            CHECK(cobba_rf_fifo_count(&owner) == 0u);
         mach.mad2.rtc_mono += 2;
         services = machine_dsp_tick_services(&mach);
         c54x_native_tick_fast(bridge, &services);
@@ -438,17 +506,20 @@ static void rf_compare_edge_child(unsigned grant_mcu_clocks,
     if (grant_mcu_clocks == 1u)
         CHECK(dsp54_insn_count(bridge->dsp) == 1u);
     CHECK(bridge->pa09_compare.generation == 1u);
-    CHECK(bridge->pa09_compare.opportunity_index == 1u);
+    /* A read in the grant that arms P09 cannot consume a future word.
+     * A read before an already armed edge also leaves all 32 words. */
+    bool ready = edge == PA09_ALREADY_ARMED;
+    uint64_t compare = equality + ((ready || edge == PA09_ARM_NEXT) ? 12u : 0u);
+    CHECK(bridge->pa09_compare.opportunity_index == (unsigned)ready);
     CHECK(bridge->pa09_compare.deadline_rtc_mono ==
-          equality + ((edge == PA09_ARM_CURRENT ||
-                       edge == PA09_ARM_WITH_PA04_PENDING) ? 384u : 396u));
-    CHECK(cobba_rf_fifo_count(&owner) == (edge == PA09_ARM_NEXT ? 31u : 32u));
+          compare + (ready ? 384u : TEST_RX_DELAY));
+    CHECK(cobba_rf_fifo_count(&owner) == (ready ? 32u : 0u));
     if (edge == PA09_ARM_WITH_PA04_PENDING)
         CHECK(bridge->timed_output.pending &&
               bridge->timed_output.deadline_rtc_mono == equality + 64u * GSM_QS_PER_MCU_CYCLE);
     Dsp54Status irq;
     dsp54_status(bridge->dsp, &irq);
-    CHECK((irq.ifr_known & irq.ifr & 1u) != 0u);
+    CHECK((irq.ifr_known & 1u) && (irq.ifr & 1u) == (unsigned)ready);
     if (!after_qs_start)
         test_rom6_counter_rewrite_at_equality(&mach, bridge, now);
 
@@ -476,13 +547,10 @@ static void pa09_probe_cadence_child(void)
     uint64_t first_deadline, load_deadline;
     uint64_t busy_deadline, late_deadline, generation;
     unsigned i;
-    int join_expected;
 
     unsetenv("DSP54_ROM6_PA09_COMPARE_PROBE");
     unsetenv("DSP54_ROM6_PA09_CADENCE_PROBE");
     unsetenv("DSP54_ROM6_DESCRIPTOR_ORACLE_FIXTURE");
-    join_expected = getenv("DSP54_FCCH_REQUEST_JOIN") != NULL &&
-                    getenv("DSP54_PRIVATE_OBS") != NULL;
     setenv("DSP54_COSIM", "1", 1);
     memset(&g_hot_env, 0, sizeof g_hot_env);
     g_hot_env.init = 1;
@@ -524,15 +592,11 @@ static void pa09_probe_cadence_child(void)
      * one-shot control. PA09/P0D/P0E may schedule attempts, but must not
      * mutate the ordinary block clock or MCU request latch. */
     searchdwell_attach_rf(c, 600u);
-    rf = c->tick_svc.radio.rf;
+    rf = bridge_test_radio(c);
     owner = cobba_rf_owner_from_state(rf);
     CHECK(rf != NULL && cobba_rf_enabled(&owner));
     if (!rf)
         return;
-    CHECK(test_deliver_rom6_receiver(c));
-    if (join_expected &&
-        c->rf_frame_counter.counter.epoch_generation == 0u)
-        c->rf_frame_counter.counter.epoch_generation = 1u;
     rf->radio.on = 1u;
     rf->handset.rx_enabled = 0u;
     c->tick_svc.radio.dsp_image_protocol =
@@ -547,7 +611,61 @@ static void pa09_probe_cadence_child(void)
     CHECK(rf->radio.on != 0u);
     CHECK((c->port3_latch & 1u) != 0u);
 
-    timed_output_test_clock(c, 1200u);
+    /* 8210 ROM5 and ROM6. P03 and P09 cannot clock blocks while
+     * COBBA is in reset, even if P0C.5 releases the tuner. */
+    timed_output_test_clock(c, 0u);
+    c54x_port_write(c, 0x0Eu, 4999u);
+    c54x_port_write(c, 0x0Du, 0u);
+    c54x_port_write(c, 0x09u, 32u);
+    fifo_generation_before = rf->handset.fifo_block_generation;
+    for (unsigned n = 1; n <= 2; ++n) {
+        c54x_port_write(c, 0x0Cu, n == 1u ? 0u : 0x0020u);
+        first_deadline = TEST_RX_DELAY + n * 32u * GSM_QS_PER_MCU_CYCLE;
+        CHECK(c->pa09_compare.deadline_rtc_mono == first_deadline);
+        timed_output_test_clock(c, first_deadline);
+        now = (Dsp54MachineStamp){ first_deadline, first_deadline };
+        result = dsp54_bridge_pa09_probe_service(c, now, c->sem.host_cycle, &owner);
+        CHECK(result.status == DSP54_RF_PROBE_UNAVAILABLE);
+        CHECK(result.produced_words == 0u && !result.irq_requested);
+        CHECK(c->pa09_compare.pending && !c->pa09_compare.inflight);
+        CHECK(rf->handset.fifo_block_generation == fifo_generation_before);
+        CHECK(cobba_rf_fifo_count(&owner) == 0u);
+        dsp54_status(c->dsp, &irq_status);
+        CHECK(!(irq_status.ifr & 1u));
+    }
+    /* P0C.4 releases the digitiser. There is no P04 command and
+     * hence no tuned RF source. An early read cannot drive the clock. */
+    c54x_port_write(c, 0x0Cu, 0x0010u);
+    CHECK(c54x_port_read(c, 0x27u) == 0u);
+    CHECK(!rf->handset.fifo_clocked && !rf->handset.fifo_count);
+    CHECK(rf->handset.fifo_block_generation == fifo_generation_before);
+    first_deadline += 32u * GSM_QS_PER_MCU_CYCLE;
+    timed_output_test_clock(c, first_deadline);
+    now = (Dsp54MachineStamp){ first_deadline, first_deadline };
+    result = dsp54_bridge_pa09_probe_service(c, now, c->sem.host_cycle, &owner);
+    CHECK(result.status == DSP54_RF_PROBE_PRODUCED);
+    CHECK(result.produced_words == 32u && result.irq_requested);
+    CHECK(result.fifo_generation == fifo_generation_before + 1u);
+    dsp54_status(c->dsp, &irq_status);
+    CHECK(irq_status.ifr & 1u);
+    for (i = 0u; i < 32u; ++i) {
+        unsigned slot = rf->handset.fifo_head % RF_FIFO_WORDS;
+        CHECK(rf->handset.fifo_src_arfcn[slot] == 0xffffu);
+        CHECK(rf->handset.fifo_src_block[slot] == result.fifo_generation);
+        CHECK(c54x_port_read(c, 0x27u) == 0u);
+        CHECK(cobba_rf_last_sample_from_fifo(&owner));
+    }
+    CHECK(!cobba_rf_fifo_count(&owner));
+    dsp54_interrupt_clear(c->dsp, 16u);
+    CHECK(test_deliver_rom6_receiver(c));
+    /* A previous tune cannot bypass a new assertion of reset. */
+    c54x_port_write(c, 0x0Cu, 0x0020u);
+    result = dsp54_bridge_rf_probe_produce(c, &owner, now);
+    CHECK(result.status == DSP54_RF_PROBE_UNAVAILABLE);
+    CHECK(!result.produced_words && !cobba_rf_fifo_count(&owner));
+    c54x_port_write(c, 0x0Cu, 0x0030u);
+
+    timed_output_test_clock(c, 1200u + TEST_RX_DELAY);
     c54x_port_write(c, 0x0Eu, 7u);
     c54x_port_write(c, 0x0Du, 0u);
     generation_before = c->pa09_compare.generation;
@@ -582,6 +700,27 @@ static void pa09_probe_cadence_child(void)
     CHECK((irq_status.ifr & 0x0001u) == 0u);
     /* Cadence accounting is independent of P03 live-edge acquisition. */
     dsp54_bridge_pa09_probe_acquisition_close(c);
+    /* Neither an early visit nor a detached radio at equality consumes
+     * the compare. Rebinding at the same timestamp must publish it once. */
+    {
+        Dsp54MachineStamp early = now;
+        CobbaRfOwner detached = cobba_rf_owner_from_radio(NULL);
+        --early.mono_cycles;
+        result = dsp54_bridge_pa09_probe_service(
+            c, early, c->sem.host_cycle, &owner);
+        CHECK(result.status == DSP54_RF_PROBE_NOT_DUE);
+        result = dsp54_bridge_pa09_probe_service(
+            c, now, c->sem.host_cycle, &detached);
+        CHECK(result.status == DSP54_RF_PROBE_NOT_DUE);
+        CHECK(!result.produced_words && !result.irq_requested);
+        CHECK(c->pa09_compare.pending && !c->pa09_compare.inflight);
+        CHECK(c->pa09_compare.deadline_rtc_mono == first_deadline);
+        CHECK(c->pa09_compare.opportunity_index == 0u);
+        CHECK(rf->handset.fifo_block_generation == fifo_generation_before);
+        CHECK(cobba_rf_fifo_count(&owner) == 0u);
+        dsp54_status(c->dsp, &irq_status);
+        CHECK(!(irq_status.ifr & 1u));
+    }
     result = dsp54_bridge_pa09_probe_service(c, now, c->sem.host_cycle, &owner);
     CHECK(result.status == DSP54_RF_PROBE_PRODUCED);
     CHECK(result.produced_words == 32u && result.irq_requested != 0u);
@@ -614,8 +753,7 @@ static void pa09_probe_cadence_child(void)
      * consumes no DSP INT0. The next grid point is still a fresh opportunity. */
     /* This scheduler contract fixture isolates the ordinary FIFO-busy path
      * from the independently tested measured-phase one-shot lifecycle. */
-    dsp54_bridge_pa09_probe_acquisition_invalidate(
-        c, DSP54_PA09_ORIGIN_LIFECYCLE_EXPLICIT_INVALIDATE);
+    dsp54_bridge_pa09_probe_acquisition_invalidate(c);
     cobba_rf_clock_quiet_block(&owner, 32u);
     CHECK(cobba_rf_fifo_count(&owner) == 32u);
     busy_fifo_generation = rf->handset.fifo_block_generation;
@@ -721,7 +859,7 @@ static void pa09_probe_cadence_child(void)
     CHECK(c->pa09_compare.pending == 0u);
     c->tick_svc = machine_dsp_tick_services(&mach);
     searchdwell_attach_rf(c, 600u);
-    rf = c->tick_svc.radio.rf;
+    rf = bridge_test_radio(c);
     owner = cobba_rf_owner_from_state(rf);
     CHECK(test_deliver_rom6_receiver(c));
     result = dsp54_bridge_pa09_probe_service(c, now, c->sem.host_cycle, &owner);
@@ -824,23 +962,9 @@ static void pa09_probe_cadence_child(void)
         CHECK(schedule_after.active_deadline == schedule_before.active_deadline);
         CHECK(schedule_after.rf_block_generation ==
               schedule_before.rf_block_generation);
-        if (join_expected) {
-            CobbaRfSampleObserverContext *join = owner.producer_observer;
-            CHECK(join != NULL);
-            if (join) {
-                CHECK(join->signal_join_armed != 0u);
-                CHECK(join->signal_join.request_valid != 0u);
-                CHECK(join->signal_join.producer_valid != 0u);
-                CHECK(join->signal_join.producer.fifo_generation ==
-                      capture.fifo_generation);
-                CHECK(join->signal_join.producer.source_qs == 150000u);
-                CHECK(join->signal_join.producer.source_arfcn == channel);
-                CHECK(join->signal_join.producer.read_arfcn == channel);
-                CHECK(join->signal_join.producer.physical != 0u);
-            }
-        }
         for (unsigned i = 0u; i < 32u; ++i) {
             unsigned slot = (rf->handset.fifo_head + i) % RF_FIFO_WORDS;
+            CHECK(rf->handset.fifo_src_block[slot] == capture.fifo_generation);
             CHECK(rf->handset.fifo_src_qs[slot] == 150000u + i);
             CHECK(rf->handset.fifo_src_arfcn[slot] == channel);
             CHECK(!rf->handset.fifo_src_from_capture[slot]);
@@ -848,10 +972,6 @@ static void pa09_probe_cadence_child(void)
         for (unsigned i = 0u; i < 32u; ++i)
             (void)c54x_port_read(c, 0x27u);
         CHECK(rf->handset.fifo_count == 0u);
-        if (join_expected && owner.producer_observer)
-            CHECK(owner.producer_observer->signal_join.projection.sample_count ==
-                  32u);
-
         /* A far target must not hold the PA09 compare inflight for a whole
          * FCCH period.  An intermediate due slot completes normally while
          * the separate capture opportunity remains pending. */

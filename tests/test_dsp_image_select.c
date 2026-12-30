@@ -533,16 +533,21 @@ static void test_nor_fittings(void)
           fit.flash_id.manufacturer == 0x20 && fit.flash_id.device == 0x90);
     r.chip = "00898890";
     CHECK("fixed ST part conflicts with B3", dct3_board_resolve(p, &r, &fit));
+    r = (Dct3BoardRequest){ .id = "5110-up8p-01" };
+    CHECK("NSE-1 UP8P uses SUMMA",
+          !dct3_board_resolve(model_by_name("5110"), &r, &fit) &&
+          fit.rf_topology == DSP54_RF_TOPOLOGY_SUMMA_ROM4);
     p = model_by_name("5210");
     r = (Dct3BoardRequest){ .id = "5210-r6-intel" };
-    CHECK("NSM-5 observed receiver supplies vacant channel noise",
-          !dct3_board_resolve(p, &r, &fit) && fit.rf_offchannel_noise);
+    CHECK("NSM-5 fitted receiver", !dct3_board_resolve(p, &r, &fit) &&
+          fit.rf_topology == DSP54_RF_TOPOLOGY_HAGAR && fit.flash_id.device == 0x88c4);
     r = (Dct3BoardRequest){ .id = "5210-legacy" };
-    CHECK("NSM-5 compatibility receiver stays independent",
-          !dct3_board_resolve(p, &r, &fit) && !fit.rf_offchannel_noise);
+    CHECK("NSM-5 compatibility receiver", !dct3_board_resolve(p, &r, &fit) &&
+          fit.rf_topology == DSP54_RF_TOPOLOGY_HAGAR && fit.flash_id.device == 0x8896);
     r = (Dct3BoardRequest){ .id = "5210-r6", .chip = "008988C4" };
     CHECK("NOR ID alone does not change the receiver",
-          !dct3_board_resolve(p, &r, &fit) && !fit.rf_offchannel_noise);
+          !dct3_board_resolve(p, &r, &fit) && fit.rf_topology == DSP54_RF_TOPOLOGY_HAGAR &&
+          fit.board.evidence != BOARD_BENCH);
     for (unsigned i = 0; i < DCT3_NOR_COUNT; i++) {
         const Dct3FlashPart *chip = dct3_flash_part_at(i);
         char id[9];

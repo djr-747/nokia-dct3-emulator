@@ -114,6 +114,43 @@ The power key remains on the baseband. P2 senses the plugs. P6 selects
 the audio input and controls DSP reset. The UART carries FBUS frames.
 Timer_B and P4 shift the serial traffic to and from McBSP2 on U101.
 
+A short closure can fall between scans. In an emulator test on each
+board revision, the U301 program reported a press and release for
+53 of 96 taps lasting 31 ms. It reported all 96 pairs at 50 ms.
+The test repeated the 24 contacts used to set the clock and alarm,
+with 251 ms between the start of each press. These timings apply
+to the emulated controller with the DSP mask ROM.
+
+### Power return
+
+When the handset switches off, the real-time clock can continue on
+battery power. An alarm starts both boards with the Power key
+released. U301 starts its serial link again and loads U101. The
+emulator keeps the NAND contents and the positions of the plug
+contacts through this sequence.
+
+With NPM-5 v3.50 and MU4 R060, the 07:44 alarm test reached Snooze
+in the headless, SDL and browser runners. The firmware first cleared
+the alarm and second indications, then the minute indication. See
+[Clock validity and power-on cause](board-profiles.md#clock-validity-and-power-on-cause).
+
+An alarm can also fall during shutdown while the supply is still
+on. In this case NPM-5 v3.50 A acknowledged the minute and alarm
+together and requested a software restart with reason 14. The
+emulated baseband and U301 then started their clocks together.
+The PA2 interrupt mask survived the reset. The first write that
+enabled reception started the serial receiver. U301 repeated its
+initial message after the first attempt passed unheard.
+
+The 5510 shutdown-alarm test used the same 07:43 clock setting
+and 07:44 alarm with MU4 R060. It delayed the menu sequence until
+the alarm fell between release of Power and the end of shutdown.
+The headless, SDL and browser runners each reached Snooze with
+one software restart and continuous power. The browser test also
+checked for sound after the restart.
+
+### Controller and DSP
+
 The [classic MSP430 interpreter](../src/lib/msp430/) implements the 27
 instructions of the 16-bit core, including packed decimal addition. It
 decodes the first word without reading the extension words or touching

@@ -18,7 +18,9 @@ typedef void (*Dsp54DataWriteCb)(void *opaque, uint16_t addr,
 
 void   dsp54_destroy(Dsp54 *d);
 
-/* Grants are in DSP clocks. The result counts completed instructions. */
+/* Grants count DSP clocks and return retired instructions. A clocked
+ * device also yields at the PLL mux edge so the host can convert the
+ * remainder of its MCU grant. */
 int    dsp54_step_cycles(Dsp54 *d, int clocks);
 /* The port callback may shorten the grant by writing the absolute DSP
  * clock into port_deadline, initially zero. Returns the retirement count. */
@@ -28,15 +30,13 @@ void   dsp54_stall_cycles(Dsp54 *d, int clocks);
 uint64_t dsp54_elapsed_cycles(const Dsp54 *d);
 typedef struct {
     uint64_t elapsed;
-    uint64_t lock_at;
-    uint64_t divider_at;
-    uint16_t mode;
+    uint64_t edge;  /* Clock mux boundary in absolute DSP clocks. */
     unsigned pll_rate;
     bool enabled;
 } Dsp54ClockState;
 
 Dsp54ClockState dsp54_clock_state(const Dsp54 *d);
-bool dsp54_clock_divider_due(const Dsp54 *d);
+bool dsp54_clock_edge_due(const Dsp54 *d);
 
 /* A threaded grant may temporarily route port I/O through its own deadline
  * service. Restore the returned hooks before releasing the DSP owner. */
@@ -91,6 +91,8 @@ int    dsp54_interrupt_busy(const Dsp54 *d, int vec);
 /* Withdraw a level-triggered external interrupt request. */
 void   dsp54_interrupt_clear(Dsp54 *d, int vec);
 
+/* Restore power before the MCU can write a new loader. */
+void dsp54_power_cycle(Dsp54 *d);
 /* Both reset paths preserve the loader written by the MCU. */
 void dsp54_cold_release(Dsp54 *d, uint16_t pc);
 void dsp54_warm_reset(Dsp54 *d, uint16_t pc);

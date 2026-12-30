@@ -1,7 +1,7 @@
 // Provenance engine implementation.  Mechanically relocated from
 // tools/boot_trace.c: timeline + checkpoint-replay +
 // servewatch + verdict emission, byte-identical behaviour.
-#include "harness/provenance/provenance.h"
+#include "harness/provenance/replay_runner.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -68,14 +68,6 @@ static int gsm_mixed_is_composer_key(const char *name)
     return name && (!strcmp(name, "menu") || !strcmp(name, "soft1"));
 }
 
-typedef struct { const char* name; int row; int col; int matrix; } ReplayKey;
-static const ReplayKey KEYS[] = {
-    {"0",0,2,1},{"1",1,2,1},{"2",1,3,1},{"3",4,1,1},{"4",2,4,1},{"5",2,3,1},
-    {"6",2,2,1},{"7",3,4,1},{"8",3,3,1},{"9",3,2,1},
-    {"*",4,4,1},{"#",4,2,1},{"menu",4,3,1},{"up",0,1,1},{"down",1,1,1},{"c",0,4,1},
-    {"pwr",0,0,0},{"off",0,0,0},{"wait",0,0,0},
-};
-
 int provenance_timeline_parse(ProvenanceTimeline *tl,
                               const ModelProfile *model,
                               int chain_enabled,
@@ -84,18 +76,9 @@ int provenance_timeline_parse(ProvenanceTimeline *tl,
                                                         int key_id),
                               const ProvenanceConfig *cfg)
 {
-    // --- REPLAY=<json|file>: nav-style hardware-cycle event replay ---------------------
-    // Accepts the minimal canonical form nav.mjs uses (tools/nav.mjs:127-188): a
-    // ARRAY [{"key":"c","cycle":9692410261},...]. Legacy "step" fields are accepted
-    // as aliases but interpreted on the monotonic hardware-cycle clock.
-    // Each record drives paired edges on the resolved handset key line.
-    // Daughterboard seats on the 5510 travel through ExtUI.
-    //
-    // KEYS[] vocabulary mirrors nav.mjs's 3310 keypad matrix EXACTLY (the [row,col] pairs
-    // from web/index.html data-row/data-col), so a macro recorded against nav reproduces
-    // byte-for-byte here. Unmapped names ("pwr"/"off"/"wait") are accepted but no-op the
-    // matrix inject (pwr/off are power events the CLI models via KEYRELEASE / the powered
-    // -off latch; "wait" is a pure delay) — they advance the cursor without a keypad edge.
+    // A record has a key name and a monotonic hardware cycle. The legacy
+    // "step" field uses the same clock. A roller event is one detent.
+    // The 5510 uses ExtUI for its daughterboard. Power uses KEYSEQ.
     tl->evts = NULL; tl->n = 0; tl->i = 0;
     memset(tl->anchor, 0, sizeof tl->anchor);
     tl->invalid = 0;
@@ -225,30 +208,8 @@ int provenance_timeline_parse(ProvenanceTimeline *tl,
                 return 2;
             }
             if ((cyclev != UINT64_MAX || relative) && kname[0]) {
-                int row = 0, col = 0, matrix = 0, known = 0;
-                // Model-aware logical resolve FIRST: map the canonical key name -> KeyId,
-                // then ask the ACTIVE profile for its (row,col). The KEYS[] table below is
-                // the 3310 matrix and is WRONG for other models' nav/soft keys (e.g. 3410
-                // relocates up/down/soft1/soft2), so the shared emu_keyline resolver wins.
-                static const struct { const char* n; int id; } KIDMAP[] = {
-                    {"0",KK_0},{"1",KK_1},{"2",KK_2},{"3",KK_3},{"4",KK_4},{"5",KK_5},
-                    {"6",KK_6},{"7",KK_7},{"8",KK_8},{"9",KK_9},{"*",KK_STAR},{"#",KK_HASH},
-                    {"up",KK_UP},{"down",KK_DOWN},{"soft1",KK_SOFT1},{"soft2",KK_SOFT2},
-                    {"menu",KK_SOFT1},{"c",KK_SOFT2},{"names",KK_SOFT2},{"send",KK_SEND},{"end",KK_END},
-                };
-                if (model) {
-                    for (size_t ki = 0; ki < sizeof(KIDMAP)/sizeof(KIDMAP[0]); ++ki)
-                        if (strcmp(KIDMAP[ki].n, kname) == 0) {
-                            const KeyLine* kl = keyline(model, KIDMAP[ki].id);
-                            if (kl && !kl->special) { row = kl->row; col = kl->col; matrix = 1; known = 1; }
-                            break;
-                        }
-                }
-                if (!known)
-                    for (size_t ki = 0; ki < sizeof(KEYS)/sizeof(KEYS[0]); ++ki)
-                        if (strcmp(KEYS[ki].name, kname) == 0) {
-                            row = KEYS[ki].row; col = KEYS[ki].col; matrix = KEYS[ki].matrix; known = 1; break;
-                        }
+                ReplayEvt event = {0};
+                int known = replay_resolve_key(&event, kname, model, keyline);
                 // Explicit row/col in the record override the name table (lets a GUIKEYLOG
                 // capture replay any model's matrix verbatim — e.g. 3410 SL/DN/UP nav keys).
                 const char *rp = strstr(rec_start, "\"row\"");
@@ -266,14 +227,15 @@ int provenance_timeline_parse(ProvenanceTimeline *tl,
                         free(tl->evts);
                         return 2;
                     }
-                    row = (int)explicit_row;
-                    col = (int)explicit_col;
-                    matrix = 1;
+                    event.row = (int)explicit_row;
+                    event.col = (int)explicit_col;
+                    event.matrix = 1;
+                    event.roller = 0;
                     known = 1;
                 }
                 if (!known) fprintf(stderr, "[replay] WARN unknown key '%s' @cycle %llu — cursor-advance only\n",
                                     kname, (unsigned long long)cyclev);
-                if (chain_enabled && (!known || !matrix)) {
+                if (chain_enabled && (!known || !event.matrix)) {
                     fprintf(stderr,
                             "[replay] GSM_MIXED_CHAIN rejects non-matrix/unknown key '%s'\n",
                             kname);
@@ -282,17 +244,14 @@ int provenance_timeline_parse(ProvenanceTimeline *tl,
                     return 2;
                 }
                 if (tl->n >= cap) { cap *= 2; tl->evts = (ReplayEvt*)realloc(tl->evts, (size_t)cap * sizeof(ReplayEvt)); }
-                tl->evts[tl->n].cycle = cyclev;
-                tl->evts[tl->n].offset = offsetv;
-                tl->evts[tl->n].hold = holdv;
-                tl->evts[tl->n].relative = relative;
-                tl->evts[tl->n].activated = 0;
-                tl->evts[tl->n].leg = event_leg;
-                tl->evts[tl->n].has_leg = has_leg;
-                tl->evts[tl->n].row = row; tl->evts[tl->n].col = col;
-                tl->evts[tl->n].matrix = matrix;
-                snprintf(tl->evts[tl->n].name, sizeof(tl->evts[tl->n].name), "%s", kname);
-                tl->n++;
+                event.cycle = cyclev;
+                event.offset = offsetv;
+                event.hold = holdv;
+                event.relative = relative;
+                event.leg = event_leg;
+                event.has_leg = has_leg;
+                snprintf(event.name, sizeof(event.name), "%s", kname);
+                tl->evts[tl->n++] = event;
             }
             p = rec_end;
         }
@@ -327,7 +286,10 @@ int provenance_timeline_parse(ProvenanceTimeline *tl,
                "keys resolved via active model's profile (emu_keyline)\n",
                tl->n, (unsigned long long)tl->dur);
         for (int e = 0; e < tl->n; ++e)
-            if (tl->evts[e].relative)
+            if (tl->evts[e].roller)
+                printf("  [replay] @cycle %llu  roll %s\n",
+                       (unsigned long long)tl->evts[e].cycle, tl->evts[e].name);
+            else if (tl->evts[e].relative)
                 printf("  [replay] +%llu from %s  key=%s hold=%llu (row %d,col %d)%s\n",
                        (unsigned long long)tl->evts[e].offset,
                        gsm_mixed_chain_leg_name(tl->evts[e].leg),
@@ -368,6 +330,7 @@ static const char *replay_key_edge(Dct3Machine *mach, int row, int col, int down
 
 const char *provenance_timeline_step(ProvenanceTimeline *tl,
                                      Dct3Machine *mach,
+                                     uint8_t *roller_phase,
                                      long steps,
                                      GsmMixedChain *chain,
                                      int chain_enabled,
@@ -497,7 +460,12 @@ const char *provenance_timeline_step(ProvenanceTimeline *tl,
             char pth[64]; snprintf(pth, sizeof pth, "build/lcd_ks%02d.pgm", tl->i);
             mad2_save_pgm(&mad2->display, pth);
         }
-        if (ev->matrix) {
+        if (ev->roller) {
+            if (!roller_phase || !machine_roller_step(mach, roller_phase, ev->roller > 0))
+                return "replay roller unavailable";
+            printf("REPLAY: roll %s phase=%u at cycle %llu\n", ev->name,
+                   (unsigned)*roller_phase, (unsigned long long)mad2->rtc_mono);
+        } else if (ev->matrix) {
             const uint64_t hold = ev->hold ? ev->hold : tl->dur;
             if (hold > UINT64_MAX - mad2->rtc_mono) {
                 fprintf(stderr,
@@ -524,11 +492,11 @@ const char *provenance_timeline_step(ProvenanceTimeline *tl,
     return NULL;
 }
 
-void provenance_timeline_warm_reset(ProvenanceTimeline *tl)
+void provenance_timeline_warm_reset(ProvenanceTimeline *tl, bool rewind)
 {
     memset(tl->anchor, 0, sizeof tl->anchor);
     tl->invalid = 0;
-    tl->i = 0;
+    if (rewind) tl->i = 0;
     tl->down = 0;
     tl->up_cycle = 0;
     for (int ri = 0; ri < tl->n; ++ri) {
@@ -1085,14 +1053,4 @@ void provenance_err(const char *fmt, ...)
     va_start(ap, fmt);
     vfprintf(stderr, fmt, ap);
     va_end(ap);
-}
-
-void provenance_err_write(const char *s)
-{
-    fputs(s, stderr);
-}
-
-void provenance_perror(const char *s)
-{
-    perror(s);
 }

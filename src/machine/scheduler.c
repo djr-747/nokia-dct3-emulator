@@ -1,19 +1,14 @@
-// Machine step driver (refactor Phase 10: src/machine/scheduler.c): the
-// per-step tick (rtc_mono advance, peripheral edge services, DSP pump,
-// Timer0 counter), the next-event deadline computation, and the env-facing
-// power setters. Moved verbatim from src/mad2/mad2_timers.c; entry points
-// stay Mad2-based. The hot-path body-skip below must stay byte-identical
-// (proven by the 3310/5110 LCD gates).
-
+/* The MCU clock orders device edges before DSP execution. The same
+ * deadlines bound ordinary instruction steps and batched wait loops. */
 #include "hw/mad2/mad2.h"
 #include "hw/mad2/mmio.h"
-#include "hw/cobba/cobba_audio.h"
 #include "hw/sim/sim.h"
 #include "dsp/mdi/mdi_trace.h"
 #include "harness/d2m_observe.h"
 #include "machine/machine.h"
 #include "services/identity_provision.h"
 #include "machine/dsp_domain.h"
+#include "machine/peripheral_events.h"
 
 static int observe_dsp_ring_at_bus(Dct3Machine *mach)
 {
@@ -46,398 +41,9 @@ void machine_write_fiq_mask(Dct3Machine *mach, uint8_t value)
         /* Preserve the existing idle first edge. Its phase relative to
          * the UART divider has not been measured. */
         mach->mad2.fiq3_deadline_cyc = mach->mad2.rtc_mono + (receiving ? MBUS_TIMER_RTC : 64u);
+        peripheral_schedule(&mach->mad2.peripherals, mach->mad2.fiq3_deadline_cyc);
     }
     mach->mad2.fiq_mask = value;
-}
-
-enum {
-    ACCESSORY_GENIO_HOOK_LOW = 0x40,
-    JANETTE_HOOKDET = 1u << 1,
-    JANETTE_HEADDET = 1u << 2,
-    NHM5_BUTTON_CTRL = 1u << 5,
-    JANETTE_BUTTON_CTRL_2 = 1u << 2,
-};
-
-Dct3AudioConnector machine_audio_connector(const Dct3Machine *mach)
-{
-    return mach && mach->mad2.model ? mach->mad2.model->audio_connector
-                                   : DCT3_AUDIO_CONNECTOR_UNMODELED;
-}
-
-static Dct3AudioAccessory audio_accessory_kind(uint8_t state)
-{
-    return (Dct3AudioAccessory)(state & ~(MAD2_ACCESSORY_HOOK_PRESSED | ACCESSORY_GENIO_HOOK_LOW));
-}
-
-bool mad2_accessory_is_handsfree(uint8_t state)
-{
-    return dct3_audio_accessory_is_handsfree(audio_accessory_kind(state));
-}
-
-Dct3AudioAccessory machine_audio_accessory(const Dct3Machine *mach)
-{
-    return mach ? audio_accessory_kind(mach->mad2.audio_accessory) : DCT3_ACCESSORY_NONE;
-}
-
-/* Nokia NSE-1 System Module, p. 3-31, table 23. XEAR pulls HookDet low
- * for handsfree and while the HDC-9 switch is down. XMIC pulls HeadDet
- * low with a headset. During calls the guest can poll EAD (CCONT ch0). */
-bool mad2_accessory_hookdet_high(uint8_t state)
-{
-    return audio_accessory_kind(state) != DCT3_ACCESSORY_HANDSFREE &&
-           !(state & MAD2_ACCESSORY_HOOK_PRESSED);
-}
-
-static unsigned cobba_auxout_mv(uint16_t control)
-{
-    if (control & COBBA_AUDIO_AUX_2V1)
-        return 2100u;
-    return (control & COBBA_AUDIO_AUX_1V5) ? 1500u : 0u;
-}
-
-static unsigned npm5_auxout_mv(Dct3Machine *mach)
-{
-    const DspOps *dsp = machine_active_dsp(mach);
-    const void *ctx = dsp ? machine_dsp_ctx(&mach->mad2, dsp) : NULL;
-    return ctx && dsp->cobba_audio_control
-        ? cobba_auxout_mv(dsp->cobba_audio_control(ctx)) : 0;
-}
-
-unsigned machine_nhm5_headset_bias_mv(const Dct3Machine *mach, uint16_t control, uint16_t pdata)
-{
-    // UB4 sheet 3: EEPROMSelX provides a second bias source through
-    // R104 and V103, independent of the COBBA AUXOUT output.
-    const uint8_t *mem = mach->mad2.mem;
-    if (mem && (mem[(MMIO_BASE + 0x33u) & mach->mad2.mem_mask] & NHM5_BUTTON_CTRL))
-        return 2100u;
-    if (pdata & NHM5_AUXOUT_PULLDOWN)
-        return 0;
-    return cobba_auxout_mv(control);
-}
-
-static unsigned nhm5_headset_bias_mv(Dct3Machine *mach)
-{
-    const DspOps *dsp = machine_active_dsp(mach);
-    const void *ctx = dsp ? machine_dsp_ctx(&mach->mad2, dsp) : NULL;
-    const uint16_t control = ctx && dsp->cobba_audio_control ? dsp->cobba_audio_control(ctx) : 0;
-    const uint16_t pdata = ctx && dsp->cobba_pdata ? dsp->cobba_pdata(ctx) : 0;
-    return machine_nhm5_headset_bias_mv(mach, control, pdata);
-}
-
-bool machine_genio_janette_button_bias(const Dct3Machine *mach)
-{
-    // RM7L layout 11 has no feed. Layout 19 leaves V278/R278 unpopulated.
-    if (!dct3_audio_connector_has_button_ctrl_2(machine_audio_connector(mach)))
-        return false;
-    const uint8_t *mem = mach->mad2.mem;
-    const uint32_t mem_mask = mach->mad2.mem_mask;
-    return mem && (mem[(MMIO_BASE + 0x20u) & mem_mask] &
-                   mem[(MMIO_BASE + 0x24u) & mem_mask] & JANETTE_BUTTON_CTRL_2);
-}
-
-static unsigned rm7_janette_xmic_mv(Dct3Machine *mach, bool headset, bool shorted)
-{
-    const DspOps *dsp = machine_active_dsp(mach);
-    const void *ctx = dsp ? machine_dsp_ctx(&mach->mad2, dsp) : NULL;
-    const uint16_t pdata = ctx && dsp->cobba_pdata ? dsp->cobba_pdata(ctx) : 0;
-    const bool clamped = (pdata & GENIO_JANETTE_AUXOUT_PULLDOWN) != 0;
-    const uint16_t control = ctx && dsp->cobba_audio_control ? dsp->cobba_audio_control(ctx) : 0;
-    const unsigned aux_mv = clamped ? 0u : cobba_auxout_mv(control);
-    // RM7L A-6 / NAM-2 sheet 3 / NSM-3D sheet 6.
-    // AUXOUT goes through R261, R260 and R258 (1040 Ω). V252 grounds
-    // HS_MICBIAS between R261 and R260, leaving 570 Ω to XMIC+.
-    // Where fitted, BUTTON_CTRL_2 feeds through 2.2 kΩ and a 0.6 V diode.
-    // RB9 (8290) uses 1030 Ω total and a 1.8 kΩ R254 on BUTTON_CTRL_2.
-    const bool rb9 = machine_audio_connector(mach) == DCT3_AUDIO_CONNECTOR_RB9_JANETTE;
-    const unsigned aux = aux_mv ? (rb9 ? 971u : 962u) : 0u;
-    const unsigned sink = clamped ? 1754u : 0u;
-    const unsigned gpio = machine_genio_janette_button_bias(mach) ? (rb9 ? 556u : 455u) : 0u;
-    // Conductances are in microsiemens. The EAD divider draws through
-    // 200 kΩ. The plug adds both 100 Ω legs, the 1 kΩ return and a
-    // nominal 1.8 kΩ released electret.
-    const unsigned load = headset ? (shorted ? 833u : 333u) : 0u;
-    return (aux_mv * aux + 2200u * gpio) / (aux + sink + gpio + 5u + load);
-}
-
-uint32_t machine_audio_accessory_input(Dct3Machine *mach, uint32_t value)
-{
-    const uint8_t state = mach->mad2.audio_accessory;
-    const Dct3AudioConnector connector = machine_audio_connector(mach);
-    if (dct3_audio_connector_is_janette(connector) || connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET) {
-        const Dct3AudioAccessory accessory = audio_accessory_kind(state);
-        const unsigned head = accessory == DCT3_ACCESSORY_NONE
-            ? 0u : JANETTE_HEADDET;
-        bool hook_low = state & MAD2_ACCESSORY_HOOK_PRESSED;
-        if (hook_low && connector == DCT3_AUDIO_CONNECTOR_NHM5_JANETTE)
-            hook_low = nhm5_headset_bias_mv(mach) != 0;
-        if (hook_low && dct3_audio_connector_is_rm7_janette(connector))
-            // With the plug shorted, the 1 kΩ return carries 5/6 of the
-            // XMIC+ voltage to V251. Approximate its switching point at 600 mV.
-            hook_low = rm7_janette_xmic_mv(mach, true, true) >= 720u;
-        if (connector == DCT3_AUDIO_CONNECTOR_RM7L_JANETTE && dct3_audio_accessory_is_handsfree(accessory))
-            hook_low = mach->mad2.ccont.charger_present;
-        if (hook_low && connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET)
-            hook_low = npm5_auxout_mv(mach) != 0;
-        return (value & ~(JANETTE_HEADDET | JANETTE_HOOKDET)) |
-            head | (hook_low ? 0u : JANETTE_HOOKDET);
-    }
-    const uint32_t hook = mach->mad2.model->asic.hookdet_mask;
-    const uint32_t head = mach->mad2.model->asic.headdet_mask;
-    return (value & ~(hook | head)) |
-           (mad2_accessory_hookdet_high(state) ? hook : 0u) |
-           (audio_accessory_kind(state) == DCT3_ACCESSORY_HEADSET ? 0u : head);
-}
-
-void machine_audio_accessory_gpio_changed(Dct3Machine *mach)
-{
-    const uint8_t state = mach->mad2.audio_accessory;
-    if (!(state & MAD2_ACCESSORY_HOOK_PRESSED) ||
-        !dct3_audio_connector_has_button_ctrl_2(machine_audio_connector(mach)))
-        return;
-
-    const bool low = !(machine_audio_accessory_input(mach, 0) & JANETTE_HOOKDET);
-    if (low == ((state & ACCESSORY_GENIO_HOOK_LOW) != 0))
-        return;
-    mach->mad2.audio_accessory = state ^ ACCESSORY_GENIO_HOOK_LOW;
-    mad2_raise_irq(&mach->mad2, 5);
-}
-
-static uint16_t system_xmic_adc(Dct3Machine *mach, Dct3AudioConnector connector)
-{
-    // NSE-5 A-7, NPE-3 sheet 3 and NHM-3 A-6 share the 47 kΩ bias,
-    // 2.2 kΩ feed and nominal 330 Ω SGND return. The newer boards route
-    // the transistor's PD2 to MAD2 RxPwr. NSE-5 uses COBBA PData2.
-    const DspOps *dsp = machine_active_dsp(mach);
-    const void *ctx = dsp ? machine_dsp_ctx(&mach->mad2, dsp) : NULL;
-    const bool mad2wd1 = connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM;
-    const bool clamped = mad2wd1
-        ? !mad2wd1_pd2_high(mach->mad2.mem, mach->mad2.mem_mask)
-        : ctx && dsp->cobba_pdata && !(dsp->cobba_pdata(ctx) & NSE5_HFU1_UNMUTE);
-    unsigned xmic_mv = clamped ? 650u : 2800u;
-
-    if (machine_audio_accessory(mach) == DCT3_ACCESSORY_HEADSET) {
-        // Nominal effective DC loads, including the handset's SGND return.
-        const unsigned load_ohms = (mad2wd1 ? 2000u : 2500u) + 330u;
-        const unsigned feed_ohms = 2200u + (clamped ? 0u : 47000u);
-        xmic_mv = xmic_mv * load_ohms / (feed_ohms + load_ohms);
-        if (!clamped && ctx && dsp->cobba_audio_control) {
-            const uint16_t control = dsp->cobba_audio_control(ctx);
-            const unsigned aux_mv = cobba_auxout_mv(control);
-            // V110 can source current when AUXOUT raises its base above the
-            // pull-up's loaded emitter voltage. The transistor cannot sink.
-            // On MAD2WD1 the 100 kΩ R203 contributes about 200 Ω at the
-            // emitter with nominal gain 500 for V202.
-            const unsigned base_feed_ohms = mad2wd1 ? 200u : 0u;
-            const unsigned driven_mv = aux_mv > 650u
-                ? (aux_mv - 650u) * load_ohms / (2200u + load_ohms + base_feed_ohms) : 0u;
-            if (driven_mv > xmic_mv)
-                xmic_mv = driven_mv;
-        }
-    }
-
-    // EAD reads XMIC through the HeadDet filter. It saturates at VREF.
-    if (xmic_mv >= 1500u)
-        return 0x03FFu;
-    return (uint16_t)((xmic_mv * 1023u + 750u) / 1500u);
-}
-
-static uint16_t nse6_headset_adc(Dct3Machine *mach)
-{
-    // US8 sheet A3-8. An open AUXOUT leaves the R257 (47 kΩ) pull-up
-    // feeding XMIC through R256 (2.2 kΩ). A driven AUXOUT sets their junction.
-    const DspOps *dsp = machine_active_dsp(mach);
-    const void *ctx = dsp ? machine_dsp_ctx(&mach->mad2, dsp) : NULL;
-    const unsigned aux_mv = ctx && dsp->cobba_audio_control
-        ? cobba_auxout_mv(dsp->cobba_audio_control(ctx)) : 0;
-    const unsigned supply_mv = aux_mv ? aux_mv : 2800u;
-    const unsigned feed_ohms = aux_mv ? 2200u : 49200u;
-
-    // Use a nominal 2.5 kΩ headset load with the grounded US8 SGND.
-    // EAD reads through R261 (22 kΩ) and R140/R141 (1 MΩ each).
-    const unsigned ead_load_ohms = 2022000u;
-    const unsigned xmic_load_ohms = machine_audio_accessory(mach) == DCT3_ACCESSORY_HEADSET
-        ? (unsigned)((uint64_t)ead_load_ohms * 2500u / (ead_load_ohms + 2500u)) : ead_load_ohms;
-    const unsigned xmic_mv = (unsigned)((uint64_t)supply_mv * xmic_load_ohms /
-                                        (feed_ohms + xmic_load_ohms));
-    const unsigned ead_mv = xmic_mv * 1000u / 2022u;
-    return (uint16_t)((ead_mv * 1023u + 750u) / 1500u);
-}
-
-static unsigned chaps_pph_xmic_mv(Dct3AudioAccessory accessory, unsigned current_adc)
-{
-    // NHM-5NX System Module Table 24 gives the two PPH-1 ID levels.
-    // Approximate the shared return at 0.3 ohm with 1.893 mA per ICHAR code.
-    const unsigned id_mv = accessory == DCT3_ACCESSORY_HANDSFREE_EXTERNAL_MIC ? 2182u : 2603u;
-    return id_mv - current_adc * 568u / 1000u;
-}
-
-void machine_sample_accessory_adc(Dct3Machine *mach)
-{
-    const Dct3AudioConnector connector = machine_audio_connector(mach);
-    if (connector == DCT3_AUDIO_CONNECTOR_NSE5_SYSTEM ||
-        connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM) {
-        mach->mad2.ccont.adc[0] = system_xmic_adc(mach, connector);
-        return;
-    }
-    if (connector == DCT3_AUDIO_CONNECTOR_NSE6_HEADSET) {
-        mach->mad2.ccont.adc[0] = nse6_headset_adc(mach);
-        return;
-    }
-    if (connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET) {
-        // MA4 System Module Table 19 gives nominal EAD ranges with 2.1 V
-        // AUXOUT. Scale their midpoints with bias. Use half AUXOUT at EAD
-        // with the load removed until the unloaded divider is measured.
-        unsigned ead_at_2v1 = 1050u;
-        if (machine_audio_accessory(mach) == DCT3_ACCESSORY_HEADSET)
-            ead_at_2v1 = mach->mad2.audio_accessory & MAD2_ACCESSORY_HOOK_PRESSED ? 850u : 1000u;
-        const unsigned ead_mv = npm5_auxout_mv(mach) * ead_at_2v1 / 2100u;
-        mach->mad2.ccont.adc[0] = (uint16_t)((ead_mv * 1023u + 750u) / 1500u);
-        return;
-    }
-    if (!dct3_audio_connector_is_janette(connector))
-        return;
-
-    CcontState *cc = &mach->mad2.ccont;
-    const Dct3AudioAccessory accessory = machine_audio_accessory(mach);
-    if (accessory == DCT3_ACCESSORY_NONE && connector == DCT3_AUDIO_CONNECTOR_NSE8_JANETTE) {
-        cc->adc[0] = 0x03FFu;
-        return;
-    }
-
-    const DspOps *dsp = machine_active_dsp(mach);
-    const void *ctx = dsp ? machine_dsp_ctx(&mach->mad2, dsp) : NULL;
-    unsigned xmic_mv = 0;
-    if (connector == DCT3_AUDIO_CONNECTOR_NHM5_JANETTE) {
-        if (accessory == DCT3_ACCESSORY_NONE) {
-            // UB4 sheet 2: R103 divides XMIC+ to ground even with the jack open.
-            // Use the nominal bias level across the unloaded divider.
-            xmic_mv = nhm5_headset_bias_mv(mach);
-        } else if (accessory == DCT3_ACCESSORY_HEADSET) {
-            // Nominal loads from NHM-5NX System Module, p. 63.
-            const bool pressed = mach->mad2.audio_accessory & MAD2_ACCESSORY_HOOK_PRESSED;
-            xmic_mv = nhm5_headset_bias_mv(mach) * (pressed ? 1300u : 1800u) / 2100u;
-        } else if (ctx && cc->charger_present && dsp->cobba_pdata &&
-                   !(dsp->cobba_pdata(ctx) & NHM5_AUXOUT_PULLDOWN)) {
-            xmic_mv = chaps_pph_xmic_mv(accessory, cc->adc[7]);
-        }
-    } else if (dct3_audio_connector_is_rm7_janette(connector)) {
-        xmic_mv = rm7_janette_xmic_mv(mach, accessory == DCT3_ACCESSORY_HEADSET,
-                                     (mach->mad2.audio_accessory & MAD2_ACCESSORY_HOOK_PRESSED) != 0);
-        if (ctx && dct3_audio_accessory_is_handsfree(accessory) && cc->charger_present &&
-            dsp->cobba_pdata && !(dsp->cobba_pdata(ctx) & GENIO_JANETTE_AUXOUT_PULLDOWN)) {
-            xmic_mv = chaps_pph_xmic_mv(accessory, cc->adc[7]);
-        }
-    } else if (ctx && accessory == DCT3_ACCESSORY_HEADSET && dsp->cobba_audio_control) {
-        /* NSE-8 drives 2.1 V for the passive HDC-5 identification pass. */
-        if (dsp->cobba_audio_control(ctx) & COBBA_AUDIO_AUX_2V1)
-            xmic_mv = (mach->mad2.audio_accessory & MAD2_ACCESSORY_HOOK_PRESSED) ? 1300u : 1800u;
-    } else if (ctx && accessory == DCT3_ACCESSORY_HANDSFREE &&
-               cc->charger_present && dsp->cobba_pdata &&
-               !(dsp->cobba_pdata(ctx) & NSE8_PPH1_UNMUTE)) {
-        /* PPH-1 without HFM-8 generates its ID voltage with V202 off.
-         * Approximate the return with 0.3 ohm and 21.4 mA/PSCC ADC code. */
-        const unsigned sense = cc->adc[3] > cc->adc[2] ? (unsigned)cc->adc[3] - cc->adc[2] : 0u;
-        xmic_mv = 2600u - sense * 642u / 100u;
-    }
-
-    // XMIC+ is divided by two and measured against a 1.5 V reference.
-    cc->adc[0] = (uint16_t)((xmic_mv * 1023u + 1500u) / 3000u);
-}
-
-static void machine_update_audio_connector(Dct3Machine *mach, uint8_t state)
-{
-    const uint8_t previous = mach->mad2.audio_accessory;
-    const Dct3AudioConnector connector = machine_audio_connector(mach);
-    if (dct3_audio_connector_is_janette(connector) || connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET) {
-        const uint32_t before = machine_audio_accessory_input(mach, 0);
-        mach->mad2.audio_accessory = state;
-        const uint32_t after = machine_audio_accessory_input(mach, 0);
-        if (dct3_audio_connector_has_button_ctrl_2(connector) && !(after & JANETTE_HOOKDET))
-            mach->mad2.audio_accessory |= ACCESSORY_GENIO_HOOK_LOW;
-        const uint32_t edges = before ^ after;
-        if (edges & JANETTE_HOOKDET) mad2_raise_irq(&mach->mad2, 5);
-        if (edges & JANETTE_HEADDET) mad2_raise_irq(&mach->mad2, 6);
-        return;
-    }
-    const bool had_headset = audio_accessory_kind(previous) == DCT3_ACCESSORY_HEADSET;
-    const bool headset = audio_accessory_kind(state) == DCT3_ACCESSORY_HEADSET;
-    mach->mad2.audio_accessory = state;
-    if (connector != DCT3_AUDIO_CONNECTOR_NSE5_SYSTEM &&
-        connector != DCT3_AUDIO_CONNECTOR_NSE6_HEADSET &&
-        connector != DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM)
-        mad2_set_headset(&mach->mad2, headset);
-    if (mad2_accessory_hookdet_high(previous) != mad2_accessory_hookdet_high(state))
-        mad2_raise_irq(&mach->mad2, 5);
-    if (had_headset != headset)
-        mad2_raise_irq(&mach->mad2, 6);
-}
-
-bool machine_audio_accessory_supported(const Dct3Machine *mach, Dct3AudioAccessory accessory)
-{
-    const Dct3AudioConnector connector = machine_audio_connector(mach);
-    if (connector == DCT3_AUDIO_CONNECTOR_NSE6_HEADSET || connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET)
-        return accessory == DCT3_ACCESSORY_NONE || accessory == DCT3_ACCESSORY_HEADSET;
-    if (accessory == DCT3_ACCESSORY_HANDSFREE_EXTERNAL_MIC)
-        return connector == DCT3_AUDIO_CONNECTOR_NHM5_JANETTE ||
-               dct3_audio_connector_is_rm7_janette(connector);
-    return connector != DCT3_AUDIO_CONNECTOR_UNMODELED &&
-           (accessory == DCT3_ACCESSORY_NONE || accessory == DCT3_ACCESSORY_HEADSET ||
-            accessory == DCT3_ACCESSORY_HANDSFREE);
-}
-
-bool machine_attach_audio_accessory(Dct3Machine *mach, Dct3AudioAccessory accessory)
-{
-    if (!machine_audio_accessory_supported(mach, accessory))
-        return false;
-    if (machine_audio_accessory(mach) != accessory) {
-        const Dct3AudioConnector connector = machine_audio_connector(mach);
-        const DspOps *dsp = machine_active_dsp(mach);
-        if (connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET && dsp && dsp->mu4_set_jack) {
-            if (dsp_domain_sync(mach) != 0)
-                return false;
-            /* The MA4 plug remains usable even when MU4 is absent. */
-            dsp->mu4_set_jack(machine_dsp_ctx(&mach->mad2, dsp), MU4_JACK_MONO,
-                              accessory == DCT3_ACCESSORY_HEADSET);
-        }
-        machine_update_audio_connector(mach, (uint8_t)accessory);
-        if (connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM)
-            mbus_hfu2_connect(&mach->mad2.mbus, accessory == DCT3_ACCESSORY_HANDSFREE,
-                              mach->mad2.rtc_mono);
-    }
-    return true;
-}
-
-bool machine_set_headset_hook(Dct3Machine *mach, bool pressed)
-{
-    if (!machine_audio_accessory_supported(mach, DCT3_ACCESSORY_HEADSET) ||
-        machine_audio_accessory(mach) != DCT3_ACCESSORY_HEADSET)
-        return false;
-    if (machine_audio_connector(mach) == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET &&
-        dsp_domain_sync(mach) != 0)
-        return false;
-    machine_update_audio_connector(mach, DCT3_ACCESSORY_HEADSET |
-                                   (pressed ? MAD2_ACCESSORY_HOOK_PRESSED : 0));
-    return true;
-}
-
-bool machine_toggle_hfu2_input(Dct3Machine *mach, MbusHfu2Input input)
-{
-    if (machine_audio_connector(mach) != DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM ||
-        machine_audio_accessory(mach) != DCT3_ACCESSORY_HANDSFREE)
-        return false;
-    MbusState *bus = &mach->mad2.mbus;
-    mbus_hfu2_set_inputs(bus, mbus_hfu2_inputs(bus) ^ input, mach->mad2.rtc_mono);
-    return true;
-}
-
-void mad2_set_headset(Mad2* m, int connected)
-{
-    if (m)
-        m->ccont.adc[0] = connected ? 0x000u : 0x03FFu;
-}
-
-static void deadline_min(uint64_t* next, uint64_t candidate) {
-    if (candidate && candidate < *next) *next = candidate;
 }
 
 #if DCT3_HAS_C54X
@@ -447,205 +53,37 @@ static bool machine_schedules_rf(const Dct3Machine *mach)
 }
 #endif
 
-/* Both the full event loop and the ARM busy-wait path must stop at
- * the same peripheral edges. SIM and DSP have separate wait policies. */
-static uint64_t peripheral_deadline(Mad2 *m)
+uint64_t mad2_next_event_cycle(Mad2 *m, const DspOps *dsp)
 {
-    if (m->t0.dest_pending || m->fiq_enable_steps) return m->rtc_mono;
-    uint64_t next = ctsi_t0_deadline(&m->t0);
-    deadline_min(&next, m->sleep_next);
-    deadline_min(&next, m->rtc.min_next);
-    deadline_min(&next, m->fiq8_next_cyc);
-    deadline_min(&next, m->fiq3_deadline_cyc);
-    deadline_min(&next, mbus_next_wake(&m->mbus));
-    deadline_min(&next, m->wdt.deadline_cyc);
-    deadline_min(&next, m->battery_deadline);
-    deadline_min(&next, m->flash.deadline);
-    deadline_min(&next, m->i2c.program.deadline);
-    deadline_min(&next, m->gensio.deadline);
-    return next;
-}
-
-uint64_t mad2_next_event_cycle(Mad2* m, const DspOps *dsp) {
     if (!m) return UINT64_MAX;
-    uint64_t next = peripheral_deadline(m);
-    deadline_min(&next, sim_next_wake(m));
-    deadline_min(&next, m->rtc_sec_next);
-    const DspOps* d = dsp;
-    if (d && d->next_wake) {
-      void *ctx = machine_dsp_ctx(m, d);
-      Dct3Machine *mach = machine_from_mad2(m);
+    Dct3Machine *mach = machine_from_mad2(m);
+    PeripheralClock wake = { .next = machine_peripheral_deadline(mach) };
+    peripheral_schedule(&wake, sim_next_wake(m));
+    if (dsp && dsp->next_wake) {
+        void *ctx = machine_dsp_ctx(m, dsp);
 #if DCT3_HAS_C54X
-      if (machine_schedules_rf(mach))
-          deadline_min(&next, cobba_rf_next_wake(&mach->cobba_rf));
+        if (machine_schedules_rf(mach))
+            peripheral_schedule(&wake, cobba_rf_next_wake(&mach->cobba_rf));
 #endif
-      DspHostServices svc = machine_dsp_services(mach);
-      deadline_min(&next, d->next_wake(ctx, &svc));
+        DspHostServices svc = machine_dsp_services(mach);
+        peripheral_schedule(&wake, dsp->next_wake(ctx, &svc));
     }
-    return next;
+    return wake.next;
 }
 
 void mad2_timers_tick(Mad2* m, const DspOps *dsp, uint32_t cycles) {
     if (m->fiq_enable_steps && cycles != m->rtc_last_cyc)
         --m->fiq_enable_steps;
     mad2_advance_clock(m, cycles);
-    if (m->rtc_mono >= ctsi_t0_deadline(&m->t0) &&
-        ctsi_t0_service(&m->t0, m->rtc_mono)) {
-        mad2_raise_fiq(m, 4);
+    Dct3Machine *mach = machine_from_mad2(m);
+    /* Optional SIM waiting-time accounting stamps the last active
+     * instruction. Ordinary character pacing uses absolute device time. */
+    const bool wwt_due = m->sim.wwt_threshold_cyc && sim_next_wake(m) <= m->rtc_mono;
+    const bool charger_edge =
+        (m->ccont.adc[5] >= CCONT_CHARGER_PRESENT_ADC) != m->ccont.charger_present;
+    if (m->rtc_mono >= m->peripherals.next || wwt_due || charger_edge || m->power_off) {
+        machine_service_peripherals(mach, wwt_due, charger_edge);
     }
-    if (m->t0.dest_pending)
-        ctsi_t0_commit_dest(&m->t0, m->rtc_mono, &m->fiq_pending);
-    if (m->flash.deadline && m->rtc_mono >= m->flash.deadline)
-        flash_advance_to(&m->flash, m->mem, m->mem_mask, m->rtc_mono);
-    if (m->i2c.program.deadline && m->rtc_mono >= m->i2c.program.deadline)
-        ext_eeprom_advance(m);
-    if (m->gensio.deadline && m->rtc_mono >= m->gensio.deadline)
-        gensio_advance(&m->gensio, &m->ccont, &m->rtc, m->model->gensio.rx_ready,
-                       m->rtc_mono, &m->verbose);
-    if (sim_next_wake(m) <= m->rtc_mono)
-        sim_advance_to(m, m->rtc_mono);
-    if ((m->ccont.adc[5] >= CCONT_CHARGER_PRESENT_ADC) != m->ccont.charger_present ||
-        (m->battery_deadline && m->rtc_mono >= m->battery_deadline))
-        mad2_service_charger(m);
-    // Skip inactive sources on the per-instruction path.
-    if (m->rtc_mono < m->rtc.min_next                 // RTC-MIN (INT5) not due
-        && m->rtc_mono < m->sleep_next
-        && !m->rtc.alr_enabled                           // RTC-alarm subsystem not armed (block 1)
-        && !(m->ccont.int_lines & 0x80)                     // no un-acked RTC-alarm line (block 2)
-        && (!m->fiq8_next_cyc || m->rtc_mono < m->fiq8_next_cyc)
-        && !m->power_off                                 // not in the power-off latch
-        && (!m->fiq3_deadline_cyc || m->rtc_mono < m->fiq3_deadline_cyc)
-        && (!mbus_next_wake(&m->mbus) || m->rtc_mono < mbus_next_wake(&m->mbus))
-        && !m->mbus.txe && !m->mbus.rxdrdy               // no MBUS FIQ2 source
-        && !(m->fiq_pending & (1u << 2))                 // FIQ2 not pending (still needs deassert)
-        && (!m->wdt.deadline_cyc || m->rtc_mono < m->wdt.deadline_cyc))
-        goto edge_skip;
-    // CCONT RTC-MIN interrupt (CContINT5): fires once per real minute. The 3310 idle
-    // clock shows HH:MM, so the firmware drives its per-minute clock tick/redraw from
-    // INT5 (it unmasks INT5 in reg 0x0F only once the user sets the time; RTC-SEC/INT4
-    // stays masked). RTC-MIN is the seconds-counter carry, so setting RTC seconds
-    // re-phases rtc_min_next to that counter's next 59->0 rollover. Writes to the
-    // independent minute/hour/day counters leave it alone. 1 minute = 13e6 cycles/s * 60.
-    // PERF: cached next-minute target — the per-instruction hot path is a single compare.
-    // Advance from the previous deadline (rather than rounding rtc_mono to a power-on
-    // boundary) so the seconds-counter phase remains stable across every later minute.
-    if (m->rtc_mono >= m->rtc.min_next) {
-        const uint64_t period = DCT3_ARM_HZ * 60ull;
-        uint64_t due = 1u + (m->rtc_mono - m->rtc.min_next) / period;
-        m->rtc.min_next += due * period;
-        m->rtc_last_min += (uint32_t)due;
-        m->ccont.int_lines |= 0x20;   // INT5 RTC-MIN pending
-        m->rtc_min_edges++;
-        cc_int_update(&m->ccont, &m->irq_pending);
-    }
-    // Latch CCONT RTC-SECOND (INT4). The firmware's mask gates delivery onto IRQ2.
-    if (m->rtc_sec_next == 0) m->rtc_sec_next = ((m->rtc_mono / 13000000ull) + 1u) * 13000000ull;
-    if (m->rtc_mono >= m->rtc_sec_next) {
-        m->rtc_sec_next = ((m->rtc_mono / 13000000ull) + 1u) * 13000000ull;
-        m->ccont.int_lines |= 0x10;
-        cc_int_update(&m->ccont, &m->irq_pending);
-    }
-    // CCONT RTC-ALARM interrupt (CContINT7 / RTC-ALR, cascade bit7). When an alarm
-    // time is armed (regs 0x0B/0x0C written) and the running RTC hour:minute matches
-    // the programmed wakeup, the CCONT raises INT7 -> IRQ2 (one-shot per armed window).
-    //
-    // DELIBERATELY PASSIVE BY DEFAULT (RTCALARM env to arm). Asserting INT7 wedges the
-    // CPU in our current OS bring-up: the firmware's IRQ2 cascade handler reads CCONT
-    // reg 0x0E, but there is no scheduled RTC-alarm task to ACK bit7 (that task lives
-    // behind the manager-scheduling wall, see project-state). cc_int_update is level-
-    // driven, so an un-acked INT7 re-asserts IRQ2 every return-from-handler -> infinite
-    // IRQ2 ISR (verified: 90k+ IRQs, CPU pinned in IRQ mode at 0x002997B6). This is the
-    // same "destructive action gated OFF by default" rule the watchdog/power-off follow:
-    // we keep the register state (0x0B/0x0C arm + the wakeup match) faithful, but only
-    // pulse INT7 when explicitly enabled. SAFETY: even when enabled, auto-release the
-    // line if the firmware hasn't acked it within a bounded window, so it can NEVER
-    // infinite-loop the CPU. On real HW (or once the alarm task is scheduled) the
-    // firmware acks bit7 and the line drops normally; this only catches the un-serviced
-    // case our incomplete OS state produces.
-    if (m->rtc.alr_enabled && m->rtc.alr_armed && !m->rtc.alr_fired) {
-        uint32_t now = m->rtc.base_sec + (uint32_t)((m->rtc_mono - m->rtc.base_cyc) / 13000000u);
-        uint8_t cur_min = (uint8_t)((now / 60) % 60);
-        uint8_t cur_hr  = (uint8_t)((now / 3600) % 24);
-        if (cur_min == m->rtc.alr_min && cur_hr == m->rtc.alr_hr) {
-            m->rtc.alr_fired = 1;        // one-shot until re-armed
-            m->ccont.int_lines |= 0x80;     // INT7 RTC-ALR pending
-            m->rtc.alr_edges++;
-            m->rtc.alr_assert_cyc = m->rtc_mono;   // start the un-ack watchdog window
-            cc_int_update(&m->ccont, &m->irq_pending);
-        }
-    }
-    // Auto-release safety: if INT7 stays asserted (firmware never wrote reg 0x0E bit7
-    // to clear it) for longer than a short window, force-release it so a never-serviced
-    // alarm cannot pin the CPU in the IRQ2 ISR. ~0.25 s at the ARM clock is far longer
-    // than any real IRQ2 service path but short enough to break a runaway.
-    if ((m->ccont.int_lines & 0x80) && m->rtc.alr_assert_cyc &&
-        (m->rtc_mono - m->rtc.alr_assert_cyc) > (13000000ull / 4)) {
-        m->ccont.int_lines &= (uint8_t)~0x80u;   // drop the un-acked INT7 line
-        m->rtc.alr_assert_cyc = 0;
-        cc_int_update(&m->ccont, &m->irq_pending);
-    }
-    /* FIQL.5 first reads high alongside sleep count 1 following
-     * rollover. The adjacent terminal halfword stays at 0x7fff. */
-    if (m->rtc_mono >= m->sleep_next) {
-        uint64_t due = 1u + (m->rtc_mono - m->sleep_next) / MAD2_SLEEP_PERIOD;
-        m->sleep_next += due * MAD2_SLEEP_PERIOD;
-        mad2_raise_fiq(m, 5);
-    }
-    /* The activity latch coalesces missed ticks. Its deadline keeps
-     * the original cadence across mask changes and acknowledgements. */
-    if (m->fiq8_next_cyc && m->rtc_mono >= m->fiq8_next_cyc) {
-        const uint64_t period = MAD2_ACTIVITY_PERIOD;
-        uint64_t due = 1u + (m->rtc_mono - m->fiq8_next_cyc) / period;
-        m->fiq8_next_cyc += due * period;
-        m->fiq8_ctrl |= 2u;
-        m->fiq8_ticks += due;
-    }
-    // Watchdog starvation diagnostic + (optional, armed-only) time-out reset. The
-    // firmware kicks the dog regularly; if no kick arrives within the time-out window
-    // (the real CCONT WDT is 49 s at the RE-confirmed reload value 0x31), record a
-    // starvation. We do
-    // NOT reset the CPU by default (our pacing can starve it): WDTRESET=1 latches a
-    // trip. A power-off (WDT=0) deliberately stops feeding, so don't count that.
-    if (m->wdt.deadline_cyc && m->rtc_mono >= m->wdt.deadline_cyc &&
-        m->wdt.reg != 0x00 && m->wdt.cc != 0x00 && !m->power_off && !m->wdt.disabled) {
-        // 49 s window on rtc_mono — the RE-confirmed real-HW CCONT WDT timeout
-        // (D-09): CCONT_RESET_WDT 0x2EEB94 reloads WDReg with 49 (0x31) every kick,
-        // WDReg is denominated in seconds (0x20=32 s default). Was a 6 s placeholder
-        // (~8x too short); the firmware kicks ~every 1.49 s so 49 s leaves ~47 s of
-        // margin. Measured on rtc_mono (NOT cpu->cycles, which rebases every ~40 s).
-        uint64_t window = m->wdt.window_cyc ? m->wdt.window_cyc : 1u;
-        uint64_t events = 1u + (m->rtc_mono - m->wdt.deadline_cyc) / window;
-        m->wdt.starved += events;
-        m->wdt.deadline_cyc += events * window;
-        if (m->wdt.reset_armed) m->wdt.tripped = 1;  // armed only; no actual halt here
-    }
-    // Clean power-off (ccont_poweroff wrote WDT/reg05 = 0x00). Surface it as state and
-    // treat it as the faithful NVRAM-flush point. We do NOT halt during normal boot:
-    // POWEROFF=1 lets a genuine power-off latch the commit (still no CPU stop here, to
-    // never risk a boot regression). The web/host can poll power_off to show "off".
-    if (m->power_off && !m->power_off_commit) {
-        if (m->power_off_armed) m->power_off_commit = 1;  // flush committed (diagnostic)
-    }
-    if (m->fiq3_deadline_cyc && m->rtc_mono >= m->fiq3_deadline_cyc) {
-        /* Timer compares keep their phase across a late scheduler tick.
-         * One latch represents any number of elapsed periods. */
-        const uint64_t elapsed = m->rtc_mono - m->fiq3_deadline_cyc;
-        m->fiq3_deadline_cyc = m->rtc_mono + MBUS_TIMER_RTC - elapsed % MBUS_TIMER_RTC;
-        mad2_raise_fiq(m, 3);
-    }
-    // MBUS transmit engine: when the loaded byte finishes shifting, the TX register
-    // goes empty; while the transmitter is enabled this raises FIQ2 (the MBUS event
-    // ISR), which loads the next byte. FIQ2 de-asserts when the firmware writes the
-    // next byte (clears mbus_txe) or disables TX (clears control bit5), so it fires
-    // exactly once per byte and not after the final byte (no storm).
-    if (mbus_next_wake(&m->mbus) && m->rtc_mono >= mbus_next_wake(&m->mbus)) {
-        const bool hfu2_connector = m->model &&
-            m->model->audio_connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM;
-        if (mbus_tick(&m->mbus, m->rtc_mono, &m->fiq_pending, hfu2_connector) && m->fiq3_deadline_cyc)
-            m->fiq3_deadline_cyc = m->rtc_mono + MBUS_TIMER_RTC;
-    }
-    // Body-skip rejoin: a quiescent tick jumps here, bypassing the edge body above.
-  edge_skip:
     // RF-calibration checksum repair — shared, model-agnostic, SELF-HEALING. A library-extract image
     // can ship an RF-calib checksum inconsistent with its own calibration data, so the boot self-
     // test recomputes the sum, finds it != stored, and fails -> CONTACT SERVICE. Any model that hits
@@ -677,12 +115,10 @@ void mad2_timers_tick(Mad2* m, const DspOps *dsp, uint32_t cycles) {
     // per-model behaviour (DspOps; see models/model.h and src/mad2/dsp/dsp_rom4.c / dsp_rom6.c).
     // Runtime RF/GSM work is deadline-driven: a backend that supplies next_wake /
     // advance_to is serviced only when its monotonic event deadline has arrived.
-    MdiCursorSnapshot mcu_ring_sample;
-    int have_mcu_ring_sample = 0;
+    const MdiCursorSnapshot *mcu_ring_sample = NULL;
     { const DspOps* d = dsp;
       if (d) {
           void *ctx = machine_dsp_ctx(m, d);
-          Dct3Machine *mach = machine_from_mad2(m);
           /* The native C54x core has an explicitly audited hot input set. Its
            * cold firmware/config/SIM projection remains fresh for bus and
            * lifecycle hooks, but is not rebuilt 65M times per run. This
@@ -718,40 +154,19 @@ void mad2_timers_tick(Mad2* m, const DspOps *dsp, uint32_t cycles) {
               // svc.clock.dsp_steps, so advance the free-running counter here.
               if (d->tick) { m->dsp_steps++; d->tick(ctx, svc); }
           }
-          // MDILOG: one ring trace for every engine (see dsp/mdi/mdi_trace.h). This is the MCU-RAM
-          // viewpoint, so it covers rom4/rom6 and the MCU's own side under co-sim.  The
-          // co-sim HPI observer is canonical for M2D producer records because it carries the
-          // DSP execution clock; the MCU copy still samples and advances its cursor, but masks
-          // that duplicate payload direction only.
-          { static MdiTrace mcu_view;
-            if (mdi_trace_level() &&
-                mdi_trace_sample(m, &mcu_ring_sample, mdi_trace_peek_mem, 0)) {
-                have_mcu_ring_sample = 1;
-                MdiTraceProducerMask producer_mask = MDI_TRACE_PRODUCER_ALL;
-#if DCT3_HAS_C54X
-                if (d == &mad2_dsp_c54x)
-                    producer_mask = MDI_TRACE_PRODUCER_D2M;
-#endif
-                mdi_trace_poll_snapshot_producer_mask(
-                    m, &mcu_view, "mcu", mdi_trace_peek_mem, 0,
-                    &mcu_ring_sample, producer_mask);
-            } }
+          /* HPI owns cosim send records and their DSP execution clock. */
+          if (mdi_trace_level()) {
+              const MdiTraceView view = {
+                  mach->dsp_composition == DSP_COMPOSITION_C54X ? MDI_VIEW_C54X_RAM : MDI_VIEW_HLE_RAM,
+                  dsp_domain_issued_step(mach),
+              };
+              mcu_ring_sample = mdi_trace_poll_mcu(m, &mach->mcu_mdi_trace, view);
+          }
       } }
-    /* The DSP/RF boundary is the only point at which native D2M records are
-     * sampled.  The observer snapshots producer-tail records here and exposes
-     * them only after a later firmware consumer-head advance. */
-    /* A co-sim backend supplies its live HPI sample; HLE engines can share the
-     * MCU-RAM sample acquired for MDILOG instead of rereading the two D2M
-     * cursors.  The observer entry point gives a supplied co-sim sample
-     * precedence over this optional MCU sample and consumes it once. */
-    /* Lean normal (W3): without a NATIVE_JOIN subscriber the whole per-step
-     * collection (view init, cursor reads, ring walk, enqueue) is absent.
-     * The flag is composition-set once and defaults to poll. */
-    Dct3Machine *dm = machine_from_mad2(m);
-    if (dm->native_d2m.poll_enabled && !observe_dsp_ring_at_bus(dm))
-        native_d2m_observer_poll_snapshot(dm,
-                                          have_mcu_ring_sample
-                                              ? &mcu_ring_sample : NULL);
+    /* The native observer prefers its HPI handoff. HLE can reuse the
+     * MCU cursors without issuing a second read. */
+    if (mach->native_d2m.poll_enabled && !observe_dsp_ring_at_bus(mach))
+        native_d2m_observer_poll_snapshot(mach, mcu_ring_sample);
 
     // EEPROM re-provisioning service (services/identity_provision.c). Idle unless a run was
     // explicitly started, and then it only feeds MBUS frames the firmware's own service
@@ -765,32 +180,20 @@ void mad2_timers_tick(Mad2* m, const DspOps *dsp, uint32_t cycles) {
 uint64_t machine_wait_deadline(Dct3Machine *mach)
 {
     uint64_t now = mach->mad2.rtc_mono;
-    uint64_t next = sim_clock_only_deadline(&mach->mad2.sim);
+    PeripheralClock wake = { .next = sim_clock_only_deadline(&mach->mad2.sim) };
     const CcontState *cc = &mach->mad2.ccont;
     if (mach->dsp_composition != DSP_COMPOSITION_C54X ||
-        next <= now ||
-        mach->mad2.reset_request || mach->mad2.power_off || mach->mad2.rtc.alr_enabled ||
-        (cc->int_lines & 0x80u) ||
+        wake.next <= now ||
+        mach->mad2.reset_request || mach->mad2.power_off ||
         ((cc->adc[5] >= CCONT_CHARGER_PRESENT_ADC) != cc->charger_present) ||
         mach->mad2.rtc.min_next <= now ||
         (mach->mad2.model && mach->mad2.model->calib_cksum_off) ||
         (mach->native_d2m.poll_enabled && !observe_dsp_ring_at_bus(mach)) ||
-        mdi_trace_level() ||
         identity_provision_state() == IDPROV_RUNNING)
         return 0;
 
-    /* The combined deadline is absolute. A store at cycle zero is
-     * due now, even though individual optional deadlines use zero
-     * for an idle device. */
-    uint64_t peripheral = peripheral_deadline(&mach->mad2);
-    if (peripheral < next) next = peripheral;
-    if (mach->mad2.mbus.txe || mach->mad2.mbus.rxdrdy || (mach->mad2.fiq_pending & (1u << 2))) {
-        /* The ordinary scheduler stays in its slow body with these levels
-         * set. A stationary level still has no per-step MBUS mutation,
-         * but RTC seconds now run on their own deadline. */
-        if (mach->mad2.rtc_sec_next <= now)
-            return 0;
-        deadline_min(&next, mach->mad2.rtc_sec_next);
-    }
-    return next > now ? next : 0;
+    /* A pending store at cycle zero is due now. Optional clocks use
+     * zero for idle, so handle this absolute boundary separately. */
+    peripheral_limit(&wake, machine_peripheral_deadline(mach));
+    return wake.next > now ? wake.next : 0;
 }

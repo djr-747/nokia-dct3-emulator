@@ -2,35 +2,19 @@
 #include "harness/scenarios/gsm_mt_sms_link.h"
 #include <string.h>
 
-int gsm_mt_sms_link_fill_tail(const uint8_t *l2, unsigned start)
-{
-    if (!l2 || start > GSM_UA_L2_BYTES)
-        return 0;
-    for (unsigned i = start; i < GSM_UA_L2_BYTES; ++i)
-        if (l2[i] != 0x2Bu)
-            return 0;
-    return 1;
-}
-
 /* A Paging Response is an SAPI-0 SABM carrying a 16-octet RR L3 field.
  * Keep identity bytes opaque (they are firmware/SIM dependent), but require
  * the complete fixed transport and message discriminator. */
 int gsm_mt_sms_link_paging_response_valid(const uint8_t *l2)
 {
     return l2 && l2[0] == 0x01u && l2[1] == 0x3Fu && l2[2] == 0x41u &&
-           l2[3] == 0x06u && l2[4] == 0x27u && gsm_mt_sms_link_fill_tail(l2, 19u);
-}
-
-int gsm_mt_sms_link_cipher_complete_valid(const uint8_t *l2)
-{
-    return l2 && l2[0] == 0x01u && (l2[1] & 0xEFu) == 0x20u && l2[2] == 0x09u &&
-           l2[3] == 0x06u && l2[4] == 0x32u && gsm_mt_sms_link_fill_tail(l2, 5u);
+           l2[3] == 0x06u && l2[4] == 0x27u && gsm_ua_fill_tail_valid(l2, 19u);
 }
 
 int gsm_mt_sms_link_sapi3_ua_valid(const uint8_t *l2)
 {
     return l2 && l2[0] == 0x0Fu && l2[1] == 0x73u && l2[2] == 0x01u &&
-           gsm_mt_sms_link_fill_tail(l2, 3u);
+           gsm_ua_fill_tail_valid(l2, 3u);
 }
 
 int gsm_mt_sms_link_release_ack_valid(const GsmMtSmsAdapter *a, const uint8_t *l2)
@@ -39,7 +23,7 @@ int gsm_mt_sms_link_release_ack_valid(const GsmMtSmsAdapter *a, const uint8_t *l
     uint8_t want = (uint8_t)((((a->release_l2[1] >> 1) & 7u)+1u) & 7u);
     return l2[0] == 3u && (l2[1] & 0x1Fu) == 1u &&
         (l2[1] >> 5) == want && l2[2] == 1u &&
-        gsm_mt_sms_link_fill_tail(l2,3u);
+        gsm_ua_fill_tail_valid(l2, 3u);
 }
 
 void gsm_mt_sms_link_note_sapi0_uplink(GsmMtSmsAdapter *a, const CobbaRfP1Event *e)

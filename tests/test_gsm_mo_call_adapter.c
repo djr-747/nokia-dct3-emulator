@@ -1440,7 +1440,9 @@ int main(void)
                !h2.pending.pending);
         /* Pre-answer handset clearing: fresh DISCONNECT (N(S)=1, N(R)=0)
          * releases with remote attribution. */
+        test_held_disconnect_forms(&h2.call);
         disconnect_frame(l2, 0x02u);
+        l2[4] = 0x25u;
         e = ul_event(seq++, 8, 11, 14, 1, 49080, GSM_UL_LAPDM_I, l2);
         assert(gsm_mo_call_p1_service_event(&h2, &e));
         assert(h2.call.state == GSM_MO_CALL_WAIT_RELEASE_DELIVERY &&

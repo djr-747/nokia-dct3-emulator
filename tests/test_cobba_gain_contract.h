@@ -2,6 +2,42 @@
 #ifndef TEST_COBBA_GAIN_CONTRACT_H
 #define TEST_COBBA_GAIN_CONTRACT_H
 
+static void test_receiver_commands(void)
+{
+    CobbaRfState rf;
+    cobba_rf_state_init(&rf);
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&rf);
+    rf.radio.init = rf.radio.on = 1;
+    rf.handset.synth_arfcn = 1u;
+    rf.bts_lock_read = 42u;
+    rf.handset.fifo_count = 21u;
+
+    DspRadioRxEffect command = { .kind = DSP_RADIO_RX_TUNE, .channel = 1u };
+    CobbaRfTune tune = cobba_rf_receiver_apply(&owner, command);
+    assert(!tune.delivered && rf.handset.fifo_count == 21u);
+    command.kind = DSP_RADIO_RX_TUNE_STROBE;
+    tune = cobba_rf_receiver_apply(&owner, command);
+    assert(tune.delivered && tune.channel == 1u && !tune.changed_unassigned);
+    assert(tune.mapped && rf.handset.fifo_count == 21u);
+    command.kind = DSP_RADIO_RX_GAIN;
+    command.gain_q15 = 12345u;
+    tune = cobba_rf_receiver_apply(&owner, command);
+    assert(!tune.delivered && rf.handset.synth_arfcn == 1u);
+    assert(rf.handset.rx_gain_valid && rf.handset.rx_gain_q15 == 12345u);
+
+    command.kind = DSP_RADIO_RX_NO_CARRIER;
+    tune = cobba_rf_receiver_apply(&owner, command);
+    assert(tune.delivered && tune.changed_unassigned);
+    assert(tune.channel == COBBA_RF_ARFCN_NO_MATCH);
+    assert(rf.handset.synth_arfcn == COBBA_RF_ARFCN_NO_MATCH);
+    tune = cobba_rf_receiver_apply(&owner, command);
+    assert(!tune.delivered);
+    command.kind = DSP_RADIO_RX_UNTUNE;
+    tune = cobba_rf_receiver_apply(&owner, command);
+    assert(!tune.delivered && rf.handset.synth_arfcn == COBBA_RF_ARFCN_UNTUNED);
+    assert(!cobba_rf_receiver_apply(NULL, command).delivered);
+}
+
 static void test_receiver_gain_scales_future_adc_only(void)
 {
     SavedEnvValue saved_model = save_env_value("DSP54_RFMODEL");
@@ -82,11 +118,14 @@ static void test_receiver_gain_scales_future_adc_only(void)
     collect_air_window(&st, 678u, 128u, 586u, unity);
     assert(memcmp(unity, gained, sizeof gained) == 0);
 
-    /* Known-unmatched routing still emits deterministic receiver noise; a
-     * paired fresh fixture proves that future noise samples use the same gain
-     * while never falling back to the configured BTS carrier. */
+    /* An unknown synthesizer setting before lock is noise. After
+     * lock a readout can still drain a previously received burst. */
     fixture_air_clock(&noise_unity_state, 1);
     fixture_air_clock(&noise_gain_state, 1);
+    noise_unity_state.bts_locked = 0u;
+    noise_gain_state.bts_locked = 0u;
+    /* Compare a 12 dB stronger source against four times the gain. */
+    noise_unity_state.observer.noise_dbm += 12;
     noise_unity_state.handset.synth_arfcn = COBBA_RF_ARFCN_NO_MATCH;
     noise_unity_state.handset.synthtap = 0u;
     noise_unity_state.handset.synth_discriminator = 0u;
@@ -106,12 +145,8 @@ static void test_receiver_gain_scales_future_adc_only(void)
                               noise_unity) != 0u);
     noise_energy = collect_air_window(&noise_gain_state, 678u, 1418u,
                                       COBBA_RF_ARFCN_NO_MATCH, noise_gain);
-    assert(noise_energy != 0u);
-    for (unsigned i = 0u; i < 32u; ++i) {
-        int16_t expected = cobba_rf_adc_scale(&noise_gain_state.handset,
-                                              (int16_t)noise_unity[i]);
-        assert(noise_gain[i] == (uint16_t)expected);
-    }
+    assert(noise_energy != 0u && noise_energy < unity_energy / 100u);
+    assert(!memcmp(noise_gain, noise_unity, sizeof noise_gain));
     assert(cobba_rf_adc_scale(&st.handset, 32767) == 8191);
     cobba_rf_receiver_gain_set(&owner, 524288u);
     assert(cobba_rf_adc_scale(&noise_gain_state.handset, 4096) == INT16_MAX);
@@ -120,6 +155,63 @@ static void test_receiver_gain_scales_future_adc_only(void)
     restore_env_value("DSP54_RF_CONTINUOUS", &saved_continuous);
     restore_env_value("DSP54_RF_BTS", &saved_bts);
     restore_env_value("DSP54_RFMODEL", &saved_model);
+}
+
+/* A -110 dBm floor at -16 dBm full scale is below one input code.
+ * Sampling after 16x analogue gain must resolve the same physical noise
+ * on either path. Zero gain, silence and a missing cell are distinct. */
+static void test_receiver_noise_resolution(void)
+{
+    SavedEnvValue model = save_env_value("DSP54_RFMODEL");
+    SavedEnvValue bts = save_env_value("DSP54_RF_BTS");
+    SavedEnvValue disc = save_env_value("DSP54_RF_SYNTHDISC");
+    SavedEnvValue continuous = save_env_value("DSP54_RF_CONTINUOUS");
+    assert(setenv("DSP54_RFMODEL", "1", 1) == 0);
+    assert(setenv("DSP54_RF_BTS", "1", 1) == 0);
+    assert(setenv("DSP54_RF_SYNTHDISC", "1", 1) == 0);
+
+    CobbaRfState st;
+    uint16_t samples[160], ref[160];
+    /* Moving the reference by 24 dB cancels a 16x gain change,
+     * even when one source lies below one ADC code. */
+    static const struct {
+        int fs_dbm, noise_dbm;
+        unsigned gain;
+    } inputs[] = {
+        { -16, -110, 16 }, { -40, -110, 1 },
+        { -16, -110, 0 }, { -16, INT32_MIN, 16 },
+    };
+    for (unsigned scan = 0; scan < 2; ++scan) {
+        const unsigned n = scan ? 160u : 32u;
+        for (unsigned trial = 0; trial < sizeof inputs / sizeof *inputs; ++trial) {
+            fixture_air_clock(&st, 1);
+            st.observer.fs_dbm = inputs[trial].fs_dbm;
+            st.observer.noise_dbm = inputs[trial].noise_dbm;
+            st.handset.synth_arfcn = 587u;
+            CobbaRfOwner owner = cobba_rf_owner_from_state(&st);
+            cobba_rf_receiver_gain_set(&owner, inputs[trial].gain * 32768u);
+            uint64_t energy = scan ? scan_energy(&st, 587u, samples)
+                                   : collect_air_window(&st, 678u, 1418u, 587u, samples);
+            if (!inputs[trial].gain || inputs[trial].noise_dbm == INT32_MIN) {
+                assert(energy == 0);
+                continue;
+            }
+            int lo = 0, hi = 0;
+            for (unsigned i = 0; i < n; ++i) {
+                int value = (int16_t)samples[i];
+                if (value < lo) lo = value;
+                if (value > hi) hi = value;
+            }
+            assert(lo >= -10 && lo < -4 && hi > 4 && hi <= 10);
+            if (!trial) memcpy(ref, samples, n * sizeof *ref);
+            else assert(!memcmp(ref, samples, n * sizeof *ref));
+        }
+    }
+
+    restore_env_value("DSP54_RF_CONTINUOUS", &continuous);
+    restore_env_value("DSP54_RF_SYNTHDISC", &disc);
+    restore_env_value("DSP54_RF_BTS", &bts);
+    restore_env_value("DSP54_RFMODEL", &model);
 }
 
 static void test_receiver_gain_midburst_snapshot(void)

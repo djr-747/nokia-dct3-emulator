@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "gsm/bts/gsm_bts.h"
@@ -173,28 +174,6 @@ int gsm_mixed_lcd_home_menu_present(const Mad2 *m)
             if (mad2_lcd_px(&m->display, (int)(x + x0), (int)(y + 40u)))
                 got |= UINT32_C(1) << (25u - x);
         if (got != glyphs->menu[y]) return 0;
-    }
-    return 1;
-}
-
-/* Registered-home proof used after the MO-SMS composer.  The stock success
- * screen leaves the editor open; eight short C presses return through the
- * Messages menu to the home screen.  The Car glyph is pinned to the 84x48
- * capture /tmp/editor-c8-final.png.  Signal/clock pixels are intentionally
- * excluded; the caller separately requires firmware serving state 0x80. */
-int gsm_mixed_lcd_home_present(const Mad2 *m)
-{
-    static const uint16_t car[7] = {
-        0x3C00u, 0x6000u, 0x60E6u, 0x6037u,
-        0x60F6u, 0x61B6u, 0x3CF6u };
-    if (!gsm_mixed_lcd_home_menu_present(m))
-        return 0;
-    for (unsigned y = 0u; y < 7u; ++y) {
-        uint16_t got = 0u;
-        for (unsigned x = 0u; x < 16u; ++x)
-            if (mad2_lcd_px(&m->display, (int)(x + 32u), (int)(y + 18u)))
-                got |= (uint16_t)(1u << (15u - x));
-        if (got != car[y]) return 0;
     }
     return 1;
 }

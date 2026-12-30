@@ -107,7 +107,6 @@ int gsm_mixed_lcd_envelope_present(const Mad2 *m);
 int gsm_mixed_lcd_mo_success_present(const Mad2 *m);
 int gsm_mixed_nsm_layout(const Mad2 *m);
 int gsm_mixed_lcd_home_menu_present(const Mad2 *m);
-int gsm_mixed_lcd_home_present(const Mad2 *m);
 int gsm_mixed_lcd_editor_present(const Mad2 *m);
 
 /* The three per-step blocks (SIM evidence, LCD evidence, handoff). */

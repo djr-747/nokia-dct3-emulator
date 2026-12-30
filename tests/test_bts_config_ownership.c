@@ -233,7 +233,7 @@ static void test_two_carriers_share_the_air_clock(void)
     uint8_t bits[GSM_RADIO_TX_P27_STREAM_BITS] = {0};
     uint16_t rach[GSM_RADIO_TX_P27_WORDS];
     const uint64_t air = (120u * GSM_QS_PER_FRAME + GSM_UL_OFFSET_QS) * 12u;
-    cobba_rf_master_cycle(&owner, air, NULL);
+    cobba_rf_master_cycle(&owner, air);
     cobba_rf_rach_service(&owner);
     gsm_rach_encode(0x17u, scan.bsic, bits);
     gsm_radio_tx_p27_pack(bits, rach);
@@ -252,7 +252,7 @@ static void test_two_carriers_share_the_air_clock(void)
     assert(!cobba_rf_install_scan_cell(&owner, &scan, -65));
 
     memset(state.bts.rach.air_bits, 0, sizeof state.bts.rach.air_bits);
-    cobba_rf_master_cycle(&owner, air + 626u * 12u, NULL);
+    cobba_rf_master_cycle(&owner, air + 626u * 12u);
     cobba_rf_rach_service(&owner);
     assert(!state.bts.rach.air_pending && !state.bts.scan_rach_arfcn);
     assert(state.bts.epoch == epoch && state.bts.cfg.arfcn == home.arfcn);
@@ -267,7 +267,7 @@ static void test_two_carriers_share_the_air_clock(void)
     free(snapshot);
     assert(state.bts.epoch == epoch && state.bts.scan_rach_arfcn == scan.arfcn);
 
-    cobba_rf_master_cycle(&owner, retry + 626u * 12u, NULL);
+    cobba_rf_master_cycle(&owner, retry + 626u * 12u);
     cobba_rf_rach_service(&owner);
     assert(state.bts.epoch == epoch + 1u && state.bts.cfg.arfcn == scan.arfcn);
     assert(state.bts.scan_cell.arfcn == home.arfcn && !state.bts.rach.air_pending);

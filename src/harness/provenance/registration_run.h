@@ -70,6 +70,19 @@ typedef struct RegistrationRun {
     GsmBtsRegistrationStage last_bts_stage;
 } RegistrationRun;
 
+/* A settled observer without a cell can first acquire one via a host
+ * lock or via an assignment with a location update (DSP acquisition).
+ * Before either signal, radio changes cannot advance the BTS trace or
+ * validate service. Check both endpoints so loss of a signal, a saved
+ * completion and a retained identity still take the full path. */
+static inline int registration_run_pre_cell_unchanged(
+    const RegistrationRun *run, const GsmBtsRegistrationLedger *last,
+    unsigned locked, uint64_t lu_seq)
+{
+    return !run->bts.observer.have_identity && !run->have_completion &&
+           !last->bts_locked && !last->lu_accept.seq && !locked && !lu_seq;
+}
+
 void registration_run_init(RegistrationRun *run, unsigned stable_needed,
                            uint8_t gui_required);
 void registration_run_set_sink(RegistrationRun *run, RegistrationRunSink sink,

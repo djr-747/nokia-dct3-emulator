@@ -50,7 +50,7 @@ static void init_fixture(void)
 static void service_clock(uint64_t qs)
 {
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(rf));
-    cobba_rf_master_cycle(&cobba_owner, qs * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner, qs * 12u);
     CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(rf));
     cobba_rf_rach_service(&cobba_owner2);
 }
@@ -334,12 +334,8 @@ void test_p1_ul_bind_sdcch_era(void)
         CobbaRfTxReceiverState receiver;
 
         rf.bts_on = 1;
-        assert(rf_tx_receiver_snapshot(&rf.bts, &rf.radio, &rf.handset,
-                                       &rf.observer, &rf.bts_on,
-                                       &rf.bts_phase_qs, &rf.ctsi_oracle,
-                                       &rf.ctsi_bcch_sch, &rf.log_on,
-                                       &rf.lcg,
-                                       &receiver) == 1);
+        CobbaRfOwner receiver_owner = cobba_rf_owner_from_state(&rf);
+        assert(rf_tx_receiver_snapshot(&receiver_owner, &receiver) == 1);
         assert(receiver.assignment_native_config_epoch == gen_after);
     }
 

@@ -175,7 +175,7 @@ bool dsp_boot_rom6_mu4_registration_ack(uint16_t *shared, uint8_t *ack)
     return true;
 }
 
-bool dsp_boot_mdi_aux_control_ready(const uint16_t *shared)
+bool dsp_boot_mdi_aux_control_ready(const uint16_t *shared, bool ir_fitted)
 {
     const unsigned head = shared[BOOT_MDI_SEND_HEAD];
     const unsigned tail = shared[BOOT_MDI_SEND_TAIL];
@@ -188,19 +188,23 @@ bool dsp_boot_mdi_aux_control_ready(const uint16_t *shared)
     const uint16_t scale = ring_word(shared, head, 2);
     /* The idle branch is known on both ROM families. The active branches
      * consult separate service flags before entering the PA36 transaction. */
-    return (config == 0 || config == 0x0080u) && (scale >> 8) == 1u;
+    /* NSM-3 issues two releases on timeout, 0000 010A followed by
+     * 0000 0004. Both run the idle PA36 transaction. */
+    return ((config == 0 || config == 0x0080u) && (scale >> 8) == 1u) ||
+           (ir_fitted && !config && scale == 4u);
 }
 
-bool dsp_boot_mdi_aux_control(DspBootAuxControl *control, uint16_t *shared)
+bool dsp_boot_mdi_aux_control(DspBootAuxControl *control, uint16_t *shared, bool ir_fitted)
 {
-    if (!dsp_boot_mdi_aux_control_ready(shared))
+    if (!dsp_boot_mdi_aux_control_ready(shared, ir_fitted))
         return false;
     const unsigned head = shared[BOOT_MDI_SEND_HEAD];
     const uint16_t config = ring_word(shared, head, 1);
-    const unsigned fine = ring_word(shared, head, 2) & 0xffu;
+    const unsigned scale = ring_word(shared, head, 2);
+    const unsigned fine = scale & 0xffu;
     control->mode = 2;
     control->pending = 0x0800u | config;
-    control->scale_slow = 347u >> 4;
+    control->scale_slow = ((scale >> 8) * 347u) >> 4;
     control->scale_fast = fine == 0xffu ? UINT16_MAX : (fine * 3467u) >> 4;
     control->edge = 1;
     shared[BOOT_MDI_SEND_HEAD] = (uint16_t)((head + 3u) % BOOT_MDI_SEND_TAIL);

@@ -81,11 +81,11 @@ const ModelProfile model_2100 = {
     },
     .keypad = {
         // NSM Family-A keypad, SHARED with the 5210/8850. Candybar -> has_slide stays 0.
-        .power_special_cols = 0x02,   // PWR special-scan bit1
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,    // Family A: soft keys, up/down, send/end, volume
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
-        .scan = KP_SCAN_DIR_AWARE,
+        .scan = KP_SCAN_DIR_AWARE_ROW0,
         .uif_irq = 1,                 // matrix IRQ-source decode (8850-class)
     },
     // NAM-2 DF9 UI switch N310 takes one KBLIGHTS line for both banks.
@@ -106,7 +106,7 @@ const ModelProfile model_2100 = {
         .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
         .pack = DCT3_BATTERY_PACK_BLD3,
     },
-    .ccont_poweron_int = 0x02, // DF9 power key S300 signals CCONT PWRONX.
+    .ccont_poweron_int = CCONT_BOOT_PWRONX, // DF9 power key S300 signals CCONT PWRONX.
     .asic = {
         .irq_sources = 8,           // MAD2 default
         .asic_version = 0,          // unknown -> read falls through to RAM

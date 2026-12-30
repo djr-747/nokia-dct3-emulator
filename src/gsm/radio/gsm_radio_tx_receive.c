@@ -19,10 +19,17 @@
 #include "harness/rf_trace.h"
 
 /* Scheduling and service helpers come from the included radio ports/P1 headers. */
-int rf_tx_receiver_snapshot(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, CobbaRfTxReceiverState *out) {
+int rf_tx_receiver_snapshot(CobbaRfOwner *owner, CobbaRfTxReceiverState *out)
+{
+    GsmBtsState *bts = owner->bts;
+    CobbaRadio *radio = owner->radio;
+    CobbaObserverState *obs = owner->observer;
+    int *bts_on = owner->bts_on;
+    uint32_t *bts_phase_qs = owner->bts_phase_qs;
+
     const GsmBtsRxAssignment *assignment;
 
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(owner);
     ++radio->scheduler.stats.receiver_snapshot_attempts;
     if (!out)
         return 0;
@@ -282,7 +289,14 @@ static int rf_tx_receive_traffic_control(CobbaRadio *radio,
     return primary_result;
 }
 
-static int rf_tx_receive_air_event(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, const CobbaRfTxAirEvent *event, const CobbaRfTxReceiverState *receiver, const int *bts_locked, int *master_dirty, GsmRadioTxWave *wave_out, const GsmRadioTxIqObserver *tx_iq_observer) {
+static int rf_tx_receive_air_event(CobbaRfOwner *owner,
+    const CobbaRfTxAirEvent *event, const CobbaRfTxReceiverState *receiver,
+    GsmRadioTxWave *wave_out, const GsmRadioTxIqObserver *tx_iq_observer)
+{
+    GsmBtsState *bts = owner->bts;
+    CobbaRadio *radio = owner->radio;
+    CobbaObserverState *obs = owner->observer;
+
     uint64_t air_qs, burst_qs;
     uint32_t burst_fn;
     uint32_t block_fn;
@@ -301,7 +315,7 @@ static int rf_tx_receive_air_event(GsmBtsState *bts, CobbaRadio *radio, CobbaHan
     const GsmBtsRxAssignment *assignment =
         rf_tx_active_assignment(bts, radio);
 
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(owner);
 
     target_stream = event && event->record.stream == 1u;
     if (target_stream) {
@@ -516,7 +530,22 @@ static void rf_tx_receive_idle_cursor(GsmBtsState *bts, CobbaRadio *radio,
     radio->scheduler.have_receive_cycle = 1;
 }
 
-static void rf_tx_bts_receive_service(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, int bts_locked, int *master_dirty, const CobbaRfTxTiming *timing, const CobbaRfTxReceiverState *receiver_arg, const GsmRadioTxIqObserver *tx_iq_observer, CobbaRfOwner *owner) {
+static void rf_tx_bts_receive_service(CobbaRfOwner *owner, int bts_locked,
+    const CobbaRfTxTiming *timing, const CobbaRfTxReceiverState *receiver_arg,
+    const GsmRadioTxIqObserver *tx_iq_observer)
+{
+    GsmBtsState *bts = owner->bts;
+    CobbaRadio *radio = owner->radio;
+    CobbaHandset *handset = owner->handset;
+    CobbaObserverState *obs = owner->observer;
+    int *bts_on = owner->bts_on;
+    uint32_t *bts_phase_qs = owner->bts_phase_qs;
+    int *ctsi_oracle = owner->ctsi_oracle;
+    int *ctsi_bcch_sch = owner->ctsi_bcch_sch;
+    int *log_on = owner->log_on;
+    uint32_t *lcg = owner->lcg;
+    int *master_dirty = owner->rf_master_service_dirty;
+
     CobbaRfTxReceiverState snapshot;
     const CobbaRfTxReceiverState *receiver = receiver_arg;
     GsmUlBlock stale_completion;
@@ -540,7 +569,7 @@ static void rf_tx_bts_receive_service(GsmBtsState *bts, CobbaRadio *radio, Cobba
         return;
     }
     if (!receiver) {
-        if (!rf_tx_receiver_snapshot(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg, &snapshot))
+        if (!rf_tx_receiver_snapshot(owner, &snapshot))
             return;
         receiver = &snapshot;
     }
@@ -596,7 +625,8 @@ static void rf_tx_bts_receive_service(GsmBtsState *bts, CobbaRadio *radio, Cobba
         }
         if (event.end_cycle > now)
             break;
-        rc = rf_tx_receive_air_event(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg, &event, receiver, &bts_locked, master_dirty, &receive_wave, tx_iq_observer);
+        rc = rf_tx_receive_air_event(owner, &event, receiver, &receive_wave,
+                                     tx_iq_observer);
         if (event.record.stream) {
             event_scheduler->stats.last_result = rc;
             if (rc < 0) {
@@ -960,22 +990,10 @@ void cobba_rf_tx_bts_receive_service_after_master_with_iq_observer(CobbaRfOwner 
             return;
         }
     }
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int bts_locked = *o->bts_locked;
-    int *master_dirty = o->rf_master_service_dirty;
     /* The bridge calls this after cobba_rf_master_cycle(), which owns RF
      * initialization for the active host tick. */
-    rf_tx_bts_receive_service(
-        bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle,
-        ctsi_bcch_sch, log_on, lcg, bts_locked, master_dirty, timing,
-        receiver_arg, tx_iq_observer, o);
+    rf_tx_bts_receive_service(o, bts_locked, timing, receiver_arg, tx_iq_observer);
 }
 
 void cobba_rf_tx_bts_receive_service(
@@ -991,24 +1009,9 @@ void cobba_rf_tx_bts_receive_service(
 
 void cobba_rf_tx_bts_receive_service_with_iq_observer(CobbaRfOwner *o, const CobbaRfTxTiming *timing, const CobbaRfTxReceiverState *receiver_arg, const GsmRadioTxIqObserver *tx_iq_observer)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int bts_locked = *o->bts_locked;
-    int *master_dirty = o->rf_master_service_dirty;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle,
-            ctsi_bcch_sch, log_on, lcg);
-    rf_tx_bts_receive_service(
-        bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle,
-        ctsi_bcch_sch, log_on, lcg, bts_locked, master_dirty, timing,
-        receiver_arg, tx_iq_observer, o);
+    rf_lazy(o);
+    rf_tx_bts_receive_service(o, bts_locked, timing, receiver_arg, tx_iq_observer);
 }
 
 void cobba_rf_tx_bridge_reset(CobbaRfOwner *o)
@@ -1027,12 +1030,7 @@ void cobba_rf_tx_bridge_reset(CobbaRfOwner *o)
     memset(&radio->lanes, 0, sizeof radio->lanes);
     rf_tx_target_clear(radio);
     rf_capture_block_phase_reset(radio);
-    CobbaRfOwner cobba_owner = *o;
-    cobba_owner.observer = obs;
-    cobba_owner.bts = bts;
-    cobba_owner.radio = radio;
-    cobba_owner.handset = handset;
-    cobba_rf_p1_stream_trace_reset(&cobba_owner);
+    cobba_rf_p1_stream_trace_reset(o);
     cobba_rf_p1_stream_reset(radio);
     rf_ua_invalidate(bts, radio, obs, 1u);
     invalidated_generation = rf_bts_assignment_invalidate_state(bts, radio, handset, obs, bts_on, bts_locked, emit_qs, sync_pending, release_resync);

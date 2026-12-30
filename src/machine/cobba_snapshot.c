@@ -202,7 +202,7 @@ int cobba_rf_snapshot_load(CobbaRfState *st, const void *buf, size_t len,
      * restoring it must preserve the same radio/RX flags as direct use. */
     CobbaRfOwner owner = cobba_rf_owner_from_state(st);
     if (!cobba_rf_diagnostic_window_pending(&owner))
-        rf_lazy(&st->bts, &st->radio, &st->handset, &st->observer, &st->bts_on, &st->bts_phase_qs, &st->ctsi_oracle, &st->ctsi_bcch_sch, &st->log_on, &st->lcg);
+        rf_lazy(&owner);
     rf_observer_env_refresh(&st->handset, &st->observer, &st->log_on);
     /* The quarter-symbol cursor is execution-only and not serialized.  A
      * successful restore must service once before allowing same-qs skips. */

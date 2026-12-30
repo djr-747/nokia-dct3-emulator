@@ -69,7 +69,6 @@ static void test_hagar_synth_profile_separation(void)
     Dct3Machine mach;
     Mad2 *m = &mach.mad2;
     Dsp54BridgeCtx *c;
-    DspHostServices svc;
     CobbaRfState *rf;
     ModelProfile hagar_prof, rom4_prof;
     const ModelProfile *save_model;
@@ -102,10 +101,9 @@ static void test_hagar_synth_profile_separation(void)
     machine_init(&mach, &model_5110);
     c = (Dsp54BridgeCtx *)m->dsp_backend;
     c->tick_svc = machine_dsp_tick_services(&mach);
-    svc = machine_dsp_services(&mach);
-    rf = svc.radio.rf;
-    CHECK(c != NULL && rf != NULL);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
+    rf = &mach.cobba_rf;
+    CobbaRfOwner cobba_owner = cobba_rf_owner_from_radio(&c->tick_svc.radio);
+    CHECK(cobba_owner.state == rf);
     CHECK(cobba_rf_enabled(&cobba_owner));
     rf->radio.on = 1;
     save_model = m->model;
@@ -169,7 +167,6 @@ static void test_hagar_rt_decode_tunes(void)
     Dct3Machine mach;
     Mad2 *m = &mach.mad2;
     Dsp54BridgeCtx *c;
-    DspHostServices svc;
     CobbaRfState *rf;
     ModelProfile hagar_prof, rom4_prof;
     const ModelProfile *save_model;
@@ -264,10 +261,9 @@ static void test_hagar_rt_decode_tunes(void)
     machine_init(&mach, &model_5110);
     c = (Dsp54BridgeCtx *)m->dsp_backend;
     c->tick_svc = machine_dsp_tick_services(&mach);
-    svc = machine_dsp_services(&mach);
-    rf = svc.radio.rf;
-    CHECK(c != NULL && rf != NULL);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
+    rf = &mach.cobba_rf;
+    CobbaRfOwner cobba_owner = cobba_rf_owner_from_radio(&c->tick_svc.radio);
+    CHECK(cobba_owner.state == rf);
     CHECK(cobba_rf_enabled(&cobba_owner));
     rf->radio.on = 1;
     save_model = m->model;

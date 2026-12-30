@@ -191,6 +191,16 @@ static void test_si3_roundtrip(void)
     assert(block.decode_result == GSM_UL_DECODE_OK);
     assert(block.lapdm.kind == GSM_UL_LAPDM_UNKNOWN);
     assert(!memcmp(block.l2, xcch_si3_l2, sizeof xcch_si3_l2));
+
+    // Keep the SI3 oracle independent of the soft decision metric.
+    for (unsigned lane = 0; lane < 4u; lane++) {
+        for (unsigned i = 0; i < 114u; i++)
+            soft[lane][i] = soft[lane][i] < 0 ? INT8_MIN : INT8_MAX;
+        soft[lane][0] = 0;
+        soft[lane][37] = soft[lane][37] < 0 ? 1 : -1;
+    }
+    assert(gsm_ul_decode_lanes(soft, &block) == GSM_UL_DECODE_OK);
+    assert(!memcmp(block.l2, xcch_si3_l2, sizeof xcch_si3_l2));
 }
 
 static void test_measurement_report_classifier(void)

@@ -48,6 +48,7 @@ const ModelProfile model_3390 = {
         .charger_circuit = DCT3_CHARGER_CHAPS_NHM5,
         .pack = DCT3_BATTERY_PACK_BLC2_850,
     },
+    .ccont_poweron_int = CCONT_BOOT_READY, // Power comes through the keypad.
     .asic = {
         .irq_sources = 8, .asic_version = 0xA1, .dsp_reset_running = 0x53,
     },
@@ -70,7 +71,6 @@ const ModelProfile model_3390 = {
     .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
     .default_arfcn = 586,
     .rf_adc_full_scale_dbm = -16,
-    .rf_offchannel_noise = 1,
     .dsp_ovly_end = 0x2000u,
     .dsp_hpi_alias_base = 0x00011000u,
     .dsp_c542 = 1,

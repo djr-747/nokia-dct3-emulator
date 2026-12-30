@@ -1,6 +1,6 @@
 #include "dsp54_bridge_diag.h"
 #include "dsp54_device_internal.h"
-#include "dsp54_bridge_internal.h"
+#include "dsp54_bridge_prelude.h"
 #include "dsp54_bridge_port_trace.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,11 +11,9 @@
 #include "dct3_dsp54.h"
 #include "mad2/cobba.h"
 #include "hw/mad2/mad2.h"
-#include "host/audio.h"
 #include "dsp54_bridge_hpi.h"
 #include "dsp/host/dsp_comm_trace.h"
 #include "harness/diagnostics/dsp54_diag_edge_io.h"
-#include "machine/dsp_domain.h"
 
 static struct {
     uint64_t count, allowed_count;
@@ -218,6 +216,7 @@ int dsp54_diag_data_poke(struct Dsp54 *dsp, uint16_t addr, uint16_t value)
     if (!dsp || addr < 0x80u)
         return 0;
     dsp->chip.data[addr] = value;
+    dsp54_note_mdi_write(dsp, addr);
     return 1;
 }
 
@@ -259,16 +258,6 @@ int dsp54_diag_rf_alignment_trace_enabled(void)
     return g_rf_alignment_trace_on &&
            dsp54_diag_private_observation_enabled() &&
            g_rf_alignment_trace_n < g_rf_alignment_trace_max;
-}
-
-int dsp54_diag_rf_alignment_snapshot(struct CobbaRfContractState *out)
-{
-    if (!out)
-        return 0;
-    memset(out, 0, sizeof *out);
-    if (!dsp54_diag_rf_alignment_trace_enabled())
-        return 0;
-    return dsp54_diag_rf_alignment_contract_state(out);
 }
 
 static Dsp54DiagEdgeRfState rf_alignment_state(
@@ -360,688 +349,123 @@ void dsp54_diag_rf_alignment_trace_test_reset(void)
 }
 #endif
 
-/* Active-machine routing for the diag seams (refactor Phase 6 flip): NULL
- * until mad2_init binds the live machine; every seam below fails closed on
- * NULL exactly like a locked admission gate. */
-static CobbaRfState *diag_rf(void) {
-    return (host_obs_admit() && g_cobba_rf_route) ? g_cobba_rf_route : 0;
-}
-
-void *dsp54_diag_rf_route(void)
+/* A detached view has an address but no state to observe. */
+static int rf_contract_peek(CobbaRfOwner *owner, CobbaRfContractState *out)
 {
-    return diag_rf();
-}
-
-void dsp54_diag_rf_contract_peek(struct CobbaRfOwner *owner,
-                                 struct CobbaRfContractState *out)
-{
-    if (!out)
-        return;
-    if (!owner) {
+    if (!owner || !owner->state) {
         memset(out, 0, sizeof *out);
-        return;
+        return 0;
     }
     cobba_rf_contract_peek_state(owner, out);
+    return 1;
 }
 
-/* Instance-routed gated contract peek for bridge behavioral sites (refactor
- * Phase 6 flip). Body lives here (complete Mad2/CobbaRf types); decl in
- * dsp54_bridge_internal.h. */
-void bridge_rf_contract_peek(struct CobbaRfState *rf,
-                             struct CobbaRfContractState *out) {
-    if (!host_obs_admit()) {
-        if (out) memset(out, 0, sizeof *out);
+void bridge_rf_contract_peek(CobbaRfOwner *owner, CobbaRfContractState *out)
+{
+    if (out)
+        rf_contract_peek(host_obs_admit() ? owner : NULL, out);
+}
+
+int dsp54_diag_rf_alignment_snapshot(CobbaRfContractState *out)
+{
+    if (!out)
+        return 0;
+    if (!dsp54_diag_rf_alignment_trace_enabled() || !host_obs_admit())
+        return rf_contract_peek(NULL, out);
+    CobbaRfOwner owner = cobba_rf_owner_from_radio(dsp54_active_radio());
+    return rf_contract_peek(&owner, out);
+}
+
+static Dsp54WindowObservation *active_window(void)
+{
+    Dsp54RfRuntime *runtime = g_bc ? g_bc->sem.rf_runtime : NULL;
+    return runtime ? &runtime->window : NULL;
+}
+
+/* Label receive windows from observed writes, without reading DSP memory. */
+void dsp54_diag_rf_window_note_core_write(const struct Dsp54 *dsp,
+                                          uint16_t addr, uint16_t value)
+{
+    Dsp54WindowObservation *w = active_window();
+    if (!w || g_bc->dsp != dsp)
         return;
+    switch (addr) {
+    case 0x00ACu:
+        w->mode = value;
+        w->mode_seen = true;
+        break;
+    case 0x194Cu:
+        w->desc = value;
+        w->desc_seen = true;
+        break;
+    case 0x00AFu:
+        w->count = value;
+        w->count_seen = true;
+        break;
+    case 0x00B1u:
+        w->b1 = value;
+        break;
     }
-    CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
-    dsp54_diag_rf_contract_peek(&owner, out);
-}
-
-
-/* Observation-only mirror populated by the core's own DARAM write callback.
- * The RF window ledger must not peek resident memory to classify a window:
- * mode, descriptor and receive-count transitions are already explicit core
- * write events.  These labels never feed scheduling, FIFO production or RF
- * content. */
-static uint16_t g_rf_window_mode_write;
-static uint16_t g_rf_window_desc_write;
-static uint16_t g_rf_window_count_write;
-static uint16_t g_rf_window_b1_write;
-static unsigned g_rf_window_mode_seen;
-static unsigned g_rf_window_desc_seen;
-static unsigned g_rf_window_count_seen;
-
-void dsp54_diag_rf_window_note_core_write(uint16_t addr, uint16_t new_val)
-{
-    if (addr == 0x00ACu) {
-        g_rf_window_mode_write = new_val;
-        g_rf_window_mode_seen = 1u;
-    } else if (addr == 0x194Cu) {
-        g_rf_window_desc_write = new_val;
-        g_rf_window_desc_seen = 1u;
-    } else if (addr == 0x00AFu) {
-        g_rf_window_count_write = new_val;
-        g_rf_window_count_seen = 1u;
-    } else if (addr == 0x00B1u) {
-        g_rf_window_b1_write = new_val;
-    }
-}
-
-int dsp54_diag_rf_window_mode_desc_state(uint16_t *mode, uint16_t *desc)
-{
-    if (mode)
-        *mode = g_rf_window_mode_write;
-    if (desc)
-        *desc = g_rf_window_desc_write;
-    return g_rf_window_mode_seen && g_rf_window_desc_seen;
 }
 
 int rf_window_core_state(uint16_t *mode, uint16_t *desc,
                          uint16_t *count, uint16_t *b1)
 {
+    const Dsp54WindowObservation *w = active_window();
     if (mode)
-        *mode = g_rf_window_mode_write;
+        *mode = w ? w->mode : 0u;
     if (desc)
-        *desc = g_rf_window_desc_write;
+        *desc = w ? w->desc : 0u;
     if (count)
-        *count = g_rf_window_count_write;
+        *count = w ? w->count : 0u;
     if (b1)
-        *b1 = g_rf_window_b1_write;
-    return g_rf_window_mode_seen && g_rf_window_desc_seen &&
-           g_rf_window_count_seen;
+        *b1 = w ? w->b1 : 0u;
+    return w && w->mode_seen && w->desc_seen && w->count_seen;
 }
 
-/* ---- 195BWRITE ---- */
-static int g_b195_on;
-static uint32_t g_b195_lo, g_b195_hi;
-
-void dsp54_diag_195b_write(struct Dsp54* dsp, uint16_t old_val,
-                           uint16_t new_val)
+/* The recorder sees the routed earpiece sample. It has no authority
+ * over the sample clock, threaded playback or buzzer mixing. */
+void dsp54_diag_pcm_sample(int16_t sample)
 {
-    if (!g_b195_on) {
-        const char *e = getenv("DSP54_195BTRACE");
-        if (e && *e) {
-            char *end;
-            g_b195_on = 1;
-            g_b195_lo = 0;
-            g_b195_hi = 0xffffffffu;
-            (void)strtoul(e, &end, 0);
-            if (end != e && *end == ',') {
-                g_b195_lo = (uint32_t)strtoul(e, &end, 0);
-                g_b195_hi = (uint32_t)strtoul(end + 1, &end, 0);
-            }
+    static int initialized;
+    static FILE *output;
+    if (!initialized) {
+        initialized = 1;
+        const char *path = getenv("DSP54_PCMCAP");
+        if (path && *path) {
+            output = fopen(path, "wb");
+            if (!output)
+                perror("DSP54_PCMCAP");
         }
     }
-    if (!g_b195_on || !dsp)
-        return;
-    CobbaRfContractState rf;
-    Dsp54Status st;
-    dsp54_diag_rf_contract_state(&rf);
-    if (rf.frame < g_b195_lo || rf.frame > g_b195_hi)
-        return;
-    dsp54_diag_status(dsp, &st);
-    fprintf(stderr,
-            "[dsp54] 195BWRITE pc=%04x old=%04x new=%04x mode=%04x desc=%04x "
-            "air=%u/%u/%c ifr=%04x imr=%04x st1=%04x st_ifr_known=%04x\n",
-            st.pc, old_val, new_val,
-            dsp54_diag_data_peek(dsp, 0x00ACu), dsp54_diag_data_peek(dsp, 0x194Cu),
-            rf.frame, rf.pos, rf.burst ? rf.burst : '-', st.ifr, st.imr,
-            0u, st.ifr_known);
-}
-
-/* ---- HWTRACE bounded-trace quotas ---- */
-static int g_hw_knob = -1;                 /* -1 unparsed */
-static unsigned g_hw_max = 512u;
-static unsigned g_hw_report_max = 64u;
-static unsigned g_hw_q[DSP54_DIAG_Q_KIND_COUNT];
-static unsigned g_hw_report_n;
-
-static void hw_lazy(void)
-{
-    if (g_hw_knob >= 0) return;
-    const char *e = getenv("DSP54_HWTRACE");
-    g_hw_knob = (e && *e && strtol(e, NULL, 0) != 0) ? 1 : 0;
-    e = getenv("DSP54_HWTRACE_MAX");
-    if (e && *e) { long v = strtol(e, NULL, 0); if (v > 0) g_hw_max = (unsigned)v; }
-    if (g_hw_knob)
-        fprintf(stderr, "[hwtrace] enabled cap=%u\n", g_hw_max);
-}
-
-int dsp54_diag_hwtrace_active(void)
-{
-    hw_lazy();
-    return g_hw_knob;
-}
-
-unsigned *dsp54_diag_hwtrace_quota(Dsp54DiagQuota q)
-{
-    return &g_hw_q[q];
-}
-
-int dsp54_diag_hwtrace_take(unsigned *count)
-{
-    hw_lazy();
-    if (!g_hw_knob || *count >= g_hw_max)
-        return 0;
-    ++*count;
-    return 1;
-}
-
-int dsp54_diag_hwtrace_take_report(void)
-{
-    hw_lazy();
-    unsigned max = g_hw_max < g_hw_report_max ? g_hw_max : g_hw_report_max;
-    if (!g_hw_knob || g_hw_report_n >= max)
-        return 0;
-    ++g_hw_report_n;
-    return 1;
-}
-
-/* ---- DSPIFAUDIT ---- */
-void dsp54_diag_dspif_audit(uint64_t dsp_steps, uint32_t mcu_pc,
-                            const char* dir,
-                            uint32_t addr, int size, uint32_t value)
-{
-    static int en = -1; static int n = 0;
-    if (en < 0) en = getenv("DSP54_DSPIFAUDIT") ? 1 : 0;
-    if (!en || n >= 400) return;
-    if (!((addr >= 0x00030000u && addr < 0x00030040u) ||
-          (addr >= 0x00040000u && addr < 0x00040040u))) return;
-    fprintf(stderr, "[dspif-audit] @%-9llu %s [%05X] %s 0x%04X sz=%d mcu_pc=0x%06X (#%d)\n",
-            (unsigned long long)dsp_steps, dir, addr,
-            dir[0]=='W' ? "<=" : "->", (uint16_t)value, size,
-            mcu_pc & 0xFFFFFFu, n);
-    n++;
-}
-
-/* ---- COMMLOG: unified MCU<->DSP comms trace (DSP54_COMMLOG) ---- */
-static uint16_t g_rd_last[0x100];
-static uint8_t  g_rd_seen[0x100];
-
-int dsp54_diag_commlog_level(void)
-{
-    return dsp54_comm_trace_level();
-}
-
-static int cl_is_signal(uint32_t k) {
-    // MBOX0/MBOX1 (0x7F/0x80) are the per-block upload ping-pong (~4 writes/block) — level 2 only.
-    // 0x54/0x55 = the host-command API channel (request word [0x100A8]=port1-read / accept mask
-    // [0x100AA]=port2 — the settled mapping, what CMDLEVEL watches); 0x70 = the [0x870] API
-    // mailbox (vec25 doorbell command cell); 0x5D = the [0x85D] audio/tone command.
-    return k==0x02 || k==0x03 || k==0x52 || k==0x53 || k==0x54 || k==0x55 || k==0x5D ||
-           k==0x70 || k==0x71 || k==0x72 ||
-           (k>=0x7B && k<=0x7E) || k==0x81 || k==0xE4 || k==0xE5;
-}
-
-void dsp54_diag_commlog_read_cell(struct Dsp54* dsp, uint64_t dsp_steps,
-                                  uint32_t mcu_pc,
-                                  uint32_t addr)
-{
-    int lvl = dsp54_diag_commlog_level();
-    if (!lvl || !dsp || !dsp_hpi_host_contains(addr)) return;
-    uint32_t k = dsp_hpi_host_index(addr);
-    int interesting = (k==0x02||k==0x03||k==0x71||k==0x72||k==0xE4||k==0xE5
-                       || (lvl>=2 && (k==0x7F||k==0x80||k==0x81)));
-    if (!(interesting && k < 0x100)) return;
-    uint16_t cur = dsp54_diag_data_peek(dsp, (uint16_t)(0x800u + k));
-    if (!g_rd_seen[k] || g_rd_last[k] != cur) {
-        Dsp54CommTraceEvent event = {0};
-
-        g_rd_seen[k] = 1; g_rd_last[k] = cur;
-        event.kind = DSP54_COMM_TRACE_READ;
-        event.dsp_steps = dsp_steps;
-        event.addr = addr;
-        event.word_index = k;
-        event.value = cur;
-        event.mcu_pc = mcu_pc;
-        dsp54_comm_trace_emit(&event);
+    if (output && fwrite(&sample, sizeof sample, 1, output) != 1) {
+        perror("DSP54_PCMCAP");
+        fclose(output);
+        output = NULL;
     }
 }
 
-void dsp54_diag_commlog_write(uint64_t dsp_steps, uint32_t mcu_pc,
-                              uint32_t addr,
-                              int size, uint32_t value)
-{
-    int lvl = dsp54_diag_commlog_level();
-    int emit = 0;
-    if (!lvl) return;
-    uint16_t v16 = (size >= 2) ? (uint16_t)value : (uint16_t)(value & 0xFF);
-    Dsp54CommTraceEvent event = {0};
-
-    event.dsp_steps = dsp_steps;
-    event.addr = addr;
-    event.value = v16;
-    event.mcu_pc = mcu_pc;
-    if (addr == 0x00020002u) {
-        event.kind = DSP54_COMM_TRACE_RESET_CTRL;
-        emit = 1;
-    } else if (addr == 0x00020003u) {
-        event.kind = DSP54_COMM_TRACE_CTSI_WDT;
-        emit = 1;
-    } else if (addr == 0x00030000u || addr == 0x00030001u) {
-        /* DSPIF HPIC access; the separate MCU ARM FIQ block is at 0x20008..0x2000B. */
-        event.kind = DSP54_COMM_TRACE_DSPINT;
-        emit = 1;
-    } else if (dsp_hpi_host_contains(addr)) {
-        uint32_t k = dsp_hpi_host_index(addr);
-        if (lvl >= 2 || cl_is_signal(k)) {
-            event.kind = DSP54_COMM_TRACE_HPI_WRITE;
-            event.word_index = k;
-            emit = 1;
-        } else {
-            return;
-        }
-    }
-    if (emit)
-        dsp54_comm_trace_emit(&event);
-}
-
-void dsp54_diag_commlog_portr(uint64_t dsp_steps, unsigned pa, uint16_t rv)
-{
-    if (!dsp54_diag_commlog_level()) return;
-    static unsigned nrd; if (++nrd <= 256)
-    {
-        Dsp54CommTraceEvent event = {
-            .kind = DSP54_COMM_TRACE_PORTR,
-            .dsp_steps = dsp_steps,
-            .value = rv,
-            .dsp_pc = dsp54_diag_pc(),
-            .pa = (uint16_t)pa,
-        };
-        dsp54_comm_trace_emit(&event);
-    }
-}
-
-void dsp54_diag_commlog_portw(uint64_t dsp_steps, unsigned pa, uint16_t val)
-{
-    if (!dsp54_diag_commlog_level()) return;
-    Dsp54CommTraceEvent event = {
-        .kind = DSP54_COMM_TRACE_PORTW,
-        .dsp_steps = dsp_steps,
-        .value = val,
-        .dsp_pc = dsp54_diag_pc(),
-        .pa = (uint16_t)pa,
-    };
-    dsp54_comm_trace_emit(&event);
-}
-
-void dsp54_diag_commlog_hint(uint64_t dsp_steps, int edge, unsigned long long e)
-{
-    if (!dsp54_diag_commlog_level() || !edge) return;
-    Dsp54CommTraceEvent event = {
-        .kind = DSP54_COMM_TRACE_HINT,
-        .dsp_steps = dsp_steps,
-        .edge = e,
-        .dsp_pc = dsp54_diag_pc(),
-    };
-    dsp54_comm_trace_emit(&event);
-}
-
-void dsp54_diag_commlog_ringtick(struct Dsp54* dsp, uint64_t dsp_steps)
-{
-    if (!dsp54_diag_commlog_level() || !dsp) return;
-    static const uint16_t W[] = { 0xE4, 0xE5, 0x02, 0x03, 0x71 };
-    static uint16_t last[5]; static uint8_t seen[5];
-    for (int i = 0; i < 5; i++) {
-        uint16_t cur = dsp54_diag_data_peek(dsp, (uint16_t)(0x800u + W[i]));
-        if (!seen[i] || last[i] != cur) {
-            if (seen[i]) {
-                Dsp54CommTraceEvent event = {
-                    .kind = DSP54_COMM_TRACE_RINGTICK,
-                    .dsp_steps = dsp_steps,
-                    .word_index = W[i],
-                    .value = cur,
-                    .old_value = last[i],
-                    .dsp_pc = dsp54_diag_pc(),
-                };
-                dsp54_comm_trace_emit(&event);
-            }
-            seen[i] = 1; last[i] = cur;
-        }
-    }
-}
-
-/* ---- write-path observers: INITLOG / HIWIN / WRSCAN ---- */
-static void initlog_write(const struct Mad2* m, uint32_t addr, int size,
-                          uint32_t value)
-{
-    static int il = -1;
-    if (il < 0) il = getenv("DSP54_INITLOG") ? 1 : 0;
-    if (!il) return;
-    {
-        uint16_t v16 = (size >= 2) ? (uint16_t)value : (uint16_t)(value & 0xFF);
-        unsigned long long st = (unsigned long long)m->dsp_steps;
-        if (addr == 0x00020002u || addr == 0x00020003u)
-            fprintf(stderr, "[init] @%-9llu RESET-CTRL 0x20002 <= 0x%02X (bit0/release=%d)\n", st, v16 & 0xFF, (int)(v16 & 1));
-        else if ((addr == 0x00030000u || addr == 0x00030001u) && (v16 & 0x04))
-            fprintf(stderr, "[init] @%-9llu DSPINT doorbell (MCU->DSP INT, 0x30000 bit2)\n", st);
-        else if (addr >= 0x10000u && addr <= 0x10FFFu) {
-            uint32_t k = (addr - 0x10000u) >> 1;
-            const char *nm = (k==0x52)?"MDISND_TAIL":(k==0x53)?"MDISND_HEAD":(k==0x71)?"UPLOADREQUEST":
-                             (k==0x72)?"UPLOADREPLY":(k>=0x7B&&k<=0x7F)?"UPLOADHEADER":(k==0x80)?"PORT2/mbox":
-                             (k==0x81)?"PORT1/cmd":(k==0xE4)?"MDIRCV_TAIL":(k==0xE5)?"MDIRCV_HEAD":0;
-            if (nm) fprintf(stderr, "[init] @%-9llu %-13s word 0x%02X (mcu 0x%05X) <= 0x%04X\n", st, nm, k, addr, v16);
-        }
-    }
-}
-
-static unsigned hw_n_total;
-
-static void hiwin_write(const struct Mad2* m, uint32_t addr, uint32_t value)
-{
-    if (!(addr >= 0x11000u && addr < 0x15000u)) return;
-    if (hw_n_total < 16) fprintf(stderr, "[dsp54] HIWIN write mcu=0x%05X (dsp word 0x%04X) = 0x%04X @step %lluk\n",
-                           addr, (addr-0x10000u)>>1, (uint16_t)value,
-                           (unsigned long long)(m->dsp_steps/1000));
-    hw_n_total++;
-    if (m->dsp_steps > 6000000u && hw_n_total &&
-        (hw_n_total % 100000 == 0 || hw_n_total == 17))
-        fprintf(stderr, "[dsp54] HIWIN total writes so far: %u\n", hw_n_total);
-}
-
-static int ws_init; static int ws_on; static int ws_dumped;
-static uint64_t ws_at = 8000000u;
-static uint32_t *ws_a; static uint32_t *ws_c; static int ws_n;
-
-static void wrscan_write(const struct Mad2* m, uint32_t addr, int cosim)
-{
-    if (!ws_init) { ws_init = 1; const char *p = getenv("DSP54_WRSCAN");
-        if (p && *p) { ws_on = 1; long v = strtol(p,0,0);
-            if (v>1) ws_at=(uint64_t)v;
-            ws_a = calloc(4096,sizeof *ws_a); ws_c = calloc(4096,sizeof *ws_c); } }
-    if (!ws_on || !ws_a) return;
-    int found = 0;
-    for (int i=0;i<ws_n;i++) if (ws_a[i]==addr) { ws_c[i]++; found=1; break; }
-    if (!found && ws_n<4096) { ws_a[ws_n]=addr; ws_c[ws_n]=1; ws_n++; }
-    if (m->dsp_steps >= ws_at && !ws_dumped) { ws_dumped = 1;
-        fprintf(stderr, "[dsp54] WRSCAN top DSP-bound write targets @%lluk (cosim=%d):\n",
-                (unsigned long long)(m->dsp_steps/1000), cosim);
-        for (int k=0;k<25;k++){ uint32_t best=0,bi=0;
-            for(int i=0;i<ws_n;i++) if(ws_c[i]>best){best=ws_c[i];bi=i;}
-            if(!best) break;
-            fprintf(stderr,"    0x%05X : %u writes\n", ws_a[bi], best); ws_c[bi]=0; }
-    }
-}
-
-void dsp54_diag_write_observers(struct Mad2* m, uint32_t addr, int size,
-                                uint32_t value, int cosim)
-{
-    initlog_write(m, addr, size, value);
-    hiwin_write(m, addr, value);
-    wrscan_write(m, addr, cosim);
-}
-
-/* ---- tick-side observers ---- */
-int dsp54_diag_initlog_enabled(void)
-{
-    static int il = -1;
-    if (il < 0) il = getenv("DSP54_INITLOG") ? 1 : 0;
-    return il;
-}
-
-void dsp54_diag_initlog_dsp_tick(DspMem mem, uint64_t dsp_steps, unsigned fiq_pending)
-{
-    if (!dsp54_diag_initlog_enabled() || !mem.base) return;
-    {
-        static uint32_t last_fiq = 0; static uint16_t last_rcv = 0xFFFF, last_ver = 0xFFFF;
-        unsigned long long st = (unsigned long long)dsp_steps;
-        if (fiq_pending != last_fiq) {
-            if (fiq_pending & ~last_fiq)
-                fprintf(stderr, "[init] @%-9llu DSP->MCU FIQ raised (pending=0x%X)\n", st, fiq_pending);
-            last_fiq = fiq_pending;
-        }
-        uint16_t rcv = (uint16_t)((mem.base[0x101C8 & mem.mask] << 8) | mem.base[(0x101C8 & mem.mask) + 1]);
-        if (rcv != last_rcv) {
-            if (last_rcv != 0xFFFF) fprintf(stderr, "[init] @%-9llu MDIRCV_TAIL [0x101C8] %04X -> %04X (DSP posted ring)\n", st, last_rcv, rcv);
-            last_rcv = rcv;
-        }
-        uint16_t ver = (uint16_t)((mem.base[0x10004 & mem.mask] << 8) | mem.base[(0x10004 & mem.mask) + 1]);
-        if (ver != last_ver) {
-            if (last_ver != 0xFFFF) fprintf(stderr, "[init] @%-9llu boot_status [0x10004] %04X -> %04X (DSP version/ready reply)\n", st, last_ver, ver);
-            last_ver = ver;
-        }
-    }
-}
-
-// === DSP54_PCMCAP — tap the DSP's COBBA codec output (held McBSP DXR word) ================
-// The physical audio stream is McBSP0 DXR (MMR/data 0x21), sampled once per
-// codec frame by the bridge's fixed-rate vec20 boundary. The C54x I/O-port
-// 0x20/0x21 surface is a separate legacy/control path: PA21 carries finite
-// COBBA/RF control and flush words (notably 0x0A00/0x0600 around PA27
-// transactions), while PA20 is the corresponding input/control surface. A
-// port write therefore must never be treated as a PCM sample. The frame tap
-// below receives exactly one held DXR word per codec frame, including repeated
-// values, so it cannot produce duplicate/irregular samples from instruction
-// cadence. The hub converts physical 13-bit words to host signed-16 PCM
-// before this tap. DSP54_PCMCAP=<path> appends host-endian int16 frames.
-static struct {
-    int      init;
-    FILE    *f1, *f0;            // 0x21 (primary), 0x20 (channel 0)
-    long     n;                  // samples on ch1
-    int16_t  prev;               // last ch1 sample (zero-cross detect)
-    long     zc;                 // zero crossings since last summary
-    long     win;                // summary window (samples)
-    int      pk_lo, pk_hi;       // amplitude extremes in window
-    double   rate;               // assumed codec sample rate (Hz)
-} g_pcm;
-
-int pcm_capture_active(void)
-{
-    return g_pcm.f1 != 0;
-}
-
-void pcm_capture_codec_frame(Mad2 *m, uint16_t pa, uint16_t val,
-                             uint64_t cycle, uint32_t sample_rate)
-{
-    /* Keep the public seam explicit: only the frame clock may call this
-     * function. A future caller passing an unrelated port cannot silently
-     * reintroduce the old PA20/PA21 control-write artefact. */
-    if (!m || pa != 0x21u)
-        return;
-    if (!g_pcm.init) {
-        g_pcm.init = 1;
-        const char *p = getenv("DSP54_PCMCAP");
-        if (p && *p) {
-            g_pcm.f1 = fopen(p, "wb");
-            char ch0[512]; snprintf(ch0, sizeof ch0, "%s.ch0", p);
-            g_pcm.f0 = fopen(ch0, "wb");
-            const char *w = getenv("DSP54_PCMWIN"); g_pcm.win = (w && *w) ? strtol(w, 0, 0) : 800;
-            if (g_pcm.win < 1) g_pcm.win = 800;
-            const char *r = getenv("DSP54_PCMRATE"); g_pcm.rate = (r && *r) ? strtod(r, 0) : (double)DCT3_CODEC_HZ;
-            g_pcm.pk_lo = 32767; g_pcm.pk_hi = -32768;
-            fprintf(stderr, "[dsp54] PCMCAP on: ch1(pa0x21)->%s ch0(pa0x20)->%s.ch0  win=%ld rate=%.0fHz\n",
-                    p, p, g_pcm.win, g_pcm.rate);
-        }
-    }
-    const int16_t s = (int16_t)val;
-    if (m->pcm_sink) {
-        // Threaded playback hands the codec sample to the main-thread mixer.
-        // Inline and capture runs use that same mixer so an SDL-owned buzzer
-        // plays once, separately from the codec stream and this capture.
-        const uint32_t rate = (uint32_t)((g_pcm.rate ? g_pcm.rate : DCT3_CODEC_HZ) + 0.5);
-        if (g_pcm.f1 || !dsp_domain_publish_codec_frame(machine_from_mad2(m),
-                                                        cycle, sample_rate, rate, s))
-            emu_audio_mix_codec_frame(m, cycle, rate, s);
-    }
-    if (!g_pcm.f1) return;
-    fwrite(&s, 2, 1, g_pcm.f1);
-    g_pcm.n++;
-    if ((g_pcm.prev < 0) != (s < 0)) g_pcm.zc++;   // sign change = zero crossing
-    g_pcm.prev = s;
-    if (s < g_pcm.pk_lo) g_pcm.pk_lo = s;
-    if (s > g_pcm.pk_hi) g_pcm.pk_hi = s;
-    if ((g_pcm.n % g_pcm.win) == 0) {
-        // freq ≈ (zero_crossings / 2) / (window / rate)
-        double hz = (g_pcm.zc / 2.0) * g_pcm.rate / (double)g_pcm.win;
-        fprintf(stderr, "[dsp54] PCMCAP @%-7lluk ch1 n=%ld  peak=[%d,%d]  ~%.0f Hz (zc=%ld/%ld)\n",
-                (unsigned long long)(m->dsp_steps/1000), g_pcm.n, g_pcm.pk_lo, g_pcm.pk_hi, hz,
-                g_pcm.zc, g_pcm.win);
-        g_pcm.zc = 0; g_pcm.pk_lo = 32767; g_pcm.pk_hi = -32768;
-    }
-}
-
-/* ---- RF-window ledger + trace formatters (Unit 11 item 4) ---- */
-Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
-#include "dsp54_bridge_prelude.h"
-
-int p03schedtrace_pc(uint16_t pc)
-{
-    return pc == 0x9B62u || pc == 0x9B9Fu || pc == 0x9BB0u ||
-           pc == 0xA0FAu || pc == 0x44ADu || pc == 0x44BEu ||
-           pc == 0x6968u || pc == 0x6A09u || pc == 0xA180u;
-}
-
-void p03schedtrace_emit(uint64_t rtc_mono, uint64_t dsp_steps, uint16_t pc,
-                               const char *event, uint16_t p03)
-{
-    CobbaRfContractState rf;
-    if (!g_hot_env.p03schedtrace_on || !g_hot_env.p03schedtrace_left || !g_dsp)
-        return;
-    dsp54_diag_rf_contract_state(&rf);
-    if (rf.frame < g_hot_env.p03schedtrace_lo ||
-        rf.frame > g_hot_env.p03schedtrace_hi)
-        return;
-    --g_hot_env.p03schedtrace_left;
-    fprintf(stderr,
-            "[dsp54] P03SCHED pc=%04x ev=%s host=%llu dsp=%llu rtc=%llu "
-            "air=%u/%u/%c mode=%04x desc=%04x p03=%04x "
-            "194A=%04x 194B=%04x 194C=%04x 195B=%04x 1931=%04x "
-            "192C=%04x 1836=%04x local=%04x/%04x/%04x/%04x\n",
-            pc, event ? event : "pc",
-            (unsigned long long)g_host_cycle,
-            (unsigned long long)dsp_steps,
-            (unsigned long long)rtc_mono,
-            rf.frame, rf.pos, rf.burst ? rf.burst : '-',
-            dsp54_diag_data_peek(g_dsp, 0x00ACu),
-            dsp54_diag_data_peek(g_dsp, 0x194Cu), p03,
-            dsp54_diag_data_peek(g_dsp, 0x194Au), dsp54_diag_data_peek(g_dsp, 0x194Bu),
-            dsp54_diag_data_peek(g_dsp, 0x194Cu), dsp54_diag_data_peek(g_dsp, 0x195Bu),
-            dsp54_diag_data_peek(g_dsp, 0x1931u), dsp54_diag_data_peek(g_dsp, 0x192Cu),
-            dsp54_diag_data_peek(g_dsp, 0x1836u),
-            dsp54_diag_data_peek(g_dsp, 0x0913u),
-            dsp54_diag_data_peek(g_dsp, 0x0914u),
-            dsp54_diag_data_peek(g_dsp, 0x0915u),
-            dsp54_diag_data_peek(g_dsp, 0x0916u));
-}
-
-/* DSP54_HWTRACE: one bounded, read-only ledger for the cross-domain contract.
- * The switch is resolved once per run; event callers below never consult the
- * environment while clocking samples.  The cap is applied independently to
- * timer, RF block, alignment and transport record families in this translation
- * unit, so enabling the trace cannot turn a replay into an I/O-bound run. */
-
-void hwtrace_rf_state(const CobbaRfContractState *rf)
-{
-    fprintf(stderr,
-            "rf=%c seq=%u airfn=%u pos=%u sync=%u interval=%u "
-            "fifo=%u drop=%u underrun=%u trseq=%u pending=%u next=%u "
-            "det=%u sch=%u bts=%u/%u master=%llu/%llu emit=%llu phase=%u "
-            "synth=%04x/%u",
-            rf->burst ? rf->burst : '-', rf->sample_seq, rf->frame, rf->pos,
-            rf->sync_advance, rf->interval_reads, rf->fifo_count,
-            rf->fifo_dropped, rf->fifo_underruns, rf->transport_seq,
-            rf->xcch_pending, rf->xcch_next, rf->detector_synced,
-            rf->sch_capture_armed, rf->bts_timeline, rf->bts_locked,
-            (unsigned long long)rf->master_cycle,
-            (unsigned long long)rf->master_qs,
-            (unsigned long long)rf->emitted_qs, rf->bts_phase_qs,
-            rf->synth_arfcn, rf->synth_programmed);
-}
-
-// --- host I/O-port mailbox bridge -------------------------------------------------
-// The DSP PROM's host-command ISR (0x35B9) reads/writes PORTR/PORTW ports 1/2/3. In
-// co-sim those alias onto the MCU 0x100xx shared RAM; the exact mapping is still being
-// pinned, so for now we just observe (DSP54_LOG) and return 0. opaque = Mad2*.
-//
-// HLE peripheral stubs (the user's "stub gates in DSP ROM so it doesn't wait on
-// unmodeled peripherals"): the resident PROM polls the COBBA codec serial port 0x2D
-// at boot (0x45F8/0x465E/0x466F) for a bit12 ready/busy handshake. Without a modelled
-// codec the DSP spins there. The modeled codec supplies the ready state.
-// Host-command mailbox port <-> MCU shared-RAM (0x100xx) alias. The DSP host-cmd ISR
-// (0x35B9) computes cmd=(~port2)&port1 and replies via port2 (0x35FF/0x3605).
-// GROUNDED 2026-06-10 (CONTACT SERVICE chain): the MCU's generic DSP-API poster
-// (0x272042) RMWs the COMMAND WORD at [0x100A8] (= window k=0x54, DSP cell 0x854; e.g.
-// 0x8002 @1042k = cmd bit1 -> handler 0x3621 -> [0x866]|=1 = the MDISND dequeue enable),
-// then strobes [0x30000] bit2 (INT2). The ACK word is the next cell [0x100AA] (0x855):
-// each handler ORs its bit into port2 and the dequeue disarm (0x3963) clears bit1 to
-// RE-ARM. So port1(read)<->0x100A8, port2<->0x100AA. With these, h3621/dequeue3860 fire
-// for the first time (the old 0x10102/0x10100 guess read back the DSP's own writes).
-// pa1 WRITES are a SEPARATE DSP->MCU status latch (0x8DA8 boot-report port1=0x0700,
-// 0x362F port1=0x001C, version 0x8EDF port1=0x0200): landing them on 0x100A8 would
-// clobber the MCU's command word, so they go to g_port1_waddr if set, else a private
-// latch (dropped). Addresses env-overridable for empirical pinning. 0 = return 0.
-/* Resolve RF trace/bridge switches once.  port 0x27 is the sample FIFO read
- * and can execute millions of times in a replay; no environment walk belongs
- * on that path.  The cached values are also shared by the lower-frequency
- * stream/timer and MDISND boundary observers. */
-/* Port-3 owns the lifetime of one DSP-visible readout transaction.  The first
- * mode-2 FIFO read selects the p04-latched slot capture and advances past the
- * 32-word setup block.  This is COBBA state; it does not inspect a channel
- * descriptor or message payload. */
-/* Bounded producer-cadence ledger.  When unset this remains a single cached
- * integer branch on the existing port-0x27 path; no environment lookup or
- * peripheral work is added to normal replays. */
-void rf_windowtrace_lazy(void);
-/* Optional, bounded transport ledger.  The counters are owned at the bridge
- * boundary where both sides of the contract are visible: port-3 receive
- * enable, port-0x27 reads, and peripheral block production.  It deliberately
- * does not use the aggregate COBBA underrun count as a proxy for a mode-2
- * failure; receiver-disabled reads are accounted separately. */
-typedef struct {
-    int active;
-    int mode2_active;
-    unsigned id;
-    unsigned blocks, clock_events, words;
-    unsigned reads, fifo_reads, empty_enabled, disabled_reads;
-    unsigned mode2_blocks, mode2_clock_events, mode2_words;
-    unsigned mode2_reads, mode2_fifo_reads, mode2_empty_enabled;
-    unsigned mode2_disabled_reads;
-    unsigned mode2_valid_blocks, mode2_valid_words;
-    unsigned mode2_valid_reads, mode2_valid_fifo_reads;
-    unsigned mode2_valid_empty_enabled, mode2_valid_disabled_reads;
-    unsigned entry_fifo, mode2_entry_fifo, exit_fifo, mode2_exit_fifo;
-    uint32_t entry_under, mode2_entry_under, exit_under, mode2_exit_under;
-    uint32_t entry_drop, mode2_entry_drop, exit_drop, mode2_exit_drop;
-} RfWindowLedger;
-static RfWindowLedger g_rf_window;
-
-void rf_windowtrace_lazy(void)
-{
-    if (g_rf_windowtrace >= 0)
-        return;
-    const char *v = getenv("DSP54_RF_WINDOWTRACE");
-    g_rf_windowtrace = (v && *v && strtol(v, NULL, 0) != 0) ? 1 : 0;
-}
-
-int rf_window_mode2(void)
-{
-    return g_rf_window_mode_seen && g_rf_window_desc_seen &&
-           g_rf_window_mode_write == 2u &&
-           g_rf_window_desc_write == 0x0040u;
-}
-
+/* ---- RF-window transport trace ---- */
 /* The ROM's mode-2 receive counter is the semantic capture window.  Mode 2
  * is entered with 00AF still zero and remains selected briefly after the
  * counter reaches zero; those setup/tail blocks are real FIFO traffic, but
  * are not part of the 23-block command window (23 * 32 = 736 words). */
-int rf_window_mode2_valid(void)
+static bool rf_window_mode2_valid(const Dsp54WindowObservation *w)
 {
-    if (!g_rf_window.mode2_active || !g_rf_window_count_seen)
-        return 0;
-    unsigned win = g_rf_window_count_write;
-    return win != 0u && win <= 23u;
+    return w->ledger.mode2_active && w->count_seen &&
+           w->count != 0u && w->count <= 23u;
 }
 
-void rf_window_end_mode2(const char *why)
+static void rf_window_end_mode2(RfWindowLedger *ledger, const char *why)
 {
-    if (!g_rf_window.mode2_active)
+    if (!ledger->mode2_active)
         return;
     CobbaRfContractState rf;
     dsp54_diag_rf_contract_state(&rf);
-    g_rf_window.mode2_active = 0;
-    g_rf_window.mode2_exit_fifo = rf.fifo_count;
-    g_rf_window.mode2_exit_under = rf.fifo_underruns;
-    g_rf_window.mode2_exit_drop = rf.fifo_dropped;
+    ledger->mode2_active = 0;
+    ledger->mode2_exit_fifo = rf.fifo_count;
+    ledger->mode2_exit_under = rf.fifo_underruns;
+    ledger->mode2_exit_drop = rf.fifo_dropped;
     if (g_rf_windowtrace)
         fprintf(stderr,
                 "[rf] WINDOW-MODE2 id=%u end=%s blocks=%u events=%u words=%u "
@@ -1050,259 +474,142 @@ void rf_window_end_mode2(const char *why)
                 "valid_fifo_reads=%u valid_empty_enabled=%u "
                 "valid_disabled_reads=%u "
                 "fifo=%u->%u under=%u->%u drop=%u->%u expected_words=736\n",
-                g_rf_window.id, why ? why : "unknown",
-                g_rf_window.mode2_blocks, g_rf_window.mode2_clock_events,
-                g_rf_window.mode2_words, g_rf_window.mode2_reads,
-                g_rf_window.mode2_fifo_reads, g_rf_window.mode2_empty_enabled,
-                g_rf_window.mode2_disabled_reads,
-                g_rf_window.mode2_valid_blocks, g_rf_window.mode2_valid_words,
-                g_rf_window.mode2_valid_reads,
-                g_rf_window.mode2_valid_fifo_reads,
-                g_rf_window.mode2_valid_empty_enabled,
-                g_rf_window.mode2_valid_disabled_reads,
-                g_rf_window.mode2_entry_fifo,
-                g_rf_window.mode2_exit_fifo, g_rf_window.mode2_entry_under,
-                g_rf_window.mode2_exit_under, g_rf_window.mode2_entry_drop,
-                g_rf_window.mode2_exit_drop);
+                ledger->id, why ? why : "unknown",
+                ledger->mode2_blocks, ledger->mode2_clock_events,
+                ledger->mode2_words, ledger->mode2.reads,
+                ledger->mode2.fifo_reads, ledger->mode2.empty_enabled,
+                ledger->mode2.disabled_reads,
+                ledger->mode2_valid_blocks, ledger->mode2_valid_words,
+                ledger->valid.reads,
+                ledger->valid.fifo_reads,
+                ledger->valid.empty_enabled,
+                ledger->valid.disabled_reads,
+                ledger->mode2_entry_fifo,
+                ledger->mode2_exit_fifo, ledger->mode2_entry_under,
+                ledger->mode2_exit_under, ledger->mode2_entry_drop,
+                ledger->mode2_exit_drop);
 }
 
-void rf_window_observe_mode(void)
+static void rf_window_observe_mode(Dsp54WindowObservation *w)
 {
-    if (!g_rf_window.active)
-        return;
-    int mode2 = rf_window_mode2();
-    if (mode2 && !g_rf_window.mode2_active) {
+    RfWindowLedger *ledger = &w->ledger;
+    bool mode2 = w->mode == 2u && w->desc == 0x0040u;
+    if (mode2 && !ledger->mode2_active) {
         CobbaRfContractState rf;
         dsp54_diag_rf_contract_state(&rf);
-        g_rf_window.mode2_active = 1;
-        g_rf_window.mode2_entry_fifo = rf.fifo_count;
-        g_rf_window.mode2_entry_under = rf.fifo_underruns;
-        g_rf_window.mode2_entry_drop = rf.fifo_dropped;
+        ledger->mode2_active = 1;
+        ledger->mode2_entry_fifo = rf.fifo_count;
+        ledger->mode2_entry_under = rf.fifo_underruns;
+        ledger->mode2_entry_drop = rf.fifo_dropped;
         if (g_rf_windowtrace)
             fprintf(stderr,
                     "[rf] WINDOW-MODE2-START id=%u fifo=%u under=%u drop=%u\n",
-                    g_rf_window.id, rf.fifo_count, rf.fifo_underruns,
+                    ledger->id, rf.fifo_count, rf.fifo_underruns,
                     rf.fifo_dropped);
-    } else if (!mode2 && g_rf_window.mode2_active) {
-        rf_window_end_mode2("mode-change");
+    } else if (!mode2 && ledger->mode2_active) {
+        rf_window_end_mode2(ledger, "mode-change");
     }
 }
 
 void rf_window_begin(void)
 {
-    dsp54_diag_rssi_sweep_window_begin(); rf_windowtrace_lazy();
-    if (!g_rf_windowtrace || g_rf_window.active)
+    dsp54_diag_rssi_sweep_window_begin();
+    Dsp54WindowObservation *w = active_window();
+    if (!w || !g_rf_windowtrace || w->ledger.active)
         return;
     CobbaRfContractState rf;
-    memset(&g_rf_window, 0, sizeof g_rf_window);
-    g_rf_window.active = 1;
-    g_rf_window.id = ++g_rf_window_seq;
+    RfWindowLedger *ledger = &w->ledger;
+    memset(ledger, 0, sizeof *ledger);
+    ledger->active = 1;
+    ledger->id = ++g_rf_window_seq;
     dsp54_diag_rf_contract_state(&rf);
-    g_rf_window.entry_fifo = rf.fifo_count;
-    g_rf_window.entry_under = rf.fifo_underruns;
-    g_rf_window.entry_drop = rf.fifo_dropped;
+    ledger->entry_fifo = rf.fifo_count;
+    ledger->entry_under = rf.fifo_underruns;
+    ledger->entry_drop = rf.fifo_dropped;
     fprintf(stderr,
             "[rf] WINDOW-START id=%u fifo=%u under=%u drop=%u\n",
-            g_rf_window.id, rf.fifo_count, rf.fifo_underruns,
+            ledger->id, rf.fifo_count, rf.fifo_underruns,
             rf.fifo_dropped);
+}
+
+static void count_window_read(RfWindowReads *reads, bool fifo, bool disabled, bool empty)
+{
+    reads->reads++;
+    if (fifo)
+        reads->fifo_reads++;
+    if (disabled)
+        reads->disabled_reads++;
+    else if (empty)
+        reads->empty_enabled++;
 }
 
 void rf_window_note_read(uint16_t sample)
 {
-    dsp54_diag_rssi_sweep_note_read(sample); if (!g_rf_window.active)
+    dsp54_diag_rssi_sweep_note_read(sample);
+    Dsp54WindowObservation *w = active_window();
+    if (!w || !w->ledger.active)
         return;
-    rf_window_observe_mode();
+    RfWindowLedger *ledger = &w->ledger;
+    rf_window_observe_mode(w);
     int disabled = !g_rxstream_on;
-    CobbaRfState *st = g_cobba_rf_route;
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(st);
-    int from_fifo = st ? cobba_rf_last_sample_from_fifo(&cobba_owner) : 0;
-    CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(st);
-    int empty = st ? cobba_rf_last_sample_empty(&cobba_owner2) : 0;
-    int valid = rf_window_mode2_valid();
-    g_rf_window.reads++;
-    if (from_fifo)
-        g_rf_window.fifo_reads++;
-    if (disabled)
-        g_rf_window.disabled_reads++;
-    else if (empty)
-        g_rf_window.empty_enabled++;
-    if (g_rf_window.mode2_active) {
-        g_rf_window.mode2_reads++;
-        if (from_fifo)
-            g_rf_window.mode2_fifo_reads++;
-        if (disabled)
-            g_rf_window.mode2_disabled_reads++;
-        else if (empty)
-            g_rf_window.mode2_empty_enabled++;
-        if (valid) {
-            g_rf_window.mode2_valid_reads++;
-            if (from_fifo)
-                g_rf_window.mode2_valid_fifo_reads++;
-            if (disabled)
-                g_rf_window.mode2_valid_disabled_reads++;
-            else if (empty)
-                g_rf_window.mode2_valid_empty_enabled++;
-        }
-    }
+    CobbaRfOwner owner = cobba_rf_owner_from_radio(dsp54_active_radio());
+    int from_fifo = owner.radio && cobba_rf_last_sample_from_fifo(&owner);
+    int empty = owner.radio && cobba_rf_last_sample_empty(&owner);
+    count_window_read(&ledger->all, from_fifo, disabled, empty);
+    if (ledger->mode2_active)
+        count_window_read(&ledger->mode2, from_fifo, disabled, empty);
+    if (rf_window_mode2_valid(w))
+        count_window_read(&ledger->valid, from_fifo, disabled, empty);
 }
 
 void rf_window_note_block(unsigned events)
 {
-    dsp54_diag_rssi_sweep_note_block(events); if (!g_rf_window.active)
+    dsp54_diag_rssi_sweep_note_block(events);
+    Dsp54WindowObservation *w = active_window();
+    if (!w || !w->ledger.active)
         return;
-    rf_window_observe_mode();
-    g_rf_window.blocks++;
-    g_rf_window.clock_events += events;
-    g_rf_window.words += 32u;
-    if (g_rf_window.mode2_active) {
-        g_rf_window.mode2_blocks++;
-        g_rf_window.mode2_clock_events += events;
-        g_rf_window.mode2_words += 32u;
-        if (rf_window_mode2_valid()) {
-            g_rf_window.mode2_valid_blocks++;
-            g_rf_window.mode2_valid_words += 32u;
+    RfWindowLedger *ledger = &w->ledger;
+    rf_window_observe_mode(w);
+    ledger->blocks++;
+    ledger->clock_events += events;
+    ledger->words += 32u;
+    if (ledger->mode2_active) {
+        ledger->mode2_blocks++;
+        ledger->mode2_clock_events += events;
+        ledger->mode2_words += 32u;
+        if (rf_window_mode2_valid(w)) {
+            ledger->mode2_valid_blocks++;
+            ledger->mode2_valid_words += 32u;
         }
     }
 }
 
 void rf_window_end(void)
 {
-    if (!g_rf_window.active)
+    Dsp54WindowObservation *w = active_window();
+    if (!w)
         return;
-    rf_window_end_mode2("rx-off");
+    /* A close and reopen can occur within a single host grant. */
+    w->armed = false;
+    RfWindowLedger *ledger = &w->ledger;
+    if (!ledger->active)
+        return;
+    rf_window_end_mode2(ledger, "rx-off");
     CobbaRfContractState rf;
     dsp54_diag_rf_contract_state(&rf);
-    g_rf_window.exit_fifo = rf.fifo_count;
-    g_rf_window.exit_under = rf.fifo_underruns;
-    g_rf_window.exit_drop = rf.fifo_dropped;
+    ledger->exit_fifo = rf.fifo_count;
+    ledger->exit_under = rf.fifo_underruns;
+    ledger->exit_drop = rf.fifo_dropped;
     if (g_rf_windowtrace)
         fprintf(stderr,
                 "[rf] WINDOW-END id=%u blocks=%u events=%u words=%u reads=%u "
                 "fifo_reads=%u empty_enabled=%u disabled_reads=%u "
                 "fifo=%u->%u under=%u->%u drop=%u->%u\n",
-                g_rf_window.id, g_rf_window.blocks, g_rf_window.clock_events,
-                g_rf_window.words, g_rf_window.reads, g_rf_window.fifo_reads,
-                g_rf_window.empty_enabled, g_rf_window.disabled_reads,
-                g_rf_window.entry_fifo, g_rf_window.exit_fifo,
-                g_rf_window.entry_under, g_rf_window.exit_under,
-                g_rf_window.entry_drop, g_rf_window.exit_drop);
-    g_rf_window.active = 0;
-}
-
-/* Read-only front-end snapshot at an existing HWTRACE boundary.  The serial
- * register file and MFI latches are already the bridge's value-only state; this
- * record makes their current contract visible without inventing a dynamic AGC
- * or retune model.  Lazy initialisation happens only when the bounded trace is
- * enabled and a boundary is actually admitted, never from the RF sample path. */
-void hwtrace_cobba_state(void)
-{
-    unsigned seen = 0;
-    cobba_lazy();
-    cobba_par_lazy();
-    for (unsigned i = 0; i < COBBA_PAR_NCTL; i++)
-        if (g_cobba_par.ctrl_seen[i])
-            seen |= 1u << i;
-    fprintf(stderr,
-            "[hwtrace] COBBA serial=%04x/%04x/%04x addr=%x rw=%u "
-            "par=%u agc=%04x status=%04x measa=%04x measb=%04x iq=%04x "
-            "ctrlseen=%04x ctrl0=%03x ctrl1=%03x "
-            "l30=%04x txclo=%04x txchi=%04x l34=%04x l38=%04x l3c=%04x "
-            "rx=%u writes=%u/%u\n",
-            g_cobba.reg[5] & 0x0FFFu, g_cobba.reg[6] & 0x0FFFu,
-            g_cobba.reg[0x0D] & 0x0FFFu,
-            g_cobba.addr & 0x0Fu, (unsigned)(g_cobba.rw != 0),
-            (unsigned)(g_cobba_par.on != 0), g_cobba_par.agc,
-            g_cobba_par.status, g_cobba_par.meas_a, g_cobba_par.meas_b,
-            g_cobba_par.iq, seen & 0xFFFFu, g_cobba_par.ctrl[0],
-            g_cobba_par.ctrl[1], g_cobba_par.latch[0], g_cobba_par.latch[1],
-            g_cobba_par.latch[2], g_cobba_par.latch[4],
-            g_cobba_par.latch[8], g_cobba_par.latch[12],
-            (unsigned)g_rxstream_on, g_cobba_par.nwr_ctrl, g_cobba_par.nwr_port);
-}
-
-
-extern int g_rf_captrace_on;
-
-// === DSP54_RFMODEL — synthetic RF/COBBA RX sample source on port 0x27 ====================
-// The signal model lives in src/mad2/cobba.c (the stream is physically the COBBA RX ADC
-// output; the bridge owns only the port dispatch + the synthesizer tap).
-//
-// TUNED CHANNEL: taken from the RF SYNTHESIZER PROGRAMMING, not from a scratch cell.
-// Three scratch-cell heuristics were tried and all failed (mode cell [0xAC], plausibility,
-// read-site PC — see docs/archive/HANDOFF-5110-rf-input.md §8); the PLL word is the only source
-// that cannot be stale, because it IS what moves the radio. The DSP builds a 32-bit
-// divider word in ROM fn 0x3FFB (RX) / 0x4006 (TX) and ships it as a low/high pair on
-// ports 0x31 / 0x32 — directly from 0x4020/0x4025 when the caller passes AR2=49, or
-// queued at 0x402A for the RF sequencer to replay at 0x370C / 0xA23A. Both land here.
-// The packing + offset live in DSP DARAM ([0x216A] config, [0x216B] RX offset) and are
-// peeked live so the decode follows whatever the firmware itself is using.
-
-// RX SAMPLE-STREAM ENABLE — DSP port 0x03 bit0 (the COBBA/RF control latch).
-// RE'd from the mask ROM: the RX-mode setter 0x4414 ends with `A = port(3); A |= 5;
-// port(3) = A` at 0x44A7-0x44AD (arm), and the end-of-window handler 0x44B6 — called from
-// the vec16 ISR the moment the block countdown [0xAF] reaches 0 (0x33F1, mode 2) and from
-// the RSSI ramp-complete (0x32C1) — opens with `A = port(3); A &= 0xFFFE; port(3) = A`
-// (disarm) before reprogramming the AGC DACs on ports 0x0A/0x0B. Init clears the whole
-// latch (`port(3) = 0` at 0x456A). So bit0 IS "the receiver is streaming samples", and
-// the DSP itself closes it when a capture window ends.
-// NOTE the value written carries bit0 unambiguously (|5 sets it, &~1 clears it) whatever
-// the read returned, so latching writes is exact even though our port-3 READ is aliased to
-// an HPI word rather than this latch.
-/* port 0x03 bit0 (0 = receiver off); the storage is declared with the front-end
- * snapshot above so both the bridge and the bounded observer share one latch. */
-
-
-/* DSP54_GATELOG (Unit 11 item 5): never-draining frame-loop sampler.
- * Read-only pre-step observer; moved verbatim out of the tick body. */
-void dsp54_diag_gatelog_tick(struct Dsp54 *dsp, uint64_t dsp_steps)
-{
-    // DSP54_GATELOG: pin the never-draining frame loop. At ratio-1 every insn is observable;
-    // sample the PC BEFORE stepping. The audio frame loop is gated at 0xDE10
-    // (`if (*AR7- != 0) dgoto 0xdd83`): the loop walks AR7 down through the frame buffer and
-    // re-enters the FIR math at 0xDD83 while the word it reads is nonzero. Log AR7 + data[AR7]
-    // at the gate (first N hits) + per-window taken/not-taken counts + whether idle is reached.
-    {
-        static int gl_init = 0, gl_on = 0, gl_n = 0; static uint64_t gl_next = 0;
-        static uint64_t gl_taken = 0, gl_nottaken = 0, gl_idle = 0;
-        if (!gl_init) { gl_init = 1; gl_on = getenv("DSP54_GATELOG") ? 1 : 0; }
-        if (gl_on) {
-            Dsp54Status st; dsp54_diag_status(dsp, &st);
-            static int e019_seen = 0;
-            if (st.pc == 0xE019 && e019_seen < 6) { e019_seen++;
-                uint16_t dp = st.st0 & 0x1FF;
-                uint16_t a35 = (uint16_t)(dp*0x80 + 0x35);
-                fprintf(stderr, "[dsp54] E019 #%d @%lluk DP=0x%03X -> @35=[0x%04X]=0x%04X accA=0x%08X (C=bit0=%d -> %s)\n",
-                        e019_seen, (unsigned long long)(dsp_steps/1000), dp, a35,
-                        dsp54_diag_data_peek(dsp, a35), st.acc_a, st.acc_a&1,
-                        (st.acc_a&1)?"LOOP(e02b)":"fall-through");
-            }
-            static int de37_seen = 0;
-            if (st.pc == 0xDE37 && de37_seen < 3) { de37_seen++;
-                fprintf(stderr, "[dsp54] BIST-ENTRY #%d @%lluk pc=0xDE37 sp=0x%04X ret-stack:",
-                        de37_seen, (unsigned long long)(dsp_steps/1000), st.sp);
-                for (int k = 0; k < 10; k++)
-                    fprintf(stderr, " 0x%04X", dsp54_diag_data_peek(dsp, (uint16_t)(st.sp + k)));
-                fprintf(stderr, "\n");
-            }
-            if (st.pc == 0xDE10) {
-                uint16_t ar7 = st.ar[7];
-                uint16_t v   = dsp54_diag_data_peek(dsp, ar7);
-                if (v) gl_taken++; else gl_nottaken++;
-                if (gl_n < 40) { gl_n++;
-                    fprintf(stderr, "[dsp54] GATE@DE10 #%d AR7=0x%04X *AR7=0x%04X -> %s "
-                            "(AR1=0x%04X AR2=0x%04X AR3=0x%04X AR4=0x%04X AR5=0x%04X AR6=0x%04X)\n",
-                            gl_n, ar7, v, v ? "loop(dd83)" : "EXIT(de12)",
-                            st.ar[1], st.ar[2], st.ar[3], st.ar[4], st.ar[5], st.ar[6]);
-                }
-            }
-            if (st.pc == 0x407C || st.pc == 0x408C) gl_idle++;
-            if (dsp_steps >= gl_next) {
-                gl_next = dsp_steps + 5000000u;
-                fprintf(stderr, "[dsp54] GATELOG @%lluM: DE10 taken=%llu nottaken=%llu idle(407C/408C)=%llu\n",
-                        (unsigned long long)(dsp_steps/1000000u),
-                        (unsigned long long)gl_taken, (unsigned long long)gl_nottaken,
-                        (unsigned long long)gl_idle);
-            }
-        }
-    }
+                ledger->id, ledger->blocks, ledger->clock_events,
+                ledger->words, ledger->all.reads, ledger->all.fifo_reads,
+                ledger->all.empty_enabled, ledger->all.disabled_reads,
+                ledger->entry_fifo, ledger->exit_fifo,
+                ledger->entry_under, ledger->exit_under,
+                ledger->entry_drop, ledger->exit_drop);
+    ledger->active = 0;
 }

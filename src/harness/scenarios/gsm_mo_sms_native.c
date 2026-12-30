@@ -1,14 +1,7 @@
 /* Optional native receipt telemetry. P1 alone drives protocol/RF progress. */
 #include "harness/scenarios/gsm_mo_sms_native.h"
+#include "gsm/l2/gsm_ua.h"
 #include <string.h>
-
-static int fill_tail(const uint8_t *p, unsigned at)
-{
-    if (!p || at > GSM_UA_L2_BYTES) return 0;
-    for (unsigned i=at; i<GSM_UA_L2_BYTES; ++i)
-        if (p[i]!=0x2Bu) return 0;
-    return 1;
-}
 
 static int native_tuple_match(const GsmMoSmsAdapter *a,
                               const NativeD2mReport *r)
@@ -42,7 +35,7 @@ static int native_shape(const NativeD2mReport *r)
                  r->body[5]) == r->fn &&
            (arfcn = ((uint32_t)r->body[6] << 8) | r->body[7]) == r->arfcn &&
            ua[0] == 0x01u && ua[1] == 0x73u && ua[2] == 0x41u &&
-           fill_tail(ua, 19u);
+           gsm_ua_fill_tail_valid(ua, 19u);
 }
 
 int gsm_mo_sms_native_ua_join(GsmMoSmsAdapter *a)

@@ -29,7 +29,7 @@ static void master_cycle_qs(uint64_t qs)
 {
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_rf));
     cobba_rf_master_cycle(&cobba_owner,
-        qs * 12u, NULL);
+        qs * 12u);
 }
 
 static CobbaRfBtsConfig canonical_bts(void)

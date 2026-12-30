@@ -22,7 +22,7 @@ int dsp_radio_event_current(const GsmBtsState *st, const DspRadioEvent *ev) {
     return gsm_bts_event_current(st, ev->epoch);
 }
 
-int gsm_bts_hle_si(GsmBtsState *st, unsigned tc, uint8_t out[23]) {
+int gsm_bts_hle_si(const GsmBtsState *st, unsigned tc, uint8_t out[23]) {
     unsigned si;
     if (!st || !out || !st->frozen)
         return 0;

@@ -23,11 +23,13 @@ def main():
     out = args.out.resolve()
     out.mkdir(parents=True)
     a, b, c = (out / name for name in ("A.d3sim", "B.d3sim", "A-copy.d3sim"))
+    # The BTS finishes at 54,232,608. Allow the full 1,048,576 stable
+    # observations before removing the card from the registered handset.
     # The first replacement follows an explicit removal. The second uses the
     # implicit 300 ms absence while swapping an occupied tray.
-    events = [(55_000_000, "save-as=" + str(a)), (55_000_000, "remove"),
-              (58_000_000, "new=optus"), (68_000_000, "save-as=" + str(b)),
-              (68_000_000, "load=" + str(a)), (68_000_000, "save-as=" + str(c))]
+    events = [(60_000_000, "save-as=" + str(a)), (60_000_000, "remove"),
+              (63_000_000, "new=optus"), (73_000_000, "save-as=" + str(b)),
+              (73_000_000, "load=" + str(a)), (73_000_000, "save-as=" + str(c))]
     env = dict(PATH=os.environ["PATH"], HOME=str(Path.home()), LC_ALL="C",
                GUI="0", HLE_COLD_BOOT="1", GSM_LIVE_PEER="0", MDILOG="1", SIMLOG="1",
                DSP54_RFMODEL="1", DSP54_RF_BTS="1", GSM_BTS_CIPHER="A5/0", BTS_ARFCN="1",
@@ -37,7 +39,7 @@ def main():
                EEPROM=str(EEPROM), LCDOUT=str(out / "lcd.pgm"))
     log = out / "trace.log"
     command = [str(ROOT / "tools/cap.sh"), "-m", "12", str(log), "--",
-               str(binary), str(FW), "82000000"]
+               str(binary), str(FW), "87000000"]
     (out / "reproduce.txt").write_text(shlex.join(
         ["env", "-i", *(f"{k}={v}" for k, v in env.items()), *command]) + "\n")
     for path in (binary, FW, EEPROM):
@@ -61,9 +63,10 @@ def main():
     assert toolkit[2][1].rstrip() == "SW9000 len=0 :", toolkit
     registration = re.findall(r"^REG-RESULT verdict=(\w+) step=(\d+) reset_count=0 ",
                               trace, re.MULTILINE)
-    assert ("REGISTERED", "50152573") in registration, registration
-    assert ("LOST_SERVICE", "55220958") in registration, registration
-    assert "REG-RESULT final verdict=LOST_SERVICE step=82000000 reset_count=0 " in trace
+    assert "REG-BTS stage=COMPLETE epoch=1 lac=1 cid=1 arfcn=1 step=54232608\n" in trace
+    assert registration == [("SEARCHING", "0"), ("REGISTERED", "55281184"),
+                            ("LOST_SERVICE", "60211484")], registration
+    assert "REG-RESULT final verdict=LOST_SERVICE step=87000000 reset_count=0 " in trace
     observed = re.findall(r"^\[sim\] event step=(\d+) cycle=(\d+) (.+) present=(\d) "
                           r"insert=(\d+) apdus=(\d+)$", trace, flags=re.MULTILINE)
     assert [(int(step), action) for step, _, action, *_ in observed] == events, observed

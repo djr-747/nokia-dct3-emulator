@@ -1,7 +1,7 @@
 /* Internet MT budgets and network-side teardown. Ordinary local adapters
  * have no clock binding and retain their existing scheduling/protocol path. */
 #include "harness/scenarios/gsm_mt_sms_internal.h"
-#include "harness/scenarios/gsm_mt_sms_link.h"
+#include "gsm/l2/gsm_ua.h"
 #include "gsm/radio/clocks.h"
 #include <string.h>
 
@@ -190,7 +190,7 @@ int gsm_mt_sms_i_cancel_ul(GsmMtSmsAdapter *a, const CobbaRfP1Event *e)
     /* The already acknowledged ordinary CHANNEL RELEASE tail keeps its
      * existing DISC/UA path. This seam handles unsolicited early clearing. */
     if (e->ul.lapdm.kind==GSM_UL_LAPDM_DISC && l2[1]==0x53u && l2[2]==1u &&
-        gsm_mt_sms_link_fill_tail(l2,3u)) {
+        gsm_ua_fill_tail_valid(l2, 3u)) {
         if (e->ul.lapdm.sapi==0u && l2[0]==1u) {
             if (a->state==GSM_MT_SMS_ADAPTER_SMS_WAIT_DISC && a->release_ack_seen) return 0;
             kind=GSM_MT_SMS_CANCEL_SAPI0_DISC;
@@ -201,7 +201,7 @@ int gsm_mt_sms_i_cancel_ul(GsmMtSmsAdapter *a, const CobbaRfP1Event *e)
         e->ul.lapdm.sapi==3u && l2[0]==0x0Du && !(l2[1]&1u) &&
         ((l2[1]>>1)&7u)==a->sms.rx_next && (l2[1]>>5)==a->sms.tx_ns &&
         l2[2]==0x0Du && l2[3]==(uint8_t)(((a->sms.cp_ti^8u)<<4)|9u) &&
-        l2[4]==0x10u && l2[5]<128u && gsm_mt_sms_link_fill_tail(l2,6u)) {
+        l2[4]==0x10u && l2[5]<128u && gsm_ua_fill_tail_valid(l2, 6u)) {
         kind=GSM_MT_SMS_CANCEL_CP_ERROR;
     }
     if (!kind || (a->cancel_kind && kind>a->cancel_kind)) return 0;

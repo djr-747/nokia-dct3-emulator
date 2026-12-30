@@ -1,4 +1,5 @@
 #include "dct3_dsp54.h"
+#include "dsp54_rx_sequence.h"
 #include "mad2/cobba.h"
 #include "gsm/l1/gsm_agch.h"
 #include "gsm/radio/radio_ports.h"
@@ -25,11 +26,6 @@ extern int test_c54x_p39_contract(void);
  * legacy static initializer via cobba_rf_state_init(). */
 static CobbaRfState g_test_rf_state;
 
-extern Dsp54HotEnv g_hot_env;
-extern void hot_env_lazy(void);
-extern int dsp54_fcch_inject_due(const Dsp54HotEnv *env, uint64_t dsp_steps);
-extern void dsp54_fcch_inject_fired(Dsp54HotEnv *env, uint64_t dsp_steps);
-
 extern int mad2_dsp_c54x_test_rx_short_block_profile(uint16_t port4_latch,
 int p29_transaction_pending);
 extern int mad2_dsp_c54x_test_rx_deferred_block_profile(
@@ -38,33 +34,18 @@ int active_phasebank, int p29_transaction_pending);
 extern int mad2_dsp_c54x_test_rx_immediate_block_profile(
     uint16_t port4_latch, int p29_transaction_pending,
     uint16_t active_port0f_value, int active_phasebank);
-extern uint64_t mad2_dsp_c54x_test_fcch_sch_target_qs(
-    uint64_t origin_qs, Dsp54RfProtocol protocol, uint16_t p04, Dsp54RfTopology topology);
-extern int mad2_dsp_c54x_test_fcch_sweep_origin(uint64_t close_qs,
-                                                int sweep_complete,
-                                                uint64_t *origin_qs);
-extern uint16_t mad2_dsp_c54x_test_fcch_close_stage(
-    uint16_t current_stage, int detector_terminal);
-extern int mad2_dsp_c54x_test_fcch_p29_sequence_advance(
-    uint16_t *sequence_stage, uint16_t value, int p03_enabled,
-    uint16_t port4_latch);
-extern int mad2_dsp_c54x_test_capture_p29_sequence_advance(
-uint16_t *sequence_stage, uint16_t value, int p03_enabled,
-uint16_t port4_latch);
-extern int mad2_dsp_c54x_test_measurement_p29_sweep_advance(
-    uint16_t *sequence_state, uint16_t value, int p03_enabled,
-    uint16_t port4_latch);
-extern int mad2_dsp_c54x_test_measurement_p29_sweep_complete(
-uint16_t sequence_state);
-extern int mad2_dsp_c54x_test_measurement_p29_image_advance(
-uint16_t *sequence_state, uint16_t value, int p03_enabled,
-uint16_t port4_latch);
-extern int mad2_dsp_c54x_test_measurement_p29_image_complete(
-uint16_t sequence_state);
 extern int mad2_dsp_c54x_p39_unit_transaction_with_cb(
     const uint16_t *words, unsigned count, uint16_t readback[3],
     uint8_t parity[5], int reset_before_read,
     void (*block_commit_cb)(void *opaque), void *block_commit_opaque);
+
+static uint64_t sch_target_qs(uint64_t origin_qs, Dsp54RfProtocol protocol,
+                              uint16_t p04, Dsp54RfTopology topology)
+{
+    const uint64_t scale = GSM_QS_PER_MCU_CYCLE;
+    return origin_qs > UINT64_MAX / scale ? 0u :
+        ctsi_fcch_sch_deadline(origin_qs * scale, 0u, protocol, p04, topology, NULL) / scale;
+}
 
 static uint16_t pattern_word(uint32_t n)
 {
@@ -469,8 +450,10 @@ static int rf_capture_setup_env_child(int cosim, const char *setup,
         _exit(4);
     if (trace && setenv("DSP54_RF_CAPTURE_SETUP32_TRACE", trace, 1) != 0)
         _exit(5);
-    _exit(rf_capture_setup32_resolve() == want_setup &&
-          rf_capture_setup32_trace_enabled() == want_trace ? 0 : 6);
+    memset(&g_hot_env, 0, sizeof g_hot_env);
+    hot_env_lazy();
+    _exit(g_hot_env.rf_capture_setup32 == want_setup &&
+          g_hot_env.rf_capture_setup32_trace == want_trace ? 0 : 6);
 }
 
 static int rf_capture_setup_env_test(void)
@@ -707,7 +690,7 @@ static int rf_capture_setup_generation_child(void)
     }
     g_test_rf_state.handset.synth_arfcn = cfg.arfcn;
     cobba_rf_arm_xcch(&rf_owner);
-    cobba_rf_master_cycle(&rf_owner, (capture_qs - 17u) * 12u, NULL);
+    cobba_rf_master_cycle(&rf_owner, (capture_qs - 17u) * 12u);
     cobba_rf_latch_frame_capture(&rf_owner, 1u, legacy_capture_geometry);
     cobba_rf_capture_setup_state(&rf_owner, &before);
     if (!cobba_rf_latched_capture_setup_arm(&rf_owner)) {
@@ -767,7 +750,7 @@ static int rf_capture_setup_generation_child(void)
         cobba_rf_clock_block(&rf_owner, 1u,
             g_test_rf_state.radio.capture_count -
                 g_test_rf_state.radio.capture_cursor);
-    cobba_rf_master_cycle(&rf_owner, (capture_qs + 5000u - 17u) * 12u, NULL);
+    cobba_rf_master_cycle(&rf_owner, (capture_qs + 5000u - 17u) * 12u);
     cobba_rf_latch_frame_capture(&rf_owner, 1u, legacy_capture_geometry);
     cobba_rf_capture_setup_state(&rf_owner, &after);
     if (after.capture_epoch == before.capture_epoch ||
@@ -1235,32 +1218,32 @@ static int physical_rx_block_clock_contract_test(void)
     /* PLUSSA receives the first block at S+24, HAGAR at S-32.
      * The latter belongs to the preceding frame. A passed prefix
      * waits for the next real SCH opportunity. */
-    if (mad2_dsp_c54x_test_fcch_sch_target_qs(5810000u, DSP54_RF_PROTOCOL_ROM4,
+    if (sch_target_qs(5810000u, DSP54_RF_PROTOCOL_ROM4,
             0x0299u, DSP54_RF_TOPOLOGY_UNKNOWN) != 5814968u ||
-        mad2_dsp_c54x_test_fcch_sch_target_qs(8416244u, DSP54_RF_PROTOCOL_ROM4,
+        sch_target_qs(8416244u, DSP54_RF_PROTOCOL_ROM4,
             0x0299u, DSP54_RF_TOPOLOGY_HAGAR) != 8419968u ||
-        mad2_dsp_c54x_test_fcch_sch_target_qs(8419968u, DSP54_RF_PROTOCOL_ROM4,
+        sch_target_qs(8419968u, DSP54_RF_PROTOCOL_ROM4,
             0x0299u, DSP54_RF_TOPOLOGY_HAGAR) != 8469968u ||
-        mad2_dsp_c54x_test_fcch_sch_target_qs(8213080u, DSP54_RF_PROTOCOL_ROM4,
+        sch_target_qs(8213080u, DSP54_RF_PROTOCOL_ROM4,
             0x0299u, DSP54_RF_TOPOLOGY_PLUSSA_CRFU) != 8215024u ||
-        mad2_dsp_c54x_test_fcch_sch_target_qs(33710000u, DSP54_RF_PROTOCOL_ROM6,
+        sch_target_qs(33710000u, DSP54_RF_PROTOCOL_ROM6,
             0x0032u, DSP54_RF_TOPOLOGY_HAGAR) != 33715032u) {
         fprintf(stderr, "FCCH-relative local SCH target mismatch\n");
         return 1;
     }
-    if (mad2_dsp_c54x_test_fcch_close_stage(0u, 0) != 0u ||
-        mad2_dsp_c54x_test_fcch_close_stage(1u, 0) != 1u ||
-        mad2_dsp_c54x_test_fcch_close_stage(0u, 1) != 2u ||
-        mad2_dsp_c54x_test_fcch_close_stage(1u, 1) != 2u) {
+    if (ctsi_fcch_close_stage(0u, 0) != 0u ||
+        ctsi_fcch_close_stage(1u, 0) != 1u ||
+        ctsi_fcch_close_stage(0u, 1) != 2u ||
+        ctsi_fcch_close_stage(1u, 1) != 2u) {
         fprintf(stderr, "FCCH refinement close-stage mismatch\n");
         return 1;
     }
-    if (mad2_dsp_c54x_test_fcch_sweep_origin(
+    if (ctsi_fcch_sweep_origin(
             33710797u, 0, &origin_qs)) {
         fprintf(stderr, "incomplete P29 sweep admitted as FCCH\n");
         return 1;
     }
-    if (!mad2_dsp_c54x_test_fcch_sweep_origin(
+    if (!ctsi_fcch_sweep_origin(
              33710797u, 1, &origin_qs) ||
         origin_qs != 33710000u) {
         fprintf(stderr, "P29 sweep FCCH origin mismatch\n");
@@ -1274,7 +1257,7 @@ static int physical_rx_block_clock_contract_test(void)
         for (unsigned fn = 0; fn <= 51; ++fn) {
             unsigned last = fn == 51u ? 51u : fn == 50u ? 40u : fn - fn % 10u;
             for (unsigned pos = 0; pos < 5000u; pos += 4999u) {
-                if (!mad2_dsp_c54x_test_fcch_sweep_origin(
+                if (!ctsi_fcch_sweep_origin(
                         (start + fn) * 5000u + pos, 1, &origin_qs) ||
                     origin_qs != (start + last) * 5000u) {
                     fprintf(stderr, "FCCH origin mismatch for frame %u at +%u\n", fn, pos);
@@ -1283,11 +1266,11 @@ static int physical_rx_block_clock_contract_test(void)
             }
         }
     }
-    if (mad2_dsp_c54x_test_fcch_p29_sequence_advance(
+    if (ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x1321u, 0, 0x0834u) || p29_stage != 1u ||
-        mad2_dsp_c54x_test_fcch_p29_sequence_advance(
+        ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x13ECu, 1, 0x0834u) || p29_stage != 2u ||
-        !mad2_dsp_c54x_test_fcch_p29_sequence_advance(
+        !ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x1031u, 1, 0x0834u) || p29_stage != 0u) {
         fprintf(stderr, "FCCH P29 terminal sequence mismatch\n");
         return 1;
@@ -1297,33 +1280,33 @@ static int physical_rx_block_clock_contract_test(void)
      * open 0301 terminate; the wrong P04 profile then resets instead of
      * completing. */
     p29_stage = 0u;
-    if (mad2_dsp_c54x_test_fcch_p29_sequence_advance(
+    if (ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x0321u, 0, 0x0834u) || p29_stage != 1u ||
-        mad2_dsp_c54x_test_fcch_p29_sequence_advance(
+        ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x13ECu, 1, 0x0834u) || p29_stage != 2u ||
-        !mad2_dsp_c54x_test_fcch_p29_sequence_advance(
+        !ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x0301u, 1, 0x0834u) || p29_stage != 0u ||
-        mad2_dsp_c54x_test_fcch_p29_sequence_advance(
+        ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x1321u, 1, 0x0299u) || p29_stage != 0u) {
         fprintf(stderr, "FCCH P29 sequence admitted invalid transaction\n");
         return 1;
     }
     p29_stage = 0u;
-    if (mad2_dsp_c54x_test_capture_p29_sequence_advance(
+    if (ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x1321u, 0, 0x0834u) || p29_stage != 1u ||
-        mad2_dsp_c54x_test_capture_p29_sequence_advance(
+        ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x13CCu, 1, 0x0834u) || p29_stage != 2u ||
-        !mad2_dsp_c54x_test_capture_p29_sequence_advance(
+        !ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x1031u, 1, 0x0834u) || p29_stage != 0u) {
         fprintf(stderr, "0834/13CC capture P29 sequence mismatch\n");
         return 1;
     }
     p29_stage = 0u;
-    if (mad2_dsp_c54x_test_capture_p29_sequence_advance(
+    if (ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x03DCu, 0, 0x0299u) || p29_stage != 1u ||
-        mad2_dsp_c54x_test_capture_p29_sequence_advance(
+        ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x13DCu, 1, 0x0299u) || p29_stage != 2u ||
-        !mad2_dsp_c54x_test_capture_p29_sequence_advance(
+        !ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x1048u, 1, 0x0299u) || p29_stage != 0u) {
         fprintf(stderr, "0299/13DC/1048 capture P29 sequence mismatch\n");
         return 1;
@@ -1334,12 +1317,12 @@ static int physical_rx_block_clock_contract_test(void)
         for (i = 0; i < sizeof boundary_middle / sizeof boundary_middle[0];
              ++i) {
             p29_stage = 0u;
-            if (mad2_dsp_c54x_test_capture_p29_sequence_advance(
+            if (ctsi_capture_p29_sequence_advance(
                     &p29_stage, 0x1321u, 0, 0x0834u) || p29_stage != 1u ||
-                mad2_dsp_c54x_test_capture_p29_sequence_advance(
+                ctsi_capture_p29_sequence_advance(
                     &p29_stage, boundary_middle[i], 1, 0x0834u) ||
                     p29_stage != 2u ||
-                !mad2_dsp_c54x_test_capture_p29_sequence_advance(
+                !ctsi_capture_p29_sequence_advance(
                     &p29_stage, 0x1031u, 1, 0x0834u) || p29_stage != 0u) {
                 fprintf(stderr,
                         "capture P29 timing boundary %04x mismatch\n",
@@ -1351,36 +1334,36 @@ static int physical_rx_block_clock_contract_test(void)
     /* Bit 12 selects nothing (6130 hunt: open 034f continues): a closed setup
      * plus an open continuation advances on order alone. */
     p29_stage = 0u;
-    if (mad2_dsp_c54x_test_capture_p29_sequence_advance(
+    if (ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x1321u, 0, 0x0834u) || p29_stage != 1u ||
-        mad2_dsp_c54x_test_capture_p29_sequence_advance(
+        ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x038Cu, 1, 0x0834u) || p29_stage != 2u) {
         fprintf(stderr, "capture P29 order progress mismatch\n");
         return 1;
     }
     /* An open word without bit 12 still continues the image on order. */
     p29_stage = 0u;
-    if (mad2_dsp_c54x_test_capture_p29_sequence_advance(
+    if (ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x1321u, 0, 0x0834u) || p29_stage != 1u ||
-        mad2_dsp_c54x_test_capture_p29_sequence_advance(
+        ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x03FEu, 1, 0x0834u) || p29_stage != 2u) {
         fprintf(stderr, "capture P29 order progress mismatch\n");
         return 1;
     }
     p29_stage = 0u;
-    if (mad2_dsp_c54x_test_capture_p29_sequence_advance(
+    if (ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x1321u, 0, 0x0032u) || p29_stage != 0u ||
-        mad2_dsp_c54x_test_capture_p29_sequence_advance(
+        ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x0301u, 1, 0x0299u) || p29_stage != 0u) {
         fprintf(stderr, "capture P29 sequence admitted invalid transaction\n");
         return 1;
     }
     p29_stage = 0u;
-    if (mad2_dsp_c54x_test_capture_p29_sequence_advance(
+    if (ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x1321u, 0, 0x0834u) || p29_stage != 1u ||
-        mad2_dsp_c54x_test_capture_p29_sequence_advance(
+        ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x139Cu, 1, 0x0834u) || p29_stage != 2u ||
-        !mad2_dsp_c54x_test_capture_p29_sequence_advance(
+        !ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x101Fu, 1, 0x0834u) || p29_stage != 0u) {
         fprintf(stderr, "0834/101F capture P29 sequence mismatch\n");
         return 1;
@@ -1388,46 +1371,46 @@ static int physical_rx_block_clock_contract_test(void)
     /* Closed,open,open terminates on order alone even with bit 12 clear
      * throughout (same shape as the 6130 03af/034f/136f hunt). */
     p29_stage = 0u;
-    if (mad2_dsp_c54x_test_capture_p29_sequence_advance(
+    if (ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x1321u, 0, 0x0834u) || p29_stage != 1u ||
-        mad2_dsp_c54x_test_capture_p29_sequence_advance(
+        ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x037Du, 1, 0x0834u) || p29_stage != 2u ||
-        !mad2_dsp_c54x_test_capture_p29_sequence_advance(
+        !ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x0331u, 1, 0x0834u) || p29_stage != 0u) {
         fprintf(stderr, "low P29 order completion mismatch\n");
         return 1;
     }
     p29_stage = 0u;
-    if (mad2_dsp_c54x_test_capture_p29_sequence_advance(
+    if (ctsi_capture_p29_sequence_advance(
             &p29_stage, 0x0301u, 1, 0x0834u) || p29_stage != 0u) {
         fprintf(stderr, "isolated traffic P29 word admitted as SCH capture\n");
         return 1;
     }
     /* Calibration-invariance: low P29 bits never select the transaction. */
     if (p29_calibration_invariance_test("FCCH/0834",
-            mad2_dsp_c54x_test_fcch_p29_sequence_advance, 0x0834u) ||
+            ctsi_capture_p29_sequence_advance, 0x0834u) ||
         p29_calibration_invariance_test("FCCH/0299",
-            mad2_dsp_c54x_test_fcch_p29_sequence_advance, 0x0299u) ||
+            ctsi_capture_p29_sequence_advance, 0x0299u) ||
         p29_calibration_invariance_test("capture/0299",
-            mad2_dsp_c54x_test_capture_p29_sequence_advance, 0x0299u) ||
+            ctsi_capture_p29_sequence_advance, 0x0299u) ||
         p29_calibration_invariance_test(
             "capture/0834",
-            mad2_dsp_c54x_test_capture_p29_sequence_advance, 0x0834u)) {
+            ctsi_capture_p29_sequence_advance, 0x0834u)) {
         fprintf(stderr, "P29 calibration value changed transaction order\n");
         return 1;
     }
     /* 6130 hunt triplet: must terminate (fail-before for the bit-12 fix). */
     if (p29_6130_hunt_triplet_test(
-            mad2_dsp_c54x_test_fcch_p29_sequence_advance, 0x0834u)) {
+            ctsi_capture_p29_sequence_advance, 0x0834u)) {
         fprintf(stderr, "P29 6130 hunt triplet mismatch\n");
         return 1;
     }
     /* Negative order controls plus the FCCH refinement completion contract. */
     if (p29_order_negative_test(
-            "FCCH", mad2_dsp_c54x_test_fcch_p29_sequence_advance,
+            "FCCH", ctsi_capture_p29_sequence_advance,
             0x0834u, 0x0032u) ||
         p29_order_negative_test(
-            "capture", mad2_dsp_c54x_test_capture_p29_sequence_advance,
+            "capture", ctsi_capture_p29_sequence_advance,
             0x0299u, 0x0032u)) {
         fprintf(stderr, "P29 order negative control mismatch\n");
         return 1;
@@ -1444,7 +1427,7 @@ static int physical_rx_block_clock_contract_test(void)
         p29_stage = 0u;
         for (i = 0; i < sizeof truncated_sweep / sizeof truncated_sweep[0];
              ++i) {
-            int terminal = mad2_dsp_c54x_test_measurement_p29_sweep_advance(
+            int terminal = ctsi_measurement_p29_sweep_advance(
                 &p29_stage, truncated_sweep[i], 1, 0x0299u);
             if (terminal != (i + 1u == sizeof truncated_sweep /
                                       sizeof truncated_sweep[0])) {
@@ -1452,7 +1435,7 @@ static int physical_rx_block_clock_contract_test(void)
                 return 1;
             }
         }
-        if (!mad2_dsp_c54x_test_measurement_p29_sweep_complete(p29_stage)) {
+        if (!ctsi_measurement_p29_sweep_complete(p29_stage)) {
             fprintf(stderr, "measurement P29 sweep completion lost\n");
             return 1;
         }
@@ -1461,7 +1444,7 @@ static int physical_rx_block_clock_contract_test(void)
         p29_stage = 0u;
         for (i = 0; i < sizeof truncated_sweep / sizeof truncated_sweep[0];
              ++i) {
-            int terminal = mad2_dsp_c54x_test_measurement_p29_sweep_advance(
+            int terminal = ctsi_measurement_p29_sweep_advance(
                 &p29_stage, truncated_sweep[i], 1, 0u);
             if (terminal != (i + 1u == sizeof truncated_sweep /
                                       sizeof truncated_sweep[0])) {
@@ -1479,7 +1462,7 @@ static int physical_rx_block_clock_contract_test(void)
             for (i = 0; i < sizeof current_terminal /
                             sizeof current_terminal[0]; ++i) {
                 int terminal =
-                    mad2_dsp_c54x_test_measurement_p29_sweep_advance(
+                    ctsi_measurement_p29_sweep_advance(
                         &p29_stage, current_terminal[i], 1, 0x0032u);
                 if (terminal != (i + 1u == sizeof current_terminal /
                                           sizeof current_terminal[0])) {
@@ -1492,25 +1475,25 @@ static int physical_rx_block_clock_contract_test(void)
         /* A normal full sweep turns above 0x138D and continues through its
          * trailing 101F/1031 pair; completion is gone before P03 closes. */
         p29_stage = 0u;
-        mad2_dsp_c54x_test_measurement_p29_sweep_advance(
+        ctsi_measurement_p29_sweep_advance(
             &p29_stage, 0x101Fu, 1, 0x0299u);
-        mad2_dsp_c54x_test_measurement_p29_sweep_advance(
+        ctsi_measurement_p29_sweep_advance(
             &p29_stage, 0x100Du, 1, 0x0299u);
-        mad2_dsp_c54x_test_measurement_p29_sweep_advance(
+        ctsi_measurement_p29_sweep_advance(
             &p29_stage, 0x13FDu, 1, 0x0299u);
-        mad2_dsp_c54x_test_measurement_p29_sweep_advance(
+        ctsi_measurement_p29_sweep_advance(
             &p29_stage, 0x139Cu, 1, 0x0299u);
-        mad2_dsp_c54x_test_measurement_p29_sweep_advance(
+        ctsi_measurement_p29_sweep_advance(
             &p29_stage, 0x13BDu, 1, 0x0299u);
-        mad2_dsp_c54x_test_measurement_p29_sweep_advance(
+        ctsi_measurement_p29_sweep_advance(
             &p29_stage, 0x13DDu, 1, 0x0299u);
-        mad2_dsp_c54x_test_measurement_p29_sweep_advance(
+        ctsi_measurement_p29_sweep_advance(
             &p29_stage, 0x13FDu, 1, 0x0299u);
-        mad2_dsp_c54x_test_measurement_p29_sweep_advance(
+        ctsi_measurement_p29_sweep_advance(
             &p29_stage, 0x101Fu, 1, 0x0299u);
-        mad2_dsp_c54x_test_measurement_p29_sweep_advance(
+        ctsi_measurement_p29_sweep_advance(
             &p29_stage, 0x1031u, 1, 0x0299u);
-        if (mad2_dsp_c54x_test_measurement_p29_sweep_complete(p29_stage)) {
+        if (ctsi_measurement_p29_sweep_complete(p29_stage)) {
             fprintf(stderr, "ordinary P29 sweep admitted as bank release\n");
             return 1;
         }
@@ -1529,7 +1512,7 @@ static int physical_rx_block_clock_contract_test(void)
         unsigned i;
         p29_stage = 0u;
         for (i = 0; i < sizeof finite_image / sizeof finite_image[0]; ++i) {
-            int terminal = mad2_dsp_c54x_test_measurement_p29_image_advance(
+            int terminal = ctsi_measurement_p29_image_advance(
                 &p29_stage, finite_image[i], 1, 0x0299u);
             if (terminal != (i + 1u == sizeof finite_image /
                                       sizeof finite_image[0])) {
@@ -1537,14 +1520,14 @@ static int physical_rx_block_clock_contract_test(void)
                 return 1;
             }
         }
-        if (!mad2_dsp_c54x_test_measurement_p29_image_complete(p29_stage)) {
+        if (!ctsi_measurement_p29_image_complete(p29_stage)) {
             fprintf(stderr, "measurement P29 image completion lost\n");
             return 1;
         }
         /* The next long-compare-owned 101F starts a fresh image. */
-        if (mad2_dsp_c54x_test_measurement_p29_image_advance(
+        if (ctsi_measurement_p29_image_advance(
                 &p29_stage, 0x101Fu, 1, 0x0299u) ||
-            mad2_dsp_c54x_test_measurement_p29_image_complete(p29_stage)) {
+            ctsi_measurement_p29_image_complete(p29_stage)) {
             fprintf(stderr, "measurement P29 image did not restart\n");
             return 1;
         }
@@ -1553,9 +1536,9 @@ static int physical_rx_block_clock_contract_test(void)
         p29_stage = 0u;
         for (i = 0; i < sizeof truncated_image / sizeof truncated_image[0];
              ++i)
-            (void)mad2_dsp_c54x_test_measurement_p29_image_advance(
+            (void)ctsi_measurement_p29_image_advance(
                 &p29_stage, truncated_image[i], 1, 0x0299u);
-        if (mad2_dsp_c54x_test_measurement_p29_image_complete(p29_stage)) {
+        if (ctsi_measurement_p29_image_complete(p29_stage)) {
             fprintf(stderr, "truncated P29 sweep admitted as finite image\n");
             return 1;
         }

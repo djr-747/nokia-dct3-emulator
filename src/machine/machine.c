@@ -1,14 +1,11 @@
 /* Dct3Machine composition root (refactor Phase 10.5a). */
 #include "machine/machine.h"
 
-/* Bridge-owned seam (declared in dsp54_bridge_internal.h, which stays out
- * of this TU): the opaque-cookie resolver behind the warm-reset P39 bind. */
-extern void c54x_backend_set_tick_resolver(DspTickServices (*fn)(const void *));
 #include "machine/warm_reset_internal.h"
 #include "dsp/c54x/mad2_dsp_c54x.h"
-#include "dsp/mdi/mdi_trace.h" // run-origin tags for [mdi]/[send] lines
 #include "models/dsp_image_catalog.h"
 #include "services/cobba_serial.h"
+#include "gsm/bts/gsm_bts_hle.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,13 +20,11 @@ static void mad2_init_body(Mad2 *m, const ModelProfile *prof, const DspOps *dsp_
 _Static_assert(offsetof(Dct3Machine, mad2) == 0,
                "machine_from_mad2 needs Mad2 first in Dct3Machine");
 
-/* Slice 3.4: COBBA construction lives at the composition edge. Defaults +
- * route first (as mad2_init_body used to), the BTS cell install after the
- * body has seeded the SIM PLMN — the original relative order, unchanged. */
+/* Apply COBBA defaults before installing the cell. The cell needs the
+ * SIM network identity seeded by the handset initialiser. */
 static void machine_cobba_init(Dct3Machine *m, const ModelProfile *prof) {
     cobba_rf_state_init(&m->cobba_rf);   // owned RF/BTS runtime defaults
     cobba_rf_apply_model_profile(&m->cobba_rf, prof);
-    g_cobba_rf_route = &m->cobba_rf;  // diagnostic observers follow the live machine
 }
 
 /* Effective lab-cell carrier, single source for the BTS install and the
@@ -131,6 +126,7 @@ void machine_save_sim_tray(const Dct3Machine *m, SimState *tray)
 void machine_restore_sim_tray(Dct3Machine *m, const SimState *tray)
 {
     m->mad2.sim = *tray;
+    m->mad2.peripherals.next = 0;
     m->dsp_svc_valid = 0;
     machine_cobba_install(m);
 }
@@ -164,42 +160,6 @@ static Dsp54RfProtocol default_board_protocol(const ModelProfile *prof)
 {
     const Dsp54ImageSpec *image = prof ? dsp54_image_spec(prof->dsp_image_default) : NULL;
     return image ? image->protocol : DSP54_RF_PROTOCOL_UNKNOWN;
-}
-
-/* DSP-ROM generation tag for the log origin (MDI unification): rom= names
- * the DSP side, never the MCU firmware. The catalog-selected protocol is the
- * source of truth for co-sim; DSPROMVER=<d> remains the explicit diagnostic
- * override, exactly like the reply. */
-static const char *dsp_rom_tag(const ModelProfile *prof, int is_cosim,
-                               const Dsp54ImageSelection *selection) {
-    static char tag[8];
-    const char *e = getenv("DSPROMVER");
-    unsigned digit = 0;
-    if (e && e[0] >= '1' && e[0] <= '9' && !e[1]) digit = (unsigned)(e[0] - '0');
-    else {
-        Dsp54RfProtocol protocol = selection
-            ? selection->protocol : default_board_protocol(prof);
-        if (protocol == DSP54_RF_PROTOCOL_ROM4)
-                digit = 4u;
-        else if (protocol == DSP54_RF_PROTOCOL_ROM5)
-                digit = 5u;
-        else if (protocol == DSP54_RF_PROTOCOL_ROM6)
-                digit = 6u;
-        else if (!is_cosim && prof &&
-                   (!selection || selection->error != DSP54_IMAGE_RESOLVE_OK) &&
-                   (prof->fw.dsp_boot_ready == 4u ||
-                    prof->fw.dsp_boot_ready == 6u)) {
-            /* HLE profiles not yet bound to the catalog still expose the
-             * ready/version reply that their responder returns. Use that
-             * explicit profile fact for the origin tag only; image selection
-             * and co-sim validation remain catalog-bound and fail closed. */
-            digit = prof->fw.dsp_boot_ready;
-        }
-    }
-    if (!digit || digit > 9u) return "?";
-    tag[0] = 'r'; tag[1] = 'o'; tag[2] = 'm';
-    tag[3] = (char)('0' + digit); tag[4] = '\0';
-    return tag;
 }
 
 Dsp54ImageResolveError machine_check_dsp_image(const ModelProfile *prof,
@@ -240,13 +200,6 @@ Dsp54ImageResolveError machine_init_with_image_request(
      * RF topology so shared ROM6 images remain shared across phone profiles. */
     m->dsp_composition = is_cosim
         ? DSP_COMPOSITION_C54X : DSP_COMPOSITION_HLE;
-    /* Pin the log origin backend+model+rom here. The rom tag comes from the
-     * typed image identity and never from a backend pointer or path basename. */
-    {
-      mdi_trace_set_origin(is_cosim ? "cosim" : "hle",
-                           prof ? prof->name : NULL,
-                           dsp_rom_tag(prof, is_cosim, &m->dsp_image));
-    }
     machine_cobba_init(m, prof);
     mad2_init_body(&m->mad2, prof, m->dsp_selected, m->dsp_image.protocol, 0, NULL);
     machine_cobba_install(m);
@@ -272,10 +225,24 @@ Dsp54ImageResolveError machine_init_with_image_request(
     return DSP54_IMAGE_RESOLVE_OK;
 }
 
+#if DCT3_HAS_C54X
+void machine_bind_cobba_serial(Dct3Machine *mach)
+{
+    if (mach->dsp_composition != DSP_COMPOSITION_C54X)
+        return;
+    const MachineRuntimeIdentity *id = &mach->runtime_identity;
+    mad2_dsp_c54x_bind_cobba_serial(mach->mad2.dsp_backend,
+                                    id->has_cobba_serial ? id->cobba_serial : NULL);
+}
+#endif
+
 void machine_set_runtime_identity(Dct3Machine *mach, const uint8_t msid[13],
                                   int has_msid, const uint8_t cobba[4],
                                   int has_cobba) {
     if (!mach) return;
+#if DCT3_HAS_C54X
+    const int had_serial = mach->runtime_identity.has_cobba_serial;
+#endif
     memset(&mach->runtime_identity, 0, sizeof mach->runtime_identity);
     if (has_msid && msid) {
         memcpy(mach->runtime_identity.msid, msid,
@@ -287,6 +254,11 @@ void machine_set_runtime_identity(Dct3Machine *mach, const uint8_t msid[13],
                sizeof mach->runtime_identity.cobba_serial);
         mach->runtime_identity.has_cobba_serial = 1;
     }
+#if DCT3_HAS_C54X
+    /* Web storage overlays arrive after attachment and before first use. */
+    if (had_serial || mach->runtime_identity.has_cobba_serial)
+        machine_bind_cobba_serial(mach);
+#endif
     /* machine_dsp_services_ref caches the stable projection; invalidate it
      * because identity is installed after machine_init by design. */
     mach->dsp_svc_valid = 0;
@@ -326,6 +298,7 @@ const uint32_t *machine_flash_fetch_words(void *ctx, uint32_t *mask,
 
 void machine_restore_flash_after_reset(Dct3Machine *mach, const FlashState *saved) {
     mach->mad2.flash = *saved;
+    mach->mad2.peripherals.next = 0;
     if (mach->mad2.model->flash_pins.vpp_mask) mach->mad2.flash.vpp = 0;
     (void)flash_set_reset(&mach->mad2.flash, NULL, 0, 0, 0);
 }
@@ -400,10 +373,19 @@ void mad2_init(Mad2* m, const ModelProfile* prof) {
     mad2_init_body(m, prof, machine_select_dsp(prof), default_board_protocol(prof), 0, NULL);
 }
 
+void machine_seed_rtc(RtcState *clock, uint32_t seconds)
+{
+    clock->base_sec = seconds % 86400u;
+    // RTC-MIN is the seconds counter carry at the next minute boundary.
+    clock->min_next = (uint64_t)(60u - clock->base_sec % 60u) * DCT3_ARM_HZ;
+}
+
 static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_sel,
                            Dsp54RfProtocol protocol, int warm, void *existing_backend) {
     memset(m, 0, sizeof(*m));
     m->model = prof;
+    m->ccont_serial = &machine_ccont_serial;
+    m->ports = mad2_register_ports();
     m->board_protocol = protocol;
     m->dsp_override = dsp_sel;
     // Active backend (override else model default): the resolution
@@ -454,50 +436,27 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
     m->ccont.adc[1] = 0x220;
     m->fiq_mask = 0xFF;  // all interrupts masked at reset; firmware enables as needed
     m->irq_mask = 0xFF;
-    m->reset_ctrl = 0x01; // 0x20001 bit0 = powerup (cold power-on reset latch)
+    m->reset_ctrl = MAD2_RESET_COLD;
     {   // Seed the opaque flash geometry from the profile (Phase 10).
         FlashGeometry fgeo = machine_flash_geometry(prof);
         flash_init(&m->flash, &fgeo);
         if (prof && prof->flash_pins.vpp_mask)
             flash_set_vpp(&m->flash, NULL, 0, 0, 0); // reset GPIO latch is low
     }
-    // Watchdog: passive by default (model the registers + accept kicks, never reset
-    // the CPU on time-out — our emulated timing can starve it). WDTRESET=1 arms a
-    // real time-out reset (for RE; risks a boot regression, hence off by default).
-    // Seed the opaque watchdog knobs (Phase 10); register state is memset-zero.
-    wdt_init(&m->wdt, getenv("WDTSERVICE") ? 1 : 0, getenv("WDTRESET") ? 1 : 0);
-    // Starvation window default = 49 s (the 0x31 kick reload); wdt_kick overrides it from the
-    // actual written reload value. Defensive: ensures a sane window even if the gate is ever
-    // reached before a kick (the memset-0 would otherwise make a 0-cycle window trip instantly).
-    m->wdt.window_cyc = 49ull * DCT3_ARM_HZ;
-    m->wdt.deadline_cyc = 0;  // armed by the first real CCONT/CTSI watchdog load
+    wdt_init(&m->wdt, m->rtc_mono, getenv("WDTSERVICE") != NULL);
     ctsi_t0_init(&m->t0);
     m->sleep_next = MAD2_SLEEP_PERIOD + MAD2_SLEEP_STEP;
     m->fiq8_ctrl = 4u;
-    // Clean power-off: surface state only by default. POWEROFF=1 lets a genuine
-    // WDT=0/reg05=0 power-off latch a stop+NVRAM-flush (off so boot can't self-halt).
+    // The diagnostic marker is optional. Runners always observe power_off.
     m->power_off_armed = getenv("POWEROFF") ? 1 : 0;
-    // Service-mode watchdog inhibit (Nokia diagnostics behaviour). WDTSERVICE=1
-    // at boot, OR call dct3_web_set_wdt_service(1) at runtime: WDT=0 writes are
-    // logged but no longer latch power_off, so a service engineer can keep the
-    // phone running while fault-finding. Off by default so normal boots and
-    // user-driven shutdowns behave faithfully.
-    // (wdt service knob seeded with wdt_init above; inhibited_count is memset-zero)
-    // RTC alarm INT7: passive by default. Asserting INT7 -> IRQ2 wedges the CPU because
-    // no scheduled task acks bit7 in our OS bring-up (level-driven IRQ2 re-fires forever
-    // -> infinite ISR spin). RTCALARM=1 arms the assertion (with an un-ack auto-release
-    // safety); off by default so a 0x0B/0x0C arm + INT7 unmask can never hang the boot.
-    m->rtc.alr_enabled = getenv("RTCALARM") ? 1 : 0;
     m->audio_accessory = DCT3_ACCESSORY_NONE;
-    // Power key held: the user powers on by holding PWR. The keypad scanner reads
-    // the power key in its "special" pass (row-direction 0xE0) as code 0x80+col;
-    // col 1 (=129) is the power key. Holding it makes the firmware derive a valid
-    // power-on reason instead of powering back off. (A real session should release
-    // it after the boot debounce via keypad input.)
+    // Cold boot holds the board's power contact through debounce.
+    // Keypad wiring selects the special scan phase and column.
     {   // Seed the opaque keypad from the profile (Phase 10).
         _Static_assert((int)KP_SCAN_PLAIN == (int)KEYPAD_SCAN_PLAIN, "keypad scan mirror");
         _Static_assert((int)KP_SCAN_DIR_AWARE == (int)KEYPAD_SCAN_DIR_AWARE, "keypad scan mirror");
         _Static_assert((int)KP_SCAN_SERIAL == (int)KEYPAD_SCAN_SERIAL, "keypad scan mirror");
+        _Static_assert((int)KP_SCAN_DIR_AWARE_ROW0 == (int)KEYPAD_SCAN_DIR_AWARE_ROW0, "keypad scan mirror");
         _Static_assert((int)KP_SLIDE_IRQ0 == (int)KEYPAD_SLIDE_IRQ0, "keypad slide mirror");
         _Static_assert((int)KP_SLIDE_IRQ7 == (int)KEYPAD_SLIDE_IRQ7, "keypad slide mirror");
         _Static_assert((int)KP_SLIDE_SERIAL_IRQ0 == (int)KEYPAD_SLIDE_SERIAL_IRQ0, "keypad slide mirror");
@@ -515,11 +474,12 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
     // the browser's own local timezone wins over libc/wasm timezone differences.
     // With neither variable present the deterministic hardware reset value remains 00:00:00.
     {
+        uint32_t seconds = 0;
         const char* host = getenv("RTC_SYSTEM_TIME");
         if (host && *host && atoi(host) != 0) {
             const char* exact = getenv("RTC_SYSTEM_TIME_SECONDS");
             if (exact && *exact) {
-                m->rtc.base_sec = (uint32_t)(strtoul(exact, NULL, 0) % 86400u);
+                seconds = (uint32_t)(strtoul(exact, NULL, 0) % 86400u);
             } else {
                 time_t stamp = time(NULL);
                 struct tm local = {0};
@@ -528,13 +488,12 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
 #else
                 { struct tm* value = localtime(&stamp); if (value) local = *value; }
 #endif
-                m->rtc.base_sec = (uint32_t)(local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec);
+                seconds = (uint32_t)(local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec);
             }
         }
+        machine_seed_rtc(&m->rtc, seconds);
+        m->rtc_sec_next = ccont_rtc_next_second(&m->rtc, m->rtc_mono);
     }
-    // RTC-MIN (INT5) is the seconds-counter carry. Host initialization may start
-    // mid-minute, so phase the first edge to the next :00 rather than power-on +60s.
-    m->rtc.min_next = (uint64_t)(60u - (m->rtc.base_sec % 60u)) * DCT3_ARM_HZ;
     // FAITHFUL DEFAULT (on): honor the 0x2000C master interrupt-disable in FIQ delivery. The
     // firmware's DISABLE_IRQ (0x2E4116) + inline heap-free guard (0x299A36) write 0x2000C=0x0A
     // (bit1=FIQ-off, bit3=IRQ-off) to enter a critical section — purely via this register, NOT
@@ -701,13 +660,18 @@ void machine_restore_external_eeprom(Dct3Machine *mach, const MachineExternalEep
     mach->mad2.i2c.program = saved->programming;
     if (mach->mad2.i2c.program.deadline)
         mach->mad2.i2c.program.deadline += mach->mad2.rtc_mono;
+    peripheral_schedule(&mach->mad2.peripherals, mach->mad2.i2c.program.deadline);
 }
 
 void machine_warm_reset_rebuild(Dct3Machine *mach, void *backend,
                                 const MachineWarmResetCapsule *capsule) {
     const ModelProfile *profile = mach->mad2.model;
     const MachinePowerInputs power_inputs = machine_save_power_inputs(mach);
+    const CcontSerialOps *serial = mach->mad2.ccont_serial;
+    const RegisterPorts ports = mach->mad2.ports;
     mad2_init_body(&mach->mad2, profile, mach->dsp_selected, mach->dsp_image.protocol, 1, backend);
+    mach->mad2.ccont_serial = serial;
+    mach->mad2.ports = ports;
     machine_restore_power_inputs(mach, power_inputs);
     machine_restore_external_eeprom(mach, &capsule->eeprom);
     machine_restore_flash_after_reset(mach, &capsule->flash);
@@ -723,15 +687,10 @@ void machine_dsp_backend_reset(Dct3Machine *mach, const DspOps *dsp) {
     const DspOps* d = m ? dsp : 0;
     if (!d || !d->reset) return;
     DspHostServices svc = machine_dsp_services(mach);
-#if DCT3_HAS_C54X
-    /* Arm the bridge's opaque-cookie tick resolver from machine-owned code
-     * before the backend reset runs, so every backend-reset path
-     * (production and test) resolves dispatch-fresh tick services. */
-    c54x_backend_set_tick_resolver(
-        (DspTickServices (*)(const void *))machine_dsp_tick_services);
-#endif
     d->reset(machine_dsp_ctx(m, d), &svc);
 #if DCT3_HAS_C54X
+    if (mach->runtime_identity.has_cobba_serial)
+        machine_bind_cobba_serial(mach);
     /* The backend reset clears its execution envelope, including the copied
      * tick view. Re-project through the machine-owned typed edge before a
      * direct HPI or ensure-init caller can recreate the C54x core. */
@@ -780,6 +739,29 @@ void *machine_dsp_ctx(Mad2 *m, const DspOps *dsp) {
     if (dsp == &mad2_dsp_rom4) return &m->rom4;
     return m->dsp_backend;
 }
+
+bool dsp_radio_read_bcch(const DspRadioPort *radio, unsigned tc, uint8_t out[23])
+{
+    CobbaRfOwner owner = cobba_rf_owner_from_radio(radio);
+    return owner.bts && tc < 8u && gsm_bts_hle_si(owner.bts, tc, out);
+}
+
+/* A host dispatch and a worker tick must see the same physical receiver
+ * and board facts. This projection never reads the live scheduler clock. */
+static DspRadioPort machine_dsp_radio_port(Dct3Machine *mach)
+{
+    const ModelProfile *model = mach->mad2.model;
+    DspRadioPort port = {
+        .rf_synth_model = model ? model->rf_synth_model : 0u,
+        .dsp_image_id = (uint8_t)mach->dsp_image.id,
+        .dsp_image_error = (uint8_t)mach->dsp_image.error,
+        .dsp_image_protocol = (uint8_t)mach->dsp_image.protocol,
+        .rf_topology = (uint8_t)model_dsp_board(model, mach->dsp_image.protocol).rf_topology,
+    };
+    cobba_rf_bind_radio(&port, &mach->cobba_rf);
+    return port;
+}
+
 /* Hot-branch services view: pointer to the machine-owned DspHostServices
  * snapshot with ONLY the clock refreshed in place (P69-for-HLE).  The
  * fw/cfg/sim/IRQ/radio projection is boot-stable — it is (re)built only when
@@ -850,12 +832,7 @@ DspHostServices *machine_dsp_services_ref(Dct3Machine *mach) {
         s.irq.raise_irq = dsp_svc_raise_irq;
         s.irq.raise_fiq = dsp_svc_raise_fiq;
         s.irq.ctx = (void *)m;
-        s.radio.rf = &mach->cobba_rf;
-        s.radio.rf_synth_model = m->model ? m->model->rf_synth_model : 0u;
-        s.radio.dsp_image_id = (uint8_t)mach->dsp_image.id;
-        s.radio.dsp_image_error = (uint8_t)mach->dsp_image.error;
-        s.radio.dsp_image_protocol = (uint8_t)mach->dsp_image.protocol;
-        s.radio.rf_topology = (uint8_t)model_dsp_board(m->model, mach->dsp_image.protocol).rf_topology;
+        s.radio = machine_dsp_radio_port(mach);
         s.observer.mach = mach;
         s.observer.mcu_pc = m->cur_io_pc;
         /* Publish the snapshot for the ref/fast path (machine-owned
@@ -867,10 +844,9 @@ DspHostServices *machine_dsp_services_ref(Dct3Machine *mach) {
         mach->dsp_svc_mnc = m->sim.mnc_digits;
         mach->dsp_svc_valid = 1;
     }
-    /* Refresh the clock and the current immutable observer sample in place. */
+    /* Refresh the clocks. A subscribed bus observer supplies the issuing PC. */
     mach->dsp_svc_cache.clock.rtc_mono = m->rtc_mono;
     mach->dsp_svc_cache.clock.dsp_steps = m->dsp_steps;
-    mach->dsp_svc_cache.observer.mcu_pc = m->cur_io_pc;
     return &mach->dsp_svc_cache;
 }
 
@@ -890,12 +866,7 @@ static DspTickServices machine_dsp_tick_services_clocked(Dct3Machine *mach,
 {
     if (!mach)
         return (DspTickServices){0};
-    const ModelProfile *model = mach->mad2.model;
     return (DspTickServices){
-        .mem = {
-            .base = mach->mad2.mem,
-            .mask = mach->mad2.mem_mask,
-        },
         .clock = {
             .rtc_mono = rtc_mono,
             .dsp_steps = dsp_steps,
@@ -905,14 +876,7 @@ static DspTickServices machine_dsp_tick_services_clocked(Dct3Machine *mach,
             .raise_fiq = dsp_svc_raise_fiq,
             .ctx = &mach->mad2,
         },
-        .radio = {
-            .rf = &mach->cobba_rf,
-            .rf_synth_model = model ? model->rf_synth_model : 0u,
-            .dsp_image_id = (uint8_t)mach->dsp_image.id,
-            .dsp_image_error = (uint8_t)mach->dsp_image.error,
-            .dsp_image_protocol = (uint8_t)mach->dsp_image.protocol,
-            .rf_topology = (uint8_t)model_dsp_board(model, mach->dsp_image.protocol).rf_topology,
-        },
+        .radio = machine_dsp_radio_port(mach),
     };
 }
 

@@ -13,21 +13,8 @@
 static Dsp54DiagEdgeConfig g_config;
 static int g_config_initialized;
 
-static int g_daramtrace_initialized;
-static int g_daramtrace_on;
-static int g_daramtrace_raw;
-static Dsp54DaramTraceRange g_daramtrace_ranges[DSP54_DARAMTRACE_MAX_RANGES];
-static unsigned g_daramtrace_range_count;
-static uint64_t g_daramtrace_max;
 static uint64_t g_daramtrace_emitted;
 static int g_daramtrace_saturated;
-static int g_daramtrace_after_0060;
-static uint64_t g_daramtrace_after_n;
-static int g_found2627_initialized;
-static int g_found2627_on;
-static unsigned g_found2627_max = 1u;
-static uint64_t g_found2627_n;
-static int g_found2627_saturated;
 static int g_first_op80_producer_emitted;
 static uint64_t g_cobba_producer_word_emitted;
 
@@ -72,7 +59,7 @@ static int parse_u32(const char *text, const char **end, uint32_t *out)
         return 0;
     errno = 0;
     value = strtoull(text, &parsed_end, 0);
-    if (parsed_end == text || *parsed_end == '-' || errno == ERANGE ||
+    if (parsed_end == text || errno == ERANGE ||
         value > UINT32_MAX)
         return 0;
     if (end)
@@ -95,89 +82,46 @@ static int parse_pair(const char *text, uint32_t *lo, uint32_t *hi)
     return 1;
 }
 
-static int parse_u16_range_text(const char *text, const char **end,
-                                uint32_t *out)
+/* A single word, a comma pair or a list of inclusive lo-hi ranges.
+ * Publish only complete lists. Neither a bad suffix nor a bad cap may
+ * install a partial store filter on the DSP. */
+static void configure_store_trace(Dsp54DiagEdgeConfig *config)
 {
-    char *parsed_end = NULL;
-    unsigned long value;
+    const char *text = getenv("DSP54_DARAMTRACE");
+    if (!text || !*text || !config->daramtrace_gate.valid)
+        return;
+    const char *limit = getenv("DSP54_DARAMTRACE_MAX");
+    uint64_t max = 131072u;
+    if (limit && (!parse_u64(limit, &max) || !max))
+        return;
 
-    if (!text || !*text || *text == '+' || *text == '-')
-        return 0;
-    errno = 0;
-    value = strtoul(text, &parsed_end, 0);
-    if (parsed_end == text || errno == ERANGE || value > UINT16_MAX)
-        return 0;
-    if (end)
-        *end = parsed_end;
-    *out = (uint32_t)value;
-    return 1;
-}
-
-static int parse_daramtrace_hyphen_list(const char *text,
-                                       Dsp54DiagEdgeConfig *config)
-{
-    char copy[512];
-    char *save = NULL;
-    char *token;
     Dsp54DiagEdgeRange ranges[DSP54_DIAG_EDGE_MAX_RANGES];
-    unsigned range_count = 0u;
-
-    if (!text || !*text || strlen(text) >= sizeof copy)
-        return 0;
-    if (*text == ',' || *text == ';')
-        return 0;
-    size_t text_len = strlen(text);
-    if (text[text_len - 1u] == ',' || text[text_len - 1u] == ';')
-        return 0;
-    for (size_t i = 1u; i < text_len; ++i)
-        if ((text[i] == ',' || text[i] == ';') &&
-            (text[i - 1u] == ',' || text[i - 1u] == ';'))
-            return 0;
-    memcpy(copy, text, strlen(text) + 1u);
-    token = strtok_r(copy, ",;", &save);
-    while (token) {
-        char *dash = strchr(token, '-');
-        const char *end;
+    unsigned count = 0u;
+    const int list = strchr(text, '-') != NULL;
+    do {
         uint32_t lo, hi;
+        if (count == DSP54_DIAG_EDGE_MAX_RANGES ||
+            !parse_u32(text, &text, &lo) || lo > UINT16_MAX)
+            return;
+        hi = lo;
+        if (list || *text == ',') {
+            if (*text != (list ? '-' : ',') ||
+                !parse_u32(text + 1, &text, &hi) || hi > UINT16_MAX || lo > hi)
+                return;
+        }
+        ranges[count++] = (Dsp54DiagEdgeRange){lo, hi};
+        if (!*text)
+            break;
+        if (!list || (*text != ',' && *text != ';'))
+            return;
+        ++text;
+        while (*text == ' ' || *text == '\t')
+            ++text;
+    } while (1);
 
-        while (*token && (*token == ' ' || *token == '\t'))
-            ++token;
-        if (!dash || dash == token)
-            return 0;
-        *dash++ = '\0';
-        if (!parse_u16_range_text(token, &end, &lo) || *end != '\0' ||
-            !parse_u16_range_text(dash, &end, &hi) || *end != '\0' ||
-            lo > hi || range_count >= DSP54_DIAG_EDGE_MAX_RANGES)
-            return 0;
-        ranges[range_count++] = (Dsp54DiagEdgeRange){lo, hi};
-        token = strtok_r(NULL, ",;", &save);
-    }
-    if (range_count == 0u)
-        return 0;
-    memcpy(config->daramtrace_ranges, ranges,
-           range_count * sizeof ranges[0]);
-    config->daramtrace_range_count = range_count;
-    return 1;
-}
-
-static int parse_daramtrace_legacy(const char *text,
-                                   Dsp54DiagEdgeConfig *config)
-{
-    const char *end;
-    uint32_t lo, hi;
-
-    if (!parse_u16_range_text(text, &end, &lo))
-        return 0;
-    hi = lo;
-    if (*end == ',') {
-        if (!parse_u16_range_text(end + 1, &end, &hi))
-            return 0;
-    }
-    if (*end != '\0' || lo > hi)
-        return 0;
-    config->daramtrace_ranges[0] = (Dsp54DiagEdgeRange){lo, hi};
-    config->daramtrace_range_count = 1u;
-    return 1;
+    memcpy(config->daramtrace_ranges, ranges, count * sizeof ranges[0]);
+    config->daramtrace_range_count = count;
+    config->daramtrace_max = max;
 }
 
 static void parse_gate(const char *after_name, const char *until_name,
@@ -218,7 +162,6 @@ static void config_init(void)
     const char *text;
     const char *max_text;
     uint64_t number;
-    unsigned long parsed_max;
 
     if (g_config_initialized)
         return;
@@ -273,97 +216,26 @@ skip_daramread:
         g_config.alignment_after > g_config.alignment_until)
         g_config.alignment_on = 0;
 
-    text = getenv("DSP54_DARAMTRACE_RANGES");
-    if (text && *text) {
-        g_config.daramtrace_multi = 1;
-        if (!parse_daramtrace_hyphen_list(text, &g_config))
-            goto skip_daramtrace;
-    } else {
-        text = getenv("DSP54_DARAMTRACE");
-        if (!text || !*text)
-            goto skip_daramtrace;
-        if (strchr(text, '-')) {
-            g_config.daramtrace_multi = 1;
-            if (!parse_daramtrace_hyphen_list(text, &g_config))
-                goto skip_daramtrace;
-        } else if (!parse_daramtrace_legacy(text, &g_config)) {
-            goto skip_daramtrace;
-        }
-    }
-    max_text = getenv("DSP54_DARAMTRACE_MAX");
-    if (max_text && *max_text) {
-        if (!parse_u64(max_text, &g_config.daramtrace_max))
-            goto skip_daramtrace;
-    } else {
-        g_config.daramtrace_max = g_config.daramtrace_multi
-            ? 131072u : UINT64_MAX;
-    }
-    text = getenv("DSP54_DARAMTRACE_RAW");
-    g_config.daramtrace_raw = text && strtol(text, NULL, 0) != 0;
-    g_config.daramtrace_on = 1;
-skip_daramtrace:
     parse_gate("DSP54_DARAMTRACE_AFTER", "DSP54_DARAMTRACE_UNTIL",
                &g_config.daramtrace_gate);
+    configure_store_trace(&g_config);
     parse_gate("DSP54_P27SOURCE_AFTER", "DSP54_P27SOURCE_UNTIL",
                &g_config.p27source_gate);
     parse_gate("DSP54_P29TRACE_AFTER", "DSP54_P29TRACE_UNTIL",
                &g_config.p29trace_gate);
 
-    text = getenv("DSP54_2627TRACE");
-    g_config.found2627_on = text && *text && strtol(text, NULL, 0) != 0;
-    g_config.found2627_max = 1u;
-    max_text = getenv("DSP54_2627TRACE_MAX");
-    if (max_text && *max_text) {
-        if (!parse_u64(max_text, &number) || number == 0u)
-            g_config.found2627_on = 0;
-        else
-            g_config.found2627_max = number;
-    }
-
-    g_config.write_rxdiff = getenv("DSP54_RXDIFFTRACE") != NULL &&
-                            *getenv("DSP54_RXDIFFTRACE") != '\0';
-    text = getenv("DSP54_DARAMTRACE");
-    g_config.write_daramtrace = text && *text;
-    text = getenv("DSP54_DARAMTRACE_RANGES");
-    g_config.write_daramtrace |= text && *text;
     g_config.write_rf_window = getenv("DSP54_RF_WINDOWTRACE") != NULL ||
                                getenv("DSP54_RF_FIFOPROV_MODE2") != NULL ||
                                getenv("DSP54_RF_FIFOPROV_XCCH") != NULL;
-    g_config.write_rf_mode2_prov =
-        getenv("DSP54_RF_FIFOPROV_MODE2") != NULL;
-    g_config.write_rf_xcch_prov = getenv("DSP54_RF_FIFOPROV_XCCH") != NULL;
     g_config.write_unknown_profile_halt =
         getenv("DSP54_UNKNOWN_PROFILE_HALT") != NULL;
-    text = getenv("DSP54_195BTRACE");
-    g_config.write_195b = text && *text;
 
-    /* This is deliberately a private-observation-only admission.  It is a
-     * producer-side diagnostic at the C54x data-store seam, not a mailbox
-     * consumer or a functional ring read.  Accept a few historical spellings
-     * while keeping one canonical knob for capture manifests. */
+    /* Producer-side observation of the first OP80 write requires private
+     * observation permission independently of generic address tracing. */
     text = getenv("DSP54_FIRST_OP80_PRODUCER");
-    if (!text || !*text)
-        text = getenv("DSP54_MDIRCV_OP80TRACE");
-    if (!text || !*text)
-        text = getenv("DSP54_OP80PRODUCER");
     g_config.first_op80_producer_on =
         text && *text && strtol(text, NULL, 0) != 0 &&
         edge_private_observation_enabled();
-
-    g_config.pa09_origin_lifecycle_trace_max = 32u;
-    text = getenv("DSP54_PA09_ORIGIN_LIFECYCLE_TRACE");
-    g_config.pa09_origin_lifecycle_trace_on =
-        text && *text && strtol(text, NULL, 0) != 0 &&
-        edge_private_observation_enabled();
-    max_text = getenv("DSP54_PA09_ORIGIN_LIFECYCLE_TRACE_MAX");
-    if (max_text && *max_text) {
-        parsed_max = strtoul(max_text, NULL, 0);
-        if (!parsed_max)
-            g_config.pa09_origin_lifecycle_trace_on = 0;
-        else
-            g_config.pa09_origin_lifecycle_trace_max =
-                parsed_max > 128u ? 128u : (unsigned)parsed_max;
-    }
 
     g_config.cobba_producer_trace_max = 128u;
     parse_gate("DSP54_COBBA_PRODUCER_TRACE_AFTER",
@@ -401,6 +273,8 @@ void dsp54_diag_edge_config_reset(void)
 {
     memset(&g_config, 0, sizeof g_config);
     g_config_initialized = 0;
+    g_daramtrace_emitted = 0u;
+    g_daramtrace_saturated = 0;
     g_first_op80_producer_emitted = 0;
     g_cobba_producer_word_emitted = 0u;
 }
@@ -599,122 +473,6 @@ void dsp54_diag_edge_emit(const Dsp54DiagEdgeEvent *event)
                 event->data.daramtrace.new_value, event->data.daramtrace.pc,
                 event->data.daramtrace.sp);
         break;
-    case DSP54_DIAG_EDGE_DARAMTRACE_ROW:
-        fprintf(stderr,
-                "[dsp54] DARAMTRACE n=%llu host=%llu addr=%04x old=%04x "
-                "new=%04x pc=%04x mode=%04x desc=%04x 195B=%04x "
-                "air=%u/%u/%c\n",
-                (unsigned long long)event->data.daramtrace.n,
-                (unsigned long long)event->data.daramtrace.host,
-                event->data.daramtrace.addr,
-                event->data.daramtrace.old_value,
-                event->data.daramtrace.new_value, event->data.daramtrace.pc,
-                event->data.daramtrace.mode, event->data.daramtrace.desc,
-                event->data.daramtrace.cell_195b,
-                event->data.daramtrace.frame, event->data.daramtrace.pos,
-                event->data.daramtrace.burst);
-        break;
-    case DSP54_DIAG_EDGE_FOUND2627_CAP:
-        fprintf(stderr, "[dsp54] FOUND2627-CAP max=%llu\n",
-                (unsigned long long)event->data.cap.max);
-        break;
-    case DSP54_DIAG_EDGE_FOUND2627_ROW:
-        fprintf(stderr,
-                "[dsp54] FOUND2627 #%llu step=%u host=%llu pc=%04x "
-                "Alo=%08x B=unavailable st0=%04x st1=%04x old=%04x new=%04x "
-                "d2476=%04x d2546=%04x d2547=%04x p03=%04x p04=%04x "
-                "p27=%04x rx=%u rf=%u/%u/%c master=%llu emit=%llu "
-                "phase=%u det=%u sch=%u src=%u/%llu/%u/%u/%c/%c/%u idx=%u\n",
-                (unsigned long long)event->data.found2627.seq,
-                event->data.found2627.insn,
-                (unsigned long long)event->data.found2627.host,
-                event->data.found2627.pc,
-                (unsigned)event->data.found2627.acc_a,
-                event->data.found2627.st0, event->data.found2627.st1,
-                event->data.found2627.old_value,
-                event->data.found2627.new_value,
-                event->data.found2627.d2476,
-                event->data.found2627.d2546,
-                event->data.found2627.d2547, event->data.found2627.p03,
-                event->data.found2627.p04, event->data.found2627.p27,
-                event->data.found2627.rx_enabled,
-                event->data.found2627.frame, event->data.found2627.pos,
-                event->data.found2627.burst,
-                (unsigned long long)event->data.found2627.master_qs,
-                (unsigned long long)event->data.found2627.emitted_qs,
-                event->data.found2627.bts_phase_qs,
-                event->data.found2627.detector_synced,
-                event->data.found2627.sch_armed,
-                event->data.found2627.source_valid,
-                (unsigned long long)event->data.found2627.source_qs,
-                event->data.found2627.source_fn,
-                event->data.found2627.source_pos,
-                event->data.found2627.source_burst,
-                event->data.found2627.source_lane,
-                event->data.found2627.source_block,
-                event->data.found2627.source_index);
-        break;
-    case DSP54_DIAG_EDGE_PA09_ORIGIN_LIFECYCLE:
-        fprintf(stderr,
-                "[dsp54] PA09-ORIGIN-LIFECYCLE #%llu reason=%s origin=%llu "
-                "pending=%u valid=%u complete=%u invalid=%u words=%u "
-                "acq_gen=%llu last_qs=%llu last_block_gen=%u live_edge=%u "
-                "owner=%llu counter=%u stream=%u detector=%llu arfcn=%04x\n",
-                (unsigned long long)event->data.pa09_origin_lifecycle.seq,
-                event->data.pa09_origin_lifecycle.reason
-                    ? event->data.pa09_origin_lifecycle.reason : "unknown",
-                (unsigned long long)event->data.pa09_origin_lifecycle.origin_qs,
-                event->data.pa09_origin_lifecycle.pending,
-                event->data.pa09_origin_lifecycle.valid,
-                event->data.pa09_origin_lifecycle.complete,
-                event->data.pa09_origin_lifecycle.invalid,
-                event->data.pa09_origin_lifecycle.words,
-                (unsigned long long)event->data.pa09_origin_lifecycle
-                    .acquisition_generation,
-                (unsigned long long)event->data.pa09_origin_lifecycle.last_source_qs,
-                event->data.pa09_origin_lifecycle.last_block_generation,
-                event->data.pa09_origin_lifecycle.live_edge,
-                (unsigned long long)event->data.pa09_origin_lifecycle.owner_epoch,
-                event->data.pa09_origin_lifecycle.counter_epoch,
-                event->data.pa09_origin_lifecycle.stream_epoch,
-                (unsigned long long)event->data.pa09_origin_lifecycle
-                    .detector_generation,
-                event->data.pa09_origin_lifecycle.arfcn);
-        break;
-    case DSP54_DIAG_EDGE_PA09_ACQUISITION:
-        fprintf(stderr,
-                "[dsp54] PA09-ACQUISITION #%llu event=%s origin=%llu "
-                "window=%llu..%llu count=%u classifier=%d offset=%u "
-                "confidence=%u margin=%u orientation=%u phase=%u "
-                "replay=%u/%u reject=0x%08x fifo=%u..%u "
-                "owner=%llu counter=%u stream=%u detector=%llu "
-                "last_block_gen=%u arfcn=%04x\n",
-                (unsigned long long)event->data.pa09_acquisition.seq,
-                event->data.pa09_acquisition.event
-                    ? event->data.pa09_acquisition.event : "unknown",
-                (unsigned long long)event->data.pa09_acquisition.origin_qs,
-                (unsigned long long)event->data.pa09_acquisition.first_qs,
-                (unsigned long long)event->data.pa09_acquisition.last_qs,
-                event->data.pa09_acquisition.count,
-                event->data.pa09_acquisition.classifier_result,
-                event->data.pa09_acquisition.classifier_offset,
-                event->data.pa09_acquisition.confidence_q15,
-                event->data.pa09_acquisition.margin_q15,
-                event->data.pa09_acquisition.orientation,
-                event->data.pa09_acquisition.sample_phase,
-                event->data.pa09_acquisition.replay_active,
-                event->data.pa09_acquisition.replay_offset,
-                event->data.pa09_acquisition.reject_mask,
-                event->data.pa09_acquisition.fifo_before,
-                event->data.pa09_acquisition.fifo_after,
-                (unsigned long long)event->data.pa09_acquisition.owner_epoch,
-                event->data.pa09_acquisition.counter_epoch,
-                event->data.pa09_acquisition.stream_epoch,
-                (unsigned long long)event->data.pa09_acquisition
-                    .detector_generation,
-                event->data.pa09_acquisition.last_block_generation,
-                event->data.pa09_acquisition.arfcn);
-        break;
     case DSP54_DIAG_EDGE_COBBA_PRODUCER_WORD:
         fprintf(stderr,
                 "[rf] COBBA-PRODUCER-WORD #%llu qs=%llu word=%04x "
@@ -736,283 +494,73 @@ void dsp54_diag_edge_emit(const Dsp54DiagEdgeEvent *event)
     }
 }
 
-static void edge_daramtrace_init(void)
-{
-    const Dsp54DiagEdgeConfig *config;
-
-    if (g_daramtrace_initialized)
-        return;
-    g_daramtrace_initialized = 1;
-    config = dsp54_diag_edge_config();
-    g_daramtrace_range_count = config->daramtrace_range_count;
-    for (unsigned i = 0u; i < g_daramtrace_range_count; ++i) {
-        g_daramtrace_ranges[i].lo = (uint16_t)config->daramtrace_ranges[i].lo;
-        g_daramtrace_ranges[i].hi = (uint16_t)config->daramtrace_ranges[i].hi;
-    }
-    g_daramtrace_max = config->daramtrace_max;
-    g_daramtrace_on = config->daramtrace_on;
-    g_daramtrace_raw = config->daramtrace_raw;
-}
-
-static int edge_daramtrace_match(uint16_t addr)
-{
-    for (unsigned i = 0u; i < g_daramtrace_range_count; ++i)
-        if (addr >= g_daramtrace_ranges[i].lo && addr <= g_daramtrace_ranges[i].hi)
-            return 1;
-    return 0;
-}
-
-unsigned dsp54_diag_daramtrace_range_count(Dsp54DaramTraceRange *out,
-                                            unsigned capacity)
-{
-    const Dsp54DiagEdgeConfig *config = dsp54_diag_edge_config();
-    if (out && capacity) {
-        unsigned n = config->daramtrace_range_count < capacity
-            ? config->daramtrace_range_count : capacity;
-        for (unsigned i = 0u; i < n; ++i) {
-            out[i].lo = (uint16_t)config->daramtrace_ranges[i].lo;
-            out[i].hi = (uint16_t)config->daramtrace_ranges[i].hi;
-        }
-    }
-    return config->daramtrace_range_count;
-}
-
+#if defined(DSP54_TEST_HOOKS)
 uint64_t dsp54_diag_daramtrace_emitted(void)
 {
-    edge_daramtrace_init();
     return g_daramtrace_emitted;
 }
 
 int dsp54_diag_daramtrace_saturated(void)
 {
-    edge_daramtrace_init();
     return g_daramtrace_saturated;
 }
 
-static int edge_host_step_gate_admit(const Dsp54DiagEdgeGate *gate,
-                                     uint64_t host_cycle)
-{
-    return edge_gate_admit(gate, host_cycle);
-}
+#endif
 
 int dsp54_diag_daramread_insn_admit(uint32_t insn)
 {
     return edge_gate_admit(&dsp54_diag_edge_config()->daramread_gate, insn);
 }
 
-int dsp54_diag_daramtrace_host_admit(uint64_t host_cycle)
-{
-    return edge_host_step_gate_admit(&dsp54_diag_edge_config()->daramtrace_gate,
-                                     host_cycle);
-}
-
 int dsp54_diag_p27source_host_admit(uint64_t host_cycle)
 {
-    return edge_host_step_gate_admit(&dsp54_diag_edge_config()->p27source_gate,
-                                     host_cycle);
+    return edge_gate_admit(&dsp54_diag_edge_config()->p27source_gate,
+                           host_cycle);
 }
 
-static void edge_found2627_init(void)
-{
-    const Dsp54DiagEdgeConfig *config;
-
-    if (g_found2627_initialized)
-        return;
-    g_found2627_initialized = 1;
-    config = dsp54_diag_edge_config();
-    if (!config->found2627_on || !dsp54_diag_private_observation_enabled())
-        return;
-    g_found2627_max = config->found2627_max;
-    g_found2627_on = 1;
-}
-
-static void edge_found2627_write(struct Dsp54 *dsp, uint16_t old_value,
-                                 uint16_t new_value, uint64_t host_cycle,
-                                 uint16_t port3, uint16_t port4,
-                                 uint16_t p27, int rx_enabled)
-{
-    Dsp54Status st;
-    CobbaRfContractState rf;
-    uint64_t src_qs = 0u;
-    uint32_t src_fn = 0u, src_pos = 0u, src_block = 0u;
-    unsigned src_index = UINT_MAX;
-    char src_burst = 0, src_lane = 0;
-    int src_valid;
-
-    edge_found2627_init();
-    if (!g_found2627_on || !dsp || (old_value & 0x0080u) ||
-        !(new_value & 0x0080u))
-        return;
-    if (g_found2627_n >= g_found2627_max) {
-        if (!g_found2627_saturated) {
-            Dsp54DiagEdgeEvent event = { .kind = DSP54_DIAG_EDGE_FOUND2627_CAP };
-            event.data.cap.max = g_found2627_max;
-            dsp54_diag_edge_emit(&event);
-            g_found2627_saturated = 1;
-        }
-        return;
-    }
-    ++g_found2627_n;
-    dsp54_diag_status(dsp, &st);
-    memset(&rf, 0, sizeof rf);
-    dsp54_diag_rf_contract_state(&rf);
-    src_valid = dsp54_diag_rf_last_sample_provenance(
-        &src_qs, &src_fn, &src_pos, &src_burst, &src_lane, &src_block,
-        &src_index);
-    /* Dsp54Status intentionally exposes only A's low 32 bits. */
-    Dsp54DiagEdgeEvent event = { .kind = DSP54_DIAG_EDGE_FOUND2627_ROW };
-    event.data.found2627.seq = g_found2627_n;
-    event.data.found2627.insn = dsp54_insn_count(dsp);
-    event.data.found2627.host = host_cycle;
-    event.data.found2627.pc = st.pc;
-    event.data.found2627.acc_a = st.acc_a;
-    event.data.found2627.st0 = st.st0;
-    event.data.found2627.st1 = st.st1;
-    event.data.found2627.old_value = old_value;
-    event.data.found2627.new_value = new_value;
-    event.data.found2627.d2476 = dsp54_diag_data_peek(dsp, 0x2476u);
-    event.data.found2627.d2546 = dsp54_diag_data_peek(dsp, 0x2546u);
-    event.data.found2627.d2547 = dsp54_diag_data_peek(dsp, 0x2547u);
-    event.data.found2627.p03 = port3;
-    event.data.found2627.p04 = port4;
-    event.data.found2627.p27 = p27;
-    event.data.found2627.rx_enabled = rx_enabled ? 1u : 0u;
-    event.data.found2627.frame = rf.frame;
-    event.data.found2627.pos = rf.pos;
-    event.data.found2627.burst = rf.burst ? rf.burst : '-';
-    event.data.found2627.master_qs = rf.master_qs;
-    event.data.found2627.emitted_qs = rf.emitted_qs;
-    event.data.found2627.bts_phase_qs = rf.bts_phase_qs;
-    event.data.found2627.detector_synced = rf.detector_synced;
-    event.data.found2627.sch_armed = rf.sch_capture_armed;
-    event.data.found2627.source_valid = src_valid ? 1u : 0u;
-    event.data.found2627.source_qs = src_qs;
-    event.data.found2627.source_fn = src_fn;
-    event.data.found2627.source_pos = src_pos;
-    event.data.found2627.source_burst = src_burst ? src_burst : '-';
-    event.data.found2627.source_lane = src_lane ? src_lane : '-';
-    event.data.found2627.source_block = src_block;
-    event.data.found2627.source_index = src_index;
-    dsp54_diag_edge_emit(&event);
-}
-
-uint64_t dsp54_diag_2627_trace_count(void)
-{
-    edge_found2627_init();
-    return g_found2627_n;
-}
-
-int dsp54_diag_2627_trace_saturated(void)
-{
-    edge_found2627_init();
-    return g_found2627_saturated;
-}
-
-#if defined(DSP54_TEST_HOOKS)
-void dsp54_diag_daramtrace_test_reset(void)
-{
-    g_daramtrace_initialized = 0;
-    g_daramtrace_on = 0;
-    g_daramtrace_raw = 0;
-    g_daramtrace_range_count = 0u;
-    g_daramtrace_max = 0u;
-    g_daramtrace_emitted = 0u;
-    g_daramtrace_saturated = 0;
-    g_daramtrace_after_0060 = 0;
-    g_daramtrace_after_n = 0u;
-    dsp54_diag_edge_config_reset();
-}
-
-void dsp54_diag_host_step_gates_test_reset(void)
-{
-    dsp54_diag_edge_config_reset();
-}
-
-void dsp54_diag_2627_trace_test_reset(void)
-{
-    g_found2627_initialized = 0;
-    g_found2627_on = 0;
-    g_found2627_max = 1u;
-    g_found2627_n = 0u;
-    g_found2627_saturated = 0;
-    dsp54_diag_edge_config_reset();
-}
-#endif
-
-static void edge_emit_daramtrace_cap(void)
+static void edge_emit_daramtrace_cap(const Dsp54DiagEdgeConfig *config)
 {
     if (g_daramtrace_saturated)
         return;
     Dsp54DiagEdgeEvent event = { .kind = DSP54_DIAG_EDGE_DARAMTRACE_CAP };
-    event.data.cap.max = g_daramtrace_max;
-    event.data.cap.ranges = g_daramtrace_range_count;
+    event.data.cap.max = config->daramtrace_max;
+    event.data.cap.ranges = config->daramtrace_range_count;
     dsp54_diag_edge_emit(&event);
     g_daramtrace_saturated = 1;
 }
 
+static int store_trace_matches(const Dsp54DiagEdgeConfig *config, uint16_t addr)
+{
+    for (unsigned i = 0; i < config->daramtrace_range_count; ++i) {
+        const Dsp54DiagEdgeRange *range = &config->daramtrace_ranges[i];
+        if (addr >= range->lo && addr <= range->hi)
+            return 1;
+    }
+    return 0;
+}
+
 void dsp54_diag_edge_daramtrace_write(struct Dsp54 *dsp, uint16_t addr,
                                       uint16_t old_value, uint16_t new_value,
-                                      uint64_t host_cycle, uint16_t port3,
-                                      uint16_t port4, uint16_t p27,
-                                      int rx_enabled)
+                                      uint64_t host_cycle)
 {
-    uint16_t mode_write = 0u, desc_write = 0u;
-    edge_daramtrace_init();
-    if (!g_daramtrace_on || !dsp || !edge_daramtrace_match(addr) ||
-        !dsp54_diag_daramtrace_host_admit(host_cycle))
+    const Dsp54DiagEdgeConfig *config = dsp54_diag_edge_config();
+    if (!dsp || !store_trace_matches(config, addr) ||
+        !edge_gate_admit(&config->daramtrace_gate, host_cycle))
         return;
-    if (addr == 0x2627u)
-        edge_found2627_write(dsp, old_value, new_value, host_cycle, port3,
-                             port4, p27, rx_enabled);
-    if (g_daramtrace_raw) {
-        if (g_daramtrace_emitted >= g_daramtrace_max) {
-            edge_emit_daramtrace_cap();
-            return;
-        }
-        ++g_daramtrace_emitted;
-        Dsp54Status st;
-        dsp54_diag_status(dsp, &st);
-        Dsp54DiagEdgeEvent event = { .kind = DSP54_DIAG_EDGE_DARAMTRACE_RAW };
-        event.data.daramtrace.insn = dsp54_insn_count(dsp);
-        event.data.daramtrace.host = host_cycle;
-        event.data.daramtrace.addr = addr;
-        event.data.daramtrace.old_value = old_value;
-        event.data.daramtrace.new_value = new_value;
-        event.data.daramtrace.pc = st.pc;
-        event.data.daramtrace.sp = st.sp;
-        dsp54_diag_edge_emit(&event);
-        return;
-    }
-    if (!g_daramtrace_after_0060 &&
-        dsp54_diag_rf_window_mode_desc_state(&mode_write, &desc_write) &&
-        mode_write == 2u && desc_write == 0x0060u)
-        g_daramtrace_after_0060 = 1;
-    if (!g_daramtrace_after_0060)
-        return;
-    ++g_daramtrace_after_n;
-    if (g_daramtrace_after_n < 10740u || g_daramtrace_after_n > 10850u)
-        return;
-    if (g_daramtrace_emitted >= g_daramtrace_max) {
-        edge_emit_daramtrace_cap();
+    if (g_daramtrace_emitted >= config->daramtrace_max) {
+        edge_emit_daramtrace_cap(config);
         return;
     }
     ++g_daramtrace_emitted;
-    CobbaRfContractState rf;
     Dsp54Status st;
-    dsp54_diag_rf_contract_state(&rf);
     dsp54_diag_status(dsp, &st);
-    Dsp54DiagEdgeEvent event = { .kind = DSP54_DIAG_EDGE_DARAMTRACE_ROW };
-    event.data.daramtrace.n = g_daramtrace_after_n;
+    Dsp54DiagEdgeEvent event = { .kind = DSP54_DIAG_EDGE_DARAMTRACE_RAW };
+    event.data.daramtrace.insn = dsp54_insn_count(dsp);
     event.data.daramtrace.host = host_cycle;
     event.data.daramtrace.addr = addr;
     event.data.daramtrace.old_value = old_value;
     event.data.daramtrace.new_value = new_value;
     event.data.daramtrace.pc = st.pc;
-    event.data.daramtrace.mode = dsp54_diag_data_peek(dsp, 0x00ACu);
-    event.data.daramtrace.desc = dsp54_diag_data_peek(dsp, 0x194Cu);
-    event.data.daramtrace.cell_195b = dsp54_diag_data_peek(dsp, 0x195Bu);
-    event.data.daramtrace.frame = rf.frame;
-    event.data.daramtrace.pos = rf.pos;
-    event.data.daramtrace.burst = rf.burst ? rf.burst : '-';
+    event.data.daramtrace.sp = st.sp;
     dsp54_diag_edge_emit(&event);
 }

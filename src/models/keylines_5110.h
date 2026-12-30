@@ -19,6 +19,8 @@
 
 #include "models/model.h"
 
+enum { NSE1_POWER_MASK = 0x10 };
+
 static const KeyLine keylines_5110[] = {
     {KK_1,1,2,0}, {KK_2,1,3,0}, {KK_3,1,4,0},
     {KK_4,2,2,0}, {KK_5,2,3,0}, {KK_6,2,4,0},
@@ -32,7 +34,7 @@ static const KeyLine keylines_5110[] = {
     // cell, so the down key did nothing. Verified against the table (idx15=(3,0)=0x18, the
     // 4th nav key alongside up=0x17/Menu=0x19/Names=0x1A); 6110 differs (down IS at (3,1)).
     {KK_DOWN,3,0,0},    // scroll down — rawkey 15 -> keycode 0x18, keymap-confirmed
-    {KK_PWR,0,0,0x02},  // special-scan power
+    {KK_PWR,0,0,NSE1_POWER_MASK},  // special-scan power
 };
 
 #endif // DCT3_KEYLINES_5110_H

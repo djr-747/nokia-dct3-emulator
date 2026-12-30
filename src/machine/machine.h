@@ -64,11 +64,6 @@ typedef struct {
     char     postmortem[1024];
     uint16_t postmortem_len;
     uint64_t postmortem_at_cyc;
-    uint32_t mmio_audit_r[0x100];
-    uint32_t mmio_audit_w[0x100];
-    uint32_t mmio_audit_first_pc[0x100];
-    uint32_t mmio_audit_first_pc_w[0x100];
-    uint8_t  mmio_audit_first_val_w[0x100];
 } MachineDiag;
 
 /* The composition edge resolves image identity exactly once. Fixed-size path
@@ -135,6 +130,26 @@ typedef struct MachineRuntimeIdentity {
     uint8_t has_msid;
     uint8_t has_cobba_serial;
 } MachineRuntimeIdentity;
+
+typedef struct RegisterAudit {
+    uint32_t r[0x100];
+    uint32_t w[0x100];
+    uint32_t first_pc[0x100];
+    uint32_t first_pc_w[0x100];
+    uint8_t  first_val_w[0x100];
+} RegisterAudit;
+
+/* Host subscriptions are outside the saved device state. A runner with
+ * no active probes installs the MAD2 callbacks themselves. */
+typedef struct {
+    dct3_io_read_fn read;
+    dct3_io_write_fn write;
+    dct3_io_write_fn before_write[3];
+    unsigned write_count;
+    uint64_t strobes, interrupts;
+    uint32_t ccont_writes[16];  // Clock sampler, packed as count << 8 | last byte
+    RegisterAudit audit;
+} MachineBus;
 
 struct Dct3Machine {
     /* Mad2 MUST stay the first member: machine_from_mad2() recovers the
@@ -205,6 +220,11 @@ struct Dct3Machine {
                                 uint8_t enabled);
     /* Optional pre-mix monitor of the physical mono outputs. */
     void (*codec_output_sink)(int16_t earpiece, int16_t external);
+
+    /* MCORE ends here. The host log observes a running machine and
+     * starts fresh on restore, independently of the native D2M queue. */
+    _Alignas(uint64_t) MdiTrace mcu_mdi_trace;
+    MachineBus bus;
 };
 
 /* DSP backend selection policy (slice 3.2, remote bridge deleted in 9C):
@@ -237,6 +257,9 @@ void machine_restore_sim_tray(Dct3Machine *m, const SimState *tray);
  * exact Dsp54ImageResolveError before any MAD2/HLE/backend construction.
  * Same valid defaults, same event order as mad2_init(). */
 Dsp54ImageResolveError machine_init(Dct3Machine *m, const ModelProfile *prof);
+/* Cold clock input in seconds since midnight, before the first cycle.
+ * Warm restarts restore the battery state instead. */
+void machine_seed_rtc(RtcState *clock, uint32_t seconds);
 /* Install a second broadcast cell from the native launcher configuration. */
 int machine_install_scan_cell(Dct3Machine *m, const char *carrier,
                               const char *plmn);
@@ -257,8 +280,8 @@ typedef struct MachineWarmResetHooks {
     void (*rebind)(void *opaque, DCT3Core *core, Dct3Machine *machine);
     void *opaque;
 } MachineWarmResetHooks;
-/* Consume a firmware-latched MAD2 reset request and rebuild the volatile
- * machine/CPU envelope while preserving flash, EEPROM, SIM policy and diag.
+/* Consume one pending reset. Software requests keep the powered SRAM.
+ * Flash, EEPROM, SIM policy and diagnostics survive every restart.
  * Optional hooks notify the host once and rebind frontend-owned
  * pointers after the machine and core have been reset. */
 MachineWarmResetResult machine_warm_reset(DCT3Core *core, Dct3Machine *machine,
@@ -283,6 +306,7 @@ bool machine_genio_janette_button_bias(const Dct3Machine *mach);
 uint32_t machine_audio_accessory_input(Dct3Machine *mach, uint32_t value);
 void machine_audio_accessory_gpio_changed(Dct3Machine *mach);
 void machine_sample_accessory_adc(Dct3Machine *mach);
+extern const CcontSerialOps machine_ccont_serial;
 void machine_write_ccont_serial(Dct3Machine *mach, uint8_t value);
 void machine_charger_control_changed(Dct3Machine *mach);
 void machine_pscc_control_changed(Dct3Machine *mach, bool cut_pin, bool high);
@@ -302,8 +326,15 @@ bool machine_set_mu4_stereo(Dct3Machine *mach, bool inserted);
 bool machine_mu4_line_in(Dct3Machine *mach, bool *inserted);
 bool machine_set_mu4_line_in(Dct3Machine *mach, bool inserted);
 bool machine_toggle_hfu2_input(Dct3Machine *mach, MbusHfu2Input input);
-// The pack, supply and wired accessories remain attached across a reset.
+// Advance only the battery-backed clock. Return true when the alarm
+// requests power, leaving the frontend to restart the stopped machine.
+bool machine_advance_power_off(Dct3Machine *mach, uint64_t elapsed_cycles);
+
+// The pack, RTC, supply and wired accessories remain attached across a reset.
 typedef struct {
+    RtcState rtc;
+    uint8_t rtc_lines, rtc_mask, wake_minute, wake_hour, rtc_calibration;
+    bool rtc_wake;
     uint64_t supply_hold;
     uint32_t battery_rise_remaining;
     uint16_t vbatt, bsi, btemp, charger_adc, accessory_adc;
@@ -321,6 +352,13 @@ void machine_restore_power_inputs(Dct3Machine *mach, MachinePowerInputs inputs);
 static inline const DspOps *machine_active_dsp(const Dct3Machine *mach) {
     return mach->dsp_selected ? mach->dsp_selected
         : (mach->mad2.model ? mach->mad2.model->dsp : 0);
+}
+/* A lazy backend may still be waiting for its first DSP reset. */
+static inline const DspOps *machine_irda_dsp(const Dct3Machine *mach) {
+    if (!model_supports_irda(mach->mad2.model, mach->dsp_image.protocol))
+        return NULL;
+    const DspOps *dsp = machine_active_dsp(mach);
+    return dsp && dsp->irda_attach ? dsp : NULL;
 }
 /* Borrow the owned device model (shells pass this where they passed &mad2). */
 static inline Mad2 *machine_mad2(Dct3Machine *m) { return &m->mad2; }

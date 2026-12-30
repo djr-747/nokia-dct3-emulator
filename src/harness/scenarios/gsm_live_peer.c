@@ -1446,6 +1446,13 @@ static bool local_control_quiet(const GsmLivePeer *peer)
            !peer_census_enabled();
 }
 
+bool gsm_live_peer_ready_poll_quiet(const GsmLivePeer *peer)
+{
+    return peer && peer->initialized && peer->state == GSM_LIVE_PEER_READY &&
+           !peer->link_was_in_call && !peer->link_was_mo && !peer->link_notify_mask &&
+           !peer->link_mt_link_owned && local_control_quiet(peer);
+}
+
 static bool local_setup_quiet(const GsmLivePeer *peer)
 {
     return peer->link_was_in_call && local_control_quiet(peer);

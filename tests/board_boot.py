@@ -186,6 +186,24 @@ def check(root, register):
         require(log, f"[board] id={m}-legacy ", m)
     print(f"{len(models)} curated product starts selected their compatibility boards", flush=True)
 
+    # A logical arrow, a KEYSEQ detent and another logical arrow share
+    # one optical encoder. A recorded matrix coordinate takes precedence.
+    events = ('[{"key":"down","cycle":200},'
+              '{"key":"up","cycle":600000},'
+              '{"key":"down","cycle":880000,"row":2,"col":2,"hold":1000}]')
+    log = replay(root, "roller", ["./run", "7110", "boot", "500000"],
+                 KEYSEQ="roll-down@300000", REPLAY=events)
+    require(log, "REPLAY: roll down phase=2 ", "roller")
+    require(log, "[keyseq] ROLL DOWN ", "roller")
+    require(log, "REPLAY: roll up phase=2 ", "roller")
+    require(log, "REPLAY: key DOWN down (row 2,col 2)", "roller")
+    require(log, "REPLAY: key UP (row 2,col 2)", "roller")
+    if log.count("REPLAY: key DOWN") != 1:
+        raise RuntimeError("7110 arrow unexpectedly entered the matrix")
+    log = replay(root, "arrows", ["./run", "8210", "boot", "500000"], REPLAY=events)
+    require(log, "REPLAY: key DOWN down (row 3,col 1)", "arrows")
+    print("7110 replay and KEYSEQ share roller phase, 8210 uses matrix keys", flush=True)
+
     for name, fw, board, text, options in (
         ("upload", EARLY, "8210-r6-intel", "no upload", {}),
         ("chip", LATE, "8210-r6-intel", "FLASHCHIP conflicts", {"FLASHCHIP": "00B00048"}),
@@ -208,6 +226,17 @@ def check(root, register):
             raise RuntimeError(f"{name} reached cable setup")
     print("Incompatible selections stopped before cable setup", flush=True)
 
+    # Check the selected image even before the first DSP reset.
+    log = replay(root, "early-irda", [TRACE, EARLY, "4"],
+                 BOARD="8210-r5-sharp", DSP54_COSIM="1", IRDAPTY="1")
+    require(log, "mask=rom5 (explicit board)", "early-irda")
+    require(log, "[irda] peer=/dev/pts/", "early-irda")
+    log = replay(root, "no-irda", [TRACE, NSE8, "4"], 2, DSP54_COSIM="1", IRDAPTY="1")
+    require(log, "[irda] requires an equipped handset", "no-irda")
+    if "[irda] peer=" in log:
+        raise RuntimeError("Created an optical port on a cable-only handset")
+    print("NSM-3 ROM5 exposed the optical port and NSE-8 rejected it", flush=True)
+
     partial = root / "partial.fls"
     image = bytearray(b"\xff" * (2 << 20))
     image[0x1fc:0x21c] = b"V 05.79\n11-11-02\nNHM-5\n".ljust(32)
@@ -222,7 +251,7 @@ def check(root, register):
 
     for name, options in (("auto", {}), ("sharp", {"FUBU": "1", "BOARD": "8210-r5-sharp"})):
         log = replay(root, name, [TRACE, EARLY, "4000000"], ROM6_IDENTITY="0",
-                     DSP54_COSIM="1", DSP54_RF_CELLS="1:-84", **options)
+                     DSP54_COSIM="1", **options)
         require(log, f"[board] id={options.get('BOARD', '8210-r5')} ", name)
         require(log, "step=4000000 reset_count=0 ", name)
         replies = re.findall(r"^\[mdi\] cosim d2m rcv op=(\w+) len=(\d+) .*model=8210 rom=rom5", log, re.M)
@@ -234,8 +263,7 @@ def check(root, register):
 
     reference = legacy_cycles = None
     for name in ("8210-legacy", "8210-r5-sharp", "8210-r6-intel"):
-        options = {"DSP54_RF_CELLS": "1:-84"} if name == "8210-r5-sharp" else {}
-        log = replay(root, name, [TRACE, LATE, "60000000"], BOARD=name, DSP54_COSIM="1", **options)
+        log = replay(root, name, [TRACE, LATE, "60000000"], BOARD=name, DSP54_COSIM="1")
         require(log, f"[board] id={name} ", name)
         require(log, "REG-RESULT final verdict=REGISTERED step=60000000 reset_count=0 ", name)
         require(log, "bts=9 handset_stable=1 ", name)

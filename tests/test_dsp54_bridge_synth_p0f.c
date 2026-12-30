@@ -8,19 +8,19 @@ static int failures;
 
 static void test_p03_compare_completion(void)
 {
-    CHECK(mad2_dsp_c54x_test_p03_compare_completion(
+    CHECK(ctsi_p03_compare_completion(
               0xA5A4u, 0x0ED8u, 0) == 0xA5A4u);
-    CHECK(mad2_dsp_c54x_test_p03_compare_completion(
+    CHECK(ctsi_p03_compare_completion(
               0xA5A5u, 0x0ED8u, 0) == 0xA4A5u);
-    CHECK(mad2_dsp_c54x_test_p03_compare_completion(
+    CHECK(ctsi_p03_compare_completion(
               0xA5A5u, 0x0BB8u, 1) == 0xA5A5u);
-    CHECK(mad2_dsp_c54x_test_p03_compare_completion(
+    CHECK(ctsi_p03_compare_completion(
               0xA5A5u, 0x0ED8u, 1) == 0xA4A5u);
-    CHECK(mad2_dsp_c54x_test_p03_compare_completion(
+    CHECK(ctsi_p03_compare_completion(
               0xA5A4u, 0x0ED8u, 1) == 0xA4A4u);
-    CHECK(mad2_dsp_c54x_test_p03_compare_completion(
+    CHECK(ctsi_p03_compare_completion(
               0xA5A5u, 0x3A98u, 0) == 0xA5A5u);
-    CHECK(mad2_dsp_c54x_test_p03_compare_completion(
+    CHECK(ctsi_p03_compare_completion(
               0xA5A5u, 0x3A98u, 1) == 0xA5A5u);
 }
 
@@ -51,16 +51,63 @@ static void test_rx_hunt_block_profiles(void)
     CHECK(!mad2_dsp_c54x_test_rx_short_block_profile(0x0000u, 1));
 }
 
+static void finish_gain_sweep(Dsp54RxSequence *rx, uint16_t profile)
+{
+    static const uint16_t words[] = {0x101Fu, 0x100Du, 0x13FDu, 0x139Cu, 0x13ECu};
+    const unsigned count = sizeof words / sizeof words[0];
+    for (unsigned i = 0; i < count; ++i) {
+        Dsp54RxTransfer step = dsp54_rx_update(rx, words[i], true, profile);
+        CHECK(step.sweep == (i + 1u == count));
+        CHECK(!step.image && !step.capture);
+    }
+    CHECK(ctsi_measurement_p29_sweep_complete(rx->sweep));
+}
+
+static void test_receive_sequence(void)
+{
+    Dsp54RxSequence rx = { .epoch = FCCH_EPOCH_REFINEMENT };
+    Dsp54RxTransfer step = dsp54_rx_update(&rx, 0x101Fu, false, 0x0834u);
+    CHECK(!step.capture && !step.previous && rx.capture_step == 1u);
+    step = dsp54_rx_update(&rx, 0x1000u, true, 0x0834u);
+    CHECK(!step.capture && step.previous == 1u && !rx.capture_selected);
+    step = dsp54_rx_update(&rx, 0x1031u, true, 0x0834u);
+    CHECK(step.capture && step.previous == 2u && rx.capture_selected);
+
+    Dsp54RxClose edge = dsp54_rx_close(&rx, 3544865u, 0x0834u, 0x3A98u);
+    CHECK(edge.refining && edge.complete && edge.terminal && edge.released);
+    CHECK(rx.epoch == FCCH_EPOCH_READY && rx.origin_qs == 3515000u);
+    CHECK(!rx.capture_selected && !rx.frame_hold && !rx.sweep && !rx.image);
+
+    /* A numeric sweep cannot invalidate a pending, complete FCCH window. */
+    finish_gain_sweep(&rx, 0x0032u);
+    rx.acquisition_step = 1u;
+    rx.capture_selected = 1u;
+    edge = dsp54_rx_close(&rx, 5505474u, 0x0032u, 0x3A98u);
+    CHECK(edge.refining && !edge.complete && !edge.terminal && !edge.released);
+    CHECK(rx.epoch == FCCH_EPOCH_READY && rx.origin_qs == 3515000u);
+    CHECK(rx.acquisition_step == 1u && rx.capture_selected && !rx.sweep);
+
+    /* After commit the gain sweep owns release. The phase compare keeps
+     * its own selection, and a completed phase window holds frame INT0. */
+    rx.epoch = FCCH_EPOCH_COMMITTED;
+    finish_gain_sweep(&rx, 0x0834u);
+    rx.compare_selected = 1u;
+    edge = dsp54_rx_close(&rx, 5505474u, 0x0834u, 0x01F4u);
+    CHECK(!edge.refining && edge.complete && !edge.terminal && edge.released);
+    CHECK(rx.epoch == FCCH_EPOCH_CAPTURED && rx.origin_qs == 3515000u);
+    CHECK(!rx.capture_selected && rx.compare_selected && rx.frame_hold);
+}
+
 static void test_fcch_origin(void)
 {
     uint64_t fresh_qs = 0;
-    CHECK(mad2_dsp_c54x_test_fcch_sweep_origin(3544865u, 1, &fresh_qs));
+    CHECK(ctsi_fcch_sweep_origin(3544865u, 1, &fresh_qs));
     CHECK(fresh_qs == 3515000u);
     /* A close on FCCH retains that origin. A close between FCCH
      * frames resolves to the last completed opportunity. */
-    CHECK(mad2_dsp_c54x_test_fcch_sweep_origin(5505474u, 1, &fresh_qs));
+    CHECK(ctsi_fcch_sweep_origin(5505474u, 1, &fresh_qs));
     CHECK(fresh_qs == 5505000u);
-    CHECK(mad2_dsp_c54x_test_fcch_sweep_origin(5403909u, 1, &fresh_qs));
+    CHECK(ctsi_fcch_sweep_origin(5403909u, 1, &fresh_qs));
     CHECK(fresh_qs == 5355000u);
 }
 
@@ -79,9 +126,6 @@ static void test_pcm_frame_boundary_excludes_port_controls(void)
     machine_init(&mach, &model_5110); m = &mach.mad2;
     CHECK(m->dsp_backend != NULL);
 
-    /* Keep this focused fixture independent of a caller's capture setting;
-     * the sink contract is exercised even when PCMCAP is not armed. */
-    unsetenv("DSP54_PCMCAP");
     pcm_contract_samples = 0u;
     pcm_contract_last = 0;
     m->pcm_sink = pcm_contract_sink;
@@ -98,8 +142,8 @@ static void test_pcm_frame_boundary_excludes_port_controls(void)
 
     /* The fixed-rate frame seam emits one held DXR value exactly once per
      * frame, including a repeated value (flat waveform portions are valid). */
-    pcm_capture_codec_frame(m, 0x21u, 0x1234u, m->rtc_mono, DCT3_CODEC_HZ);
-    pcm_capture_codec_frame(m, 0x21u, 0x1234u, m->rtc_mono, DCT3_CODEC_HZ);
+    emu_audio_deliver_codec_frame(m, m->rtc_mono, 0x1234u);
+    emu_audio_deliver_codec_frame(m, m->rtc_mono, 0x1234u);
     CHECK(pcm_contract_samples == 2u);
     CHECK(pcm_contract_last == (int16_t)0x1234u);
 
@@ -144,7 +188,7 @@ static void test_pcm_frame_boundary_excludes_port_controls(void)
         CHECK(pcm_contract_samples == 2u);
 
         /* The optional sideband must not alter an authoritative codec sample. */
-        pcm_capture_codec_frame(m, 0x21u, 0u, m->rtc_mono, DCT3_CODEC_HZ);
+        emu_audio_deliver_codec_frame(m, m->rtc_mono, 0u);
         CHECK(pcm_contract_samples == 3u);
         CHECK(pcm_contract_last == 0);
     }
@@ -236,7 +280,7 @@ static void test_p03_and_dbus_do_not_move_p0f_counter(void)
 
     /* The P03 receive-gate completion and an unrelated DBUS/HPI word write
      * are independent of P0E/P0F ownership. */
-    CHECK(mad2_dsp_c54x_test_p03_compare_completion(
+    CHECK(ctsi_p03_compare_completion(
               0x0105u, 0x0ED8u, 1) == 0x0005u);
     dsp54_hpi_write(dsp, 0x000100A8u, 0x3333u);
     CHECK(dsp54_hpi_read(dsp, 0x000100A8u) == 0x3333u);
@@ -256,6 +300,7 @@ int dsp54_bridge_synth_p0f_contract_tests(void)
     failures += dsp54_bridge_synth_decode_contract_tests();
     test_p03_compare_completion();
     test_rx_hunt_block_profiles();
+    test_receive_sequence();
     test_fcch_origin();
     test_pcm_frame_boundary_excludes_port_controls();
     test_p0e_p0f_share_live_frame_counter();

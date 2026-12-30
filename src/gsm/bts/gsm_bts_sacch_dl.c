@@ -28,10 +28,6 @@ int cobba_rf_bts_queue_sacch_dl(CobbaRfOwner *o, const CobbaRfSacchDlRequest *re
     CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
     uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int bts_locked = *o->bts_locked;
     int *master_dirty = o->rf_master_service_dirty;
     GsmBtsSacchDlState *t = &bts->sacch_dl;
@@ -41,7 +37,7 @@ int cobba_rf_bts_queue_sacch_dl(CobbaRfOwner *o, const CobbaRfSacchDlRequest *re
     uint64_t now_qs, frame_qs, f0;
     uint32_t rpf;
 
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     rpf = (uint32_t)radio->acquisition.rpf;
     if (!request || !request->externally_validated || !rpf ||
         !*bts_on || !bts_locked || !bts->frozen ||
@@ -199,16 +195,8 @@ const GsmBtsSacchDl *cobba_rf_sacch_dl_ledger(CobbaRfOwner *o, GsmBtsSacchDl *ou
 int cobba_rf_bts_build_sacch_si(CobbaRfOwner *o, unsigned system_information, uint8_t out[COBBA_RF_SACCH_DL_L2_BYTES])
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (!out || (system_information != 5u && system_information != 6u) ||
         !*bts_on || !bts->frozen)
         return 0;

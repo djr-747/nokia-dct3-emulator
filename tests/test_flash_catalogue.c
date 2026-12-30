@@ -285,6 +285,34 @@ static void extended_parts(void) {
     sharp_lrs1360c();
 }
 
+static void check_device_pairing(const Dct3FlashPart *part) {
+    FlashGeometry geo = geometry(part, 0);
+    FlashState a, b;
+    flash_init(&a, &geo);
+    flash_init(&b, &geo);
+    b.block_lock[0] ^= 1;
+    b.geo.protection.bytes[10] ^= 1;
+    b.wp_high ^= 1;
+    b.busy = 1;
+    assert(flash_same_device(&a, &b));
+
+    for (unsigned i = 0; i < DCT3_NOR_COUNT; ++i) {
+        const Dct3FlashPart *other = dct3_flash_part_at(i);
+        FlashGeometry other_geo = geometry(other, 0);
+        flash_init(&b, &other_geo);
+        assert(flash_same_device(&a, &b) == (other->id == part->id));
+    }
+    b = a;
+    b.geo.eeprom_base += 2;
+    assert(!flash_same_device(&a, &b));
+    b = a;
+    ++b.geo.param_program_cycles;
+    assert(!flash_same_device(&a, &b));
+    b = a;
+    b.command_set ^= 1;
+    assert(!flash_same_device(&a, &b));
+}
+
 int main(void) {
     assert(DCT3_NOR_ID(0x8089, 0x8896) == 0x80898896u);
     assert(DCT3_NOR_ID(0x001f, 0x00a3) == 0x001f00a3u);
@@ -299,6 +327,7 @@ int main(void) {
         const Dct3FlashPart *guest = flash_guest_part(p->id, 0);
         assert(guest && p->size == guest->size && guest->id == p->id);
         if (!p->regions) assert(!guest->d3fp1_writer);
+        check_device_pairing(guest);
         sectors += exercise(guest, 0, 0);
         if (p->size == 0x400000u) sectors += exercise(guest, 0, 1);
     }

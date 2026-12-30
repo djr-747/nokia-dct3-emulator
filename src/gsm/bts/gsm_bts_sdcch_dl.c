@@ -234,10 +234,6 @@ int cobba_rf_bts_queue_sdcch_dl(CobbaRfOwner *o, const CobbaRfSdcchDlRequest *re
     CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
     uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     const int *bts_locked = o->bts_locked;
     int *master_dirty = o->rf_master_service_dirty;
     GsmBtsSdcchDlState *s = &bts->sdcch_dl;
@@ -249,7 +245,7 @@ int cobba_rf_bts_queue_sdcch_dl(CobbaRfOwner *o, const CobbaRfSdcchDlRequest *re
     uint8_t bits[148];
     unsigned b;
 
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     rf_sdcch_dl_service(bts, bts->clock.qs + (uint64_t)*bts_phase_qs);
     if (!rf_sdcch_dl_assignment_ok(&radio->rx_assignment,
             *bts_on, rf_sdcch_dl_bts_ready(bts, *bts_locked) ||
@@ -401,18 +397,10 @@ int cobba_rf_bts_queue_sdcch_dl(CobbaRfOwner *o, const CobbaRfSdcchDlRequest *re
 void cobba_rf_sdcch_dl_ledger(CobbaRfOwner *o, GsmBtsSdcchDl *out)
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
     uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     if (!out)
         return;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     rf_sdcch_dl_service(bts, bts->clock.qs + (uint64_t)*bts_phase_qs);
     *out = bts->sdcch_dl.pub;
 }
@@ -420,18 +408,10 @@ void cobba_rf_sdcch_dl_ledger(CobbaRfOwner *o, GsmBtsSdcchDl *out)
 void cobba_rf_traffic_assignment_ledger(CobbaRfOwner *o, GsmBtsTrafficAssignment *out)
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
     uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     if (!out)
         return;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     rf_sdcch_dl_service(bts, bts->clock.qs + (uint64_t)*bts_phase_qs);
     *out = bts->traffic_assignment.pub;
 }
@@ -439,18 +419,9 @@ void cobba_rf_traffic_assignment_ledger(CobbaRfOwner *o, GsmBtsTrafficAssignment
 int cobba_rf_sdcch_dl_peek_burst(CobbaRfOwner *o, unsigned burst, uint8_t out[148])
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     if (!out || burst >= 4u)
         return 0;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (!bts->sdcch_dl.valid && !bts->sdcch_dl.pub.history_valid)
         return 0;
     memcpy(out, bts->sdcch_dl.pub.burst_bits[burst], 148u);
@@ -461,14 +432,8 @@ int cobba_rf_sdcch_dl_sample(CobbaRfOwner *o, uint64_t air_qs, uint32_t fn, uint
 {
     GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
     uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int bts_locked = *o->bts_locked;
     GsmBtsSdcchDlState *s = &bts->sdcch_dl;
     uint32_t burst;
@@ -476,7 +441,7 @@ int cobba_rf_sdcch_dl_sample(CobbaRfOwner *o, uint64_t air_qs, uint32_t fn, uint
     const GsmBtsRxAssignment *a = &radio->rx_assignment;
     if (!direct_sample)
         return 0;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     /* The sample cursor is a handset-RX observation: it may intentionally
      * lag the free-running master clock during a finite capture, or run
      * ahead of BTS air time.  The BTS TX ledger is clocked ONLY by BTS air

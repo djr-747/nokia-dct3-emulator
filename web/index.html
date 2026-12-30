@@ -64,7 +64,7 @@
         <h3>Power &amp; sound</h3>
         <div class="controls">
           <button id="btn-power" title="Tap = momentary power key (e.g. profiles menu); hold ~3s = power off">⏻ Power</button>
-          <button id="btn-halt-cpu" title="Freeze the CPU right now and open a crash report (PC/registers + backtrace + keypress transcript) — use it the moment something looks wrong (e.g. a clock that won't tick, a backlight that drops early) to capture where the CPU is, even when the auto spin-detector hasn't fired.">⏸ Halt CPU</button>
+          <button id="btn-halt-cpu" title="Freeze the CPU right now and open a crash report (PC/registers + backtrace + keypress transcript) — use it the moment something looks wrong (e.g. a clock that won't tick, a backlight that drops early) to capture where the CPU is.">⏸ Halt CPU</button>
           <label><input type="checkbox" id="chk-audio"> 🔊 Sound</label>
           <span id="buzz-out" class="val"></span>
         </div>
@@ -145,6 +145,7 @@
       </div>
 
       <details class="sim-tray" id="sim-tray"><summary>SIM cards</summary></details>
+      <details class="irda-tray" id="irda" hidden><summary>Infrared</summary></details>
 
       <div class="group">
         <h3>Tuning</h3>
@@ -158,8 +159,8 @@
             <span id="out-keyhold" class="val"></span>
           </label>
           <label>Battery
-            <input type="range" id="sl-battery" min="384" max="704" step="8" value="544"
-                   title="CCONT A/D ch2 Vbatt (raw 10-bit). Default 0x220=544 (wedge-clean; 0x2C0=704 trips the ~28M charge-fault reset). Lower = fewer bars.">
+            <input type="range" id="sl-battery" min="384" max="704" step="1"
+                   title="CCONT battery input, channel 2 (10-bit ADC). Starts at the handset's board setting. Lower readings give fewer bars.">
             <span id="out-battery" class="val"></span>
           </label>
           <label><input type="checkbox" id="chk-charger"> Charger connected <span id="out-charger" class="val"></span></label>
@@ -337,6 +338,9 @@
             .then(function () { return load(base + F["sim-cards.js"]); })
             .then(function () { return load(base + F["mu4.js"]); })
             .then(function () { return load(F["pcm.js"] ? base + F["pcm.js"] : "pcm.js"); })
+            .then(function () { return load(F["irda-port.js"] ? base + F["irda-port.js"] : "irda-port.js"); })
+            .then(function () { return load(F["irda-peer.js"] ? base + F["irda-peer.js"] : "irda-peer.js"); })
+            .then(function () { return load(F["irda-ui.js"] ? base + F["irda-ui.js"] : "irda-ui.js"); })
             .then(function () { return load(base + F["main.js"]); });
         })
         .catch(function (e) {

@@ -1,4 +1,4 @@
-#include "core/dct3_core.h"
+#include "core/dct3_thumb_scan.h"
 #include "hw/flash/flash.h"
 
 #include <assert.h>
@@ -93,8 +93,167 @@ static void test_thumb_wait_decode(void)
     dct3_core_destroy(core);
 }
 
+static void assert_same_turn(const struct ARMCore *cpu, const struct ARMCore *batch)
+{
+    for (unsigned i = 0; i < 16; ++i)
+        assert(cpu->gprs[i] == batch->gprs[i]);
+    assert(cpu->cpsr.packed == batch->cpsr.packed && cpu->cycles == batch->cycles);
+    assert(cpu->prefetch[0] == batch->prefetch[0] && cpu->prefetch[1] == batch->prefetch[1]);
+}
+
+static void test_thumb_nops(void)
+{
+    DCT3Core *core = dct3_core_create();
+    assert(core);
+    struct ARMCore *cpu = &core->cpu;
+    for (unsigned align = 0; align < 2; ++align) {
+        const uint32_t start = 0x2457cu + 2u * align;
+        for (unsigned len = 2; len <= 66; ++len) {
+            for (unsigned i = 0; i < len; ++i)
+                dct3_write16(core, start + 2u * i, 0x46c0u);
+            /* An actual store and a flag-setting instruction end the delay. */
+            dct3_write16(core, start + 2u * len, 0x701du);
+            dct3_write16(core, start + 2u * len + 2u, 0x0000u);
+            dct3_core_force_pc_cpsr(core, start | 1u, 0xb000003fu, 0);
+            cpu->gprs[8] = -1234;
+            assert(dct3_thumb_nop_count(cpu, 1) == 0);
+            assert(dct3_thumb_nop_count(cpu, 2) == 2);
+            assert(dct3_thumb_nop_count(cpu, 256) == len);
+            const struct ARMCore initial = *cpu;
+            for (unsigned n = 1; n <= len; ++n) {
+                struct ARMCore batch = initial;
+                dct3_thumb_nop_retire(&batch, n);
+                dct3_step(core);
+                assert_same_turn(cpu, &batch);
+                assert(cpu->cycles == initial.cycles + (int32_t)(2u * n));
+            }
+            assert(!dct3_thumb_nop_entry(cpu));
+        }
+        dct3_core_force_pc_cpsr(core, start | 1u, 0x3fu, 0);
+        dct3_write16(core, start + 2u, 0x0000u);
+        assert(!dct3_thumb_nop_count(cpu, 256)); /* stale second fetch */
+        dct3_write16(core, start + 2u, 0x46c0u);
+        cpu->memory.activeSeqCycles16 = 2;
+        assert(!dct3_thumb_nop_count(cpu, 256));
+        cpu->memory.activeSeqCycles16 = 1;
+        cpu->memory.fetchOverrideRead = fetch_id;
+        assert(!dct3_thumb_nop_count(cpu, 256));
+        cpu->memory.fetchOverrideRead = NULL;
+        cpu->gprs[ARM_PC] = DCT3_RAM_SIZE - 4;
+        assert(!dct3_thumb_nop_count(cpu, 256));
+    }
+    dct3_core_destroy(core);
+}
+
+static void test_thumb_register_scan(void)
+{
+    DCT3Core *core = dct3_core_create();
+    assert(core);
+    struct ARMCore *cpu = &core->cpu;
+    const uint32_t start = 0x2347cu;
+    const uint16_t words[] = {0x086du, 0x042du, 0x0c2du, 0x421du, 0xd1fau};
+    for (unsigned i = 0; i < THUMB_SCAN_STEPS; ++i)
+        dct3_write16(core, start + 2u * i, words[i]);
+    Dct3ThumbScan scan;
+    for (unsigned turn = 1; turn <= 16; ++turn) {
+        dct3_core_force_pc_cpsr(core, start | 1u, 0xf000003fu, 0);
+        cpu->gprs[5] = -1;
+        cpu->gprs[3] = 0xffff;
+        assert(dct3_thumb_scan_entry(cpu));
+        assert(dct3_thumb_scan_decode(cpu, &scan) && scan.turns == 16);
+        struct ARMCore batch = *cpu;
+        dct3_thumb_scan_retire(&batch, &scan, turn);
+        for (unsigned i = 0; i < turn * THUMB_SCAN_STEPS; ++i)
+            dct3_step(core);
+        assert_same_turn(cpu, &batch);
+    }
+    cpu->gprs[5] = 0x8000u;
+    cpu->gprs[3] = 0x7400u;
+    assert(dct3_thumb_scan_decode(cpu, &scan) && scan.turns == 3);
+    cpu->gprs[3] = 0;
+    assert(!dct3_thumb_scan_decode(cpu, &scan));
+    cpu->gprs[3] = 0x7fffu;
+    for (unsigned i = 0; i < THUMB_SCAN_STEPS; ++i) {
+        dct3_write16(core, start + 2u * i, words[i] ^ 1u);
+        assert(!dct3_thumb_scan_decode(cpu, &scan));
+        dct3_write16(core, start + 2u * i, words[i]);
+    }
+    dct3_core_destroy(core);
+}
+
+static void test_thumb_byte_scan(void)
+{
+    Fixture f = {0};
+    const FlashGeometry geo = { .base = 0x200000, .size = 0x20000, .eeprom_base = 0x210000 };
+    flash_init(&f.flash, &geo);
+    DCT3Core *core = f.core = dct3_core_create();
+    assert(core);
+    struct ARMCore *cpu = &core->cpu;
+    const uint32_t hi = geo.base + geo.size;
+    dct3_set_io_hooks(core, &f, 0, 0, read_flash, write_flash);
+    dct3_set_io_range2(core, geo.base, hi);
+    dct3_set_io2_fetch_hook(core, &f, fetch_view);
+    for (unsigned align = 0; align < 2; ++align) {
+        const uint32_t start = geo.base + 0x80u + 2u * align;
+        const uint32_t literal = ((start + 6u) & ~3u) + 32u;
+        const uint8_t byte = align ? 0x5au : 0xffu;
+        const uint16_t words[] = {0x3301, 0x4d08, 0x42ab, 0xd204, 0x781d, 0x2d00 | byte, 0xd0f8};
+        for (unsigned i = 0; i < THUMB_BYTE_SCAN_STEPS; ++i)
+            dct3_write16(core, start + 2u * i, words[i]);
+        dct3_write32(core, literal, hi);
+        const uint32_t ptr = hi - 37u;
+        for (unsigned i = 1; i <= 36; ++i)
+            core->ram[ptr + i] = byte;
+        Dct3ThumbScan scan;
+        for (unsigned n = 1; n <= 36; ++n) {
+            dct3_core_force_pc_cpsr(core, start | 1u, 0xf000003fu, 0);
+            cpu->gprs[3] = (int32_t)ptr;
+            cpu->gprs[5] = -1;
+            assert(dct3_thumb_byte_scan_entry(cpu));
+            assert(dct3_thumb_byte_scan_decode(core, 40, &scan) && scan.turns == 36);
+            struct ARMCore batch = *cpu;
+            dct3_thumb_scan_retire(&batch, &scan, n);
+            const int32_t stamp = cpu->cycles;
+            for (unsigned i = 0; i < n * scan.steps; ++i) {
+                dct3_step(core);
+                const unsigned offset = i / scan.steps * 19 + scan.stamps[i % scan.steps];
+                assert(cpu->cycles == stamp + (int32_t)offset);
+            }
+            assert_same_turn(cpu, &batch);
+        }
+        assert(!dct3_thumb_byte_scan_decode(core, 40, &scan)); /* next ADD reaches end */
+        cpu->gprs[3] = (int32_t)ptr;
+        assert(dct3_thumb_byte_scan_decode(core, 4, &scan) && scan.turns == 4);
+        core->ram[ptr + 9u] = 0;
+        assert(dct3_thumb_byte_scan_decode(core, 40, &scan) && scan.turns == 8);
+        dct3_write32(core, literal, ptr + 3u);
+        assert(dct3_thumb_byte_scan_decode(core, 40, &scan) && scan.turns == 2);
+        dct3_write32(core, literal, hi + 1u);
+        assert(!dct3_thumb_byte_scan_decode(core, 40, &scan));
+        dct3_write32(core, literal, hi);
+        core->timed_fetch = true;
+        assert(!dct3_thumb_byte_scan_decode(core, 40, &scan));
+        core->timed_fetch = false;
+        assert(!dct3_thumb_byte_scan_decode(core, 0, &scan));
+        cpu->gprs[3] = (int32_t)geo.base - 1;
+        assert(!dct3_thumb_byte_scan_decode(core, 40, &scan));
+        cpu->gprs[3] = (int32_t)ptr;
+        for (unsigned i = 0; i < THUMB_BYTE_SCAN_STEPS; ++i) {
+            dct3_write16(core, start + 2u * i, words[i] ^ 0x100u);
+            assert(!dct3_thumb_byte_scan_decode(core, 40, &scan));
+            dct3_write16(core, start + 2u * i, words[i]);
+        }
+        core->ram[ptr + 1u] = 0;
+        assert(!dct3_thumb_byte_scan_decode(core, 40, &scan));
+    }
+    dct3_core_destroy(core);
+}
+
 int main(void) {
     test_thumb_wait_decode();
+    test_thumb_nops();
+    test_thumb_register_scan();
+    test_thumb_byte_scan();
     Fixture f = {0};
     FlashGeometry geo = { .base = 0x200000, .size = 0x20000,
                           .eeprom_base = 0x210000 };

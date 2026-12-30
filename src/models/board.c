@@ -36,20 +36,17 @@ typedef struct {
     uint32_t nor;
     uint8_t asic, held, released;
     const Dct3BusTiming *timing;
-    uint8_t receiver_noise;  /* Include vacant-channel noise on this receiver. */
 } BoardFitting;
 
 static const BoardFitting fittings[] = {
-    {"3310-r6-st", DSP54_RF_PROTOCOL_ROM6, 0x00200090, 0xa1, 0, 0, NULL, 0},
-    {"8210-r5-sharp", DSP54_RF_PROTOCOL_ROM5, 0x00b00048, 0xa1, 0x40, 0x41, &nsm3_a1, 0},
-    {"8210-r6-intel", DSP54_RF_PROTOCOL_ROM6, 0x008988c2, 0xa1, 0x50, 0x51, &nsm3_a1, 0},
-    {"6110-r4-intel", DSP54_RF_PROTOCOL_ROM4, 0x00898892, 0x23, 0x00, 0x01, &nse3_23, 0},
-    {"5110-r4-intel", DSP54_RF_PROTOCOL_ROM4, 0x00898892, 0x23, 0, 0, NULL, 0},
-    {"6150-r4-sharp", DSP54_RF_PROTOCOL_ROM4, 0x00b00048, 0x24, 0, 0, NULL, 0},
-    /* NSM-5 v5.40 ranks 69 vacant channels with an all-zero input.
-     * The legacy receiver keeps the timing of its original start. */
-    {"5210-r6-intel", DSP54_RF_PROTOCOL_ROM6, 0x008988c4, 0xa1, 0, 0, NULL, 1},
-    {"6210-r6-intel", DSP54_RF_PROTOCOL_ROM6, 0x00898896, 0, 0, 0, NULL, 0},
+    {"3310-r6-st", DSP54_RF_PROTOCOL_ROM6, 0x00200090, 0xa1, 0, 0, NULL},
+    {"8210-r5-sharp", DSP54_RF_PROTOCOL_ROM5, 0x00b00048, 0xa1, 0x40, 0x41, &nsm3_a1},
+    {"8210-r6-intel", DSP54_RF_PROTOCOL_ROM6, 0x008988c2, 0xa1, 0x50, 0x51, &nsm3_a1},
+    {"6110-r4-intel", DSP54_RF_PROTOCOL_ROM4, 0x00898892, 0x23, 0x00, 0x01, &nse3_23},
+    {"5110-r4-intel", DSP54_RF_PROTOCOL_ROM4, 0x00898892, 0x23, 0, 0, NULL},
+    {"6150-r4-sharp", DSP54_RF_PROTOCOL_ROM4, 0x00b00048, 0x24, 0, 0, NULL},
+    {"5210-r6-intel", DSP54_RF_PROTOCOL_ROM6, 0x008988c4, 0xa1, 0, 0, NULL},
+    {"6210-r6-intel", DSP54_RF_PROTOCOL_ROM6, 0x00898896, 0, 0, 0, NULL},
 };
 
 const Dct3BoardProduct *dct3_board_product(const char *name)
@@ -339,7 +336,6 @@ const char *dct3_board_resolve(const ModelProfile *model, const Dct3BoardRequest
     out->board = b;
     out->flash_id.revision = revision;
     out->asic = pins;
-    if (fitted && fitted->receiver_noise) out->rf_offchannel_noise = 1;
     out->rf_topology = b.fitted_dsp.rf_topology;
     out->dsp_image_default = image;
     out->dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(dsp);

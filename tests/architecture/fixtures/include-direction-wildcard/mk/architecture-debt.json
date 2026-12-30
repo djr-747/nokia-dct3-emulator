@@ -1,0 +1,23 @@
+{
+  "debts": [
+    {
+      "id": "DEBT-EXAMPLE",
+      "name": "Old include",
+      "owner": "comp-a",
+      "status": "quarantined",
+      "scope": [
+        [
+          "src/a/*.c",
+          "src/b/pub.h"
+        ]
+      ],
+      "rule": "include-direction",
+      "baseline": 1,
+      "risk": "Tight coupling",
+      "containment": "One pair",
+      "exit": "Remove dependency",
+      "target_milestone": "example",
+      "class": "dependency"
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 // Exercise the shared browser card controller against the built emulator.
 // Run with make web-sim-test under tools/safe_run.sh after a web build.
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -22,7 +23,7 @@ const work = mkdtempSync(join(tmpdir(), 'dct3-sim-test-'));
 try {
   const web = process.argv[2] ? resolve(process.argv[2]) : join(root, 'web');
   process.chdir(web);
-  const mod = await require(join(web, 'dct3.js'))();
+  const mod = await require(join(web, 'dct3.js'))({ rom6IdentityHints: {} });
   mod.FS.writeFile('/fw.fls', readFileSync(fw));
   const sim = globalThis.DCT3SimCards.engine(mod);
   function boot() {
@@ -165,6 +166,32 @@ try {
     assert.equal(clearRing.cipherUplink, 0);
     assert.equal(clearRing.cipherDownlink, 0);
     console.log('PASS explicit A5/0 still works on the next boot');
+
+    // Simulate a pair of independent runs with identical offline inputs.
+    // Exercise the actual registration and media writer on both boots.
+    setEnv('GSM_BTS_CIPHER', 'A5/1');
+    setEnv('GSM_BTS_CBCH', '1');
+    mod.replayBtsRand = randomBytes(16);
+    const copies = [];
+    for (let i = 0; i < 2; ++i) {
+      const replay = restore(i ? 'Optus' : 'Default', edited);
+      assert.equal(replay.authenticated, 1);
+      assert.equal(replay.cipherMode, 'A5/1');
+      copies.push(sim.save());
+    }
+    assert.deepEqual(copies[0], copies[1], 'Offline replay changed the saved card');
+    assert.notDeepEqual(copies[0], edited, 'Expected the phone to have updated the card');
+    const live = status();
+    const at = mod._dct3_web_step();
+    for (const invalid of [null, new Uint8Array(15), new Uint8Array(17), new Array(16)]) {
+      mod.replayBtsRand = invalid;
+      assert.equal(mod._dct3_web_boot(), -6);
+      assert.equal(mod._dct3_web_step(), at);
+      assert.equal(status(), live);
+      assert.deepEqual(sim.save(), copies[1]);
+    }
+    delete mod.replayBtsRand;
+    console.log('PASS offline radio replay and invalid inputs');
   }
 } finally {
   rmSync(work, {recursive: true, force: true});

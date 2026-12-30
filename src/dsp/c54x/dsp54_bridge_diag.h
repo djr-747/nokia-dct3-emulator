@@ -9,7 +9,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "dsp/host/dsp_services.h" /* DspMem for the narrowed initlog tick */
 #include "dsp/host/dsp54_rf_edge_trace.h"
 #include "dsp54_voice_trace.h"
 #include "harness/diagnostics/dsp54_a5_p0f_contract.h"
@@ -20,12 +19,6 @@ struct Dsp54Status;
 struct Mad2;
 struct CobbaRfContractState;
 struct CobbaRfOwner;
-
-#define DSP54_DARAMTRACE_MAX_RANGES 8u
-typedef struct Dsp54DaramTraceRange {
-    uint32_t lo;
-    uint32_t hi;
-} Dsp54DaramTraceRange;
 
 /* The bridge may inspect DSP PC/register/private-DARAM state only through
  * these explicitly diagnostic seams. They fail closed (zeroed status/data)
@@ -58,17 +51,14 @@ int dsp54_diag_data_poke(struct Dsp54 *dsp, uint16_t addr, uint16_t value);
  * and allowed observations. Hardware-facing FIFO/sample/capture operations
  * do not cross this observer seam. */
 void dsp54_diag_rf_contract_state(struct CobbaRfContractState *out);
-/* Side-effect-free state projection for an already admitted route.  Internal
- * diagnostic callers must obtain the route through dsp54_diag_rf_route(). */
-void dsp54_diag_rf_contract_peek(struct CobbaRfOwner *owner,
-                                 struct CobbaRfContractState *out);
-/* CTSI alignment observer: opt-in, PRIVATE_OBS-gated, and capped.  The
- * snapshot helper deliberately bypasses HOST_OBS so alignment captures are
- * not redacted by the older host-observation policy. */
+int host_obs_admit(void);
+/* The supplied radio may be detached. Keep the same host observation gate. */
+void bridge_rf_contract_peek(struct CobbaRfOwner *owner,
+                             struct CobbaRfContractState *out);
+/* The capped alignment trace requires private observation. Its radio
+ * snapshot also checks the host observation permission. */
 int dsp54_diag_rf_alignment_trace_enabled(void);
 int dsp54_diag_rf_alignment_snapshot(struct CobbaRfContractState *out);
-int dsp54_diag_rf_alignment_contract_state(
-    struct CobbaRfContractState *out);
 void dsp54_diag_rf_alignment_trace_emit(
     const char *edge, uint64_t host_cycle, uint64_t dsp_steps,
     uint64_t rtc_mono, uint16_t p03_old, uint16_t p03_new,
@@ -90,110 +80,30 @@ unsigned dsp54_diag_rf_fifo_count(void);
 uint32_t dsp54_diag_rf_fifo_dropped(void);
 uint32_t dsp54_diag_rf_fifo_underruns(void);
 uint32_t dsp54_diag_rf_transport_last_seq(void);
-int dsp54_diag_rf_fifo_prov_mode2_enabled(void);
-int dsp54_diag_rf_fifo_prov_sch_enabled(void);
-int dsp54_diag_rf_fifo_prov_xcch_enabled(void);
-void dsp54_diag_rf_fifo_prov_arm_mode2(uint16_t desc, uint16_t win,
-                                       uint16_t b1);
-int dsp54_diag_rf_last_sample_provenance(uint64_t *src_qs,
-                                         uint32_t *src_fn,
-                                         uint32_t *src_pos,
-                                         char *src_burst,
-                                         char *src_lane,
-                                         uint32_t *src_block,
-                                         unsigned *index);
+#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
+struct Dsp54BridgeCtx;
+void dsp54_diag_fifo_window(const struct Dsp54BridgeCtx *bridge,
+                            struct CobbaRfOwner *owner);
+#endif
+void dsp54_diag_rf_window_note_core_write(const struct Dsp54 *dsp,
+                                          uint16_t addr, uint16_t value);
 
-/* RXDIFF: bounded data-store differential observer over the equalizer/FIFO
- * working window (DSP54_RXDIFFTRACE=<lo>-<lo>[,<lo>-<hi>] air frames). */
-void dsp54_diag_rxdiff_write(struct Dsp54* dsp, uint16_t addr,
-                             uint16_t old_val, uint16_t new_val);
-
-/* DARAMTRACE: diagnostic-only DATA writes.  The optional inclusive host-step
- * gate is DSP54_DARAMTRACE_AFTER/UNTIL; malformed explicit bounds fail closed.
- * The legacy single range remains
- * DSP54_DARAMTRACE=<lo>[,<hi>].  A hyphenated list, or the explicit
- * DSP54_DARAMTRACE_RANGES knob, accepts up to eight comma/semicolon-separated
- * ranges (for example 0x0080-0x00cd,0x0518-0x0519). */
-unsigned dsp54_diag_daramtrace_range_count(Dsp54DaramTraceRange *out,
-                                            unsigned capacity);
-uint64_t dsp54_diag_daramtrace_emitted(void);
-int dsp54_diag_daramtrace_saturated(void);
-/* Optional inclusive host-step gates.  An unset pair preserves the legacy
- * always-admit behavior; a malformed explicitly set bound fails closed. */
-int dsp54_diag_daramtrace_host_admit(uint64_t host_cycle);
 int dsp54_diag_p27source_host_admit(uint64_t host_cycle);
-void dsp54_diag_daramtrace_write(struct Dsp54* dsp, uint16_t addr,
-                                 uint16_t old_val, uint16_t new_val);
-/* FOUND2627: first read-only observation of DATA[0x2627].bit7 rising.  The
- * observer is inert unless DSP54_2627TRACE=1, PRIVATE_OBS=1, and the normal
- * DARAM write selector includes 0x2627 (for example DARAMTRACE=0x2627). */
-uint64_t dsp54_diag_2627_trace_count(void);
-int dsp54_diag_2627_trace_saturated(void);
-#if defined(DSP54_TEST_HOOKS)
-void dsp54_diag_daramtrace_test_reset(void);
-void dsp54_diag_host_step_gates_test_reset(void);
-void dsp54_diag_2627_trace_test_reset(void);
+
+/* Quiet scheduling needs every active frame observer to be idle. */
+#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
+int dsp54_diag_hwtrace_active(void);
+#else
+static inline int dsp54_diag_hwtrace_active(void) { return 0; }
 #endif
 
-/* 195BWRITE: stores to cell 0x195B inside a frame window
- * (DSP54_195BTRACE[=<lo>,<hi>]). */
-void dsp54_diag_195b_write(struct Dsp54* dsp, uint16_t old_val,
-                           uint16_t new_val);
-
-/* HWTRACE bounded-trace quotas.  The counters live here so the bridge body
- * keeps its existing gate-and-print shape without owning trace state. */
-typedef enum {
-    DSP54_DIAG_Q_ARM,
-    DSP54_DIAG_Q_TIMER_ARM,
-    DSP54_DIAG_Q_XCCH_TIMER_ARM,
-    DSP54_DIAG_Q_TIMER_FIRE,
-    DSP54_DIAG_Q_XCCH_TIMER_FIRE,
-    DSP54_DIAG_Q_BLOCK,
-    DSP54_DIAG_Q_XCCH_BLOCK,
-    DSP54_DIAG_Q_INT0,
-    DSP54_DIAG_Q_XCCH_INT0,
-    DSP54_DIAG_Q_COBBA,
-    DSP54_DIAG_Q_KIND_COUNT
-} Dsp54DiagQuota;
-int  dsp54_diag_hwtrace_active(void);
-int  dsp54_diag_hwtrace_take(unsigned *count);      /* count == &quota(kind) */
-unsigned *dsp54_diag_hwtrace_quota(Dsp54DiagQuota q);
-int  dsp54_diag_hwtrace_take_report(void);
-
-/* DSPIFAUDIT: every MCU access to the DSPIF/CTSI MMIO blocks
- * (DSP54_DSPIFAUDIT). */
-struct Mad2;
-void dsp54_diag_dspif_audit(uint64_t dsp_steps, uint32_t mcu_pc,
-                            const char* dir,
-                            uint32_t addr, int size, uint32_t value);
-
-/* Write-path observer bundle: INITLOG / HIWIN / WRSCAN.  `cosim` feeds
- * the WRSCAN summary line. */
-void dsp54_diag_write_observers(struct Mad2* m, uint32_t addr, int size,
-                                uint32_t value, int cosim);
-
-/* Tick-side observers (Unit 11 item 2). */
 int  dsp54_diag_commlog_level(void);
-void dsp54_diag_commlog_read_cell(struct Dsp54* dsp, uint64_t dsp_steps,
-                                  uint32_t mcu_pc,
-                                  uint32_t addr);
-void dsp54_diag_commlog_write(uint64_t dsp_steps, uint32_t mcu_pc,
-                              uint32_t addr, int size, uint32_t value);
 void dsp54_diag_commlog_portr(uint64_t dsp_steps, unsigned pa, uint16_t rv);
 void dsp54_diag_commlog_portw(uint64_t dsp_steps, unsigned pa, uint16_t val);
-void dsp54_diag_commlog_hint(uint64_t dsp_steps, int edge,
-                             unsigned long long e);
+void dsp54_diag_hint(const struct Dsp54 *dsp, uint64_t dsp_steps, uint64_t edge, int log);
 void dsp54_diag_commlog_ringtick(struct Dsp54* dsp, uint64_t dsp_steps);
-int dsp54_diag_initlog_enabled(void);
-void dsp54_diag_initlog_dsp_tick(DspMem mem, uint64_t dsp_steps,
-                                 unsigned fiq_pending);
 
 /* RF-window transport ledger (Unit 11 item 4: bodies in diag module). */
-void rf_windowtrace_lazy(void);
-int  rf_window_mode2(void);
-int  rf_window_mode2_valid(void);
-void rf_window_end_mode2(const char *why);
-void rf_window_observe_mode(void);
 void rf_window_begin(void);
 void rf_window_note_read(uint16_t sample);
 void rf_window_note_block(unsigned events);
@@ -205,27 +115,14 @@ void dsp54_diag_rssi_sweep_note_block(unsigned events);
 void dsp54_diag_rssi_sweep_write(struct Dsp54 *dsp, uint16_t addr,
                                  uint16_t old_val, uint16_t new_val);
 int rf_window_core_state(uint16_t *mode, uint16_t *desc,
-                         uint16_t *p04, uint16_t *p29);
-void dsp54_diag_rf_window_note_core_write(uint16_t addr, uint16_t value);
-int dsp54_diag_rf_window_mode_desc_state(uint16_t *mode, uint16_t *desc);
+                         uint16_t *count, uint16_t *b1);
 
-/* Trace formatters shared by the bridge/tick bodies. */
-int  p03schedtrace_pc(uint16_t pc);
-void p03schedtrace_emit(uint64_t rtc_mono, uint64_t dsp_steps, uint16_t pc, const char *event,
-                        uint16_t p03);
-void hwtrace_rf_state(const struct CobbaRfContractState *rf);
-void hwtrace_cobba_state(void);
+/* Optional raw host-endian signed 16-bit output, one word per frame. */
+void dsp54_diag_pcm_sample(int16_t sample);
 
-
-/* PCMCAP: DSP54_PCMCAP codec-output tap. The authoritative source is one
- * held McBSP/DXR word at the fixed codec-frame boundary; legacy I/O-port
- * 0x20/0x21 writes are control/flush traffic and must never enter this PCM
- * stream. Inert unless the knob names a sink file. Self-gates on first call. */
-struct Mad2;
-void pcm_capture_codec_frame(struct Mad2* m, uint16_t pa, uint16_t val,
-                             uint64_t cycle, uint32_t rate);
-int  pcm_capture_active(void);   /* sink file open? (periphmap "modeled" flag) */
-
-void dsp54_diag_gatelog_tick(struct Dsp54 *dsp, uint64_t dsp_steps);
+#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
+/* PCTRACE and PCWHEN run before the DSP clock grant. */
+void dsp54_diag_pre_step(const struct Dsp54 *dsp, uint64_t dsp_steps);
+#endif
 
 #endif /* DSP54_BRIDGE_DIAG_H */

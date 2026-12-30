@@ -29,8 +29,7 @@
 //     synthesized status latched into RAM — fixed generically in mad2_bus.c (bit4 masked
 //     low while the release bit is clear);
 //   * with reg 0x0E = 0 the v5.00 boot classifies "no power-on cause" and powers straight
-//     off (WDT=0 @1.4M) — unlike the 6210, which never reads the cause back. Fixed by
-//     ccont_poweron_int below (3210-style).
+//     off (WDT=0 @1.4M). The CCONT power key is a separate source from RTC status.
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"
@@ -62,7 +61,7 @@ const ModelProfile model_6250 = {
     .keypad = {
         // 6210 keypad model carried over (shared MAD2 matrix keymap + DIR-aware scan +
         // IM_C source-decode). The 6250's own keymap table should be verified at bring-up.
-        .power_special_cols = 0x02,
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,    // GUI visual layout (2 soft keys + send/end + vol)
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
@@ -88,6 +87,7 @@ const ModelProfile model_6250 = {
     },
     .audio_connector = DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM,
     .asic = {
+        .has_irda = 1, .irda_vr1_sw = 1,
         .irq_sources = 8,
         .hookdet_mask = 0x02,
         .headdet_mask = 0x04,
@@ -97,12 +97,9 @@ const ModelProfile model_6250 = {
         .dsp_reset_running = 0x53,
         .dsp_release_mask  = 0x04,
     },
-    // Power-on cause: UNLIKE the 6210 (which reads CCONT reg 0x0E once and never uses it),
-    // the 6250 v5.00 boot classifies the power-on reason and does a CLEAN POWER-OFF (WDT=0
-    // @1.4M) when reg 0x0E reads 0 — the 3210-style "no valid power-on cause" path. Latch
-    // bit1 ("powered on by PWR key") at cold reset, as on the 3210 (a cold boot = the user
-    // holding PWR).
-    .ccont_poweron_int = 0x02,
+    // Bit 0 is the persistent CCONT ready status sampled by the
+    // clock record check. Bit 1 is the independent PWRONX cause.
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX,
     .fw = {
         // HW-fixed MAD2 HPI mailbox / MDIRCV (shared across MAD2 DCT3).
         .cobba        = 0x000100E0u,

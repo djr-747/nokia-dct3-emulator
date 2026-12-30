@@ -455,8 +455,8 @@ DspBootRadioAction dsp_boot_rom4_neighbour_sch_advance(DspBootRadio *radio, uint
         sch->phase = ROM4_NEIGHBOUR_SCH_RECEIVE;
         sch->deadline = sch->frame_rtc - RX_FIRST_BLOCK_LEAD;
         action.op = DSP_BOOT_RADIO_OPEN;
-        action.effect = (Dsp54Rom6RxEffect){
-            .kind = DSP54_ROM6_RX_EFFECT_TUNE,
+        action.effect = (DspRadioRxEffect){
+            .kind = DSP_RADIO_RX_TUNE,
             .channel = sch->arfcn,
         };
         break;
@@ -471,8 +471,8 @@ DspBootRadioAction dsp_boot_rom4_neighbour_sch_advance(DspBootRadio *radio, uint
     case ROM4_NEIGHBOUR_SCH_CLOSE:
         radio->open = 0;
         action.op = DSP_BOOT_RADIO_CLOSE;
-        action.effect = (Dsp54Rom6RxEffect){
-            .kind = DSP54_ROM6_RX_EFFECT_TUNE,
+        action.effect = (DspRadioRxEffect){
+            .kind = DSP_RADIO_RX_TUNE,
             .channel = radio->rom4_fcch.channel,
         };
         if (!rom4_sch_decode_window(radio))

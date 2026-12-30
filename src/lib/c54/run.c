@@ -130,8 +130,15 @@ C54Stop c54_run_until(C54 *cpu, uint64_t deadline)
         const unsigned s = (word >> 9) & 1u;
         const uint16_t direct_sp = cpu->sp;
         uint16_t extra = 0, literal = 0, next;
-        unsigned op, flags, words, cost, delay;
-        C54Sample current;
+        unsigned op, flags, words, cost;
+        /* Extension fetches can remap the program window. They leave
+         * the CPU registers alone. Capture the issue inputs once and
+         * publish history only when a handler reaches retirement. */
+        const unsigned delay = cpu->delay;
+        C54Sample current = {
+            .acc = { cpu->acc[0], cpu->acc[1] }, .tag = cpu->cycles + 1u,
+            .st0 = cpu->st0, .bio = cpu->bio,
+        };
 
         /* Each generated case goes straight to a handler. Its break joins
          * the shared retirement path at the end of this switch. */
@@ -142,11 +149,6 @@ C54Stop c54_run_until(C54 *cpu, uint64_t deadline)
             if (!words) return C54_STOP_UNMAPPED;                               \
             next = (uint16_t)(cpu->pc + words);                                 \
             cost = cpu->repeat_cached ? 1 : words;                              \
-            delay = cpu->delay;                                                 \
-            current = (C54Sample){                                              \
-                .acc = { cpu->acc[0], cpu->acc[1] }, .tag = cpu->cycles + 1u,   \
-                .st0 = cpu->st0, .bio = cpu->bio,                               \
-            };                                                                  \
             goto issue_##handler;                                               \
         } while (0)
         switch (word >> 8) {

@@ -24,6 +24,9 @@ static void cold_daram(void)
     chip.data[0xfa] = 0x3456;
     mad2_dsp_reset(&chip);
     assert(chip.data[0xfa] == 0x3456);
+    mad2_dsp_power_cycle(&chip);
+    assert(chip.data[0xfa] == 0xfb);
+    assert(chip.bus.read_program(&chip, &chip.cpu, 0x170fa) == 0xfb);
     image.program_words = 65537;
     assert(!mad2_dsp_init(&chip, &image));
     image.program_words = 65536;
@@ -155,7 +158,8 @@ static void program_upload(void)
     c->pc = 0x2fff;
     assert(c54_step(c) == C54_STOP_DEADLINE && c->acc[0] == 0x26);
     assert(c54_step(c) == C54_STOP_DEADLINE && c->acc[1] == 7);
-    assert(mad2_dsp_init(&chip, &rom));
+    mad2_dsp_power_cycle(&chip);
+    assert(!chip.data[0x27ff]);
     assert(b->read_program(&chip, c, 0x2800) == 0xf495);
 
     rom.die = MAD2_DSP_ROM6;

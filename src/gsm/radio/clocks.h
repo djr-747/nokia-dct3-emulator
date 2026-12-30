@@ -29,6 +29,16 @@
 
 enum { GSM_TCH_F_MULTIFRAME = 26, GSM_TCH_F_SACCH_PERIOD = 4 * GSM_TCH_F_MULTIFRAME };
 
+/* Frame numbers wrap at the hyperframe. Exactly half a hyperframe
+ * gives no direction, and out-of-range labels carry no timing evidence. */
+static inline int gsm_fn_strictly_after(uint32_t newer, uint32_t older)
+{
+    if (newer >= GSM_FN_MODULUS || older >= GSM_FN_MODULUS)
+        return 0;
+    const uint32_t delta = (newer + GSM_FN_MODULUS - older) % GSM_FN_MODULUS;
+    return delta != 0u && delta < GSM_FN_MODULUS / 2u;
+}
+
 /* Contiguous full-rate burst index inside the hyperframe. The SACCH and
  * idle positions do not consume a traffic burst. */
 static inline int gsm_tchf_burst_index(uint32_t frame)

@@ -37,14 +37,20 @@ uint32_t cobba_rf_rach_next_fn(uint32_t now_fn, uint16_t target_low16);
 #define GSM_BTS_RACH_LATE_WINDOW_FN (4u * GSM_UA_SDCCH8_PERIOD)
 
 static int cobba_rf_rach_p27_tx_at_impl(
-    GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset,
-    CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs,
-    int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg,
-    int bts_locked, uint32_t bts_lock_fn, uint64_t bts_lock_read,
-    const uint16_t words[15], uint64_t request_cycle, uint64_t release_cycle,
-    uint64_t air_start_cycle, uint64_t report_cycle,
+    CobbaRfOwner *owner, const uint16_t words[15], uint64_t request_cycle,
+    uint64_t release_cycle, uint64_t air_start_cycle, uint64_t report_cycle,
     struct TxEventMonitor *monitor)
 {
+    GsmBtsState *bts = owner->bts;
+    CobbaRadio *radio = owner->radio;
+    CobbaHandset *handset = owner->handset;
+    CobbaObserverState *obs = owner->observer;
+    int *bts_on = owner->bts_on;
+    uint32_t *bts_phase_qs = owner->bts_phase_qs;
+    const int bts_locked = *owner->bts_locked;
+    const uint32_t bts_lock_fn = *owner->bts_lock_fn;
+    const uint64_t bts_lock_read = *owner->bts_lock_read;
+
     uint8_t burst[GSM_RACH_BURST_BITS];
     uint8_t expected[GSM_RACH_BURST_BITS];
     uint8_t stream[GSM_RADIO_TX_P27_STREAM_BITS];
@@ -61,7 +67,7 @@ static int cobba_rf_rach_p27_tx_at_impl(
     uint64_t max_span_cycles;
     int decode;
 
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(owner);
     max_span_cycles = radio->acquisition.rpf > 0
                     ? (uint64_t)(unsigned)radio->acquisition.rpf * 12u : 0u;
     /* No bts_locked permission here: the lock is RX-sync state (publish
@@ -218,24 +224,9 @@ static int cobba_rf_rach_p27_tx_at_impl(
 
 int cobba_rf_rach_p27_tx_at(CobbaRfOwner *o, const uint16_t words[15], uint64_t request_cycle, uint64_t release_cycle, uint64_t air_start_cycle)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    int bts_locked = *o->bts_locked;
-    uint32_t bts_lock_fn = *o->bts_lock_fn;
-    uint64_t bts_lock_read = *o->bts_lock_read;
     return cobba_rf_rach_p27_tx_at_impl(
-        bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle,
-        ctsi_bcch_sch, log_on, lcg, bts_locked, bts_lock_fn, bts_lock_read,
-        words, request_cycle, release_cycle, air_start_cycle, air_start_cycle,
-        NULL);
+        o, words, request_cycle, release_cycle, air_start_cycle,
+        air_start_cycle, NULL);
 }
 
 int cobba_rf_rach_p27_tx_at_with_monitor(CobbaRfOwner *o, const uint16_t words[15], uint64_t request_cycle, uint64_t release_cycle, uint64_t air_start_cycle, struct TxEventMonitor *monitor)
@@ -247,45 +238,25 @@ int cobba_rf_rach_p27_tx_at_with_monitor(CobbaRfOwner *o, const uint16_t words[1
 
 int cobba_rf_rach_p27_tx_at_with_report(CobbaRfOwner *o, const uint16_t words[15], uint64_t request_cycle, uint64_t release_cycle, uint64_t air_start_cycle, uint64_t report_cycle, struct TxEventMonitor *monitor)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    int bts_locked = *o->bts_locked;
-    uint32_t bts_lock_fn = *o->bts_lock_fn;
-    uint64_t bts_lock_read = *o->bts_lock_read;
     return cobba_rf_rach_p27_tx_at_impl(
-        bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle,
-        ctsi_bcch_sch, log_on, lcg, bts_locked, bts_lock_fn, bts_lock_read,
-        words, request_cycle, release_cycle, air_start_cycle, report_cycle,
-        monitor);
+        o, words, request_cycle, release_cycle, air_start_cycle,
+        report_cycle, monitor);
 }
 
 int cobba_rf_rach_request(CobbaRfOwner *o, uint16_t w1838, uint16_t ra_word, uint16_t delta_word, uint16_t base_word)
 {
     GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
     uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int bts_locked = *o->bts_locked;
     uint16_t target_low16;
     uint32_t target_fn;
     uint64_t now_s;
     uint64_t target_start_s;
 
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     target_low16 = (uint16_t)(base_word + (delta_word & 0x00ffu));
     target_fn = cobba_rf_rach_next_fn(radio->fn, target_low16);
     now_s = cobba_rf_rach_scheduled_qs(bts, *bts_phase_qs);
@@ -597,6 +568,21 @@ static __attribute__((flatten)) void rf_rach_service(
     rf_agch_service_ctx(ctx, prev_s, now_s, have_prev);
 }
 
+GsmRfRachServiceContext cobba_rf_rach_context(
+    const CobbaRfOwner *o, const GsmRadioTxIqObserver *observer)
+{
+    return (GsmRfRachServiceContext){
+        .bts = o->bts, .radio = o->radio, .handset = o->handset, .obs = o->observer,
+        .bts_on = o->bts_on, .bts_phase_qs = o->bts_phase_qs,
+        .ctsi_oracle = o->ctsi_oracle, .ctsi_bcch_sch = o->ctsi_bcch_sch,
+        .log_on = o->log_on, .lcg = o->lcg, .bts_locked = o->bts_locked,
+        .bts_emit_qs = o->bts_emit_qs, .ctsi_sync_pending = o->ctsi_sync_pending,
+        .ctsi_release_resync = o->ctsi_release_resync,
+        .bts_lock_fn = o->bts_lock_fn, .bts_lock_read = o->bts_lock_read,
+        .tx_iq_observer = observer,
+    };
+}
+
 void cobba_rf_rach_service_ctx(const GsmRfRachServiceContext *ctx,
                               CobbaRfOwner *owner)
 {
@@ -620,30 +606,22 @@ void cobba_rf_rach_service_ctx(const GsmRfRachServiceContext *ctx,
 void cobba_rf_rach_service_observed(CobbaRfOwner *o,
                                    const GsmRadioTxIqObserver *observer)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
+    GsmRfRachServiceContext ctx = cobba_rf_rach_context(o, observer);
+    /* The independent entry samples the lock at call time. The native
+     * tick instead binds live pointers after RF initialisation. */
     int bts_locked = *o->bts_locked;
     uint64_t bts_emit_qs = *o->bts_emit_qs;
-    int ctsi_sync_pending = *o->ctsi_sync_pending;
-    int ctsi_release_resync = *o->ctsi_release_resync;
-    uint32_t bts_lock_fn = *o->bts_lock_fn;
-    uint64_t bts_lock_read = *o->bts_lock_read;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle,
-            ctsi_bcch_sch, log_on, lcg);
-    GsmRfRachServiceContext ctx = {
-        bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle,
-        ctsi_bcch_sch, log_on, lcg, &bts_locked, &bts_emit_qs,
-        &ctsi_sync_pending, &ctsi_release_resync, &bts_lock_fn,
-        &bts_lock_read
-    };
+    int sync_pending = *o->ctsi_sync_pending;
+    int release_resync = *o->ctsi_release_resync;
+    uint32_t lock_fn = *o->bts_lock_fn;
+    uint64_t lock_read = *o->bts_lock_read;
+    ctx.bts_locked = &bts_locked;
+    ctx.bts_emit_qs = &bts_emit_qs;
+    ctx.ctsi_sync_pending = &sync_pending;
+    ctx.ctsi_release_resync = &release_resync;
+    ctx.bts_lock_fn = &lock_fn;
+    ctx.bts_lock_read = &lock_read;
+    rf_lazy(o);
     rf_rach_service(&ctx, o, observer);
 }
 
@@ -667,16 +645,7 @@ int rf_rach_trace_take(CobbaObserverState *ob)
 unsigned cobba_rf_rach_epoch(CobbaRfOwner *o)
 {
     GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     return bts->rach_epoch;
 }
 

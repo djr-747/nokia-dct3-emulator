@@ -30,6 +30,7 @@ struct Mu4Native {
     StereoWave line;
     uint8_t *line_bytes;
     bool tracing;
+    bool gui;
     int lock;
 };
 
@@ -226,48 +227,71 @@ static void trace_serial(void *opaque, bool from_dsp, uint64_t rtc, uint64_t cyc
             from_dsp ? "U101->U301" : "U301->U101", frame);
 }
 
-bool mu4_native_attach(Mu4Native **native, Dct3Machine *machine,
-                       const BootTraceConfig *cfg, bool gui, bool trace)
+static bool bind_board(Mu4Native *native, Mu4Board *board, Dct3Machine *machine)
 {
-    if (!cfg->mu4_dir || !*cfg->mu4_dir)
-        return true;
     const DspOps *dsp = machine_active_dsp(machine);
-    if (!machine->mad2.model || !machine->mad2.model->mu4 || !dsp || !dsp->mu4_attach ||
-        dsp_domain_sync(machine) != 0)
+    if (!dsp || !dsp->mu4_attach ||
+        !dsp->mu4_attach(machine_dsp_ctx(&machine->mad2, dsp), board))
         return false;
-    if (!*native)
-        *native = mu4_native_open(cfg, machine->mad2.model->mu4);
-    if (!*native || !dsp->mu4_attach(machine_dsp_ctx(&machine->mad2, dsp), (*native)->board))
-        return false;
-    (*native)->tracing = trace;
-    if ((*native)->line_bytes)
-        mu4_board_set_line_source((*native)->board, stereo_wave_next, &(*native)->line);
-    mu4_board_set_serial_sink((*native)->board, trace ? trace_serial : NULL, NULL);
-    if (mu4_board_mono_inserted((*native)->board) &&
+    if (native->line_bytes)
+        mu4_board_set_line_source(board, stereo_wave_next, &native->line);
+    mu4_board_set_serial_sink(board, native->tracing ? trace_serial : NULL, NULL);
+    return true;
+}
+
+static bool attach_outputs(Mu4Native *native, Dct3Machine *machine)
+{
+    if (mu4_board_mono_inserted(native->board) &&
         !machine_attach_audio_accessory(machine, DCT3_ACCESSORY_HEADSET))
         return false;
 #ifdef DCT3_SDL
-    if (gui)
-        mu4_board_set_audio_sink((*native)->board, gui_mu4_headphone_sample, NULL);
+    if (native->gui)
+        mu4_board_set_audio_sink(native->board, gui_mu4_headphone_sample, NULL);
 #ifdef DCT3_MU4_WORKER
     const char *thread = getenv("MU4_THREAD");
-    if (gui && (!thread || strcmp(thread, "0"))) {
-        if (mu4_board_start_worker((*native)->board))
+    if (native->gui && (!thread || strcmp(thread, "0"))) {
+        if (mu4_board_start_worker(native->board))
             fprintf(stderr, "[mu4] music DSP worker active\n");
         else
             fprintf(stderr, "[mu4] worker unavailable, running music DSP inline\n");
     }
 #endif
-#else
-    (void)gui;
 #endif
     return true;
 }
 
-bool mu4_native_reset(Mu4Native *native)
+bool mu4_native_attach(Mu4Native **native, Dct3Machine *machine,
+                       const BootTraceConfig *cfg, bool gui, bool trace)
+{
+    if (!cfg->mu4_dir || !*cfg->mu4_dir)
+        return true;
+    if (!machine->mad2.model || !machine->mad2.model->mu4 || dsp_domain_sync(machine) != 0)
+        return false;
+    if (!*native)
+        *native = mu4_native_open(cfg, machine->mad2.model->mu4);
+    if (!*native)
+        return false;
+    (*native)->tracing = trace;
+    (*native)->gui = gui;
+    if (!bind_board(*native, (*native)->board, machine))
+        return false;
+    return attach_outputs(*native, machine);
+}
+
+uint64_t mu4_native_replay_hold(const Mu4Native *native, uint64_t fallback)
+{
+    /* U301 scans the contacts and debounces them before sending FBUS
+     * frames. A 31 ms tap can miss a scan. Allow 50 ms for scripted
+     * taps when the controller program is running. */
+    return native && mu4_board_has_u301(native->board) ? GSM_MCU_HZ / 20u : fallback;
+}
+
+bool mu4_native_reset(Mu4Native *native, Dct3Machine *machine)
 {
     if (!native)
         return true;
+    if (machine && dsp_domain_sync(machine) != 0)
+        return false;
 #ifdef DCT3_MU4_WORKER
     mu4_board_stop_worker(native->board);
 #endif
@@ -284,9 +308,15 @@ bool mu4_native_reset(Mu4Native *native)
     mu4_board_set_stereo(board, mu4_board_stereo_inserted(native->board));
     mu4_board_set_mono(board, mu4_board_mono_inserted(native->board));
     mu4_board_set_jack(board, MU4_JACK_LINE, mu4_board_pins(native->board)->line_inserted);
+    /* An in-place restart keeps the DSP backend. Move its controller
+     * to the new board before dropping the previous clock domain. */
+    if (machine && !bind_board(native, board, machine)) {
+        mu4_board_destroy(board);
+        return false;
+    }
     mu4_board_destroy(native->board);
     native->board = board;
-    return true;
+    return !machine || attach_outputs(native, machine);
 }
 
 bool mu4_native_close(Mu4Native *native)

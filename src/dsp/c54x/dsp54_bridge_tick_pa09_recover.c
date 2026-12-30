@@ -1,52 +1,33 @@
-#include "dsp54_descriptor_oracle.h"
-/* dsp54_bridge_tick: canonical tick orchestrator (Unit 11 item 2).
- * Extracted verbatim from the bridge body; owns the documented tick order
- * (cobba master cycle -> CTSI deadline/RX fill -> C54x slice -> TX-lane
- * service -> PCM output).  Diagnostics reached through the diag module;
- * GATELOG/SPLEAK step-seam lands with the facade pass. */
-#include "dsp54_rf_edge_contract.h"
-#include "dsp54_bridge_rf_edge.h"
-#include "dsp/mdi/mdi_trace.h"
-#include "mad2/cobba.h"
-#include "hw/cobba/cobba_rf_fcch.h"
-#include "gsm/radio/clocks.h"
-#include "gsm/radio/radio_ports.h"
-#include "gsm/radio/radio_acquisition.h"
-#include "dsp/host/dsp54_rf_edge_trace.h"
-#include "gsm/l1/gsm_dl.h"
-#include "dct3_dsp54.h"
-#include "dsp54_bridge_hpi.h"
-#include "dsp54_bridge_diag.h"
-#include "harness/diagnostics/dsp54_sync_probe.h"
-#include "harness/diagnostics/dsp54_rf_signal_join.h"
-#include "dsp54_rf_signal_join_bridge.h"
-#include "dsp54_bridge_tx_monitor.h"
-#include "dsp54_rf_monitor_bridge.h"
-#include <stdlib.h>
-#include <stdio.h>
-#include <limits.h>
-#include <string.h>
-
-
-Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
-#include "dsp54_bridge_prelude.h"
-
 #include "dsp54_bridge_tick_pa09_private.h"
 
- int pa09_phase_ordinary_recover(
-    Dsp54BridgeCtx *bridge, Dsp54MachineStamp now, uint64_t host_cycle,
+#include "dsp54_bridge_prelude.h"
+#include "gsm/radio/radio_acquisition.h"
+#include "hw/cobba/cobba.h"
+#include "hw/cobba/cobba_rf_fcch.h"
+
+#include <stdint.h>
+
+/* A stale holdover may become queryable only after the ordinary due block
+ * validates it in the current detector lifetime.  Keep that producer event
+ * physical, but hide its FIFO publication until the refreshed origin query. */
+int pa09_phase_ordinary_recover(
+    Dsp54BridgeCtx *bridge, Dsp54MachineStamp now,
     CobbaRfOwner *owner, uint64_t window_qs, uint64_t origin_qs,
     uint64_t origin_owner_epoch, uint32_t origin_counter_epoch,
     uint32_t origin_stream_epoch, uint16_t channel,
     Dsp54RfProducerResult *result)
 {
+    if (!bridge || !owner || !owner->handset || !owner->radio || !result)
+        return 0;
+
     Dsp54Pa09FifoEntry before[DSP54_PA09_PRODUCER_CADENCE_QS];
     Dsp54Pa09FifoEntry staged[DSP54_PA09_PRODUCER_CADENCE_QS];
     CobbaRfFcchPhaseAnchor anchor = { 0 };
     CobbaRfPhaseRequest request = { 0 };
     CobbaRfPhaseProjection projection = { 0 };
     CobbaRadioFcchSignal *signal;
-    CobbaRfFcchPhaseAnchor staged_identity = { 0 };
+    uint64_t staged_owner_epoch;
+    uint32_t staged_counter_epoch;
     unsigned head = owner->handset->fifo_head;
     uint32_t count = owner->handset->fifo_count;
     uint32_t generation = owner->handset->fifo_block_generation;
@@ -56,17 +37,12 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
     unsigned staged_head, staged_count;
     int staged_clocked, query_ok, lift_ok = 0;
     int future = 0, corruption = 0, hidden_fed = 0;
-    CobbaRfFcchPhaseQueryFailure query_failure =
-        COBBA_RF_FCCH_PHASE_QUERY_FAILURE_NONE;
     uint16_t origin_arfcn = channel;
-    int latch_origin = bridge &&
-        bridge->pa09_compare.acquisition_origin_pending &&
+    int latch_origin = bridge->pa09_compare.acquisition_origin_pending &&
         !bridge->pa09_compare.acquisition_origin_valid;
     uint64_t expected_target = 0u;
     uint64_t anchor_qs_before = 0u;
 
-    if (!bridge || !owner || !owner->handset || !owner->radio || !result)
-        return 0;
     signal = &owner->radio->acquisition.fcch_signal;
     anchor_qs_before = signal->anchor_qs;
     for (unsigned i = 0; i < DSP54_PA09_PRODUCER_CADENCE_QS; ++i)
@@ -95,24 +71,8 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
             (staged[i].lane != 'I' && staged[i].lane != 'Q'))
             corruption = 1;
     }
-    staged_identity.owner_epoch = signal->owner_epoch;
-    staged_identity.counter_epoch = signal->counter_epoch;
-    staged_identity.stream_epoch = cobba_rf_fcch_stream_epoch(
-        &owner->radio->acquisition);
-    staged_identity.fcch_qs = origin_qs;
-    staged_identity.source_arfcn = channel;
-    staged_identity.validated = 1u;
-    staged_identity.physical = 1u;
-    pa09_phase_trace_fifo_event(
-        DSP54_FCCH_PHASE_TRACE_PA09_STAGE, now, host_cycle,
-        &bridge->pa09_compare, origin_qs, window_qs, &staged_identity, NULL,
-        bridge->pa09_compare.phase_target_qs, staged[0].qs,
-        staged[DSP54_PA09_PRODUCER_CADENCE_QS - 1u].qs,
-        result->fifo_generation, DSP54_FCCH_PHASE_DISPOSITION_STAGED,
-        "ordinary-stage-hidden");
-    if (corruption)
-        goto recover_discard;
-
+    staged_owner_epoch = signal->owner_epoch;
+    staged_counter_epoch = signal->counter_epoch;
     /* An identity-boundary reopen intentionally leaves P03 origin pending.
      * The first complete producer block has now latched it at word zero; use
      * that exact new origin for the same staged validation/query transaction. */
@@ -135,12 +95,6 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
     if (bridge->pa09_compare.live_edge_state ==
         DSP54_PA09_LIVE_EDGE_WAITING) {
         CobbaRfSampleResult samples[DSP54_PA09_PRODUCER_CADENCE_QS];
-        CobbaRfFcchTraceCoordinate coordinate = {
-            .host_cycle = host_cycle,
-            .mono_cycles = now.mono_cycles,
-            .dsp_steps = now.dsp_steps,
-            .air_qs = window_qs,
-        };
         uint64_t target_qs;
         int edge_advanced;
 
@@ -168,8 +122,7 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
         if (!cobba_rf_fcch_feed_hidden_block(
                 &owner->radio->acquisition, samples,
                 DSP54_PA09_PRODUCER_CADENCE_QS,
-                owner->radio->capture_epoch, result->fifo_generation,
-                &coordinate))
+                owner->radio->capture_epoch, result->fifo_generation))
             goto recover_discard;
         hidden_fed = 1;
         if (signal->owner_epoch != bridge->pa09_compare.phase_owner_epoch ||
@@ -241,8 +194,7 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
                 owner->handset->fifo_dropped = dropped;
                 owner->handset->fifo_underruns = underruns;
                 owner->handset->fifo_clocked = staged_clocked;
-                ctsi_int0_deliver(now, "UNFAITHFULL-pa09-rf-compare", 1u);
-                result->irq_requested = 1u;
+                pa09_notify_block(now, result);
                 bridge->pa09_compare.live_edge_state =
                     DSP54_PA09_LIVE_EDGE_NONE;
                 dsp54_bridge_pa09_probe_phase_invalidate(bridge);
@@ -254,8 +206,8 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
                 DSP54_PA09_PRODUCER_CADENCE_QS,
                 staged[0].capture_epoch ? staged[0].capture_epoch
                                         : owner->radio->capture_epoch,
-                staged[0].block, staged_identity.owner_epoch,
-                staged_identity.counter_epoch, channel,
+                staged[0].block, staged_owner_epoch,
+                staged_counter_epoch, channel,
                 COBBA_RF_FCCH_PHYSICAL_SOURCE_FIFO)) {
             corruption = 1;
             goto recover_discard;
@@ -277,9 +229,8 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
     owner->handset->fifo_underruns = underruns;
     owner->handset->fifo_clocked = clocked;
 
-    query_ok = cobba_rf_fcch_phase_query_ex(
-        owner, origin_qs, channel, &anchor, &request, &projection,
-        &query_failure);
+    query_ok = cobba_rf_fcch_phase_query(
+        owner, origin_qs, channel, &anchor, &request, &projection);
     if (query_ok && (!projection.valid || !anchor.validated ||
         !anchor.physical || anchor.owner_epoch != signal->owner_epoch ||
         anchor.counter_epoch != signal->counter_epoch ||
@@ -292,32 +243,16 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
         request.stream_epoch != anchor.stream_epoch ||
         origin_owner_epoch == 0u || origin_counter_epoch == 0u ||
         origin_stream_epoch == 0u || origin_qs > anchor.valid_until_qs)) {
-        if (query_ok && anchor.source_arfcn != channel)
-            query_failure = COBBA_RF_FCCH_PHASE_QUERY_FAILURE_SOURCE_ARFCN;
-        else if (query_ok && origin_qs > anchor.valid_until_qs)
-            query_failure =
-                COBBA_RF_FCCH_PHASE_QUERY_FAILURE_VALIDITY_EXPIRY;
-        else if (query_ok)
-            query_failure = COBBA_RF_FCCH_PHASE_QUERY_FAILURE_IDENTITY_EPOCH;
         corruption = 1;
     }
     if (query_ok && !corruption)
         lift_ok = pa09_phase_lift_to_window(
             &projection, request.request_qs, origin_qs, window_qs,
             anchor.fcch_period_qs, anchor.valid_until_qs,
-            &expected_target, &query_failure);
+            &expected_target, NULL);
     if (query_ok && !corruption && !lift_ok) {
         dsp54_bridge_pa09_probe_phase_invalidate(bridge);
     }
-    pa09_phase_trace_query_event(
-        now, host_cycle, owner, origin_qs, origin_qs,
-        bridge->pa09_compare.acquisition_origin_valid, window_qs,
-        expected_target, staged[0].qs,
-        staged[DSP54_PA09_PRODUCER_CADENCE_QS - 1u].qs,
-        result->fifo_generation, 1, query_ok && !corruption,
-        &anchor, &request, &projection, query_failure,
-        query_ok && !corruption && lift_ok ? "ordinary-postquery-validated" :
-                                             "ordinary-postquery-rejected");
     if (query_ok && !corruption && lift_ok &&
         expected_target > window_qs) {
         (void)dsp54_bridge_pa09_probe_phase_defer_until(
@@ -343,28 +278,9 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
         owner->handset->fifo_dropped = dropped;
         owner->handset->fifo_underruns = underruns;
         owner->handset->fifo_clocked = staged_clocked;
-        pa09_phase_trace_fifo_event(
-            DSP54_FCCH_PHASE_TRACE_PA09_COMMIT, now, host_cycle,
-            &bridge->pa09_compare, origin_qs, window_qs, &anchor,
-            &projection, window_qs, staged[0].qs,
-            staged[DSP54_PA09_PRODUCER_CADENCE_QS - 1u].qs,
-            result->fifo_generation, DSP54_FCCH_PHASE_DISPOSITION_COMMITTED,
-            "ordinary-commit");
-        ctsi_int0_deliver(now, "UNFAITHFULL-pa09-rf-compare", 1u);
-        result->irq_requested = 1u;
+        pa09_notify_block(now, result);
         return 1;
     }
-    if (future) {
-        pa09_phase_trace_fifo_event(
-            DSP54_FCCH_PHASE_TRACE_PA09_STAGE, now, host_cycle,
-            &bridge->pa09_compare, origin_qs, window_qs, &anchor,
-            &projection, expected_target, staged[0].qs,
-            staged[DSP54_PA09_PRODUCER_CADENCE_QS - 1u].qs,
-            result->fifo_generation, DSP54_FCCH_PHASE_DISPOSITION_DEFERRED,
-            "future-target-discard");
-        result->status = DSP54_RF_PROBE_NO_PRODUCTION;
-    } else
-        result->status = DSP54_RF_PROBE_NO_PRODUCTION;
 recover_discard:
     if (hidden_fed) {
         if (!cobba_rf_fcch_retire_hidden_block(
@@ -372,8 +288,8 @@ recover_discard:
                 DSP54_PA09_PRODUCER_CADENCE_QS,
                 staged[0].capture_epoch ? staged[0].capture_epoch
                                         : owner->radio->capture_epoch,
-                staged[0].block, staged_identity.owner_epoch,
-                staged_identity.counter_epoch, channel,
+                staged[0].block, staged_owner_epoch,
+                staged_counter_epoch, channel,
                 COBBA_RF_FCCH_PHYSICAL_SOURCE_FIFO))
             corruption = 1;
         hidden_fed = 0;
@@ -393,11 +309,5 @@ recover_discard:
     result->status = DSP54_RF_PROBE_NO_PRODUCTION;
     result->produced_words = 0u;
     result->irq_requested = 0u;
-    (void)host_cycle;
     return 1;
 }
-
-/* Live-edge requests own each PA09 due block from the first valid origin
- * until one exact FCCH-edge-plus-residual source window is committed.  Every
- * intermediate physical block advances the production detector once while
- * its FIFO words remain invisible to P27. */

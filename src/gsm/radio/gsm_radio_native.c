@@ -8,6 +8,7 @@
 #include "gsm/bts/gsm_bts.h"
 #include "gsm/bts/gsm_bts_rx_assignment.h"
 #include "gsm/l2/gsm_ua.h"
+#include "gsm/radio/clocks.h"
 #include "gsm/radio/radio.h"
 #include "gsm/radio/radio_ports.h"
 
@@ -317,13 +318,10 @@ int rf_sdcch_assignment_ack(const GsmBtsTrafficAssignment *p,
         block->lapdm.info_len > 0u && block->lapdm.info_len <= 20u &&
         block->l2[2] == (block->lapdm.info_len << 2 | 1u);
     if ((!rr && !data) || block->lapdm.sapi ||
-        (block->l2[1] >> 5) != (((p->l2[1] >> 1) + 1u) & 7u) ||
-        block->meta.block_fn >= GSM_UA_FN_MODULUS || delivery_fn >= GSM_UA_FN_MODULUS)
+        (block->l2[1] >> 5) != (((p->l2[1] >> 1) + 1u) & 7u))
         return 0;
     /* A delayed acknowledgement can have the same three-bit N(R). */
-    const uint32_t elapsed = (block->meta.block_fn + GSM_UA_FN_MODULUS -
-                              delivery_fn) % GSM_UA_FN_MODULUS;
-    return elapsed && elapsed < GSM_UA_FN_MODULUS / 2u;
+    return gsm_fn_strictly_after(block->meta.block_fn, delivery_fn);
 }
 
 /* A grant reserves the SDCCH. The station's first valid SABM establishes
@@ -496,24 +494,13 @@ void cobba_rf_bts_rx_assignment_install(CobbaRfOwner *o, const GsmBtsRxAssignmen
     CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int bts_locked = *o->bts_locked;
     uint64_t bts_emit_qs = *o->bts_emit_qs;
     int ctsi_sync_pending = *o->ctsi_sync_pending;
     int ctsi_release_resync = *o->ctsi_release_resync;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (!rf_bts_rx_assignment_store(bts, radio, handset, obs, assignment, 1)) {
         CobbaRfOwner cobba_owner = *o;
-        cobba_owner.bts = bts;
-        cobba_owner.radio = radio;
-        cobba_owner.handset = handset;
-        cobba_owner.observer = obs;
-        cobba_owner.bts_on = bts_on;
         cobba_owner.bts_locked = &(bts_locked);
         cobba_owner.bts_emit_qs = &(bts_emit_qs);
         cobba_owner.ctsi_sync_pending = &(ctsi_sync_pending);
@@ -621,19 +608,10 @@ reject:
 }
 
 int cobba_rf_bts_rx_assignment_state(CobbaRfOwner *o, GsmBtsRxAssignment *out) {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     if (!out)
         return -1;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     *out = radio->rx_assignment;
     return out->valid ? 1 : 0;
 }

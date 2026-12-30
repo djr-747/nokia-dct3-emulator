@@ -1,3 +1,5 @@
+#include "dsp/host/dsp_hpi.h"
+
 // --- Audio: unified buzzer -> PCM mixer (emu_audio.c) -----------------------
 // Capture sink: count total + non-zero (tone) samples and the first tone index.
 static long  g_au_total, g_au_tone, g_au_first = -1;
@@ -98,7 +100,7 @@ static void test_audio_mixer(void) {
     // before any keypress — latches pcm_codec_seen. The HLE *tone* still stands
     // down under codec ownership (cosim plays tones via the codec DXR; doubling
     // must be avoided), but the *buzzer* keeps mixing — at codec frame cadence,
-    // saturating-added into each captured ch1 frame (see pcm_capture_codec_frame).
+    // saturating-added into each captured ch1 frame (see emu_audio_deliver_codec_frame).
     // A mixer-grid 48 kHz render post-latch would play ~6x slow and flood the
     // ring, so the buzzer rides the 8 kHz codec frames instead.
     fixture();
@@ -114,7 +116,7 @@ static void test_audio_mixer(void) {
     // First codec frame of the session via the production path (c54x DXR tap):
     // latches codec ownership. Silent frame, so any later nonzero is the buzz.
     long latched_base = g_au_total;
-    pcm_capture_codec_frame(&g_m, 0x21u, 0, g_m.rtc_mono, DCT3_CODEC_HZ);
+    emu_audio_deliver_codec_frame(&g_m, g_m.rtc_mono, 0);
     CHECK_EQ("codec frame reaches the ch1 sink", g_au_total, latched_base + 1);
     // Buzz again with the codec streaming: 240 silent 8 kHz frames across a
     // 30 ms ON span (13 MHz / 8000 Hz = 1625 cycles/frame).
@@ -123,7 +125,7 @@ static void test_audio_mixer(void) {
     mad2_write(&g_tm, 0, MMIO_BASE + 0x15, 1, 0x20);     // ON
     for (int i = 0; i < 240; i++) {
         g_m.rtc_mono += 1625;
-        pcm_capture_codec_frame(&g_m, 0x21u, 0, g_m.rtc_mono, DCT3_CODEC_HZ);
+        emu_audio_deliver_codec_frame(&g_m, g_m.rtc_mono, 0);
     }
     mad2_write(&g_tm, 0, MMIO_BASE + 0x15, 1, 0x00);     // OFF
     CHECK("post-codec buzz still mixes into codec frames", g_au_tone > 120);
@@ -131,12 +133,12 @@ static void test_audio_mixer(void) {
     // voice). Drain the short release ring-down first, then assert pure silence.
     for (int i = 0; i < 32; i++) {
         g_m.rtc_mono += 1625;
-        pcm_capture_codec_frame(&g_m, 0x21u, 0, g_m.rtc_mono, DCT3_CODEC_HZ);
+        emu_audio_deliver_codec_frame(&g_m, g_m.rtc_mono, 0);
     }
     g_au_tone = 0; long silent_base = g_au_total;
     for (int i = 0; i < 80; i++) {
         g_m.rtc_mono += 1625;
-        pcm_capture_codec_frame(&g_m, 0x21u, 0, g_m.rtc_mono, DCT3_CODEC_HZ);
+        emu_audio_deliver_codec_frame(&g_m, g_m.rtc_mono, 0);
     }
     CHECK_EQ("buzz-off codec frames are silent again", g_au_tone, 0);
     CHECK_EQ("codec stream keeps flowing while buzz is off", g_au_total - silent_base, 80);
@@ -157,7 +159,7 @@ static void test_audio_mixer(void) {
     // Release ring-down through flowing frames again, then silence (as before).
     for (int i = 0; i < 32; i++) {
         g_m.rtc_mono += 1625;
-        pcm_capture_codec_frame(&g_m, 0x21u, 0, g_m.rtc_mono, DCT3_CODEC_HZ);
+        emu_audio_deliver_codec_frame(&g_m, g_m.rtc_mono, 0);
     }
     // HLE tone stands down under codec ownership (no double beep): tone regs
     // set + silent codec frames -> still silence.
@@ -166,7 +168,7 @@ static void test_audio_mixer(void) {
     g_au_tone = 0;
     for (int i = 0; i < 80; i++) {
         g_m.rtc_mono += 1625;
-        pcm_capture_codec_frame(&g_m, 0x21u, 0, g_m.rtc_mono, DCT3_CODEC_HZ);
+        emu_audio_deliver_codec_frame(&g_m, g_m.rtc_mono, 0);
     }
     CHECK_EQ("HLE tone stood down while codec owns the sink", g_au_tone, 0);
 

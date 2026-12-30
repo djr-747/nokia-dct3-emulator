@@ -43,10 +43,10 @@ def read_settings(path, program):
     return data
 
 
-def run(root, program, board, label, settings, form, *, initial=False, budget=STEPS):
+def run(root, program, board, label, settings, form, *, initial=False):
     name = f"{board}-{label}-{form}" + ("-start" if initial else "")
     dump = root / name / "end.ram"
-    steps = 20 if initial else budget
+    steps = 20 if initial else STEPS
     opts = dict(BOARD=board, DSP54_COSIM="1", RAMDUMP=str(dump),
                 RAMDUMPAT=str(1 if initial else steps - 1))
     if form != "new":
@@ -61,7 +61,7 @@ def run(root, program, board, label, settings, form, *, initial=False, budget=ST
         part.write_bytes(settings)
         opts["EEPROM"] = str(part)
     log = replay(root, name, [TRACE, str(source), str(steps)],
-                 timeout=2400 if steps > STEPS else 480, **opts)
+                 timeout=480, **opts)
     require(log, f"[board] id={board} type=NSM-5 ", name)
     chip, wiring = BOARDS[board]
     require(log, f"[nor] id={chip} revision=service capacity={SIZE} a21={wiring}", name)
@@ -76,16 +76,15 @@ def run(root, program, board, label, settings, form, *, initial=False, budget=ST
     require(log, f"REG-RESULT final verdict=REGISTERED step={steps} reset_count=0 ", name)
     require(log, "bts=9 handset_stable=1 ", name)
     check("verdict=LOST_SERVICE" not in log, f"{name} lost service")
-    if board == "5210-r6-intel":
-        require_single_cell_scan(log, name)
+    require_single_cell_scan(log, name)
     first = re.search(r"^REG-RESULT verdict=REGISTERED step=(\d+)", log, re.M)
     check(first, f"{name} missing registration event")
     return flash[PART:], int(first[1]), (root / name / "lcd.pgm").read_bytes()
 
 
-def reload(root, program, board, label, settings, form, budget):
+def reload(root, program, board, label, settings, form):
     run(root, program, board, label, settings, form, initial=True)
-    return run(root, program, board, label, settings, form, budget=budget)
+    return run(root, program, board, label, settings, form)
 
 
 def main(args, root):
@@ -107,12 +106,8 @@ def main(args, root):
 
         pairs = {}
         for (board, label), data in sources.items():
-            # With zero input on vacant channels this particular first-boot
-            # save scans every band before trying the serving cell again.
-            # Keep the short bound for all service fixtures and A1 starts.
-            budget = 2_000_000_000 if (board, label) == ("5210-legacy", "embedded") else STEPS
             pairs[board, label] = [
-                pool.submit(reload, root, program, board, label, data, form, budget)
+                pool.submit(reload, root, program, board, label, data, form)
                 for form in ("part", "raw")]
         for (board, label), pair in pairs.items():
             part, raw = (job.result() for job in pair)

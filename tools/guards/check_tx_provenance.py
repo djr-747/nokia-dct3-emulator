@@ -24,9 +24,16 @@ ROOT = Path(__file__).resolve().parents[2]
 BRIDGE = ROOT / "src/dsp/c54x"
 PRODUCTION_SOURCES = (
     "dsp54_bridge_ctsi.c",
+    "dsp54_bridge_frame.c",
     "dsp54_bridge_tick.c",
+    "dsp54_bridge_grant.c",
     "dsp54_bridge_cobba.c",
     "dsp54_bridge_ports.c",
+    "dsp54_bridge_irq.c",
+    "dsp54_bridge_rx.c",
+    "dsp54_bridge_rx_control.c",
+    "dsp54_rx_sequence.c",
+    "dsp54_tx_port.c",
     "dsp54_bridge_lifecycle.c",
     "dsp54_bridge_snapshot.c",
     "dsp54_bridge_hpi.c",

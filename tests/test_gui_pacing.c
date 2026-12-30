@@ -6,6 +6,20 @@
 
 enum { FRAME = 216667, TICKS_MS = 13000 };
 
+static void test_frame_deadline(void)
+{
+    /* FLASHWAIT can release the parked phone at RTC zero. */
+    assert(gui_next_frame_deadline(FRAME, 0) == FRAME);
+    assert(gui_next_frame_deadline(FRAME, FRAME - 1) == FRAME);
+    assert(gui_next_frame_deadline(FRAME, FRAME) == 2 * FRAME);
+    assert(gui_next_frame_deadline(FRAME, FRAME + 3) == 2 * FRAME);
+    assert(gui_next_frame_deadline(FRAME, 9 * FRAME - 1) == 9 * FRAME);
+    assert(gui_next_frame_deadline(37, 37 + 9 * FRAME) == 37 + 10 * FRAME);
+    assert(gui_next_frame_deadline(UINT64_MAX - FRAME, UINT64_MAX - FRAME) == UINT64_MAX);
+    assert(gui_next_frame_deadline(UINT64_MAX - 1, UINT64_MAX - 1) == UINT64_MAX);
+    assert(gui_next_frame_deadline(FRAME, UINT64_MAX) == UINT64_MAX);
+}
+
 static void test_continuous_boot(void)
 {
     GuiPacer p = {0};
@@ -68,6 +82,7 @@ static void test_pause_and_overload(void)
 
 int main(void)
 {
+    test_frame_deadline();
     test_continuous_boot();
     test_continuous_pacing();
     test_pause_and_overload();

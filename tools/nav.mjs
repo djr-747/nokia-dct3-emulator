@@ -12,6 +12,7 @@
 //       sim:remove sim:insert sim:new=optus sim:load=PATH sim:save=PATH
 //       Each supports @frames. Save the dirty card before replacing it.
 // --sim-profile default|telstra|optus or --simload FILE. --simsave NEWFILE.
+// --irda-send FILE and --irda-receive NEWFILE exchange vCards with the phone.
 // --mu4 DIR loads the 5510 resident and factory files. Add --mu4-track FILE per MP3.
 // --mu4-msp430 FILE and optional --mu4-maskrom FILE run the controller.
 // --mu4-line-wav FILE feeds the line socket when plugged in and selected.
@@ -19,6 +20,7 @@
 // --eeprom FILE mounts a chip or partition. --eeprom-initial NEW and
 // --eeprom-out NEW save that storage before the first cycle and at the end.
 // --model ID checks the detected model and selects the correct NHM-5 variant.
+// --replay-bts-rand FILE reuses the local virtual BTS input from an offline replay.
 // --identity-hints FILE supplies previously verified model-to-serial hints.
 // --web-build DIR selects a compiled module. Use --radio with web/hle
 // to log live radio transitions between key presses.
@@ -37,15 +39,16 @@
 // `convert`; without it the raw .pgm is written.
 
 import '../web/sim-cards.js';
+import { createIrdaReplay } from './nav-irda.mjs';
 import { createMu4Replay } from './nav-mu4.mjs';
 import { createRequire } from 'module';
 import { readFileSync, writeFileSync, mkdirSync, statSync, linkSync, unlinkSync } from 'fs';
 import { resolve } from 'path';
 import { fileURLToPath } from 'node:url';
-import { execSync, execFileSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import { servePage } from './wapfetch.mjs';
 import { overlayEeprom, saveEeprom, bootModel, readIdentityHints } from './nav_eeprom.mjs';
-import { diagnosticOptions, parseDiagnosticOption, diagnosticApi, armSnapshots, armWriteWatchRange, writeEndOfRunReports, writeWatchSequence } from './nav_diagnostics.mjs';
+import { displayProbe, diagnosticOptions, parseDiagnosticOption, diagnosticApi, armSnapshots, armWriteWatchRange, writeEndOfRunReports, writeWatchSequence } from './nav_diagnostics.mjs';
 
 const require = createRequire(import.meta.url);
 const webDir = fileURLToPath(new URL('../web/', import.meta.url));
@@ -54,8 +57,9 @@ const webDir = fileURLToPath(new URL('../web/', import.meta.url));
 const argv = process.argv.slice(2);
 let webBuild = webDir, radioTrace = false;
 let eeInitial = null, eeOut = null;
-let expectedModel = null, identityHints = null;
+let expectedModel = null, identityHints = null, replayBtsRand;
 const mu4 = createMu4Replay();
+const irda = createIrdaReplay();
 let fw = null, eeprom = null, outDir = '/tmp/nav', watch = [], settle = 240, per = 45, replay = null, idle = 0, macroName = null;
 let ramout = null, ramoutStep = 0, ramoutDone = false;   // --ramout <file>[@step]: dump full 16MB RAM (disfw --ram compatible)
 function doRamDump(tag) {
@@ -126,14 +130,10 @@ const branchArm  = process.env.BRANCHARM !== undefined ? +process.env.BRANCHARM 
 //
 // ── WAVE-0 DECISIONS (Task 1; recorded here so Task 2's sweep keys off them) ──
 //   CADENCE COORDINATE = C.step() (instruction count).
-//     Rationale: C.cycles() exposes the emulator's raw cycle counter which is
-//     documented to REBASE every 0x20000000 cyc (memory tag
-//     timer-counters-rebase-monotonic-fix); only the RTC/timer path was moved to
-//     rtc_mono, NOT the exported dct3_web_cycles. C.step() is a monotonic
-//     instruction count. The Wave-0 --check-monotonic run (below) verifies which
-//     is non-decreasing and prints the verdict. Every press is TAGGED with BOTH
-//     step and cyc regardless (replay precedent), but cadence boundaries fire on
-//     C.step(). End-probe depth (~5.8B) is therefore in STEPS.
+//     Sweep depths and press intervals are instruction counts. Record
+//     both coordinates at full precision. The machine clock includes vector
+//     entry and continues across ARM cycle rebases. A new boot resets both
+//     counters. The 5.8 billion step probe exceeds the 32-bit range.
 //   SETTLE WINDOW default = 70_000_000 cyc (≈323 frames). Calibrated against a
 //     fresh-boot `menu` control press: the wasm key sequencer plays down (hold
 //     g_key_hold_insns — 200K insns on MAD2; 400K on serial-bus/5110 whose keypad debounce
@@ -160,6 +160,13 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--eeprom-initial') eeInitial = resolve(argv[++i]);
   else if (a === '--eeprom-out') eeOut = resolve(argv[++i]);
   else if (a === '--model') expectedModel = argv[++i];
+  else if (a === '--replay-bts-rand') {
+    const file = argv[++i];
+    const info = file && statSync(file);
+    if (!info || replayBtsRand || !info.isFile() || info.size !== 16)
+      throw Error('--replay-bts-rand expects one 16-byte virtual BTS fixture');
+    replayBtsRand = readFileSync(file);
+  }
   else if (a === '--identity-hints') identityHints = readIdentityHints(argv[++i]);
   else if (a === '--out') outDir = resolve(process.cwd(), argv[++i]);
   else if (a === '--watch') watch = argv[++i].split(',').map(s => parseInt(s, 16) >>> 0);
@@ -184,7 +191,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--batt') battAdc = parseInt(argv[++i], 16) >>> 0;         // override vbatt adc[2]
   else if (a === '--charger') chargerAdc = parseInt(argv[++i], 16) >>> 0;   // override charger adc[5]
   else if (a === '--web-build') webBuild = resolve(argv[++i]);
-  else if (mu4.option(a, argv[i+1])) i++;
+  else if (mu4.option(a, argv[i+1]) || irda.option(a, argv[i+1])) i++;
   else if (a === '--radio') radioTrace = true;
   else if (a === '--settle') settle = +argv[++i];
   else if (a === '--per') per = +argv[++i];
@@ -209,7 +216,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--simsave') simSave = resolve(process.cwd(), argv[++i]);   // write the card out at end-of-run
   else if (a === '--from') mtFrom = String(argv[++i]);           // originator for the `call` / `sms` pseudo-keys
   else if (a === '--text') mtText = String(argv[++i]);           // body for the `sms` pseudo-key
-  else if (a === '--clockevery') clockEvery = +argv[++i];  // render+log a clock snapshot every N idle frames (60≈1 emulated min)
+  else if (a === '--clockevery') clockEvery = +argv[++i];  // clock snapshot every N replay idle frames (60 ≈ 1 second)
   // ── Responsiveness probe flags (Phase 5) ──
   else if (a === '--check-wave0') checkWave0 = true;       // run Wave-0 self-checks + exit (Task 1)
   else if (a === '--press-every') pressEvery = +argv[++i];
@@ -269,6 +276,8 @@ mkdirSync(outDir, { recursive: true });
 const launchDirectory = process.cwd();
 process.chdir(webDir);
 
+// With no keys, --idle and --clockevery can sample standby directly.
+if (clockEvery && idle && !keys.length && !replay) replay = [];
 // Normalize --replay into { events, context, bundle }. Structured bundle shape lets
 // us recover config + target cyc; legacy flat array carries only the step-keyed events.
 let replayBundle = null, replayContext = null;
@@ -283,23 +292,18 @@ if (replay && !Array.isArray(replay) && typeof replay === 'object' && Array.isAr
               (replayContext ? `, target cyc=${(replayContext.cyc/1e6).toFixed(2)}M pc=${replayContext.pc}` : '') + ')');
 }
 
-// 3310 keypad matrix (from web/index.html data-row/data-col). [row,col].
-// Legacy path — kept for the 3310-only --arm wave-0 probe. New key injection goes
-// through the model-agnostic KK logical ids below (dct3_web_key_logical), so a macro
-// with soft1/soft2/send/end replays correctly on ANY model (the wasm resolves the
-// (row,col) via the active profile). Hardcoding this matrix breaks non-3310 models.
+// The legacy --arm probe uses the 3310 matrix. Regular replays resolve
+// logical key IDs against the active model, including the two soft keys.
 const KEYS = {
   '0':[0,2],'1':[1,2],'2':[1,3],'3':[4,1],'4':[2,4],'5':[2,3],'6':[2,2],'7':[3,4],'8':[3,3],'9':[3,2],
   '*':[4,4],'#':[4,2],'menu':[4,3],'up':[0,1],'down':[1,1],'c':[0,4],
 };
 
-// Logical KeyId numbering comes from the shared macro vocabulary, not a
-// second copy in the harness. The legacy matrix below remains only for the
-// old 3310-only probe path.
 const KK = Macro.KEY_IDS;
 
 const moduleOptions = { locateFile: name => resolve(webBuild, name) };
 if (identityHints) moduleOptions.rom6IdentityHints = identityHints;
+if (replayBtsRand) moduleOptions.replayBtsRand = replayBtsRand;
 const M = await (require(webBuild + '/dct3.js'))(moduleOptions);
 if (radioTrace && !M._dct3_web_radio_status) throw Error('--radio requires a web-hle module');
 const radioStatus = radioTrace && M.cwrap('dct3_web_radio_status', 'string', []);
@@ -418,7 +422,6 @@ const C = {
   rtcRaw:    M.cwrap('dct3_web_rtc_raw', 'number', []),
   rtcWrites: M.cwrap('dct3_web_rtc_writes', 'number', []),
   rtcWrPc:   M.cwrap('dct3_web_rtc_wr_pc', 'number', []),
-  rtcWrLr:   M.cwrap('dct3_web_rtc_wr_lr', 'number', []),
   ccw:       M.cwrap('dct3_web_ccw', 'number', ['number']),
   ccMask:    M.cwrap('dct3_web_ccont_mask', 'number', []),
   ccLines:   M.cwrap('dct3_web_ccont_lines', 'number', []),
@@ -702,8 +705,10 @@ for (const kv of envSets) {
   const k = eq < 0 ? kv : kv.slice(0, eq), v = eq < 0 ? '1' : kv.slice(eq + 1);
   if (C.setEnv) { C.setEnv(k, v); console.log(`env ${k}=${v}`); }
 }
+if (replay && clockEvery && C.setEnv) C.setEnv('CCONT_WRITE_COUNTS', '1');
 bootModel(M, C, expectedModel);
 await mu4.checkAttached(M);
+irda.attach(M, C);
 FLASH_HI = (C.flashHi && C.flashHi() >>> 0) || 0x400000;   // model-aware code ceiling
 // Cold mount before the first APDU, then use the same API for hot swaps.
 const tray = globalThis.DCT3SimCards.engine(M);
@@ -775,28 +780,7 @@ function loadBootPartition() {
 loadBootPartition();
 if (eeInitial) saveEeprom(M, C, eeInitial, 'initial');
 
-const W = C.lcdW() || 84, H = C.lcdH() || 48;
-function render(name) {
-  const fbp = C.fb(); const px = new Uint8Array(W * H);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const byte = M.HEAPU8[fbp + (y >> 3) * W + x]; px[y * W + x] = ((byte >> (y & 7)) & 1) ? 0 : 255;
-  }
-  const pgm = `${outDir}/${name}.pgm`;
-  writeFileSync(pgm, Buffer.concat([Buffer.from(`P5\n${W} ${H}\n255\n`, 'ascii'), Buffer.from(px)]));
-  try { execSync(`convert ${pgm} -scale 400% ${outDir}/${name}.png`, { stdio: 'ignore' }); } catch (e) {}
-}
-
-// FNV-1a 32-bit checksum over the framebuffer bytes (packed 1bpp, W*H/8 bytes).
-// The redraw signal for the responsiveness probe — detects ANY pixel change
-// between two presses. NON-cryptographic (collision-resistance not required;
-// it only needs to flag a screen change). (Phase 5)
-function fbHash() {
-  const fbp = C.fb();
-  let h = 0x811c9dc5 >>> 0;
-  const nbytes = (W * H / 8) | 0;
-  for (let i = 0; i < nbytes; i++) { h ^= M.HEAPU8[fbp + i]; h = Math.imul(h, 0x01000193) >>> 0; }
-  return h >>> 0;
-}
+const { render, fbHash } = displayProbe(M, C, outDir);
 
 // Per-press responsiveness measurement (Phase 5). Snapshot the two probe watch
 // counters (slot0=KEY_DOWN dispatch 0x2D84F4, slot1=TASK_SEND_IRQ 0x2997B0) + the
@@ -823,7 +807,7 @@ function measurePress(label, key, settleCycWin) {
   const dispatched = dKey > 0;
   const responded = dKey > 0 && fbChanged;
   render(label);
-  return { label, key, step: C.step() >>> 0, cyc: C.cycles() >>> 0, dKey, dSend, fbChanged, dispatched, responded };
+  return { label, key, step: C.step(), cyc: C.cycles(), dKey, dSend, fbChanged, dispatched, responded };
 }
 
 // Run `frames` cycle-paced frames, sampling PC each frame; returns the dominant PC +
@@ -951,10 +935,10 @@ function step(label, fn, frames) {
   if (fn) fn();
   const r = runWatched(frames);
   render(label);
-  // Heuristic flag: a known spin PC, OR one PC dominating a window with ENOUGH samples to
-  // mean something. The bare share test false-positives on bounded idle loops sampled over
+  // A parked CPU keeps its last PC. Short windows also give false positives over
   // just a frame or two (e.g. the find-first-set MMI loop 0x2d633c during menu nav).
-  const spin = SPIN_PCS.has(r.pc) || (frames >= 8 && r.share > 0.9);
+  const off = C.off();
+  const spin = !off && (SPIN_PCS.has(r.pc) || (frames >= 8 && r.share > 0.9));
   const top3 = Object.entries(r.hist).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([p,c])=>`0x${p}:${(c/frames*100|0)}%`).join(' ');
   const wstr = watch.length ? '  watch[' + watch.map((pc,i)=>`0x${pc.toString(16)}:+${r.wdelta[i]}`).join(' ') + ']' : '';
   const rmstr = ramwatch.length ? '  ram[' + ramwatch.map(a=>`0x${a.toString(16)}=${(C.ram(a)&0xff).toString(16)}`).join(' ') + `] chg=${ramChanges.length}` : '';
@@ -963,7 +947,7 @@ function step(label, fn, frames) {
   // Always poll for catches first — a RECOVERED reset never raises reset_request so the
   // existing rr-gated path would miss it. pollResetEvents prints one report per new catch.
   pollResetEvents(`key '${label}'`);
-  console.log(`${label.padEnd(16)} lcd=${String(C.lcdw()).padStart(6)} eeProg=${String(C.eeProg()).padStart(5)} pc=0x${(C.pc()>>>0).toString(16)} off=${C.off()} ${rr?'⟳RESET':spin?'⚠SPIN':'      '} [${top3}]${wstr}${rmstr}`);
+  console.log(`${label.padEnd(16)} lcd=${String(C.lcdw()).padStart(6)} eeProg=${String(C.eeProg()).padStart(5)} pc=0x${(C.pc()>>>0).toString(16)} off=${off} ${rr?'⟳RESET':spin?'⚠SPIN':'      '} [${top3}]${wstr}${rmstr}`);
   if (spin) console.log(backtrace());     // deep diag on a detected spin/crash
   // Honour a firmware reset request (e.g. end of a factory reset): warm-reboot (keep
   // flash+EEPROM, clear RAM, re-enter boot) and re-render the post-reboot screen.
@@ -1010,28 +994,24 @@ if (checkWave0) {
   console.log(`  CALIBRATED SETTLE default = ${settleCyc} cyc  [Task 2 default]`);
 
   // (b) Monotonicity probe — advance ≥0x20000000 (537M) cyc in coarse batches and
-  //     assert C.cycles() and C.step() are each non-decreasing every batch.
+  //     assert that C.cycles() and C.step() both advance in every batch.
   const MONO_TARGET = 0x20000000;       // 537M cyc — one rebase period of the raw counter
   const MONO_BATCH  = 10_000_000;
-  let prevCyc = C.cycles() >>> 0, prevStep = C.step() >>> 0;
+  let prevCyc = C.cycles(), prevStep = C.step();
   let cycMono = true, stepMono = true, cycStart = prevCyc, batches = 0;
-  while ((C.cycles() >>> 0) - cycStart < MONO_TARGET) {
+  while (prevCyc - cycStart < MONO_TARGET) {
     C.runCyc(MONO_BATCH);
-    const nowCyc = C.cycles() >>> 0, nowStep = C.step() >>> 0;
-    if (nowCyc < prevCyc)  cycMono  = false;
-    if (nowStep < prevStep) stepMono = false;
+    const nowCyc = C.cycles(), nowStep = C.step();
+    if (nowCyc <= prevCyc) cycMono = false;
+    if (nowStep <= prevStep) stepMono = false;
+    if (!cycMono || !stepMono) break;
     prevCyc = nowCyc; prevStep = nowStep; batches++;
   }
   console.log(`\n=== WAVE-0 MONOTONICITY (advanced ${batches} batches, ~${((C.cycles()-cycStart)/1e6).toFixed(0)}M cyc) ===`);
-  console.log(`  C.cycles(): ${cycMono ? 'MONOTONIC (non-decreasing)' : 'NON-MONOTONIC (rebases) — DO NOT use for cadence'}`);
-  console.log(`  C.step()  : ${stepMono ? 'MONOTONIC (non-decreasing)' : 'NON-MONOTONIC — unexpected'}`);
-  // Decision: prefer C.step() unconditionally (instruction count, structurally
-  // monotonic; the raw cycle counter is documented to rebase at 0x20000000 — a
-  // single-period probe cannot exclude a rebase at a later multiple).
-  const coord = stepMono ? 'C.step()' : (cycMono ? 'C.cycles()' : 'NONE');
-  console.log(`  CADENCE COORDINATE (chosen) = ${coord}  [Task 2 keys boundaries on this]`);
-
-  const ok = (coord !== 'NONE') && responded;
+  console.log(`  C.cycles(): ${cycMono ? 'MONOTONIC' : 'STALLED OR RESET'}`);
+  console.log(`  C.step()  : ${stepMono ? 'MONOTONIC' : 'STALLED OR RESET'}`);
+  const coord = stepMono ? 'C.step()' : 'NONE';
+  const ok = stepMono && cycMono && responded;
   console.log(`\nWAVE0-VERDICT: ${ok ? 'PASS' : 'FAIL'} — cadence=${coord}, control=${responded ? 'RESPONSIVE' : 'UNRESPONSIVE'}`);
   process.exit(ok ? 0 : 4);
 }
@@ -1100,7 +1080,8 @@ if (arm !== null) {
     let healthy = true, healthMsg = 'no reset; fb periodic/stable';
     let nextPress = pressFrom;
     let lastFbHash = fbHash(), fbSamples = 0, fbDistinct = new Set([lastFbHash]);
-    while ((C.step() >>> 0) < endProbeAt) {
+    while (C.step() < endProbeAt) {
+      const startStep = C.step();
       C.runCyc(pressBatch);
       // Baseline health: any firmware self-reset during the (arm A) idle invalidates
       // the "no response = input" attribution.
@@ -1109,10 +1090,15 @@ if (arm !== null) {
         console.log(`  ⚠ ARM ${armId} baseline NOT healthy: ${healthMsg}`);
         break;
       }
+      if (C.step() <= startStep) {
+        healthy = false;
+        healthMsg = `step counter stalled or reset at ${startStep}`;
+        break;
+      }
       // fb-stability sampling (coarse) — a healthy idle screen is stable or periodic
       // (e.g. a blinking clock), NOT churning wildly. Track distinct fb hashes.
       const h = fbHash(); if (h !== lastFbHash) { fbDistinct.add(h); lastFbHash = h; } fbSamples++;
-      if (armId === 'B' && (C.step() >>> 0) >= nextPress) {
+      if (armId === 'B' && C.step() >= nextPress) {
         const stepB = (C.step() / 1e9).toFixed(2);
         const row = measurePress(`armB_press_${stepB}B`, pressKey, settleCyc);
         rows.push(row);
@@ -1419,7 +1405,7 @@ if (replay) {
       const clockBase = rd32be(0x1114A4);
       const ccw = Array.from({length: 16}, (_, r) => C.ccw(r) >>> 0)
         .map((v, r) => v >>> 8 ? `${r.toString(16)}:${v >>> 8}/${(v & 0xff).toString(16)}` : null).filter(Boolean).join(',');
-      console.log(`  ${lbl}  emuMin≈${(C.cycles()/13e6/60).toFixed(2)}  rtcNow=${C.rtcNow()} raw=0x${(C.rtcRaw()>>>0).toString(16).padStart(8,'0')} writes=${C.rtcWrites()} wrPC=${hx(C.rtcWrPc())} wrLR=${hx(C.rtcWrLr())} ccw=[${ccw}]  RTC-MIN-edges=${C.rtcMin()}  CCmask=0x${(ccm&0xff).toString(16)}(INT5 ${ccm&0x20?'MASKED':'enabled'})  CClines=0x${(ccl&0xff).toString(16)} dispatchIdx=${dispatchIdx} clockValid=0x${clockValid.toString(16).padStart(2,'0')} clockMode=0x${clockMode.toString(16).padStart(2,'0')} cached=${hx(clockCached)} base=${hx(clockBase)}${hf?`  heapFails=${hf}`:''}  pc=0x${pc.toString(16)}${wc}`);
+      console.log(`  ${lbl}  emuMin≈${(C.cycles()/13e6/60).toFixed(2)}  rtcNow=${C.rtcNow()} raw=0x${(C.rtcRaw()>>>0).toString(16).padStart(8,'0')} writes=${C.rtcWrites()} wrPC=${hx(C.rtcWrPc())} ccw=[${ccw}]  RTC-MIN-edges=${C.rtcMin()}  CCmask=0x${(ccm&0xff).toString(16)}(INT5 ${ccm&0x20?'MASKED':'enabled'})  CClines=0x${(ccl&0xff).toString(16)} dispatchIdx=${dispatchIdx} clockValid=0x${clockValid.toString(16).padStart(2,'0')} clockMode=0x${clockMode.toString(16).padStart(2,'0')} cached=${hx(clockCached)} base=${hx(clockBase)}${hf?`  heapFails=${hf}`:''}  pc=0x${pc.toString(16)}${wc}`);
     }
     // Out-of-bounds PC. A SINGLE low-PC sample is NOT a crash: nav reads raw gprs[15], and a
     // normal exception entry parks it at a vector for one instruction (IRQ→0x1c, FIQ→0x20,
@@ -1621,6 +1607,7 @@ if (lcdlog && C.lcdlogW) {
 // without an LCD-stall trigger firing — still surfaces the last-N taken branches).
 writeEndOfRunReports({ C, ...diagnosticOptions, outDir, hx }, dumpWedge);
 mu4.report(M);
+irda.finish();
 if (eeOut) saveEeprom(M, C, eeOut, 'final');
 if (leakTrace && C.acallN) {
   const an = C.acallN() >>> 0, arows = [];

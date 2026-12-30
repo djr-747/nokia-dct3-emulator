@@ -1,3 +1,5 @@
+#include "test_gsm_call_epoch.h"
+
 /* A real CHREL has aired. The final DISC/UA exchange may never arrive.
  * The BTS must retire its old bearer without inventing a mobile reply. */
 typedef struct MoReleaseTimerFixture {
@@ -148,23 +150,24 @@ static void test_mo_release_silence_timer(const GsmMoCallP1Adapter *released)
         mo_timer_restore(&a, &f);
     }
 
-    /* A changed BTS epoch or assignment belongs to another radio owner.
-     * The old logical tail can finish, preserving that new radio bytewise. */
-    for (unsigned changed = 0; changed < 2u; ++changed) {
+    for (unsigned i = 0; i < sizeof call_epochs / sizeof call_epochs[0]; i++) {
+        const struct CallEpochCase *test = &call_epochs[i];
         f = mo_timer_begin(&a, released);
-        if (changed) {
-            ++a.rf->bts.assignment_generation;
-            ++a.rf->radio.rx_assignment.generation;
-        } else {
-            ++a.rf->bts.epoch;
-            ++a.rf->radio.rx_assignment.config_epoch;
-        }
+        vary_call_epoch(a.rf, test);
         GsmBtsRxAssignment newer = a.rf->radio.rx_assignment;
+        uint64_t start = a.release_guard_since_cycle;
+        a.rf->bts.clock.cycle += 13000000u;
+        e = mo_timer_disc(&a);
+        (void)gsm_mo_call_p1_service_event(&a, &e);
+        assert(a.release_guard_since_cycle ==
+               (test->may_restart ? a.rf->bts.clock.cycle : start));
         a.rf->bts.clock.cycle += 5u * 13000000u;
         (void)gsm_mo_call_p1_service_tick(&a);
         mo_timer_released(&a);
-        assert(rx_clear_calls == f.retired &&
-               !memcmp(&newer, &a.rf->radio.rx_assignment, sizeof newer));
+        if (!test->may_restart) {
+            assert(rx_clear_calls == f.retired);
+            assert(!memcmp(&newer, &a.rf->radio.rx_assignment, sizeof newer));
+        }
         mo_timer_restore(&a, &f);
     }
 

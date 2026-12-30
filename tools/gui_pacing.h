@@ -4,6 +4,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* One 60 Hz frame at the handset's 13 MHz clock, rounded to a cycle. */
+enum { GUI_FRAME_CYCLES = 216667 };
+
+/* Cable service can force presentation before a frame is due. Keep that
+ * deadline. For a late frame, skip missed periods without shifting phase. */
+static inline uint64_t gui_next_frame_deadline(uint64_t due, uint64_t now)
+{
+    if (now < due) return due;
+    uint64_t remaining = GUI_FRAME_CYCLES - (now - due) % GUI_FRAME_CYCLES;
+    return remaining > UINT64_MAX - now ? UINT64_MAX : now + remaining;
+}
+
 typedef struct {
     uint64_t guest;
     uint32_t wall;

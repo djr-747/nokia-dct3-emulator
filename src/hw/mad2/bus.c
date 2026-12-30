@@ -5,47 +5,46 @@
 #include "machine/machine.h" // Dct3Machine / MachineDiag ownership (10A)
 #include "machine/dsp_domain.h" // gated-frontier sync for DSP transactions
 #include "dsp/host/dsp_hpi.h"
-#include "dsp/mdi/mdi_trace.h" // origin tags for the unified doorbell lines
 #include "hw/mad2/mmio.h"
 #include "hw/sim/sim.h"
 #include "host/audio.h"     // emu_audio_render — flush the buzzer voice on register writes
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
-/* M7.read at CFG=25h. The last observed transmit sample was at
- * 85 clocks, the first receive sample at 112. The byte arrived after
- * 193 and by 219. Fit two equal intervals of nine 12-clock periods.
- * The early port released the select between clocks 9 and 18 after
- * reading. The fit uses the measured ARM bus and GENSIO together. */
-enum { GENSIO_PERIODS_PER_PHASE = 9 };
+#include "bus_internal.h"
 
-void gensio_advance(GensioState *port, CcontState *cc, const RtcState *rtc,
-                    uint8_t rx_ready, uint64_t now, int *verbose)
+static uint32_t read_ram(RegisterAudit *audit, uint32_t pc, uint32_t addr, uint32_t value)
 {
-    if (now < port->deadline) return;
-    if (port->status == GENSIO_TX) {
-        port->status = GENSIO_RX;
-        port->deadline += GENSIO_PERIODS_PER_PHASE * port->period;
-        if (now < port->deadline) return;
-    }
-    if (port->status == GENSIO_RX) {
-        port->data = ccont_read(cc, rtc, port->deadline, port->command_pc, verbose);
-        port->status = rx_ready ? rx_ready : GENSIO_READY;
-    } else if (port->status == GENSIO_DRAIN) {
-        port->status = GENSIO_IDLE;
-    }
-    port->deadline = 0;
+    (void)audit;
+    (void)pc;
+    (void)addr;
+    return value;
 }
 
-#include "bus_internal.h"
+static void write_ram(RegisterAudit *audit, uint32_t pc, uint32_t addr, uint32_t value)
+{
+    (void)audit;
+    (void)pc;
+    (void)addr;
+    (void)value;
+}
+
+void mad2_display_write(DisplayState *display, bool data, int size, uint32_t value)
+{
+    (void)size;
+    if (data) lcd_data(display, (uint8_t)value);
+    else lcd_command(display, (uint8_t)value);
+}
+
+RegisterPorts mad2_register_ports(void)
+{
+    return (RegisterPorts){read_ram, write_ram, mad2_display_write};
+}
 
 uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram_value) {
     Dct3Machine* mach = (Dct3Machine*)ctx;   // hook ctx is the owning machine (10A-5)
     Mad2* m = &mach->mad2;
-    MachineDiag *dg = &mach->diag;
-    m->cur_io_pc = pc;   // attribute CCONT reg-0x0E reads to the ISR
     if (addr >= m->model->mem.flash_base &&
         addr < m->model->mem.flash_base + m->model->mem.flash_size)
         return flash_read(&m->flash, m->mem, m->mem_mask, addr, size, ram_value);
@@ -89,8 +88,11 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
         uint32_t off = addr - MMIO_BASE;
         if (off == (serial->status ? serial->status : IO_GENSIO_STATUS))
             return m->gensio.status;
-        if (off == (serial->ccont_r ? serial->ccont_r : IO_GENSIO_CCONT_R))
-            return gensio_consume(&m->gensio, m->rtc_mono);
+        if (off == (serial->ccont_r ? serial->ccont_r : IO_GENSIO_CCONT_R)) {
+            uint8_t data = gensio_consume(&m->gensio, m->rtc_mono);
+            peripheral_schedule(&m->peripherals, m->gensio.deadline);
+            return data;
+        }
         // Keypad COLUMN read — port is profile DATA (MAD2 0x2A / serial-bus 0x30; 0 -> 0x2A).
         uint8_t kp_col = m->model->keypad.col_port ? m->model->keypad.col_port : 0x2A;
         if ((addr - MMIO_BASE) == kp_col) { m->keypad.reads++; return kbd_cols(&m->keypad); }
@@ -101,7 +103,7 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
                 if (revision) return revision;
                 break;
             }
-            case 0x01: return m->reset_ctrl;             // MCU reset ctrl: bit0 powerup latch
+            case 0x01: return m->reset_ctrl;             // MCU reset control and cause
             case 0x02:                                   // DSP reset control
                 // Once the firmware releases the DSP (sets bit0, RMW at 0x2BAE22), real HW
                 // brings the DSP up and asserts its clock/ready/API status bits — 3310 reads
@@ -189,18 +191,10 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
                 return timer_read(m->t0.dest, addr, size);
             case IO_SLEEP_CTR + 2: case IO_SLEEP_CTR + 3:
                 return timer_read(0x7fffu, addr, size);
-            case IO_CTSI_WDT: return m->wdt.reg;          // watchdog CTSI shadow readback
+            case IO_CTSI_WDT: return wdt_read_mad(&m->wdt, m->rtc_mono);
             case IO_PUP_FIQ8: return m->fiq8_ctrl;        // centisecond activity
             default:
-                // log fall-through MMIO reads (no explicit handler).
-                // Per-offset counter; dump via mad2_mmio_audit_dump from boot_trace.
-                if (getenv("MMIOAUDIT")) {
-                    uint8_t o = (uint8_t)(addr - MMIO_BASE);
-                    dg->mmio_audit_r[o]++;
-                    if (dg->mmio_audit_r[o] == 1)
-                        dg->mmio_audit_first_pc[o] = pc & 0xFFFFFFu;
-                }
-                break;                                    // other regs: RAM-backed
+                return m->ports.read_ram(&mach->bus.audit, pc, addr, ram_value);
         }
     }
     return ram_value;
@@ -210,43 +204,12 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
     Dct3Machine* mach = (Dct3Machine*)ctx;   // hook ctx is the owning machine (10A-5)
     Mad2* m = &mach->mad2;
     MachineDiag *dg = &mach->diag;
-    m->cur_io_pc = pc;
-    // MDILOG records DSPINT/AUDIOPATH doorbells; MDI ring traffic uses the unified observer.
-    {
-        static int mdilog = -1;
-        if (mdilog < 0) mdilog = getenv("MDILOG") ? 1 : 0;
-        if (mdilog && (addr == 0x00020002u || addr == 0x000100E0u)) {
-            char og[80]; mdi_trace_origin_fields(og, sizeof og);
-            printf("[mdi] mcu doorbell %s addr=0x%05X val=0x%04X pc=0x%06X step=%llu mcu=%llu %s\n",
-                   addr == 0x00020002u ? "DSPINT" : "AUDIOPATH",
-                   addr, value & 0xFFFFu, pc & 0xFFFFFFu,
-                   (unsigned long long)m->dsp_steps,
-                   (unsigned long long)m->mcu_steps, og);
-        }
-    }
-    // Count the same DSPIF strobes that reach the backend.
-    {
-        static int dspiflog = -1; static unsigned long long dn = 0, dint = 0;
-        if (dspiflog < 0) dspiflog = getenv("DSPIF_LOG") ? 1 : 0;
-        if (dspiflog && addr >= 0x00030000u && addr <= 0x00030001u) {
-            uint16_t v16 = size == 1 ? (uint8_t)value : (uint16_t)value;
-            int apimode = (v16 >> 1) & 1;
-            int dspint = dsp_hpi_dspint_asserted(addr, size, value);
-            if (dspint) dint++;
-            uint32_t hp = m->fw.mdircv_head & m->mem_mask, tp = m->fw.mdircv_tail & m->mem_mask;
-            unsigned head = m->mem ? ((m->mem[hp] << 8) | m->mem[hp + 1]) : 0;
-            unsigned tail = m->mem ? ((m->mem[tp] << 8) | m->mem[tp + 1]) : 0;
-            if (dn < 60 || (dn & 0xFF) == 0)
-                printf("[dspif] wr#%llu DSPINT-edges=%llu  [%05X]=%04X API=%d INT=%d  mdircv head=0x%02X tail=0x%02X @mono=%llu pc=%06X\n",
-                       (unsigned long long)dn, (unsigned long long)dint, addr, v16, apimode, dspint,
-                       head & 0xFF, tail & 0xFF, (unsigned long long)m->rtc_mono, pc & 0xFFFFFFu);
-            dn++;
-        }
-    }
     if (addr >= m->model->mem.flash_base &&
         addr < m->model->mem.flash_base + m->model->mem.flash_size) {
         flash_advance_to(&m->flash, m->mem, m->mem_mask, m->rtc_mono);
-        flash_write(&m->flash, m->mem, m->mem_mask, addr, value, size); return;
+        flash_write(&m->flash, m->mem, m->mem_mask, addr, value, size);
+        peripheral_schedule(&m->peripherals, m->flash.deadline);
+        return;
     }
     // dbgcon — emulator-only developer console (mad2.h DCT3_DBGCON_*): render writes on
     // the host console. Checked before the DSP/bus hooks so no backend can shadow it.
@@ -296,13 +259,7 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             flash_set_vpp(&m->flash, m->mem, m->mem_mask, m->rtc_mono,
                 (value & m->model->flash_pins.vpp_mask) == m->model->flash_pins.vpp_mask);
         if (off == m->model->lcd.io_data || off == m->model->lcd.io_cmd) {
-            int is_data = (off == m->model->lcd.io_data);
-            if (m->lcdlog_on)
-                m->lcdlog[m->lcdlog_w++ % LCDLOG_N] =
-                    (uint16_t)((value & 0xFF) | (is_data ? 0x100 : 0) |
-                               ((size == 2 ? 1u : size == 4 ? 2u : 0u) << 9));
-            if (is_data) lcd_data(&m->display, (uint8_t)value);
-            else         lcd_command(&m->display, (uint8_t)value);
+            m->ports.display(&m->display, off == m->model->lcd.io_data, size, value);
             return;
         }
         uint8_t ccont_wp = m->model->gensio.ccont_w ? m->model->gensio.ccont_w : IO_GENSIO_CCONT_W;
@@ -320,7 +277,7 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             if (port->status == GENSIO_TX || port->status == GENSIO_RX)
                 return;
             const bool read = !m->ccont.have_addr && (value & 4u);
-            machine_write_ccont_serial(mach, (uint8_t)value);
+            m->ccont_serial->write(mach, pc, (uint8_t)value);
             if (read) {
                 port->command_pc = pc;
                 /* Only the fitted clock and matching BusC establish the
@@ -332,11 +289,12 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
                 if (port->period) {
                     port->status = GENSIO_TX;
                     port->deadline = m->rtc_mono + GENSIO_PERIODS_PER_PHASE * port->period;
+                    peripheral_schedule(&m->peripherals, port->deadline);
                 } else {
                     port->status = GENSIO_RX;
                     port->deadline = m->rtc_mono;
                     gensio_advance(port, &m->ccont, &m->rtc, m->model->gensio.rx_ready,
-                                   m->rtc_mono, &m->verbose);
+                                   m->rtc_mono, m->ccont_serial);
                 }
             }
             return;
@@ -352,12 +310,11 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
     }
     switch (addr - MMIO_BASE) {
         case 0x01:                                              // MCU reset ctrl
-            // bit2 = software reset/reboot request: every firmware reset path bl's the
-            // universal reboot fn (3310 v5.79 = 0x2EEBAE) with a reason in r0; that fn
-            // persists the reason byte to RAM at m->fw.reboot_reason, writes [0x20001]|=4,
-            // then spins at `b .`. A rising bit-2 edge is the hardware reset request;
-            // host recovery policy must never redirect CPU execution around this edge.
-            if (((uint8_t)value & 0x04) && !(m->reset_ctrl & 0x04)) {
+            // A read/modify/write can request another reset with the
+            // previous software cause still set. Suppress only a repeated
+            // assertion of the same pending command.
+            if (((uint8_t)value & MAD2_RESET_SOFTWARE) &&
+                (!(m->reset_ctrl & MAD2_RESET_SOFTWARE) || !m->reset_request)) {
                 uint32_t mask = m->mem_mask ? m->mem_mask : 0x00FFFFFFu;
                 uint8_t reason = 0;
                 if (m->fw.reboot_reason && m->mem) {
@@ -397,7 +354,7 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
                     source = "lr-return-context";
                 }
                 // Recovery metadata remains diagnostic only. Never rewrite PC/SP/CPSR.
-                m->reset_request = 1;
+                m->reset_request = MAD2_RESET_SOFTWARE;
                 fprintf(stderr,
                         "[reset] CATCH reason=%u (#%llu) WARM-RESET REQUESTED\n",
                         (unsigned)reason,
@@ -415,19 +372,10 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             }
             m->reset_ctrl = (uint8_t)value;
             break;
-        case IO_CTSI_WDT:   // CTSI watchdog shadow: ccont_reset_wdt writes 0x31 (kick),
-            // ccont_poweroff writes 0x00 (clean power-off). Feed the dog / latch power-off.
-            // Service-mode: a WDT=0 write is logged but doesn't latch power_off, so the
-            // emulator keeps running and the engineer can fault-find a live device.
-            wdt_kick(&m->wdt, m->rtc_mono, (uint8_t)value, /*cc=*/0);
-            if ((uint8_t)value == 0x00) {
-                if (m->wdt.service_mode) {
-                    m->wdt.inhibited_count++;
-                    if (m->verbose > 0) { m->verbose--; printf("    [wdt] CTSI WDT=0 inhibited by service mode (#%llu)\n", (unsigned long long)m->wdt.inhibited_count); }
-                } else {
-                    m->power_off = 1;
-                }
-            }
+        case IO_CTSI_WDT:
+            wdt_write_mad(&m->wdt, m->rtc_mono, (uint8_t)value);
+            peripheral_schedule(&m->peripherals, m->wdt.deadline_cyc);
+            if (m->wdt.tripped) m->reset_request = MAD2_RESET_WATCHDOG;
             break;
         case IO_PUP_FIQ8: {
             /* EN starts the 100 Hz clock. MSK gates delivery only. ACT
@@ -436,8 +384,10 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             m->fiq8_ctrl = (uint8_t)((value & ~2u) | pending);
             if (!(value & 1u))
                 m->fiq8_next_cyc = 0;
-            else if (!m->fiq8_next_cyc)
+            else if (!m->fiq8_next_cyc) {
                 m->fiq8_next_cyc = m->rtc_mono + MAD2_ACTIVITY_PERIOD;
+                peripheral_schedule(&m->peripherals, m->fiq8_next_cyc);
+            }
             break;
         }
         case 0x18:
@@ -446,6 +396,7 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
         case 0x1A:   // MBUS TX data: load byte; loading clears TX-empty, and the byte
             // completes asynchronously at its monotonic deadline -> TX-empty/FIQ2.
             mbus_tx_latch(&m->mbus, (uint8_t)value, m->rtc_mono, &m->fiq_pending);
+            peripheral_schedule(&m->peripherals, mbus_next_wake(&m->mbus));
             break;
         case 0x15: {  // PUP control: bit5 = buzzer enable, bit4 = vibra enable
             if (!mach->buzzer_control_sink)
@@ -554,8 +505,10 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             uint8_t written = (uint8_t)(size == 2 ? value >> 8 : value);
             uint8_t cleared = (uint8_t)(m->fiq_pending & written);
             m->fiq_pending &= (uint8_t)~written;
-            if (cleared & 0x10u)
+            if (cleared & 0x10u) {
                 ctsi_t0_rearm(&m->t0, m->rtc_mono, true);
+                peripheral_limit(&m->peripherals, m->t0.sample);
+            }
             /* A strobe can post a request even with no pending bit to clear. */
             const DspOps* d = machine_active_dsp(mach);
             if (d && d->fiq_ack) {
@@ -590,6 +543,7 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
         }
         case IO_T0_DIV:
             ctsi_t0_write_div(&m->t0, m->rtc_mono, (uint8_t)value);
+            peripheral_limit(&m->peripherals, m->t0.reload);
             break;
         case IO_T0_DEST: case IO_T0_DEST + 1:
             if (size == 1)
@@ -601,8 +555,10 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             if (size == 2 && !(addr & 1u) &&
                 io_interval(m->model->board.timing, m->mem, m->mem_mask)) {
                 m->t0.dest_pending = 1;
+                peripheral_limit(&m->peripherals, m->rtc_mono);
             } else {
                 ctsi_t0_commit_dest(&m->t0, m->rtc_mono, &m->fiq_pending);
+                peripheral_limit(&m->peripherals, m->t0.sample);
             }
             break;
         case IO_PUP_GENOUT:
@@ -613,15 +569,7 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
             }
             /* fall through */
         default:
-            // log fall-through MMIO writes (no explicit handler).
-            if (getenv("MMIOAUDIT")) {
-                uint8_t o = (uint8_t)(addr - MMIO_BASE);
-                dg->mmio_audit_w[o]++;
-                if (dg->mmio_audit_w[o] == 1) {
-                    dg->mmio_audit_first_pc_w[o] = pc & 0xFFFFFFu;
-                    dg->mmio_audit_first_val_w[o] = (uint8_t)value;
-                }
-            }
+            m->ports.write_ram(&mach->bus.audit, pc, addr, value);
             break;
     }
 }

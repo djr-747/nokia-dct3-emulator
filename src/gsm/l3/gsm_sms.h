@@ -188,6 +188,9 @@ typedef struct GsmSmsSubmit {
     uint8_t udh[GSM_SMS_MAX_UDH_BYTES];
 } GsmSmsSubmit;
 
+/* Format a numeric TP-DA with a leading '+' for international numbers.
+ * The output includes a terminator and remains untouched on failure. */
+int gsm_sms_submit_destination(const GsmSmsSubmit *sms, char *out, size_t out_cap);
 int gsm_sms_submit_encode(const GsmSmsSubmit *sms, uint8_t *out,
                           size_t out_cap, size_t *out_len);
 int gsm_sms_submit_decode(const uint8_t *in, size_t in_len,

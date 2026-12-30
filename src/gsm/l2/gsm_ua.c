@@ -74,10 +74,9 @@ int gsm_ua_lu_request_valid(const uint8_t sabm[GSM_UA_L2_BYTES])
         sabm[3] != 0x05u || sabm[4] != 0x08u ||
         (sabm[11] != 0x23u && sabm[11] != 0x33u &&
          sabm[11] != 0x20u && sabm[11] != 0x30u) ||
-        sabm[12] != 0x08u ||
-        sabm[21] != 0x2Bu || sabm[22] != 0x2Bu)
+        sabm[12] != 0x08u)
         return 0;
-    return 1;
+    return gsm_ua_fill_tail_valid(sabm, 21u);
 }
 
 int gsm_ua_build_lu_accept(const uint8_t sabm[GSM_UA_L2_BYTES],
@@ -106,11 +105,7 @@ int gsm_ua_rr_ack_nr_valid(const uint8_t rr[GSM_UA_L2_BYTES], unsigned nr)
     if (!rr || nr >= 8u || rr[0] != 0x03u ||
         rr[1] != ((nr << 5) | 1u) || rr[2] != 0x01u)
         return 0;
-    for (unsigned i = 3u; i < GSM_UA_L2_BYTES; ++i) {
-        if (rr[i] != 0x2Bu)
-            return 0;
-    }
-    return 1;
+    return gsm_ua_fill_tail_valid(rr, 3u);
 }
 
 int gsm_ua_rr_ack_valid(const uint8_t rr[GSM_UA_L2_BYTES])
@@ -159,11 +154,7 @@ int gsm_ua_tmsi_realloc_cmd_valid(const uint8_t cmd[GSM_UA_L2_BYTES])
         cmd[3] != 0x05u || cmd[4] != 0x1Au ||
         cmd[10] != 0x05u || cmd[11] != 0xF4u)
         return 0;
-    for (unsigned i = 16u; i < GSM_UA_L2_BYTES; ++i) {
-        if (cmd[i] != 0x2Bu)
-            return 0;
-    }
-    return 1;
+    return gsm_ua_fill_tail_valid(cmd, 16u);
 }
 
 int gsm_ua_build_ciphering_mode_cmd(uint8_t cmd[GSM_UA_L2_BYTES])
@@ -198,11 +189,7 @@ int gsm_ua_ciphering_mode_cmd_valid(const uint8_t cmd[GSM_UA_L2_BYTES])
         cmd[2] != (uint8_t)((3u << 2) | 0x01u) ||
         cmd[3] != 0x05u || cmd[4] != 0x35u || cmd[5] != 0x00u)
         return 0;
-    for (unsigned i = 6u; i < GSM_UA_L2_BYTES; ++i) {
-        if (cmd[i] != 0x2Bu)
-            return 0;
-    }
-    return 1;
+    return gsm_ua_fill_tail_valid(cmd, 6u);
 }
 
 int gsm_ua_ciphering_complete_valid(const uint8_t ul[GSM_UA_L2_BYTES])
@@ -211,11 +198,14 @@ int gsm_ua_ciphering_complete_valid(const uint8_t ul[GSM_UA_L2_BYTES])
         ul[2] != (uint8_t)((2u << 2) | 0x01u) ||
         ul[3] != 0x05u || ul[4] != 0x36u)
         return 0;
-    for (unsigned i = 5u; i < GSM_UA_L2_BYTES; ++i) {
-        if (ul[i] != 0x2Bu)
-            return 0;
-    }
-    return 1;
+    return gsm_ua_fill_tail_valid(ul, 5u);
+}
+
+int gsm_ua_sms_ciphering_complete_valid(const uint8_t ul[GSM_UA_L2_BYTES])
+{
+    return ul && ul[0] == 0x01u && (ul[1] & 0xEFu) == 0x20u &&
+           ul[2] == 0x09u && ul[3] == 0x06u && ul[4] == 0x32u &&
+           gsm_ua_fill_tail_valid(ul, 5u);
 }
 
 int gsm_ua_tmsi_complete_valid(const uint8_t ul[GSM_UA_L2_BYTES])
@@ -224,11 +214,7 @@ int gsm_ua_tmsi_complete_valid(const uint8_t ul[GSM_UA_L2_BYTES])
         ul[2] != (uint8_t)((2u << 2) | 0x01u) ||
         ul[3] != 0x05u || ul[4] != 0x1Bu)
         return 0;
-    for (unsigned i = 5u; i < GSM_UA_L2_BYTES; ++i) {
-        if (ul[i] != 0x2Bu)
-            return 0;
-    }
-    return 1;
+    return gsm_ua_fill_tail_valid(ul, 5u);
 }
 
 int gsm_ua_rr_release_ack_valid(const uint8_t rr[GSM_UA_L2_BYTES])
@@ -241,11 +227,7 @@ int gsm_ua_disc_valid(const uint8_t disc[GSM_UA_L2_BYTES])
     if (!disc || disc[0] != 0x01u || disc[1] != 0x53u ||
         disc[2] != 0x01u)
         return 0;
-    for (unsigned i = 3u; i < GSM_UA_L2_BYTES; ++i) {
-        if (disc[i] != 0x2Bu)
-            return 0;
-    }
-    return 1;
+    return gsm_ua_fill_tail_valid(disc, 3u);
 }
 
 int gsm_ua_build_disc_ua(uint8_t ua[GSM_UA_L2_BYTES])

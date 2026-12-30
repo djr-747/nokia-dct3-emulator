@@ -18,7 +18,7 @@ static void handset_rp_ack(uint8_t f[23], uint8_t ns, uint8_t nr,
                            uint8_t ti, uint8_t mr)
 {
     uint8_t rp[2], cp[8]; size_t n, cn;
-    GsmSmsRpAck a = { 0x02, mr };
+    GsmSmsRpAck a = { .mti = 0x02u, .mr = mr };
     assert(gsm_sms_rp_ack_encode(&a, rp, sizeof rp, &n) == GSM_SMS_OK);
     assert(gsm_sms_cp_data_encode(ti, rp, n, cp, sizeof cp, &cn) == GSM_SMS_OK);
     memset(f, 0x2b, 23); f[0] = 0x0d;
@@ -29,7 +29,9 @@ static void handset_rp_ack(uint8_t f[23], uint8_t ns, uint8_t nr,
 static void handset_rp_error(uint8_t f[23],uint8_t ns,uint8_t nr,
                               uint8_t ti,uint8_t mr,uint8_t cause)
 {
-    GsmSmsRpError error={0x04u,mr,cause}; uint8_t rp[4],cp[10]; size_t n,cn;
+    GsmSmsRpError error = { .mti = 0x04u, .mr = mr, .cause = cause };
+    uint8_t rp[4], cp[10];
+    size_t n, cn;
     assert(gsm_sms_rp_error_encode(&error,rp,sizeof rp,&n)==GSM_SMS_OK);
     assert(gsm_sms_cp_data_encode(ti,rp,n,cp,sizeof cp,&cn)==GSM_SMS_OK);
     memset(f,0x2b,23u); f[0]=0x0du;

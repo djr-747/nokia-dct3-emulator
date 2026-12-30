@@ -2,8 +2,8 @@
 """Architecture guard checker core (Unit 1).
 
 Classifies every tracked .c/.h into exactly one component and enforces
-direct-include rules (declared exports + private headers). Standard library
-only, no firmware or build tree needed.
+direct include rules for visibility and dependency direction.
+Uses the standard library. No firmware or build tree is needed.
 
 Usage:
   python3 tools/check_architecture.py                 # check, exit 1 on violation
@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import posixpath
 import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import architecture_dsp
+import architecture_includes
 import rf_block_deadline_owner as rf_deadline
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
@@ -44,8 +45,6 @@ DEBT_STATUSES = frozenset({"active", "quarantined", "transferred"})
 
 SOURCE_SUFFIXES = (".c", ".h", ".inc")
 
-INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"\n]+)"')
-
 # Plan rule 7: full-line comments never count as identifier/call violations.
 # A comment line is a line whose first non-blank characters start a comment:
 # `//...` or a `*`-continuation of a block comment.
@@ -53,12 +52,7 @@ COMMENT_LINE_RE = re.compile(r'^\s*(//|\*)')
 
 DSP_OPS_DEF_RE = re.compile(r'typedef\s+struct\s+DspOps\s*\{')
 
-# Raw radio-field access: the executable HLE quarantine semantic behind
-# DEBT-DSP-001-HLE (baseline 41 = match count on the Unit 0 tree).
-HLE_RAW_RF_PATTERNS = (r'\brf\s*->', r'radio\.rf')
-
-# Owner reachability: the executable C54x ratchet behind DEBT-DSP-002
-# (baseline 75 = count of non-comment lines matching on the Unit 0 tree).
+# DEBT-DSP-002 counts C54x lines naming machine owners.
 C54X_OWNER_PATTERNS = (r'\bMad2\b', r'\bDct3Machine\b', r'\bmachine_from_mad2\w*')
 
 # DspOps vtable prohibitions (checked on the comment/string-stripped body):
@@ -148,6 +142,17 @@ RULES: dict[str, Rule] = {
             "add the header to that component's exports in "
             "mk/architecture.json (dedicated decision work piece).",
     ),
+    "include-direction": Rule(
+        about="An exported header may be included across components only "
+              "in a declared direction or by an exact recorded consumer.",
+        fix="Use an existing component interface. Review new dependency "
+            "directions separately in mk/architecture.json.",
+    ),
+    "include-direction-stale": Rule(
+        about="An include exception must still match a direct dependency.",
+        fix="Remove the unused pair and lower its baseline in "
+            "mk/architecture-debt.json. Delete an empty record.",
+    ),
     "include-private": Rule(
         about="A *_internal.h header (or otherwise private header) may be "
               "included only by files of its owner component.",
@@ -191,10 +196,13 @@ RULES: dict[str, Rule] = {
             "project machine state at the composition edge instead of "
             "passing owners through the vtable.",
     ),
+    "dsp-machine-adapter": Rule(
+        about="HLE engines and DSP contracts may mention Mad2 only at named compatibility entry points.",
+        fix="Pass the engine state and required inputs through a narrow interface.",
+    ),
     "hle-raw-rf-quarantine": Rule(
-        about="dsp-hle files contain only DEBT-DSP-001-HLE worth of raw "
-              "radio-field access (rf-> dereferences + radio.rf "
-              "projections). New consumers must use normalized radio events.",
+        about="HLE engines cannot name CobbaRfState, project the raw RF "
+              "port or dereference a raw RF pointer.",
         fix="Consume a normalized DspRadioEvent or add an operation to "
             "DspRadioPort instead of touching raw radio fields.",
     ),
@@ -263,12 +271,9 @@ RULES: dict[str, Rule] = {
         fix="Move the environment/process/file/logging need out of the "
             "protocol package into an adapter or the application edge.",
     ),
-    "raw-cobba-rf-reference": Rule(
-        about="The whole-CobbaRfState radio port exists only in "
-              "dsp_services.h (DEBT-DSP-001); HLE consumers are quarantined "
-              "separately.",
-        fix="Do not reference CobbaRfState outside dsp_services.h; HLE "
-            "must consume normalized radio events.",
+    "dsp-radio-boundary": Rule(
+        about="The DSP radio endpoint belongs to the hardware owner.",
+        fix="Use a DspRadioPort operation or a binding identity check.",
     ),
     "split-brain-pcm-callback": Rule(
         about="pcm_source/pcm_sink callbacks live only at the listed audio "
@@ -476,10 +481,8 @@ def validate_arch_manifest(data: object, chk: Checker) -> list[dict] | None:
 
 
 def validate_debt_manifest(data: object, chk: Checker) -> list[dict] | None:
-    # Structural validation only (Unit 1). Debt `rule` values name Unit 2-3
-    # rules and are NOT cross-checked against RULES; debt `owner` is a
-    # team/area name, not a component id. Count/tightening semantics are
-    # Unit 3.
+    # Include debt names its consuming component. Count-based debts may
+    # name a team and are checked by the separate count engine.
     if not isinstance(data, dict) or set(data.keys()) != {"debts"}:
         chk.add("manifest", "manifest-debt-invalid", str(DEBT_MANIFEST), 0,
                 "top-level keys must be exactly {\"debts\"}")
@@ -491,6 +494,7 @@ def validate_debt_manifest(data: object, chk: Checker) -> list[dict] | None:
         return None
     seen: set[str] = set()
     ok = True
+    include_owners = set()
     for i, debt in enumerate(raw):
         where = f"{DEBT_MANIFEST} debts[{i}]"
         if not isinstance(debt, dict) or set(debt.keys()) != set(DEBT_KEYS):
@@ -515,7 +519,7 @@ def validate_debt_manifest(data: object, chk: Checker) -> list[dict] | None:
                 chk.add("manifest", "manifest-debt-invalid", str(DEBT_MANIFEST), 0,
                         f"{where} ({did}): {key!r} must be a non-empty string")
                 ok = False
-        if debt.get("status") not in DEBT_STATUSES:
+        if not isinstance(debt.get("status"), str) or debt["status"] not in DEBT_STATUSES:
             chk.add("manifest", "manifest-debt-invalid", str(DEBT_MANIFEST), 0,
                     f"{where} ({did}): \"status\" must be one of "
                     f"{sorted(DEBT_STATUSES)}")
@@ -526,6 +530,20 @@ def validate_debt_manifest(data: object, chk: Checker) -> list[dict] | None:
                     f"{where} ({did}): \"baseline\" must be an int >= 0")
             ok = False
         scope = debt.get("scope")
+        if debt.get("rule") == "include-direction":
+            owner = debt["owner"]
+            if not architecture_includes.valid_scope(scope, base):
+                chk.add("manifest", "manifest-debt-invalid", str(DEBT_MANIFEST), 0,
+                        f"{where} ({did}): expected one unique, literal "
+                        "[source, header] pair per baseline entry")
+                ok = False
+            if isinstance(owner, str):
+                if owner in include_owners:
+                    chk.add("manifest", "manifest-debt-invalid", str(DEBT_MANIFEST), 0,
+                            f"{where} ({did}): duplicate include owner {owner!r}")
+                    ok = False
+                include_owners.add(owner)
+            continue
         if (not isinstance(scope, list) or not scope
                 or not all(isinstance(s, str) and s for s in scope)):
             chk.add("manifest", "manifest-debt-invalid", str(DEBT_MANIFEST), 0,
@@ -565,57 +583,13 @@ def tracked_sources(root: Path, chk: Checker) -> list[str] | None:
     return files
 
 
-def build_ownership(components: list[dict]) -> dict[str, object]:
-    patterns = {c["id"]: [glob_to_regex(p) for p in c["paths"]]
-                for c in components}
-    export_owner: dict[str, str] = {}
-    for c in components:
-        for header in c["exports"]:
-            export_owner.setdefault(header, c["id"])
-    return {"patterns": patterns, "exports": export_owner}
+def build_ownership(components: list[dict]) -> dict[str, list[re.Pattern[str]]]:
+    return {c["id"]: [glob_to_regex(p) for p in c["paths"]] for c in components}
 
 
 def owners_of(path: str, patterns: dict[str, list[re.Pattern[str]]]) -> list[str]:
     return sorted(cid for cid, rxs in patterns.items()
                   if any(rx.match(path) for rx in rxs))
-
-
-def is_private(header: str, owner_exports: dict[str, list[str]],
-               owner: str) -> bool:
-    # A *_internal.h header is private unless the manifest explicitly exports
-    # it (exports list is authoritative; e.g. a transitional interior header
-    # blessed during the Unit 0 census). "Otherwise private" headers are a
-    # Unit 2-3 manifest extension; until then every non-exported header is
-    # already covered by include-exports.
-    return (posixpath.basename(header).endswith("_internal.h")
-            and header not in owner_exports.get(owner, []))
-
-
-def resolve_include(includer: str, inc: str, tracked: set[str],
-                    by_basename: dict[str, list[str]]) -> tuple[str | None,
-                                                              list[str]]:
-    """Resolve a quoted include to one tracked .c/.h path.
-
-    Order: same-dir join, repo-relative path, -I-style trailing suffix,
-    bare basename. Returns (resolved, candidates) with resolved None when
-    there is nothing to choose or the choice is genuinely ambiguous.
-    """
-    parent = posixpath.dirname(includer)
-    same_dir = posixpath.normpath(posixpath.join(parent, inc))
-    if same_dir in tracked:
-        return same_dir, [same_dir]
-    if inc in tracked:
-        return inc, [inc]
-    suffixed = sorted(t for t in tracked
-                      if t == inc or t.endswith("/" + inc))
-    if len(suffixed) == 1:
-        return suffixed[0], suffixed
-    if suffixed:
-        return None, suffixed
-    base = sorted(by_basename.get(posixpath.basename(inc), []))
-    if len(base) == 1:
-        return base[0], base
-    return None, base
 
 
 # ---------------------------------------------------------------------------
@@ -642,20 +616,6 @@ def read_source(root: Path, path: str) -> str | None:
             return f.read()
     except OSError:
         return None
-
-
-def scan_match_hits(code_lines: list[tuple[int, str]],
-                    patterns: list[re.Pattern[str]]) -> list[tuple[int, str]]:
-    """One (lineno, matched_text) per regex match, in file order.
-
-    Match-unit counting (HLE quarantine): every occurrence counts.
-    """
-    hits: list[tuple[int, str]] = []
-    for lineno, line in code_lines:
-        for rx in patterns:
-            for m in rx.finditer(line):
-                hits.append((lineno, m.group(0)))
-    return sorted(hits)
 
 
 def scan_line_hits(code_lines: list[tuple[int, str]],
@@ -769,8 +729,7 @@ def check_count_ratchet(chk: Checker, component: str, rule: str,
                         unit: str, debt: dict | None = None) -> None:
     """Equal-to-baseline passes silently (named debt covers it); higher is a
     regression (every hit line fails, debt cited); lower fails once with a
-    tighten-the-baseline instruction. Unit 3 owns the generic engine; this
-    is the Unit 2 fixed two-debt ratchet."""
+    tighten-the-baseline instruction."""
     if debt is None:
         debt = debt_for_rule(chk, rule)
     if debt is None:
@@ -800,28 +759,6 @@ def check_count_ratchet(chk: Checker, component: str, rule: str,
                 f"raw reference {token!r}: {count} {unit} exceed "
                 f"baseline {base}",
                 debt=did)
-
-
-def check_hle_quarantine(root: Path, chk: Checker, files: list[str],
-                         owner_of: dict[str, str]) -> None:
-    """Rule hle-raw-rf-quarantine (DEBT-DSP-001-HLE): match-unit count of
-    raw radio-field access in dsp-hle files."""
-    pats = [re.compile(p) for p in HLE_RAW_RF_PATTERNS]
-    hits: list[tuple[str, int, str]] = []
-    scoped = False
-    for path in sorted(p for p in files if owner_of.get(p) == "dsp-hle"):
-        scoped = True
-        text = read_source(root, path)
-        if text is None:
-            chk.add("dsp-hle", "inventory-error", path, 0,
-                    "tracked file unreadable during HLE scan")
-            continue
-        for lineno, token in scan_match_hits(iter_code_lines(text), pats):
-            hits.append((path, lineno, token))
-    if not scoped:
-        return
-    check_count_ratchet(chk, "dsp-hle", "hle-raw-rf-quarantine", hits,
-                        len(hits), "matches")
 
 
 def check_c54x_ratchet(root: Path, chk: Checker, files: list[str],
@@ -993,14 +930,10 @@ def check_build_composition(root: Path, chk: Checker) -> None:
 # Per-debt counting patterns, transcribed from the Unit 0 census method
 # (line-unit regex search; `^\s*(//|\*)` lines never count per plan rule 7).
 # Entries marked raw match every line including comment lines (include
-# directives, absolute paths). hle-raw-rf-quarantine and
-# c54x-owner-backreference keep their dedicated Unit 2 checks and are NOT
-# driven by this table.
+# directives, absolute paths). C54x owner references have a dedicated check.
 _PF = r"(?:^|[^a-zA-Z_])printf\s*\("
 _XF = r"(?:^|[^a-zA-Z_])exit\s*\("
 DEBT_COUNT_SPECS: dict[str, dict[str, object]] = {
-    "raw-cobba-rf-reference": {
-        "patterns": (r"CobbaRfState",), "raw": False},
     "split-brain-pcm-callback": {
         "patterns": (r"pcm_source", r"pcm_sink"), "raw": False},
     "backend-lifecycle-mechanic": {
@@ -1044,8 +977,6 @@ DEBT_COUNT_SPECS: dict[str, dict[str, object]] = {
         "patterns": (r"__attribute__\s*\(\(\s*weak", r"#\s*pragma\s+weak",
                      r"\b__weak\b"), "raw": False},
 }
-UNIT2_RULES = frozenset(
-    {"hle-raw-rf-quarantine", "c54x-owner-backreference"})
 BLOCK_EXTERN_RE = re.compile(r"^\s*extern\b")
 # Manifest forbidden_calls enforced as pure prohibition exactly here (zero
 # current hits); every other listed component ratchets through the
@@ -1130,11 +1061,13 @@ def check_debt_counts(root: Path, chk: Checker, components: list[dict],
         scope = debt.get("scope")
         if not isinstance(scope, list):
             continue  # structural validation already failed it
+        if rule == "include-direction":
+            continue  # exact pairs checked in both trees by architecture_includes
         matched = expand_debt_scope(scope, all_files, chk, did)
         if matched is None:
             continue
-        if rule in UNIT2_RULES:
-            continue  # dedicated Unit 2 check owns this debt
+        if rule == "c54x-owner-backreference":
+            continue  # check_c54x_ratchet handles this debt
         spec = DEBT_COUNT_SPECS.get(rule)
         if spec is None:
             chk.add("-", "debt-rule-unimplemented", str(DEBT_MANIFEST), 0,
@@ -1197,13 +1130,7 @@ def check_library_calls(root: Path, chk: Checker, components: list[dict],
 
 def run_tree_checks(root: Path, chk: Checker, components: list[dict],
                     files: list[str], public_tree: bool = False) -> int:
-    own = build_ownership(components)
-    patterns = own["patterns"]
-    assert isinstance(patterns, dict)
-    export_owner = own["exports"]
-    assert isinstance(export_owner, dict)
-    owner_exports: dict[str, list[str]] = {c["id"]: list(c["exports"])
-                                           for c in components}
+    patterns = build_ownership(components)
     tracked = set(files)
 
     # Stale or misplaced exports fail closed here (need the inventory).
@@ -1245,60 +1172,12 @@ def run_tree_checks(root: Path, chk: Checker, components: list[dict],
         else:
             owner_of[path] = owners[0]
 
-    by_basename: dict[str, list[str]] = {}
-    for path in files:
-        by_basename.setdefault(posixpath.basename(path), []).append(path)
-
-    # Direct quoted includes. Directives are parsed on raw lines BEFORE any
-    # comment/string stripping, so the spelling on the line is authoritative.
-    include_count = 0
-    for path in files:
-        try:
-            with (root / path).open(encoding="utf-8",
-                                    errors="replace") as f:
-                lines = f.read().splitlines()
-        except OSError as e:
-            chk.add(owner_of.get(path, "-"), "inventory-error", path, 0,
-                    f"tracked file unreadable: {e}")
-            continue
-        me = owner_of.get(path)
-        for lineno, line in enumerate(lines, 1):
-            m = INCLUDE_RE.match(line)
-            if not m:
-                continue
-            include_count += 1
-            target, candidates = resolve_include(path, m.group(1), tracked,
-                                                 by_basename)
-            if target is None:
-                if not candidates:
-                    chk.add(me or "-", "include-unresolved", path, lineno,
-                            f"#include {m.group(1)!r} resolves to no tracked file")
-                else:
-                    in_house = [c for c in candidates
-                                if owners_of(c, patterns) == ([me] if me else [])]
-                    if me and len(in_house) == len(candidates):
-                        continue  # same-component ambiguity is harmless
-                    chk.add(me or "-", "include-ambiguous", path, lineno,
-                            f"#include {m.group(1)!r} matches {sorted(candidates)}")
-                continue
-            if not target.endswith(".h"):
-                continue  # .c/unit includes are not header API surface
-            other = owner_of.get(target)
-            if other is None or other == me or me is None:
-                continue
-            if is_private(target, owner_exports, other):
-                chk.add(me, "include-private", path, lineno,
-                        f"#include {m.group(1)!r} names private header {target!r} "
-                        f"owned by {other!r}")
-            elif target not in owner_exports.get(other, []):
-                chk.add(me, "include-exports", path, lineno,
-                        f"#include {m.group(1)!r} names non-export header "
-                        f"{target!r} of component {other!r}")
+    include_count = architecture_includes.check(root, chk, components, files, owner_of)
 
     # Unit 2 critical DSP/GSM invariants (registry extension only; the Unit 1
     # classification/include machinery above is untouched).
     check_dsp_ops(root, chk, files, owner_of)
-    check_hle_quarantine(root, chk, files, owner_of)
+    architecture_dsp.check(root, chk, files, owner_of, read_source, strip_c_comments_and_strings)
     check_c54x_ratchet(root, chk, files, owner_of)
     rf_deadline.check(root, chk, files, read_source, strip_c_comments_and_strings)
     check_gsm_purity(root, chk, files, owner_of)

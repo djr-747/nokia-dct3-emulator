@@ -11,6 +11,22 @@ static const uint8_t sabm[23] = {
     0x00, 0x00, 0x00, 0x00, 0x10, 0x2B, 0x2B,
 };
 
+static void test_fill_tail(void)
+{
+    uint8_t frame[23];
+    memset(frame, 0x2b, sizeof frame);
+    assert(!gsm_ua_fill_tail_valid(NULL, 0));
+    assert(!gsm_ua_fill_tail_valid(frame, sizeof frame + 1));
+    for (unsigned start = 0; start <= sizeof frame; start++) {
+        assert(gsm_ua_fill_tail_valid(frame, start));
+        for (unsigned i = 0; i < sizeof frame; i++) {
+            frame[i] = 0;
+            assert(gsm_ua_fill_tail_valid(frame, start) == (i < start));
+            frame[i] = 0x2b;
+        }
+    }
+}
+
 static void test_ua_echo(void)
 {
     static const uint8_t expected[23] = {
@@ -370,6 +386,30 @@ static void test_ciphering_mode_cmd(void)
     assert(gsm_ua_ciphering_mode_cmd_valid(0) == 0);
 }
 
+static void test_sms_ciphering_complete(void)
+{
+    uint8_t frame[GSM_UA_L2_BYTES] = { 0x01, 0x20, 0x09, 0x06, 0x32 };
+
+    memset(frame + 5, 0x2B, sizeof frame - 5);
+    assert(!gsm_ua_sms_ciphering_complete_valid(NULL));
+    assert(!gsm_ua_ciphering_complete_valid(frame));
+    for (unsigned control = 0; control < 256; ++control) {
+        frame[1] = (uint8_t)control;
+        assert(gsm_ua_sms_ciphering_complete_valid(frame) ==
+               (control == 0x20 || control == 0x30));
+    }
+    frame[1] = 0x20;
+    for (unsigned i = 0; i < sizeof frame; ++i) {
+        frame[i] ^= 1;
+        assert(!gsm_ua_sms_ciphering_complete_valid(frame));
+        frame[i] ^= 1;
+    }
+    frame[3] = 0x05;
+    frame[4] = 0x36;
+    assert(!gsm_ua_sms_ciphering_complete_valid(frame));
+    assert(gsm_ua_ciphering_complete_valid(frame));
+}
+
 static void test_ciphering_complete(void)
 {
     /* Ciphering Mode Complete (GSM 04.08 9.2.10): MS I-frame 05 36
@@ -479,6 +519,7 @@ static void test_rr_supervisory(void)
 
 int main(void)
 {
+    test_fill_tail();
     test_ua_echo();
     test_ua_vectors_and_rejection();
     test_sdcch_schedule();
@@ -491,6 +532,7 @@ int main(void)
     test_tmsi_complete();
     test_ciphering_mode_cmd();
     test_ciphering_complete();
+    test_sms_ciphering_complete();
     test_ciphering_order();
     test_rr_release_followup();
     test_rr_supervisory();

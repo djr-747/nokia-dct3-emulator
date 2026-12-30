@@ -188,6 +188,45 @@ static void drive_bts_complete(RegistrationRun *run,
     registration_run_step(run, ledger, 0, ++*step);
 }
 
+static void test_radio_before_cell(void)
+{
+    RegistrationRun run;
+    GsmBtsRegistrationLedger ledger = base_ledger();
+    ledger.bts_locked = 0u;
+    registration_run_init(&run, 2u, 0u);
+    registration_run_step(&run, &ledger, 0, 1u);
+    assert(registration_run_pre_cell_unchanged(&run, &ledger, 0, 0));
+    assert(!registration_run_pre_cell_unchanged(&run, &ledger, 1, 0));
+    assert(!registration_run_pre_cell_unchanged(&run, &ledger, 0, 1));
+    assert(!registration_run_pre_cell_unchanged(&run, &ledger, 0, UINT64_C(1) << 32));
+
+    /* A new assignment alone leaves the trace unchanged. An LU on the
+     * same assignment can then acquire a cell without a host lock. */
+    RegistrationRun before;
+    memcpy(&before, &run, sizeof run);
+    install_assignment(&ledger, 1u);
+    registration_run_step(&run, &ledger, 0, 2u);
+    assert(!memcmp(&before, &run, sizeof run));
+    ledger.lu_accept.seq = 1u;
+    assert(!registration_run_pre_cell_unchanged(&run, &ledger, 0, 0));
+    registration_run_step(&run, &ledger, 0, 3u);
+    assert(run.bts.observer.have_identity);
+    ledger.lu_accept.seq = 0u;
+    assert(!registration_run_pre_cell_unchanged(&run, &ledger, 0, 0));
+
+    registration_run_init(&run, 2u, 0u);
+    ledger.bts_locked = 1u;
+    assert(!registration_run_pre_cell_unchanged(&run, &ledger, 0, 0));
+    registration_run_step(&run, &ledger, 0, 4u);
+    assert(run.bts.observer.have_identity);
+    ledger.bts_locked = 0u;
+    assert(!registration_run_pre_cell_unchanged(&run, &ledger, 0, 0));
+
+    registration_run_init(&run, 2u, 0u);
+    run.have_completion = 1u;
+    assert(!registration_run_pre_cell_unchanged(&run, &ledger, 0, 0));
+}
+
 static void test_unresolved_source_never_registers(void)
 {
     RegistrationRun run;
@@ -496,6 +535,7 @@ static void test_gui_required_gates_verdict(void)
 
 int main(void)
 {
+    test_radio_before_cell();
     test_unresolved_source_never_registers();
     test_bound_but_unsampled_census_remains_unknown();
     test_message_only_never_registers();
@@ -508,6 +548,6 @@ int main(void)
     test_cell_change_blocks_verdict();
     test_blocked_never_registers();
     test_gui_required_gates_verdict();
-    printf("registration-run: 11 tests passed\n");
+    printf("registration-run: 12 tests passed\n");
     return 0;
 }

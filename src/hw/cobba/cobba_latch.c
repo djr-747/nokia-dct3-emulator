@@ -271,7 +271,7 @@ static CobbaRfLatchResult rf_latch_frame_capture(
     GsmRadioCaptureGeometry geometry,
     CobbaRfSampleObserverContext *producer_context, uint64_t progressive_slot) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     /* Monotonic front end: never regress to an older completed slot when
      * a newer finite image is already published. An early P04 edge
      * arriving while the readout still owns the current frame would
@@ -542,12 +542,9 @@ static CobbaRfLatchResult rf_latch_frame_capture(
             rf->radio.capture[i] = 0;
             continue;
         }
-        if (rf->observer.fill_fs &&
-            (src_burst == 'F' || src_burst == 'S' || src_burst == 'I')) {
-            rf->radio.capture[i] = rf_generate_sample(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg, &rf->bts_locked, &rf->bts_emit_qs, &rf->ctsi_sync_pending, rf->ctsi_release_resync, rf->bts_lock_fn, rf->bts_lock_read, &rf->rf_master_service_dirty, &rf->rf_master_service_qs, &rf->rf_master_service_valid, &rf->transport_seq, &rf->transport_last_seq, &rf->lastch, &rf->phase, &rf->parity, &rf->nlog, cell_arfcn, &rf->radio.capture_src_lane[i], producer_context);
-            continue;
-        }
-            rf->radio.capture[i] = rf_generate_sample(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg, &rf->bts_locked, &rf->bts_emit_qs, &rf->ctsi_sync_pending, rf->ctsi_release_resync, rf->bts_lock_fn, rf->bts_lock_read, &rf->rf_master_service_dirty, &rf->rf_master_service_qs, &rf->rf_master_service_valid, &rf->transport_seq, &rf->transport_last_seq, &rf->lastch, &rf->phase, &rf->parity, &rf->nlog, cell_arfcn, &rf->radio.capture_src_lane[i], producer_context);
+        /* The generator owns the fill_fs substitution during replay. */
+        rf->radio.capture[i] = rf_generate_sample(
+            o, cell_arfcn, &rf->radio.capture_src_lane[i], producer_context);
     }
     { /* TEMP diagnostic */
       if (g_rf_captrace_on &&
@@ -678,10 +675,11 @@ uint64_t rf_capture_common_frame_advance(const CobbaRfState *rf,
     return air_now > rpf && end < air_now - rpf ? rpf : 0u;
 }
 
-uint16_t rf_capture_render_word(CobbaRfState *rf, uint64_t source_qs,
+uint16_t rf_capture_render_word(CobbaRfOwner *owner, uint64_t source_qs,
                                 uint16_t channel, char *lane)
 {
-    CobbaRadio *radio = &rf->radio;
+    CobbaRfState *rf = owner->state;
+    CobbaRadio *radio = owner->radio;
     const uint64_t emit = rf->bts_emit_qs;
     const uint32_t fn = radio->fn, pos = radio->last_sched_pos;
     const uint32_t reads = radio->interval_reads, lcg = rf->lcg;
@@ -692,14 +690,7 @@ uint16_t rf_capture_render_word(CobbaRfState *rf, uint64_t source_qs,
 
     rf->bts_emit_qs = source_qs - rf->bts_phase_qs;
     radio->capture_replay = 1;
-    const uint16_t value = rf_generate_sample(
-        &rf->bts, radio, &rf->handset, &rf->observer,
-        &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch,
-        &rf->log_on, &rf->lcg, &rf->bts_locked, &rf->bts_emit_qs,
-        &rf->ctsi_sync_pending, rf->ctsi_release_resync, rf->bts_lock_fn,
-        rf->bts_lock_read, &rf->rf_master_service_dirty, &rf->rf_master_service_qs,
-        &rf->rf_master_service_valid, &rf->transport_seq, &rf->transport_last_seq,
-        &rf->lastch, &rf->phase, &rf->parity, &rf->nlog, channel, lane, NULL);
+    const uint16_t value = rf_generate_sample(owner, channel, lane, NULL);
     radio->capture_replay = replay;
     rf->bts_emit_qs = emit;
     radio->fn = fn;

@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var emulatorView: EmulatorView
     private var emuThread: Thread? = null
+    private var centerWokePhone = false
     @Volatile private var running = false
 
     private var audioTrack: AudioTrack? = null
@@ -109,7 +110,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun bootAndShowEmulator(fw: File) {
-        val rc = Dct3Engine.boot(fw.absolutePath)
+        val rc = Dct3Engine.boot(
+            fw.absolutePath,
+            intent.getIntExtra("rtcSeconds", -1),
+            intent.getLongExtra("powerOnAfterMs", -1L)
+        )
+        if (rc == -5) {
+            setContentView(buildSetupView(
+                "Clock options out of range. Use rtcSeconds from 0 to 86399 and " +
+                    "powerOnAfterMs from 0 to 4294967295, or omit them."
+            ))
+            return
+        }
         if (rc != 0) {
             setContentView(buildSetupView(
                 "Boot failed (code $rc) loading:\n${fw.absolutePath}\n\n" +
@@ -165,7 +177,6 @@ class MainActivity : ComponentActivity() {
     private fun startEmulationLoop() {
         running = true
         audioTrack?.play()
-        val cyclesPerTick = Dct3Engine.ArmHz / TICK_HZ
         emuThread = Thread({
             // A CPU-bound background thread otherwise competes for scheduling with the
             // rest of the system at normal priority; this is latency-sensitive real-time
@@ -180,18 +191,25 @@ class MainActivity : ComponentActivity() {
             var perfCyclesDone = 0L
             var perfTicks = 0
 
+            // Carry the fractional cycles so 30 requests equal exactly one second.
+            var remainder = 0
+            var parked = false
             while (running) {
+                remainder += Dct3Engine.ArmHz
+                val cyclesPerTick = remainder / TICK_HZ
+                remainder %= TICK_HZ
                 val stepStart = System.nanoTime()
                 Dct3Engine.runCycles(cyclesPerTick)
                 val stepNs = System.nanoTime() - stepStart
-                perfCyclesDone += cyclesPerTick
+                if (!parked) perfCyclesDone += cyclesPerTick
                 perfTicks++
 
                 if (Dct3Engine.isFaulted) {
                     Log.e(TAG, "engine halted on an unrecoverable fault — see logcat above")
-                } else if (Dct3Engine.isPoweredOff) {
-                    Log.i(TAG, "phone powered off")
                 }
+                val off = Dct3Engine.isPoweredOff
+                if (off && !parked) Log.i(TAG, "phone powered off")
+                parked = off
                 emulatorView.updateFrame()
 
                 val n = Dct3Engine.readAudio(audioBuf)
@@ -226,6 +244,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        releaseWakeKey()
         stopEmulationLoop()
     }
 
@@ -245,8 +264,23 @@ class MainActivity : ComponentActivity() {
     // --- Physical key input: D-pad, numeric keypad, Menu/Back. No on-screen keypad
     // is drawn; every key here is a real hardware key on the target device. ---------
 
+    private fun releaseWakeKey() {
+        if (centerWokePhone) {
+            centerWokePhone = false
+            Dct3Engine.keyEvent(Dct3Engine.Key.PWR, false)
+        }
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (!::emulatorView.isInitialized) return super.onKeyDown(keyCode, event)
+        // Keep the same mapping through key-up, even if the phone just woke.
+        if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+            if (centerWokePhone) return true
+            if (event.repeatCount == 0 && Dct3Engine.wakeIfOff()) {
+                centerWokePhone = true
+                return true
+            }
+        }
         val id = mapKey(keyCode)
         if (id != Dct3Engine.Key.NONE && event.repeatCount == 0) {
             if (Dct3Engine.keyEvent(id, true)) return true
@@ -256,6 +290,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (!::emulatorView.isInitialized) return super.onKeyUp(keyCode, event)
+        if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER && centerWokePhone) {
+            releaseWakeKey()
+            return true
+        }
         val id = mapKey(keyCode)
         if (id != Dct3Engine.Key.NONE) {
             if (Dct3Engine.keyEvent(id, false)) return true
@@ -264,6 +302,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun mapKey(keyCode: Int): Int = when (keyCode) {
+        KeyEvent.KEYCODE_F12 -> Dct3Engine.Key.PWR
         KeyEvent.KEYCODE_0 -> Dct3Engine.Key.K0
         KeyEvent.KEYCODE_1 -> Dct3Engine.Key.K1
         KeyEvent.KEYCODE_2 -> Dct3Engine.Key.K2

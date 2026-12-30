@@ -9,6 +9,8 @@ Verifies, without the NDK:
   3. The whole closure (manifest sources + dct3_engine.c, with
      -DDCT3_MODEL_3410_ONLY) compiles and links for the host with a stub
      main, proving symbol closure for the HLE composition.
+  4. On Linux the host engine also checks the 3410 battery clock using
+     linker observation and the CCONT serial interface, with no firmware.
 
 dct3_jni.c is NDK-only (needs jni.h) and is compile-checked by the NDK build,
 not here. tools/mbus_bridge.c is intentionally NOT in the Android composition
@@ -112,6 +114,34 @@ def parse_cmake_list(path):
     manifest_refs = re.findall(r'"\$\{EMU_ROOT\}/([^"*]+\.c)"', body)
     local_refs = re.findall(r"^\s+(\w+\.c)\b", body, re.M)
     return manifest_refs, local_refs
+
+
+def check_power(cc, cflags, objs, tmp):
+    if not sys.platform.startswith("linux"):
+        print("check 4 (Android power): SKIPPED (requires GNU ld wrapping)")
+        return
+    exe = os.path.join(tmp, "android_power")
+    fixture = os.path.join(tmp, "blank.bin")
+    with open(fixture, "wb") as out:
+        out.write(b"\0")
+    build = subprocess.run(
+        [cc, *cflags, "android/tests/test_power.c", *objs, "-o", exe,
+         "-Wl,--wrap=machine_init_with_image_request", "-lpthread", "-lm"],
+        cwd=ROOT, capture_output=True, text=True)
+    if build.returncode:
+        fail(f"Android power test link failed:\n{build.stderr[-1500:]}")
+        return
+    log = os.path.join(tmp, "power.log")
+    env = dict(PATH=os.environ["PATH"], HOME=tmp, TMPDIR=tmp,
+               SIM_OUT=os.path.join(tmp, "power.sim"),
+               RTC_SYSTEM_TIME="1", RTC_SYSTEM_TIME_SECONDS="45296")
+    run = subprocess.run(["tools/cap.sh", "-m", "2", log, "--", exe, fixture],
+                         cwd=ROOT, env=env, timeout=45)
+    if run.returncode:
+        with open(log, errors="replace") as stream:
+            fail(f"Android power test failed:\n{stream.read()[-800:]}")
+    else:
+        print("check 4 (Android power): manual wake, replay, RTC and battery passed")
 
 
 def main():
@@ -231,6 +261,8 @@ def main():
                         else:
                             print("check 3 (smoke run): stub boot with bad path "
                                   "returns -1 as expected")
+            if n_ok == len(host_srcs):
+                check_power(cc, cflags, objs, tmp)
             shutil.rmtree(tmp, ignore_errors=True)
     else:
         print("check 3 (host compile+link): SKIPPED (--no-build)")

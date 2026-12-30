@@ -1,6 +1,8 @@
 #include "dsp54_bridge_rf_edge.h"
+#include "dsp54_bridge_ports_internal.h"
 
 #include "dsp54_bridge_diag.h"
+#include "dsp54_bridge_port_trace.h"
 #include "dsp54_rf_schedule_trace.h"
 #include "dsp54_rf_edge_contract.h"
 #include "dsp54_rf_monitor_bridge.h"
@@ -14,8 +16,6 @@
 #include "gsm/bts/gsm_bts_ports.h"
 #include "hw/cobba/cobba_rf_phase_contract.h"
 #include "hw/cobba/cobba_rf_fcch.h"
-#include "harness/diagnostics/dsp54_diag_edge_io.h"
-#include "harness/diagnostics/dsp54_rf_signal_join.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,175 +32,6 @@
  * effect.  Do not turn newly observed bit patterns into an allowlist. */
 
 static uint64_t unknown_p04_observations;
-
-static unsigned g_pa09_origin_lifecycle_trace_emitted;
-static unsigned g_pa09_acquisition_trace_emitted;
-
-static const char *pa09_origin_lifecycle_reason_name(
-    Dsp54Pa09OriginLifecycleReason reason)
-{
-    switch (reason) {
-    case DSP54_PA09_ORIGIN_LIFECYCLE_REOPEN: return "reopen";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_CLOSE: return "p03-close";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_EXPLICIT_INVALIDATE:
-        return "explicit-invalidate";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_DRAIN_WRAP: return "drain-wrap";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_DRAIN_COMPLETE:
-        return "drain-complete";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_BLOCK_PROVENANCE:
-        return "block-provenance";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_BLOCK_CAPTURE: return "block-capture";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_BLOCK_DIAGNOSTIC:
-        return "block-diagnostic";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_FIFO_ACCOUNTING:
-        return "fifo-accounting";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_SOURCE_OVERFLOW:
-        return "source-overflow";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_OWNER_IDENTITY: return "owner-identity";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_COUNTER_IDENTITY:
-        return "counter-identity";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_STREAM_IDENTITY:
-        return "stream-identity";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_RESET_IDENTITY: return "reset-identity";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_ARFCN_IDENTITY: return "arfcn-identity";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_NO_PERIOD: return "no-period";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_SOURCE_CONTINUITY:
-        return "source-continuity";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_GENERATION_CONTINUITY:
-        return "generation-continuity";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_PHASE_REQUEST_IDENTITY:
-        return "phase-request-identity";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_CAPTURE_SERVICE_IDENTITY:
-        return "capture-service-identity";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_LIVE_EDGE_ADMISSION:
-        return "live-edge-admission";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_TARGET: return "target";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_EXPIRY: return "expiry";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_OVERRUN: return "overrun";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_P03_SERVICE_FAILURE:
-        return "p03-service-failure";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_PA09_SERVICE_FAILURE:
-        return "pa09-service-failure";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_DIAGNOSTIC_CLAIM:
-        return "diagnostic-claim";
-    case DSP54_PA09_ORIGIN_LIFECYCLE_HIDDEN_FEED_FAILURE:
-        return "hidden-feed-failure";
-    }
-    return NULL;
-}
-void dsp54_bridge_pa09_origin_lifecycle_trace(
-    const Dsp54Pa09CompareState *state,
-    Dsp54Pa09OriginLifecycleReason reason)
-{
-    const Dsp54DiagEdgeConfig *config;
-    Dsp54DiagEdgeEvent event = {
-        .kind = DSP54_DIAG_EDGE_PA09_ORIGIN_LIFECYCLE,
-    };
-    const char *reason_name;
-
-    if (!state || (!state->acquisition_origin_valid &&
-                   state->live_edge_state == DSP54_PA09_LIVE_EDGE_NONE))
-        return;
-    config = dsp54_diag_edge_config();
-    if (!config->pa09_origin_lifecycle_trace_on ||
-        g_pa09_origin_lifecycle_trace_emitted >=
-            config->pa09_origin_lifecycle_trace_max)
-        return;
-    reason_name = pa09_origin_lifecycle_reason_name(reason);
-    if (!reason_name)
-        abort();
-    event.data.pa09_origin_lifecycle.seq =
-        ++g_pa09_origin_lifecycle_trace_emitted;
-    event.data.pa09_origin_lifecycle.reason = reason_name;
-    event.data.pa09_origin_lifecycle.origin_qs = state->acquisition_origin_qs;
-    event.data.pa09_origin_lifecycle.pending = state->acquisition_origin_pending;
-    event.data.pa09_origin_lifecycle.valid = state->acquisition_origin_valid;
-    event.data.pa09_origin_lifecycle.complete = state->acquisition_complete;
-    event.data.pa09_origin_lifecycle.invalid = state->acquisition_invalid;
-    event.data.pa09_origin_lifecycle.words = state->acquisition_words;
-    event.data.pa09_origin_lifecycle.acquisition_generation =
-        state->acquisition_generation;
-    event.data.pa09_origin_lifecycle.last_source_qs =
-        state->acquisition_last_source_qs;
-    event.data.pa09_origin_lifecycle.last_block_generation =
-        state->acquisition_last_block_generation;
-    event.data.pa09_origin_lifecycle.live_edge = state->live_edge_state;
-    event.data.pa09_origin_lifecycle.owner_epoch = state->acquisition_owner_epoch;
-    event.data.pa09_origin_lifecycle.counter_epoch =
-        state->acquisition_counter_epoch;
-    event.data.pa09_origin_lifecycle.stream_epoch =
-        state->acquisition_stream_epoch;
-    event.data.pa09_origin_lifecycle.detector_generation =
-        state->acquisition_detector_generation;
-    event.data.pa09_origin_lifecycle.arfcn = state->acquisition_arfcn;
-    dsp54_diag_edge_emit(&event);
-}
-
-#if defined(DSP54_TEST_HOOKS)
-void dsp54_bridge_pa09_origin_lifecycle_trace_test_reset(void)
-{
-    g_pa09_origin_lifecycle_trace_emitted = 0u;
-    g_pa09_acquisition_trace_emitted = 0u;
-    dsp54_diag_edge_config_reset();
-}
-const char *dsp54_bridge_pa09_origin_lifecycle_reason_name_test(
-    Dsp54Pa09OriginLifecycleReason reason)
-{
-    return pa09_origin_lifecycle_reason_name(reason);
-}
-#endif
-
-void dsp54_bridge_pa09_acquisition_trace(
-    const Dsp54Pa09CompareState *state, const char *event_name,
-    uint16_t count, uint64_t first_qs, uint64_t last_qs,
-    int classifier_result, uint32_t classifier_offset,
-    uint16_t confidence_q15, uint16_t margin_q15,
-    uint8_t orientation, uint8_t sample_phase,
-    uint32_t reject_mask, uint16_t fifo_before, uint16_t fifo_after)
-{
-    const Dsp54DiagEdgeConfig *config;
-    Dsp54DiagEdgeEvent event = {
-        .kind = DSP54_DIAG_EDGE_PA09_ACQUISITION,
-    };
-
-    if (!state || !event_name)
-        return;
-    config = dsp54_diag_edge_config();
-    if (!config->pa09_origin_lifecycle_trace_on ||
-        g_pa09_acquisition_trace_emitted >=
-            config->pa09_origin_lifecycle_trace_max)
-        return;
-    event.data.pa09_acquisition.seq = ++g_pa09_acquisition_trace_emitted;
-    event.data.pa09_acquisition.event = event_name;
-    event.data.pa09_acquisition.origin_qs = state->acquisition_origin_qs;
-    event.data.pa09_acquisition.first_qs = first_qs;
-    event.data.pa09_acquisition.last_qs = last_qs;
-    event.data.pa09_acquisition.owner_epoch = state->acquisition_owner_epoch;
-    event.data.pa09_acquisition.counter_epoch =
-        state->acquisition_counter_epoch;
-    event.data.pa09_acquisition.stream_epoch =
-        state->acquisition_stream_epoch;
-    event.data.pa09_acquisition.detector_generation =
-        state->acquisition_detector_generation;
-    event.data.pa09_acquisition.last_block_generation =
-        state->acquisition_last_block_generation;
-    event.data.pa09_acquisition.arfcn = state->acquisition_arfcn;
-    event.data.pa09_acquisition.count = count;
-    event.data.pa09_acquisition.classifier_result = classifier_result;
-    event.data.pa09_acquisition.classifier_offset = classifier_offset;
-    event.data.pa09_acquisition.confidence_q15 = confidence_q15;
-    event.data.pa09_acquisition.margin_q15 = margin_q15;
-    event.data.pa09_acquisition.orientation = orientation;
-    event.data.pa09_acquisition.sample_phase = sample_phase;
-    event.data.pa09_acquisition.reject_mask = reject_mask;
-    event.data.pa09_acquisition.fifo_before = fifo_before;
-    event.data.pa09_acquisition.fifo_after = fifo_after;
-    event.data.pa09_acquisition.replay_active =
-        state->acquisition_replay_active;
-    event.data.pa09_acquisition.replay_offset =
-        state->acquisition_replay_offset;
-    dsp54_diag_edge_emit(&event);
-}
 
 int dsp54_bridge_timed_output_selected(const Dsp54BridgeCtx *ctx)
 {
@@ -384,7 +215,7 @@ int dsp54_bridge_timed_output_port_write(Dsp54BridgeCtx *ctx,
 {
     Dsp54BridgeTimedOutputStatus result;
 
-    if (!dsp54_bridge_timed_output_selected(ctx))
+    if (!dsp54_timed_output_port(port) || !dsp54_bridge_timed_output_selected(ctx))
         return 0;
     if (port == 0x0Cu) {
         /* Sample the new level only after the old compare at equality. */
@@ -394,9 +225,6 @@ int dsp54_bridge_timed_output_port_write(Dsp54BridgeCtx *ctx,
         }
         return 0; /* the regular port handler owns the latch */
     }
-    if (port != 0x0Du && port != 0x0Eu && port != 0x04u &&
-        port != 0x30u && port != 0x31u && port != 0x32u)
-        return 0;
 
     /* Equal-time writes deliver the old programmed event before replacing
      * its target or any member of the retained raw command tuple. */
@@ -744,8 +572,9 @@ int dsp54_bridge_rf_edge_preflight_with_pc(
         bridge, radio, clock, old_value, new_value, entry, 1, pc);
 }
 
-static void c54x_port_write_impl(void *opaque, uint16_t pa, uint16_t val,
-                                 int exact_pc_available, uint16_t pc)
+static inline __attribute__((always_inline))
+void c54x_port_write_impl(void *opaque, uint16_t pa, uint16_t val,
+                          int exact_pc_available, uint16_t pc, bool observed)
 {
     if (pa >= 0x0100u)
         return;
@@ -768,57 +597,80 @@ static void c54x_port_write_impl(void *opaque, uint16_t pa, uint16_t val,
         if (handled)
             return;
     }
-    dsp54_bridge_port_write_dispatch(opaque, bridge, pa, val,
-                                     exact_pc_available, pc);
+    if (observed)
+        dsp54_bridge_port_write_observed(opaque, bridge, pa, val, exact_pc_available, pc);
+    else
+        dsp54_bridge_port_write_dispatch(opaque, bridge, pa, val, exact_pc_available, pc);
 }
 
 void c54x_port_write(void *opaque, uint16_t pa, uint16_t val)
 {
-    c54x_port_write_impl(opaque, pa, val, 0, 0u);
+    /* Direct, legacy injections have no issuing PC. Keep diagnostics
+     * available to fixtures without installing this path on the core. */
+    c54x_port_write_impl(opaque, pa, val, 0, 0u, true);
 }
 
 void c54x_port_write_with_pc(void *opaque, uint16_t pa, uint16_t val,
                              uint16_t pc)
 {
-    c54x_port_write_impl(opaque, pa, val, 1, pc);
+    c54x_port_write_impl(opaque, pa, val, 1, pc, false);
 }
 
-/* P03 RX transitions own the optional shared RF block deadline. */
-static int rx_admission_trace_late(void)
+void dsp54_observed_port_write(void *opaque, uint16_t pa, uint16_t val, uint16_t pc)
 {
-    static int init;
-    static int enabled;
-    static uint64_t after;
-    if (!init) {
-        const char *e = getenv("DSP54_RX_ADMISSION_TRACE");
-        const char *a = getenv("DSP54_RX_ADMISSION_TRACE_AFTER");
-        enabled = e && *e;
-        after = a && *a ? strtoull(a, NULL, 0) : 0u;
-        init = 1;
-    }
-    return enabled && g_host_cycle >= after;
+    c54x_port_write_impl(opaque, pa, val, 1, pc, true);
 }
 
-void dsp54_bridge_rf_edge_p03_transition(
-    Dsp54BridgeCtx *bc,
-    DspClock svc_clk,
-    Dsp54MachineStamp now,
-    DspRadioPort svc_radio,
-    uint16_t old_rxstream)
+/* A receive window can open before a new slot is readable.
+ * Wait for the selected bank without consuming the previous one. */
+static uint64_t capture_deadline(const Dsp54BridgeCtx *bc, CobbaRfOwner *owner,
+                                 uint64_t now, uint64_t deadline)
 {
-    if (dsp54_bridge_timed_output_selected(bc))
+    if (!deadline || !owner->radio ||
+        (!owner->radio->rx_assignment.valid && bc->port4_latch != 0x0834u))
+        return deadline;
+    const DspRadioPort *radio = &bc->tick_svc.radio;
+    Dsp54RfP04Result profile = dsp54_rf_p04_result_for_topology(
+        (Dsp54RfProtocol)radio->dsp_image_protocol, bc->port4_latch,
+        (Dsp54RfTopology)radio->rf_topology);
+    uint64_t begin = 0;
+    uint64_t ready = cobba_rf_capture_ready_cycle(owner, profile.capture_geometry,
+        bc->rf_frame_counter.fine_deadline, &begin, NULL);
+    return now < begin && ready > deadline ? ready : deadline;
+}
+
+/* On boards without a separate timed output port, P03 also starts
+ * the receive clock. A stored P09 target replaces the P03 timer where
+ * the hardware has a comparator. */
+static void p03_clock(Dsp54BridgeCtx *bc, CobbaRfOwner *owner, Dsp54MachineStamp now,
+                      bool opening, bool pa09)
+{
+    const bool hunt = opening && ctsi_rx_deferred_block_profile_active();
+    if (hunt)
+        bc->rx.epoch = FCCH_EPOCH_REFINEMENT;
+    if (pa09) {
+        Dsp54Pa09CompareState *pa = &bc->pa09_compare;
+        if (opening && dsp54_bridge_pa09_probe_arm(bc, pa->target, now,
+                bc->sem.host_cycle) == DSP54_RF_COUNTER_OK)
+            pa->deadline_rtc_mono = capture_deadline(
+                bc, owner, now.mono_cycles, pa->deadline_rtc_mono);
         return;
+    }
     Dsp54RfScheduleSnapshot rf_before;
+    const bool trace = g_log || (g_hot_env.rx_admission_trace &&
+                                  g_host_cycle >= g_hot_env.rx_admission_trace_after);
     uint64_t block_period = 32u * GSM_QS_PER_MCU_CYCLE;
-    if (!old_rxstream && g_rxstream_on) {
-        uint64_t arm_now = bc ? svc_clk.rtc_mono : 0u;
+    if (opening) {
+        uint64_t arm_now = now.mono_cycles;
         /* A parked frame compare cannot start the hunt. The P03 edge
          * enables the sample clock even while both targets are parked. */
-        int hunt = ctsi_rx_deferred_block_profile_active();
         int immediate_profile = hunt || ctsi_rx_immediate_block_profile_active();
-        if (hunt)
-            bc->fcch_epoch_stage = FCCH_EPOCH_REFINEMENT;
-        bc->rf_block_irq_owner = immediate_profile && g_port4_latch == 0x0834u;
+        /* Only the finite gain and serving bursts keep INT0 after
+         * P03 closes. Initial and deferred hunts need frame IRQs. */
+        const bool rom4 = dsp54_bridge_rom4_selected(
+            bc->selected_image_protocol, bc->selected_image_protocol_valid);
+        bc->rf_block_irq_owner = immediate_profile &&
+            (g_port4_latch == 0x0834u || (rom4 && g_port4_latch == 0x0299u));
         if (!immediate_profile) {
             /* P04=0032 measurement windows stay on the shared
              * CTSI compare.  A later P04 write cannot change this
@@ -836,24 +688,16 @@ void dsp54_bridge_rf_edge_p03_transition(
                 g_host_cycle, arm_now, now.dsp_steps, 0u, 0u, 0);
         }
         rf_before = dsp54_bridge_rf_schedule_snapshot(bc);
-        /* Align an early arm with the selected receive window. */
-        CobbaRfOwner owner = cobba_rf_owner_from_state(svc_radio.rf);
-        if (g_rf_block_next && immediate_profile && owner.radio &&
-            (owner.radio->rx_assignment.valid || g_port4_latch == 0x0834u)) {
-            Dsp54RfP04Result profile = dsp54_rf_p04_result_for_topology(
-                (Dsp54RfProtocol)svc_radio.dsp_image_protocol, g_port4_latch,
-                (Dsp54RfTopology)svc_radio.rf_topology);
-            uint64_t begin = 0u;
-            uint64_t ready = cobba_rf_capture_ready_cycle(&owner,
-                profile.capture_geometry, bc->rf_frame_counter.fine_deadline, &begin, NULL);
-            if (arm_now < begin && ready > g_rf_block_next)
-                dsp54_bridge_rf_block_deadline_set(bc, ready);
+        if (immediate_profile && g_rf_block_next) {
+            uint64_t deadline = capture_deadline(bc, owner, arm_now, g_rf_block_next);
+            if (deadline != g_rf_block_next)
+                dsp54_bridge_rf_block_deadline_set(bc, deadline);
         }
         ++g_rf_block_generation;
         dsp54_bridge_rf_schedule_edge(bc,
             DSP54_RF_SCHEDULE_REASON_P03_GENERATION_COMMIT, rf_before,
             g_host_cycle, arm_now, now.dsp_steps, 0u, 0u, 0);
-        if (g_log || rx_admission_trace_late())
+        if (trace)
             fprintf(stderr,
                     "[dsp54] RF-BLOCK-ARM gen=%u host=%llu rtc=%llu "
                     "deadline=%llu period_qs=32 mode=%04x desc=%04x "
@@ -862,25 +706,25 @@ void dsp54_bridge_rf_edge_p03_transition(
                     "framelen=%04x epoch_stage=%u\n",
                     g_rf_block_generation,
                     (unsigned long long)g_host_cycle,
-                    (unsigned long long)svc_clk.rtc_mono,
+                    (unsigned long long)now.mono_cycles,
                     (unsigned long long)g_rf_block_next,
                     g_dsp ? dsp54_diag_data_peek(g_dsp, 0x00ACu) : 0u,
                     g_dsp ? dsp54_diag_data_peek(g_dsp, 0x194Cu) : 0u,
                     g_bc->rf_frame_counter.compare,
-                    (unsigned)g_bc->ctsi_rx_compare_selected,
+                    (unsigned)g_bc->rx.compare_selected,
                     g_port4_latch,
                     (unsigned long long)g_frame_tick_next,
                     (unsigned long long)g_bc->rf_frame_counter.fine_deadline,
                     g_bc->rf_frame_counter.counter.top,
-                    (unsigned)g_bc->fcch_epoch_stage);
-    } else if (old_rxstream && !g_rxstream_on) {
-        if (g_log || rx_admission_trace_late())
+                    (unsigned)g_bc->rx.epoch);
+    } else {
+        if (trace)
             fprintf(stderr,
                     "[dsp54] RF-BLOCK-DISARM gen=%u host=%llu rtc=%llu "
                     "deadline=%llu mode=%04x desc=%04x\n",
                     g_rf_block_generation,
                     (unsigned long long)g_host_cycle,
-                    (unsigned long long)svc_clk.rtc_mono,
+                    (unsigned long long)now.mono_cycles,
                     (unsigned long long)g_rf_block_next,
                     g_dsp ? dsp54_diag_data_peek(g_dsp, 0x00ACu) : 0u,
                     g_dsp ? dsp54_diag_data_peek(g_dsp, 0x194Cu) : 0u);
@@ -888,6 +732,110 @@ void dsp54_bridge_rf_edge_p03_transition(
         dsp54_bridge_rf_block_deadline_set(bc, 0u);
         dsp54_bridge_rf_schedule_edge(bc,
             DSP54_RF_SCHEDULE_REASON_P03_DISARM, rf_before, g_host_cycle,
-            svc_clk.rtc_mono, now.dsp_steps, 0u, 0u, 0);
+            now.mono_cycles, now.dsp_steps, 0u, 0u, 0);
     }
+}
+
+/* Keep the acquisition replay separate from the physical block clock.
+ * Neither the timed interface nor the early P09 receiver uses it. */
+static bool acquisition_replay(const Dsp54BridgeCtx *bc)
+{
+    return bc->tick_svc.radio.rf_topology != DSP54_RF_TOPOLOGY_PLUSSA_CRFU &&
+           !dsp54_bridge_requests_selected(bc);
+}
+
+/* The ROM5 and ROM6 timed-output path hands acquisition to the radio
+ * once. A stable frame alone is insufficient. Before the first access
+ * burst, a scan lock can expire while the receiver is still searching. */
+void dsp54_bridge_rf_frame_top(Dsp54BridgeCtx *bc, CobbaRfOwner *owner,
+                               Dsp54MachineStamp now, uint16_t value)
+{
+    if (!owner->radio || value != GSM_QS_PER_FRAME - 1u ||
+        bc->acquisition_committed ||
+        !dsp54_acquisition_frame(&bc->acquisition, now.mono_cycles))
+        return;
+    if (!cobba_rf_enabled(owner) || !owner->bts_locked || *owner->bts_locked ||
+        !owner->bts || !owner->bts->rach.request_count)
+        return;
+
+    cobba_rf_align_sch(owner);
+    cobba_meas_join_update(bc, owner->handset ? owner->handset->synth_arfcn : 0u);
+    cobba_rf_ctsi_sync_consume(owner);
+    bc->acquisition_committed = 1u;
+}
+
+void dsp54_bridge_rf_write_p09(Dsp54BridgeCtx *bc, CobbaRfOwner *owner,
+                               Dsp54MachineStamp now, uint16_t value)
+{
+    Dsp54RfTopology topology = bc->tick_svc.radio.rf_topology;
+    if (bc->pa09_compare.mode == DSP54_PA09_PROBE_DISABLED)
+        dsp54_bridge_pa09_probe_configure(bc, topology);
+    if (!dsp54_bridge_pa09_scheduler_owned(bc))
+        return;
+    if (topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU && !bc->sem.rxstream_on) {
+        bc->pa09_compare.target = value;
+        return;
+    }
+    if (acquisition_replay(bc))
+        dsp54_bridge_pa09_probe_guest_arm(bc, owner, bc->sem.rxstream_on != 0u);
+    (void)dsp54_bridge_pa09_probe_arm(bc, value, now, bc->sem.host_cycle);
+}
+
+/* P03 gates the DSP readout. It does not restart the air clock.
+ * Preserve the peripheral level on every write, but only change the
+ * capture, schedule or interrupt on a real transition. */
+bool dsp54_bridge_rf_write_p03(Dsp54BridgeCtx *bc, CobbaRfOwner *owner,
+                               Dsp54MachineStamp now, uint16_t value)
+{
+    const bool open = (value & 1u) != 0u;
+    if (open == bc->sem.rxstream_on) {
+        cobba_rf_set_rx_enabled(owner, open);
+        return false;
+    }
+    bc->sem.rxstream_on = open;
+    const bool pa09 = dsp54_bridge_pa09_scheduler_owned(bc);
+    if (open) {
+        bc->rx.frame_hold = 0u;
+        if (pa09)
+            cobba_rf_discard_closed_capture(owner);
+    } else if (pa09) {
+        dsp54_bridge_pa09_probe_cancel(bc, now, bc->sem.host_cycle,
+                                       DSP54_PA09_CANCEL_RX_CLOSED);
+    }
+    cobba_rf_set_rx_enabled(owner, open);
+    if (open)
+        cobba_rf_traffic_service_note(owner);
+    bool replay_irq = false;
+    if (acquisition_replay(bc)) {
+        if (open)
+            dsp54_bridge_pa09_probe_acquisition_open(bc, owner);
+        else
+            replay_irq = dsp54_bridge_pa09_probe_acquisition_close(bc);
+    }
+    bc->sem.rf_capture_readout_armed = 0u;
+    if (open) {
+        rf_capture_p03_assigned_handoff(now, owner);
+    } else {
+        cobba_rf_latched_capture_setup_invalidate(owner);
+        bc->rx.capture_step = 0u;
+    }
+    rf_capture_lifecycle_emit(now, owner, open ? "p03-arm" : "p03-disarm",
+                              open ? "rx-enable" : "rx-disable");
+    if (!dsp54_bridge_timed_output_selected(bc))
+        p03_clock(bc, owner, now, open, pa09);
+    if (open) {
+        rf_window_begin();
+        return false;
+    }
+
+    /* NSE-3 retains the last flag when the receive window closes. */
+    const bool retain = pa09 && bc->tick_svc.radio.rf_topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU;
+    const bool clear = bc->dsp && !retain;
+    if (clear) {
+        dsp54_interrupt_clear(bc->dsp, 16);
+        if (replay_irq)
+            dsp54_bridge_interrupt(bc, 16);
+    }
+    rf_window_end();
+    return clear;
 }

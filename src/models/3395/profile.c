@@ -72,7 +72,6 @@ const ModelProfile model_3395 = {
     .rf_topology = DSP54_RF_TOPOLOGY_HAGAR,
     .default_arfcn = 586,
     .rf_adc_full_scale_dbm = -16,
-    .rf_offchannel_noise = 1,
     .dsp_ovly_end = 0x2000u,
     .dsp_hpi_alias_base = 0x00011000u,
     .dsp_c542 = 1,

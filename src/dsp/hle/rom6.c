@@ -22,14 +22,13 @@
 #include <string.h>
 #include <limits.h>
 #include <time.h>
-#include "hw/mad2/mad2.h"   // Mad2 layout (public rom6_reset/queue_incoming only)
-#include "models/model.h"
+#include "dsp/hle/hle_internal.h"
+#include "dsp/hle/tone.h"
 #include "dsp/hle/rom6.h"
 #include "dsp/hle/rom6_csd_trace.h"
 #include "dsp/host/dsp_services.h"   // DspHostServices: every hook's second parameter (10C flip)
 #include "dsp/mdi/mdi.h"
 #include "dsp/mdi/mdi_queue.h"
-#include "mad2/cobba.h"
 #include "gsm/bts/gsm_bts.h"
 #include "gsm/bts/gsm_bts_hle.h"
 #include "gsm/bts/gsm_bts_si.h"
@@ -40,11 +39,8 @@
 #include "gsm/l3/gsm_mt_call.h"
 #include "gsm/l3/gsm_sms.h"
 
-// Single build/destroy point. Backend state is a Rom6Dsp owned by the dispatcher
-// (DspOps.init allocates it, machine_dsp_ctx() roots it at Mad2.rom6); this zeroes
-// one in place. The public rom6_reset() keeps the legacy Mad2* spelling for the
-// machine boot path; the vtable reset hook below wraps the same init.
-static void rom6_state_init(Rom6Dsp* r) {
+// Common initialization for backend creation, reset and the handset boot path.
+void rom6_state_init(Rom6Dsp* r) {
     *r = (Rom6Dsp){0};
     r->nextBcchBroadcastCycle = UINT64_MAX;
     r->nextDedicatedCycle = UINT64_MAX;
@@ -57,10 +53,6 @@ static void rom6_state_init(Rom6Dsp* r) {
     // The SIM has not necessarily served EF_IMSI yet. Paging identity/group are
     // refreshed from the subscriber snapshot when an incoming service is actually
     // paged.
-}
-
-void rom6_reset(struct Mad2* m) {
-    rom6_state_init(&m->rom6);
 }
 
 // ===========================================================================================
@@ -118,27 +110,26 @@ static void rom6_refresh_wake(Rom6Dsp* r) {
     r->wakeDeadline = next;
 }
 
-// LastSchFrameNumber: the most recent frame <= fn whose T3 (fn mod 51) is an SCH slot {1,11,21,31,41}.
-static uint32_t rom6_last_sch_fn(uint32_t fn) {
-    static const int slots[5] = { 1, 11, 21, 31, 41 };
-    uint32_t r = fn % 51u, base = (fn / 51u) * 51u;
-    int best = -1;
-    for (int i = 0; i < 5; ++i) if (slots[i] <= (int)r && slots[i] > best) best = slots[i];
-    if (best < 0) { base -= 51u; best = 41; }       // none this multiframe -> take the previous
-    return (base + (uint32_t)best) % ROM6_HYPERFRAME;
+// Each schedule repeats an integral number of times per hyperframe.
+// Work out how long ago the slot occurred before wrapping frame zero.
+static uint32_t rom6_last_slot(uint32_t fn, uint32_t period, uint32_t slot)
+{
+    uint32_t age = (fn + period - slot) % period;
+    return fn < age ? fn + ROM6_HYPERFRAME - age : fn - age;
 }
 
-// LastBcchFrameNumber(tc): the most recent frame <= fn with T3 (fn mod 51) == 2 AND (fn/51) mod 8 == tc
-// (05.02 §3.3.2.3 BCCH-Normal schedule). Keeps each SI landing in its own TC slot so the RR knows
-// which SI it is receiving — coherent, advancing, TC-correct FN is exactly what makes the firmware lock.
-static uint32_t rom6_last_bcch_fn(uint32_t fn, uint32_t tc) {
-    uint32_t mf = fn / 51u;
-    int back = (int)(mf % 8u) - (int)(tc % 8u);
-    if (back < 0) back += 8;
-    uint32_t m = mf - (uint32_t)back;
-    uint32_t out = m * 51u + 2u;
-    if (out > fn) { m -= 8u; out = m * 51u + 2u; }  // T3==2 not yet reached this multiframe
-    return out % ROM6_HYPERFRAME;
+static uint32_t rom6_last_sch_fn(uint32_t fn)
+{
+    // SCH occupies frames 1, 11, 21, 31 and 41 of a 51-frame multiframe.
+    uint32_t t3 = fn % 51u;
+    uint32_t slot = t3 ? 1u + ((t3 - 1u) / 10u) * 10u : 41u;
+    return rom6_last_slot(fn, 51u, slot);
+}
+
+static uint32_t rom6_last_bcch_fn(uint32_t fn, uint32_t tc)
+{
+    // BCCH-Norm transmits at T3 = 2 in the multiframe selected by TC.
+    return rom6_last_slot(fn, 8u * 51u, (tc % 8u) * 51u + 2u);
 }
 
 // ===========================================================================================
@@ -150,20 +141,10 @@ static uint32_t rom6_last_bcch_fn(uint32_t fn, uint32_t tc) {
 // The carrier this engine models, reported when a blind (untargeted) band search asks the DSP what
 // it can hear and no carrier has been captured yet. Same cell as mdi_gsm.c SERVING_ARFCN.
 #define ROM6_SEARCH_ARFCN 586u    // 0x024A
-// LAI 05 F5 10 00 01 (MCC 505 / MNC 01 / LAC 1) is inlined in the SI2/SI3/SI4 bodies below.
 // The CCCH block-start calendar is GSM L1 knowledge owned by gsm_pch
 // (GSM_PCH_CCCH_BLOCK_STARTS); this engine keeps only the selection logic
 // (first block at/after the delivery frame, paging-group index), not a
 // private copy of the table.
-
-// --- GSM 04.08 L2 System-Information bodies (spec §BUILDER BYTES; LAI/CCD per host invariants) ---
-// Structure + SI1/TC-schedule/ATT-bit aligned to bitplane/nokia-dct3-re (nokia_gsm_network.cpp
-// SYSTEM_INFORMATION + radio_peer SI_BY_TC), which registers end-to-end. The
-// PLMN bytes in SI3/SI4 are templates; rom6_enq_si_at replaces them from the
-// active EF_IMSI/EF_AD before each block is queued.
-// SI1 (23B): 55 06 19 + Cell-Channel-Description(16, bitmap-0) + RACH(3) + rest. Broadcast at TC=0.
-// The BCCH-Norm schedule requires SI1 at TC0; the ROM "requires the real block when revalidating an
-// already active serving channel" — the missing block that stalls our cell-selection finalisation.
 
 // ===========================================================================================
 // MDIRCV egress — single packet at a time (spec §RESPONDER).
@@ -426,56 +407,27 @@ static void rom6_enq_sch(Rom6Dsp* r) {
     rom6_enq_sch_at(r, rom6_now(r));
 }
 
-// EnqueueOneSystemInformation: one SI (logch 0x50) at the BCCH frame for its TC slot.
-static void rom6_enq_si_at(Rom6Dsp* r, const CobbaRfState* rf,
-                             const uint8_t* si, uint8_t silen,
-                             uint32_t tc, uint64_t eventCycles) {
-    uint8_t pl[64], active[23];
-    const uint8_t* air = si;
-    if (silen == sizeof active && si[1] == 0x06u &&
-        (si[2] == 0x1Bu || si[2] == 0x1Cu)) {
-        memcpy(active, si, sizeof active);
-        memcpy(active + (si[2] == 0x1Bu ? 5u : 3u),
-               rf->bts.cfg.plmn, 3u);
-        air = active;
-    }
+// The BTS supplies the scheduled SI and installed network identity.
+// ROM6 reports a different first RACH octet in SI2. Keep that quirk
+// local to this record and leave the cell and other handsets untouched.
+static void rom6_enq_si_at(Rom6Dsp *r, const DspRadioPort *radio,
+                           uint32_t tc, uint64_t eventCycles)
+{
+    uint8_t l2[GSM_BTS_SI_L2_BYTES], pl[10 + GSM_BTS_SI_L2_BYTES];
+    if (!dsp_radio_read_bcch(radio, tc, l2))
+        return;
+    if (gsm_bts_si_bcch_tc(tc) == 1u)
+        l2[GSM_BTS_SI2_RACH_OFFSET] = 0x40u;
     uint32_t fn = rom6_last_bcch_fn(rom6_frame_at(eventCycles), tc);
-    uint8_t len = rom6_b_received_block(pl, 0x50, r->servingBsic, r->servingArfcn,
-                                          fn, air, silen);
+    uint8_t len = rom6_b_received_block(pl, 0x50, r->servingBsic,
+                                         r->servingArfcn, fn, l2, sizeof l2);
     rom6_enqueue(r, 0x80, pl, len);
 }
-// ROM6 serving-cell identity as data (refactor Phase 7.4): laboratory
-// values (LAC/CID 1, ARFCN 1, ATT) with the LAI PLMN following the
-// INSTALLED cell config — not the live SIM (refactor Phase 7.7: the cell
-// advertises its configured identity; a swapped card does not rewrite
-// the cell). NOTE the baked-in template inconsistency this preserves: SI2 carries
-// RACH {0x40,0,0} at [20..22] while SI4 carries zeros at [10..12]. The
-// per-SI config below reproduces both byte-exactly; do not "fix" one
-// without re-validating the 3310 boot LCD.
-static void rom6_si_config(const CobbaRfState *rf, unsigned si, GsmBtsConfig *cfg) {
-    /* Same BTS the physical path uses (refactor Phase 8.3). */
-    cobba_rf_bts_config_snapshot(&rf->bts, cfg);
-    if (si == 1u)
-        cfg->rach[0] = 0x40u;
-}
 
-static void rom6_enq_si_built(Rom6Dsp *r, const CobbaRfState *rf, unsigned si, uint32_t tc, uint64_t eventCycles) {
-    GsmBtsConfig cell;
-    uint8_t l2[23];
-    rom6_si_config(rf, si, &cell);
-    if (si == 0u) gsm_bts_si1_l2(&cell, l2);
-    else if (si == 1u) gsm_bts_si2_l2(&cell, l2);
-    else if (si == 2u) gsm_bts_si3_l2(&cell, l2);
-    else gsm_bts_si4_l2(&cell, l2);
-    rom6_enq_si_at(r, rf, l2, sizeof l2, tc, eventCycles);
-}
-
-// EnqueueServingCellSystemInformation: burst SI1(TC0)+SI2(TC1)+SI3(TC2)+SI4(TC3) on capture/config.
-static void rom6_enq_si_burst(Rom6Dsp *r, const CobbaRfState *rf) {
-    rom6_enq_si_built(r, rf, 0u, 0u, rom6_now(r));
-    rom6_enq_si_built(r, rf, 1u, 1u, rom6_now(r));
-    rom6_enq_si_built(r, rf, 2u, 2u, rom6_now(r));
-    rom6_enq_si_built(r, rf, 3u, 3u, rom6_now(r));
+static void rom6_enq_si_burst(Rom6Dsp *r, const DspRadioPort *radio)
+{
+    for (unsigned tc = 0; tc < 4; ++tc)
+        rom6_enq_si_at(r, radio, tc, rom6_now(r));
 }
 
 // EnqueueImmediateAssignment: delayed Cps/10, logch 0x60. The IA's Request Reference MUST echo the
@@ -506,14 +458,12 @@ static void rom6_enq_imm_assign_at(Rom6Dsp* r, uint8_t ra, uint32_t reqfn,
                 blkfn, reqfn, ra, (unsigned long long)due);
 }
 
-// EnqueuePaging: one CCCH block (logch 0x60) at one CCCH offset of the last complete multiframe.
+// The most recent occurrence of this CCCH block can lie in the previous multiframe.
 static void rom6_enq_paging_at(Rom6Dsp* r, uint32_t offset, int imsi,
                                  uint64_t eventCycles) {
     uint8_t pl[64], L2[23];
     uint32_t cur = rom6_frame_at(eventCycles);
-    uint32_t base = (cur / 51u) * 51u;
-    uint32_t fn = base + (offset % 51u);
-    if (fn > cur) { if (base >= 51u) base -= 51u; fn = base + (offset % 51u); }
+    uint32_t fn = rom6_last_slot(cur, 51u, offset % 51u);
     // Identity paging requests an SDCCH; periodic non-identity broadcast fill
     // does not request a channel.
     uint8_t l2 = imsi ? rom6_b_paging_req1(L2, 1u, r->pagingMobid)
@@ -581,8 +531,6 @@ enum {
     KIND_RELEASE,
     KIND_ASSIGNMENT_CMD
 };
-
-enum { INCOMING_CALL = 1, INCOMING_SMS = 2 };
 
 // Network time is sampled when the MM-Information protocol event is created, as in
 // Noks' injected networkLocalTimeProvider. It is never compiled into a radio frame.
@@ -659,73 +607,46 @@ static void rom6_arm_incoming_paging(Rom6Dsp* r, const char* imsi) {
     }
 }
 
-static int rom6_queue_incoming(Rom6Dsp* r, uint8_t kind,
-                                 const char* address, const char* text,
-                                 const char* imsi) {
+int rom6_queue_incoming(Rom6Dsp *r, enum Rom6IncomingKind kind,
+                        const char *address, const char *text, const char *imsi) {
     uint8_t next = (uint8_t)((r->incomingTail + 1u) % ROM6_INCOMING_N);
     if (next == r->incomingHead) return 0;
     Rom6IncomingService* service = &r->incoming[r->incomingTail];
     memset(service, 0, sizeof *service);
     service->kind = kind;
     rom6_copy_digits(service->address, address);
-    if (kind == INCOMING_SMS) rom6_copy_sms(service->text, text);
+    if (kind == ROM6_INCOMING_SMS) rom6_copy_sms(service->text, text);
     r->incomingTail = next;
     rom6_arm_incoming_paging(r, imsi);
     if (rom6_log_enabled())
         fprintf(stderr, "[rom6] incoming %s queued from %s%s%s\n",
-                kind == INCOMING_CALL ? "call" : "SMS", service->address,
-                kind == INCOMING_SMS ? " text=\"" : "",
-                kind == INCOMING_SMS ? service->text : "");
+                kind == ROM6_INCOMING_CALL ? "call" : "SMS", service->address,
+                kind == ROM6_INCOMING_SMS ? " text=\"" : "",
+                kind == ROM6_INCOMING_SMS ? service->text : "");
     return 1;
-}
-
-// Subscriber identity crosses the public boundary by value: the web/gui front
-// ends hold Mad2*, so they resolve the current IMSI here and hand the string
-// down. Hook paths pass svc->sim.imsi the same way (see rom6_arm_incoming_paging).
-static const char* rom6_public_imsi(struct Mad2* m, char out[16]) {
-    mad2_sim_current_imsi(m, out);
-    return out;
-}
-
-int rom6_queue_incoming_call(struct Mad2* m, const DspOps *dsp, const char* calling_number) {
-    char imsi[16];
-    return m && dsp == &mad2_dsp_rom6
-        ? rom6_queue_incoming(&m->rom6, INCOMING_CALL, calling_number, 0,
-                              rom6_public_imsi(m, imsi)) : 0;
-}
-
-int rom6_queue_incoming_sms(struct Mad2* m, const DspOps *dsp, const char* originator, const char* text) {
-    char imsi[16];
-    return m && dsp == &mad2_dsp_rom6
-        ? rom6_queue_incoming(&m->rom6, INCOMING_SMS, originator, text,
-                              rom6_public_imsi(m, imsi)) : 0;
 }
 
 // A binary SMS addressed to an application port — the envelope operator
 // settings, ringtones and logos arrived in. The phone routes it by destination
 // port rather than showing it as text.
-int rom6_queue_incoming_sms_bin(struct Mad2* m, const DspOps *dsp, const char* originator,
-                                  const uint8_t* data, unsigned len,
-                                  uint16_t destPort, uint16_t srcPort) {
-    if (!m || dsp != &mad2_dsp_rom6 || !data || !len) return 0;
-    Rom6Dsp* r = &m->rom6;
-    char imsi[16];
-    rom6_public_imsi(m, imsi);
-    // One SMS carries 140 octets of user data including the header, so a
-    // payload larger than that is split and reassembled by the phone. Settings
-    // messages routinely need this.
+int rom6_queue_binary_sms(Rom6Dsp *r, const char *imsi, const char *originator,
+                          const uint8_t *data, unsigned len, uint16_t destPort,
+                          uint16_t srcPort) {
+    if (!data || !len) return 0;
     const unsigned onePart = 140u - 7u;             // port IE only
     const unsigned partCap = 140u - 12u;            // port IE + SAR IE
-    unsigned parts = len <= onePart ? 1u : (len + partCap - 1u) / partCap;
-    if (parts > 255u) return 0;
+    // Reserve space for the entire message before assigning a reference.
+    // One slot stays empty to distinguish a full ring from an empty one.
+    const unsigned parts = len <= onePart ? 1u : 1u + (len - 1u) / partCap;
+    const unsigned freeSlots = (r->incomingHead + ROM6_INCOMING_N - 1u - r->incomingTail)
+                               % ROM6_INCOMING_N;
+    if (parts > freeSlots) return 0;
     uint8_t ref = ++r->nextSmsReference;
     unsigned off = 0;
     for (unsigned i = 0; i < parts; ++i) {
-        uint8_t next = (uint8_t)((r->incomingTail + 1u) % ROM6_INCOMING_N);
-        if (next == r->incomingHead) return 0;      // queue full: deliver nothing further
-        Rom6IncomingService* service = &r->incoming[r->incomingTail];
+        Rom6IncomingService* service = &r->incoming[(r->incomingTail + i) % ROM6_INCOMING_N];
         memset(service, 0, sizeof *service);
-        service->kind = INCOMING_SMS;
+        service->kind = ROM6_INCOMING_SMS;
         rom6_copy_digits(service->address, originator);
         unsigned chunk = len - off;
         unsigned cap = parts > 1u ? partCap : onePart;
@@ -740,8 +661,8 @@ int rom6_queue_incoming_sms_bin(struct Mad2* m, const DspOps *dsp, const char* o
             service->sarSeq = (uint8_t)(i + 1u);
         }
         off += chunk;
-        r->incomingTail = next;
     }
+    r->incomingTail = (uint8_t)((r->incomingTail + parts) % ROM6_INCOMING_N);
     rom6_arm_incoming_paging(r, imsi);
     if (rom6_log_enabled())
         fprintf(stderr, "[rom6] queued binary SMS from %s: %u bytes -> port %u (%u part%s)\n",
@@ -1137,9 +1058,7 @@ static uint64_t rom6_next_paging_group_cycle(const Rom6Dsp* r, uint64_t cycles) 
     return targetCycle;
 }
 
-// Subscriber identity arrives by value: hook paths pass svc->sim.imsi (resolved
-// by machine_dsp_services via mad2_sim_current_imsi), public paths resolve it at
-// the Mad2* boundary (rom6_public_imsi). Either way this never sees a Mad2*.
+// Hook and handset callers both supply a snapshot of the subscriber identity.
 static void rom6_refresh_paging_identity(Rom6Dsp* r, const char* imsi) {
     size_t nd = strlen(imsi);
     if (nd < 5 || nd > 15) return;
@@ -1314,7 +1233,7 @@ static void rom6_net_established(Rom6Dsp* r, const DspHostServices* svc, const u
     } else if (len >= 2u && (info[0] & 0x0Fu) == 0x06u &&
                info[1] == 0x27u && r->regState == REG_IDLE) {
         if (rom6_pop_incoming(r)) {
-            uint8_t service = r->activeIncomingKind == INCOMING_CALL ? SVC_MT_CALL : SVC_MT_SMS;
+            uint8_t service = r->activeIncomingKind == ROM6_INCOMING_CALL ? SVC_MT_CALL : SVC_MT_SMS;
             rom6_queue_cipher_command(r, service);
             if (log) fprintf(stderr, "[rom6] Paging-Response -> cipher command service=%u\n", service);
         }
@@ -1652,7 +1571,7 @@ static void rom6_net_active(Rom6Dsp* r, const DspHostServices* svc, uint8_t sapi
              * 8.6c "divergence" was a misread: RP-ACK MTI is direction-coded
              * (04.11 7.3.1) and 0x03 IS the network-to-MS value, exactly what
              * the pure encoder takes as a parameter. */
-            GsmSmsRpAck rp_ack_body = { 0x03u, reference };
+            GsmSmsRpAck rp_ack_body = { .mti = 0x03u, .mr = reference };
             uint8_t rp_ack_rpdu[2];
             size_t rp_ack_rpdu_len = 0;
             uint8_t rp_ack[5];
@@ -1792,7 +1711,7 @@ static void rom6_handle_mdi(Rom6Dsp* r, const DspHostServices* svc, uint8_t op, 
             r->measurementArfcn = arfcn;
             r->servingArfcn = arfcn;
             rom6_enq_sch(r);                       // Schedule SCH before the SI burst.
-            rom6_enq_si_burst(r, svc->radio.rf);
+            rom6_enq_si_burst(r, &svc->radio);
             r->nextBcchBroadcastCycle = rom6_now(r) + (ROM6_CYCLES_PER_FRAME * 217u) / 4u;
             rom6_refresh_wake(r);
             if (log) fprintf(stderr, "[rom6] 0x56 search -> serving ARFCN=%u @step=%llu\n",
@@ -1836,13 +1755,13 @@ static void rom6_handle_mdi(Rom6Dsp* r, const DspHostServices* svc, uint8_t op, 
             r->ccchConfigured = 1;
             if (plen >= 12) r->ccchArfcn = (uint16_t)(((uint16_t)buf[10] << 8) | buf[11]);
             r->ccchBsic = (plen > 1) ? buf[1] : ROM6_BSIC;
-            rom6_enq_sch(r); rom6_enq_si_burst(r, svc->radio.rf);
+            rom6_enq_sch(r); rom6_enq_si_burst(r, &svc->radio);
         } else if (logch == 0x50) {                 // BCCH / serving cell
             // Dsp.cs CaptureServingCell: BSIC = payload[1], ARFCN = payload[10..11], meas = serving.
             r->servingBsic = (plen > 1) ? buf[1] : r->servingBsic;
             if (plen >= 12) { r->servingArfcn = (uint16_t)(((uint16_t)buf[10] << 8) | buf[11]);
                               r->measurementArfcn = r->servingArfcn; }
-            rom6_enq_si_burst(r, svc->radio.rf);
+            rom6_enq_si_burst(r, &svc->radio);
         } else if (logch >= 0xC0) {                 // traffic channel (TCH/FACCH) — post-assignment
             // The firmware retuned to the channel our ASSIGNMENT COMMAND named (observed 0xD9 for
             // TCH/F TN1). Follow it: keep the dedicated cadence and LAPDm link exactly as they are
@@ -2075,9 +1994,8 @@ static int rom6_read(void* ctx, const DspHostServices* svc, uint32_t addr, int s
     return 0;
 }
 
-// DSP ROM-version digit for the local-security {74 C8} reply — dsp_rom_version()
-// narrowed to this engine (hle_compat.c keeps the Mad2* spelling for the cosim
-// bridge). The digit IS the ROM generation, so this engine answers 6;
+// DSP ROM-version digit for the local-security {74 C8} reply.
+// The digit is the ROM generation, so this engine answers 6.
 // DSPROMVER=<d> forces a digit, DSPROMVER=0 suppresses the reply (A/B hatch).
 static uint8_t rom6_rom_version_digit(void) {
     const char* e = getenv("DSPROMVER");
@@ -2378,9 +2296,7 @@ static void rom6_advance_to(void* ctx, const DspHostServices* svc, uint64_t cycl
         uint64_t eventCycles = r->nextBcchBroadcastCycle;
         uint32_t fn = rom6_frame_at(eventCycles);
         uint32_t tc = (fn / 51u) % 8u;
-        // bitplane BCCH-Norm schedule SI_BY_TC = {SI1,SI2,SI3,SI4,SI2,SI2,SI3,SI4} — SI1 at TC0.
-        unsigned si = gsm_bts_si_bcch_tc(tc);
-        rom6_enq_si_built(r, svc->radio.rf, si, tc, eventCycles);
+        rom6_enq_si_at(r, &svc->radio, tc, eventCycles);
         if (r->ccchConfigured && !r->dedicatedConfigured) {
             // A broadcast cadence is not itself an incoming-service event. Emit
             // no-identity paging fill here; the incoming call/SMS queue owns IMSI
@@ -2577,13 +2493,8 @@ static void rom6_tick(void* ctx, const DspHostServices* svc) {
 
 
 // --- Owned-backend lifecycle and snapshot hooks (10C flip) ----------------------
-// State is a heap Rom6Dsp while the dispatcher roots it at Mad2.rom6
-// (machine_dsp_ctx); both spellings funnel through rom6_state_init() above.
-// The snapshot is a whole-struct copy: Rom6Dsp holds no pointers — MdiQueue,
-// DspDriverState, RlpPeer, PppPeer/WapGw are all value aggregates — so every
-// execution-affecting byte crosses in sizeof(Rom6Dsp). (The queued IA
-// post_opaque re-roots at svc->radio.rf on every schedule, so a restored
-// queue's callbacks stay valid for the life of the boot.)
+// Snapshots contain value state and pending MDI records. The host binds
+// the radio port on dispatch, so no cell pointer travels in the image.
 static int rom6_init(void** ctx_out) {
     if (!ctx_out) return -1;
     Rom6Dsp* r = (Rom6Dsp*)calloc(1, sizeof *r);
@@ -2603,19 +2514,51 @@ static size_t rom6_snapshot_size(void* ctx) {
     (void)ctx;
     return sizeof(Rom6Dsp);
 }
+/* This engine enqueues plain messages. Host post callbacks cannot be
+ * carried across a save, and wake calculation reads the pending head. */
+static bool rom6_snapshot_queue_valid(const MdiQueue *q) {
+    if (q->p_head >= MDI_PENDING_N || q->p_tail >= MDI_PENDING_N) return false;
+    for (size_t i = 0; i < MDI_PENDING_N; ++i) {
+        const MdiRec *r = &q->pending[i];
+        if (r->len > MDI_RCVMAX || r->post_cb || r->post_opaque) return false;
+    }
+    uint64_t mask = 0;
+    for (size_t i = 0; i < MDI_DELAYED_N; ++i) {
+        const MdiRec *r = &q->delayed[i];
+        if (r->used > 1 || r->len > MDI_RCVMAX || r->post_cb || r->post_opaque)
+            return false;
+        if (r->used) mask |= UINT64_C(1) << i;
+    }
+    return mask == q->delayed_mask;
+}
 static int rom6_snapshot_save(void* ctx, void* buf, size_t len) {
-    if (!ctx || !buf || len < sizeof(Rom6Dsp)) return -1;
+    const Rom6Dsp *r = ctx;
+    if (!r || !buf || len < sizeof *r || !rom6_snapshot_queue_valid(&r->q)) return -1;
     memcpy(buf, ctx, sizeof(Rom6Dsp));
     return 0;
 }
-static int rom6_snapshot_load(void* ctx, const void* buf, size_t len, const DspHostServices* svc) {
+static void rom6_snapshot_install(void *ctx, void *data, const DspHostServices *svc) {
+    (void)svc;
+    memcpy(ctx, data, sizeof(Rom6Dsp));
+    /* Recompute the cached deadline from the restored device state. */
+    rom6_refresh_wake(ctx);
+}
+static int rom6_snapshot_prepare(void *ctx, const void *buf, size_t len,
+                                 const DspHostServices *svc, DspSnapshotRestore *out) {
     (void)svc;
     if (!ctx || !buf || len < sizeof(Rom6Dsp)) return -1;
-    memcpy(ctx, buf, sizeof(Rom6Dsp));
-    /* Restored state can carry a stale cached deadline; re-derive it so a
-     * persisted value cannot miss or spuriously trigger events. */
-    rom6_refresh_wake((Rom6Dsp*)ctx);
+    Rom6Dsp *saved = malloc(sizeof *saved);
+    if (!saved) return -1;
+    memcpy(saved, buf, sizeof *saved);
+    if (!rom6_snapshot_queue_valid(&saved->q)) {
+        free(saved);
+        return -1;
+    }
+    *out = (DspSnapshotRestore){saved, rom6_snapshot_install, free};
     return 0;
+}
+static int rom6_snapshot_load(void* ctx, const void* buf, size_t len, const DspHostServices* svc) {
+    return dsp_snapshot_load_now(rom6_snapshot_prepare, ctx, buf, len, svc);
 }
 
 const DspOps mad2_dsp_rom6 = {
@@ -2632,5 +2575,6 @@ const DspOps mad2_dsp_rom6 = {
     .destroy  = rom6_destroy,
     .snapshot_size = rom6_snapshot_size,
     .snapshot_save = rom6_snapshot_save,
+    .snapshot_prepare = rom6_snapshot_prepare,
     .snapshot_load = rom6_snapshot_load,
 };

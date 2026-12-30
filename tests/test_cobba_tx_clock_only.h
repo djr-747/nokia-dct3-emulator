@@ -6,12 +6,10 @@
 static int tx_clock_full(CobbaRfState *rf, const CobbaRfTxTiming *timing,
                          TxEventMonitor *monitor)
 {
-    GsmRadioTxServicePort port = {
-        &rf->bts, &rf->radio, &rf->handset, &rf->observer,
-        &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle,
-        &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg
-    };
-    return cobba_rf_tx_service_with_monitor(&port, timing, monitor);
+    CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
+    /* The service needs only the projected fields. */
+    owner.state = NULL;
+    return cobba_rf_tx_service_observed(&owner, timing, monitor);
 }
 
 static void test_tx_clock_only(void)
@@ -33,7 +31,7 @@ static void test_tx_clock_only(void)
     assert(g_test_rf_state.radio.scheduler.count == 4u);
     memcpy(seed, &g_test_rf_state, sizeof *seed);
     assert(!cobba_rf_tx_try_clock_only(NULL, NULL, &timing));
-    for (mode = 0u; mode < 21u; ++mode) {
+    for (mode = 0u; mode < 23u; ++mode) {
         TxEventMonitor expected_monitor, actual_monitor;
         int handled, expected, actual;
         int want_handled = mode == 0u || mode == 1u ||
@@ -78,6 +76,16 @@ static void test_tx_clock_only(void)
             candidate->radio.target.scheduler.count = 1u;
             candidate->radio.target.scheduler.pending[0].deadline_cycle = 200u;
             break;
+        case 21:
+        case 22:
+            /* Without a channel the full service retains both queues.
+             * Modes 5 and 6 exercise the same records with a channel. */
+            candidate->radio.rx_assignment.valid = 0u;
+            if (mode == 21u)
+                candidate->radio.lanes.published_count = 1u;
+            else
+                candidate->radio.target.lanes.published_count = 1u;
+            break;
         }
         memcpy(reference, candidate, sizeof *reference);
         tx_event_monitor_init(&expected_monitor);
@@ -120,5 +128,5 @@ static void test_tx_clock_only(void)
     }
     memcpy(&g_test_rf_state, saved, sizeof *saved);
     free(candidate); free(reference); free(seed); free(saved);
-    puts("TX clock-only: 21 full-state/monitor oracles PASS");
+    puts("TX clock-only: 23 full-state/monitor oracles PASS");
 }

@@ -41,16 +41,19 @@ void cobba_rf_tchfill_enable(CobbaRfOwner *o, unsigned tsc)
     (void)cobba_rf_tchfill_set_codec_frame(o, gsm_tch_fs_silence_frame, tsc);
 }
 
-static int tchfill_synth(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg,
-    const uint8_t codec[GSM_TCH_FS_CODEC_BYTES], unsigned tsc)
+static int tchfill_synth(CobbaRfOwner *owner,
+                         const uint8_t codec[GSM_TCH_FS_CODEC_BYTES], unsigned tsc)
 {
+    CobbaRadio *radio = owner->radio;
+    CobbaHandset *handset = owner->handset;
+
     uint8_t previous_codec[GSM_TCH_FS_CODEC_BYTES];
     uint8_t coded[GSM_TCH_FS_BURSTS][GSM_TCH_FS_BURST_BITS];
     uint8_t previous_coded[GSM_TCH_FS_BURSTS][GSM_TCH_FS_BURST_BITS];
     uint8_t physical[GSM_TCH_FS_BURST_BITS];
     uint8_t bits[148];
 
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(owner);
     tsc &= 7u;
     radio->tchfill.on = 0u;
     radio->tchfill.wave_ready = 0u;
@@ -103,18 +106,9 @@ static int tchfill_synth(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *hand
 
 int cobba_rf_tchfill_set_codec_frame(CobbaRfOwner *o, const uint8_t codec[GSM_TCH_FS_CODEC_BYTES], unsigned tsc)
 {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     radio->tchfill.explicit_disable = 0u;
-    int rc = tchfill_synth(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg, codec, tsc);
+    int rc = tchfill_synth(o, codec, tsc);
     radio->tchfill.fr_group = UINT32_MAX;
     return rc;
 }
@@ -229,13 +223,6 @@ int cobba_rf_tchfill_advance(CobbaRfOwner *o, uint32_t fn)
     GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     uint32_t group;
     uint8_t codec[GSM_TCH_FS_CODEC_BYTES];
     int bound = gsm_radio_tch_audio_bound(radio);
@@ -270,16 +257,7 @@ int cobba_rf_tchfill_advance(CobbaRfOwner *o, uint32_t fn)
         return 0;
     if (fn % 26u == 12u || fn % 26u == 25u)
         return 0;
-    /* Four-burst speech groups count only traffic frames.  FN12 and FN25
-     * are SACCH and therefore do not advance the diagonal interleave; using
-     * raw ``fn >> 2`` would split the group spanning FN13..16. */
-    {
-        uint32_t mf = fn / 26u;
-        uint32_t mod = fn % 26u;
-        uint32_t traffic_index = mf * 24u +
-            (mod < 12u ? mod : mod - 1u);
-        group = traffic_index / 4u;
-    }
+    group = gsm_tch_fs_group_for_fn(fn);
     if (group == radio->tchfill.fr_group)
         return 0;
     if (bound) {
@@ -318,7 +296,7 @@ int cobba_rf_tchfill_advance(CobbaRfOwner *o, uint32_t fn)
         if (!count || !tchfill_playlist_frame(group % count, codec))
             return 0;
     }
-    if (!tchfill_synth(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg, codec, radio->tchfill.tsc))
+    if (!tchfill_synth(o, codec, radio->tchfill.tsc))
         return 0;
     radio->tchfill.fr_group = group;
     if (bound)
@@ -362,7 +340,7 @@ int rf_bts_tchfill_sample(GsmBtsState *bts, CobbaRadio *radio,
     } else if (radio->tchfill.data_idle_generation) {
         return 0;
     } else if (!reserved && gsm_radio_tch_audio_active(radio)) {
-        group = (fn / 26u) * 6u + traffic_ordinal / 4u;
+        group = gsm_tch_fs_group_for_fn(fn);
         if (!gsm_radio_tch_audio_group_ready(radio, group))
             return 0;
     }

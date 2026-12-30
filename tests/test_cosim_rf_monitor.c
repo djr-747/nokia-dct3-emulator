@@ -3,6 +3,7 @@
 #include "mad2/cobba.h"
 #include "cosim_console.h"
 #include "dct3_dsp54.h"
+#include "dsp/c54x/dsp54_rf_monitor_bridge.h"
 #include "dsp/c54x/dsp54_bridge_internal.h"
 #include "dsp/c54x/dsp54_bridge_tx_monitor.h"
 #include "machine/machine.h"
@@ -11,6 +12,7 @@
 #include "gsm/bts/gsm_bts_ports.h"
 #include "gsm/l1/gsm_ul.h"
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,8 +71,7 @@ void gsm_live_peer_status(const GsmLivePeer *peer, GsmLivePeerStatus *status)
  * P27 implementation below. */
 static Dsp54 *stub_port_dsp;
 static void *stub_port_opaque;
-static void (*stub_port_write)(void *, uint16_t, uint16_t);
-static void (*stub_port_write_with_pc)(void *, uint16_t, uint16_t, uint16_t);
+static const Dsp54BridgeCtx *stub_port_bridge;
 
 static unsigned dsp_status_reads;
 static int stub_serial_rx_enabled;
@@ -106,27 +107,6 @@ void dsp54_status(const Dsp54 *dsp, Dsp54Status *out)
     out->st0 = 0x123; out->pmst = 0xffc0; out->idle = 1;
 }
 
-uint16_t c54x_port_read(void *opaque, uint16_t pa)
-{
-    (void)opaque;
-    (void)pa;
-    return 0u;
-}
-
-void c54x_port_write(void *opaque, uint16_t pa, uint16_t val)
-{
-    (void)opaque;
-    (void)pa;
-    (void)val;
-}
-
-void c54x_port_write_with_pc(void *opaque, uint16_t pa, uint16_t val,
-                             uint16_t pc)
-{
-    (void)pc;
-    c54x_port_write(opaque, pa, val);
-}
-
 /* The observer test links the binding seam without the full C54x tick
  * orchestrator. Production defines this narrow cache setter in tick.c. */
 void dsp54_bridge_tx_iq_observer_bind(
@@ -142,27 +122,11 @@ Dsp54BridgeCtx *dsp54_bridge_active_ctx(void)
     return NULL;
 }
 
-void dsp54_set_port_io(Dsp54 *dsp,
-                       uint16_t (*port_read)(void *, uint16_t),
-                       void (*port_write)(void *, uint16_t, uint16_t),
-                       void *opaque)
+void dsp54_bridge_connect_ports(Dsp54 *dsp, const Dsp54BridgeCtx *bridge, void *token)
 {
-    (void)port_read;
-    stub_port_write = port_write;
-    stub_port_write_with_pc = NULL;
+    stub_port_bridge = bridge;
     stub_port_dsp = dsp;
-    stub_port_opaque = opaque;
-}
-
-void dsp54_set_port_io_with_pc(
-    Dsp54 *dsp, uint16_t (*port_read)(void *, uint16_t),
-    void (*port_write)(void *, uint16_t, uint16_t, uint16_t), void *opaque)
-{
-    (void)port_read;
-    stub_port_write = NULL;
-    stub_port_write_with_pc = port_write;
-    stub_port_dsp = dsp;
-    stub_port_opaque = opaque;
+    stub_port_opaque = token;
 }
 
 void *dsp54_port_opaque(const Dsp54 *dsp)
@@ -202,20 +166,20 @@ static void test_p27_release_wrapper_gate(void)
 
     memset(&rf, 0, sizeof rf);
     memset(&port, 0, sizeof port);
-    port.rf = &rf;
+    Dsp54RachTiming timing = { .request = 12u, .release = 72u,
+                               .air_start = 72u, .report = 12u };
+    CHECK(!dsp54_bridge_rach_tx(NULL, NULL, &port, 1, NULL, timing));
+    cobba_rf_bind_radio(&port, &rf);
+    CHECK(!dsp54_bridge_rach_tx(NULL, NULL, &port, 1, NULL, timing));
+    CHECK(!rf.radio.init && !rf.observer.tx_trace_init);
     rf.radio.on = 1;
-
-    CHECK(dsp54_bridge_rach_tx(&port, -1, 0, 0u, 0u, NULL, 0u, 0u,
-                               0u, NULL) == 0);
+    CHECK(!dsp54_bridge_rach_tx(NULL, NULL, &port, -1, NULL, timing));
     CHECK(!rf.radio.init && !rf.observer.tx_trace_init);
-    CHECK(dsp54_bridge_rach_tx(&port, 0, 0, 0u, 0u, NULL, 0u, 0u,
-                               0u, NULL) == 0);
+    CHECK(!dsp54_bridge_rach_tx(NULL, NULL, &port, 0, NULL, timing));
     CHECK(!rf.radio.init && !rf.observer.tx_trace_init);
 
-    /* +1 passes the wrapper gate and reaches the producer; NULL payload then
-     * makes the producer reject the incomplete transaction after rf_lazy(). */
-    CHECK(dsp54_bridge_rach_tx(&port, 1, 0, 0u, 0u, NULL, 0u, 0u,
-                               0u, NULL) == 0);
+    /* A paired release with missing payload reaches the producer. */
+    CHECK(!dsp54_bridge_rach_tx(NULL, NULL, &port, 1, NULL, timing));
     CHECK(rf.radio.init && rf.observer.tx_trace_init);
 }
 
@@ -414,7 +378,7 @@ static void test_console_rebinds_after_c54x_reset(void)
     memset(&bridge, 0, sizeof bridge);
     setup_direct_rf(&machine.cobba_rf, 4u);
     bridge.dsp = old_dsp;
-    bridge.tick_svc.radio.rf = &machine.cobba_rf;
+    cobba_rf_bind_radio(&bridge.tick_svc.radio, &machine.cobba_rf);
     machine.mad2.dsp_backend = &bridge;
 
     cosim_console_init(&console, &monitor, &tx_monitor);
@@ -462,6 +426,27 @@ static void test_console_rebinds_after_c54x_reset(void)
     CHECK(bridge.rach_service.tx_iq_observer ==
           &monitor.tx_iq_observer);
     CHECK(monitor.tx_iq_ring != NULL);
+
+    /* A receiver change does not necessarily replace the core. Never pair
+     * RX from another handset with TX from this console's machine. */
+    static CobbaRfState foreign;
+    setup_direct_rf(&foreign, 4u);
+    for (unsigned i = 0; i < 2u; ++i) {
+        cobba_rf_bind_radio(&bridge.tick_svc.radio, i ? &foreign : NULL);
+        CHECK(!cosim_console_try_attach(&console));
+        CHECK(!console.attached && !console.binding.dsp);
+        CHECK(!monitor.observer_context.rf && !monitor.tx_iq_observer_attached);
+        CHECK(!bridge.rach_service.tx_iq_observer);
+        CHECK(!tx_event_monitor_owner(&tx_monitor));
+        CHECK(console.machine == &machine);
+        cobba_rf_bind_radio(&bridge.tick_svc.radio, &machine.cobba_rf);
+        CHECK(cosim_console_try_attach(&console) == 1);
+        CHECK(console.binding.rf_owner == &machine.cobba_rf);
+        CHECK(tx_event_monitor_owner(&tx_monitor) == &machine);
+        CHECK(monitor.observer_context.rf == &machine.cobba_rf);
+        CHECK(bridge.rach_service.tx_iq_observer == &monitor.tx_iq_observer);
+        CHECK(monitor.tx_iq_observer_attached == 1u);
+    }
 
     /* A machine snapshot restore can clear the callback stored in the live
      * bridge while preserving its identity. The regular attach retry must
@@ -514,10 +499,12 @@ static void test_console_rebinds_after_c54x_reset(void)
     /* c54x_backend_reset() retires the old core token before clearing and
      * rebuilding its bridge envelope.  Refresh the same service aggregate
      * with the recreated core, then use the public console retry seam. */
+    cobba_rf_monitor_clear(&monitor);
+    (void)cobba_rf_monitor_sample(&monitor, 73u);
     dsp54_rf_monitor_detach(&console.binding);
     memset(&bridge, 0, sizeof bridge);
     bridge.dsp = new_dsp;
-    bridge.tick_svc.radio.rf = &machine.cobba_rf;
+    cobba_rf_bind_radio(&bridge.tick_svc.radio, &machine.cobba_rf);
     machine.mad2.dsp_backend = &bridge;
     CHECK(console.binding.dsp == NULL);
     CHECK(monitor.observer_context.observer == NULL);
@@ -531,6 +518,8 @@ static void test_console_rebinds_after_c54x_reset(void)
     CHECK(monitor.observer_context.observer != NULL);
     CHECK(monitor.observer_context.opaque == &monitor);
     CHECK(monitor.observer_context.rf == &machine.cobba_rf);
+    CHECK(cobba_rf_monitor_drain(&monitor, &record, 1u, NULL) == 1u);
+    CHECK(record.arfcn == 73u);
 
     (void)cobba_rf_monitor_sample(&monitor, 91u);
     CHECK(cobba_rf_monitor_drain(&monitor, &record, 1u, NULL) == 1u);
@@ -554,8 +543,7 @@ static void test_tx_iq_binding_is_opt_in(void)
 
     memset(&tx_iq_binding_bridge, 0, sizeof tx_iq_binding_bridge);
     memset(&tx_iq_binding, 0, sizeof tx_iq_binding);
-    stub_port_write = NULL;
-    stub_port_write_with_pc = NULL;
+    stub_port_bridge = NULL;
     setup_direct_rf(&rf_tx_iq_binding_state, 0u);
     cobba_rf_monitor_init(&tx_iq_binding_monitor);
     CHECK(cobba_rf_monitor_attach(&tx_iq_binding_monitor,
@@ -564,8 +552,7 @@ static void test_tx_iq_binding_is_opt_in(void)
               &tx_iq_binding_bridge, dsp, &rf_tx_iq_binding_state,
               &tx_iq_binding, &tx_iq_binding_monitor.observer_context,
               NULL, NULL) == 1);
-    CHECK(stub_port_write == NULL);
-    CHECK(stub_port_write_with_pc == c54x_port_write_with_pc);
+    CHECK(stub_port_bridge == &tx_iq_binding_bridge);
     CHECK(stub_port_opaque == &tx_iq_binding);
     CHECK(tx_iq_binding.tx_iq_observer == NULL);
     CHECK(tx_iq_binding_bridge.rach_service.tx_iq_observer == NULL);
@@ -596,8 +583,7 @@ static void test_tx_iq_binding_is_opt_in(void)
     CHECK(tx_iq_binding_monitor.tx_iq_ring == NULL);
     dsp54_rf_monitor_detach(&tx_iq_binding);
     CHECK(tx_iq_binding_bridge.rach_service.tx_iq_observer == NULL);
-    CHECK(stub_port_write == NULL);
-    CHECK(stub_port_write_with_pc == c54x_port_write_with_pc);
+    CHECK(stub_port_bridge == &tx_iq_binding_bridge);
     CHECK(stub_port_opaque == &tx_iq_binding_bridge);
 }
 
@@ -756,7 +742,7 @@ static void test_console_counter_only_attach(void)
     setup_direct_rf(&machine.cobba_rf, 0u);
     machine.cobba_rf.observer.transport_pattern = 1;
     bridge.dsp = dsp;
-    bridge.tick_svc.radio.rf = &machine.cobba_rf;
+    cobba_rf_bind_radio(&bridge.tick_svc.radio, &machine.cobba_rf);
     machine.dsp_composition = DSP_COMPOSITION_C54X;
     machine.mad2.dsp_backend = &bridge;
     setenv("GUICOSIM", "0", 1);
@@ -1239,8 +1225,75 @@ static void test_rx_ring_overflow_is_explicit(void)
     CHECK(snapshot.pending == 0u);
 }
 
+/* Reporters can write during exit. Drain their pipe before waiting and
+ * reject any incomplete capture instead of checking a truncated prefix. */
+static int capture_monitor_report(void (*report)(void), char *output, size_t capacity)
+{
+    int fds[2];
+    if (!capacity || pipe(fds) != 0)
+        return 0;
+    pid_t child = fork();
+    if (!child) {
+        close(fds[0]);
+        if (dup2(fds[1], STDERR_FILENO) < 0)
+            _exit(21);
+        if (fds[1] != STDERR_FILENO)
+            close(fds[1]);
+        report();
+        exit(0);
+    }
+    close(fds[1]);
+    if (child < 0) {
+        close(fds[0]);
+        return 0;
+    }
+
+    char chunk[4096];
+    size_t used = 0;
+    int complete = 1;
+    for (;;) {
+        ssize_t count = read(fds[0], chunk, sizeof chunk);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0) {
+            if (count < 0)
+                complete = 0;
+            break;
+        }
+        if ((size_t)count >= capacity - used)
+            complete = 0;
+        if (complete) {
+            memcpy(output + used, chunk, (size_t)count);
+            used += (size_t)count;
+        }
+    }
+    close(fds[0]);
+    output[used] = '\0';
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    return complete && waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static void short_report_child(void)
+{
+    fputs("ok", stderr);
+}
+
+static void test_report_capture_capacity(void)
+{
+    char output[3] = {0};
+    CHECK(capture_monitor_report(short_report_child, output, sizeof output));
+    CHECK(strcmp(output, "ok") == 0);
+    CHECK(!capture_monitor_report(short_report_child, output, sizeof output - 1));
+}
+
 static void preclock_report_child_release_monitor(void)
 {
+    if (setenv("DSP54_RF_PRECLOCK_DIRECT_COUNT", "1", 1) != 0)
+        _exit(12);
     CobbaRfMonitor *monitor = calloc(1u, sizeof *monitor);
 
     if (!monitor)
@@ -1255,42 +1308,12 @@ static void preclock_report_child_release_monitor(void)
 
 static void test_preclock_report_copies_state_and_reports_zero(void)
 {
-    int pipe_fds[2];
-    pid_t child;
-    int status = 0;
     char output[1024];
-    size_t used = 0u;
-    ssize_t count;
 
-    if (pipe(pipe_fds) != 0) {
-        CHECK(0);
+    if (!capture_monitor_report(preclock_report_child_release_monitor, output, sizeof output)) {
+        CHECK(0 && "complete monitor report");
         return;
     }
-    child = fork();
-    if (child < 0) {
-        close(pipe_fds[0]);
-        close(pipe_fds[1]);
-        CHECK(0);
-        return;
-    }
-    if (child == 0) {
-        close(pipe_fds[0]);
-        if (dup2(pipe_fds[1], STDERR_FILENO) < 0 ||
-            setenv("DSP54_RF_PRECLOCK_DIRECT_COUNT", "1", 1) != 0)
-            _exit(12);
-        close(pipe_fds[1]);
-        preclock_report_child_release_monitor();
-        exit(0);
-    }
-    close(pipe_fds[1]);
-    while (used + 1u < sizeof output &&
-           (count = read(pipe_fds[0], output + used,
-                         sizeof output - used - 1u)) > 0)
-        used += (size_t)count;
-    close(pipe_fds[0]);
-    output[used] = '\0';
-    CHECK(waitpid(child, &status, 0) == child);
-    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     CHECK(strstr(output,
                  "PRECLOCK_DIRECT_COUNT enabled=1 hits=0") != NULL);
     CHECK(strstr(output,
@@ -1319,43 +1342,14 @@ static void producer_fn_filter_child(void)
 
 static void test_producer_fn_filter_precedes_row_cap(void)
 {
-    int pipe_fds[2];
-    pid_t child;
-    int status = 0;
     char output[131072];
-    size_t used = 0u;
     size_t rows = 0u;
-    ssize_t count;
     const char *cursor;
 
-    if (pipe(pipe_fds) != 0) {
-        CHECK(0);
+    if (!capture_monitor_report(producer_fn_filter_child, output, sizeof output)) {
+        CHECK(0 && "complete monitor report");
         return;
     }
-    child = fork();
-    if (child < 0) {
-        close(pipe_fds[0]);
-        close(pipe_fds[1]);
-        CHECK(0);
-        return;
-    }
-    if (child == 0) {
-        close(pipe_fds[0]);
-        if (dup2(pipe_fds[1], STDERR_FILENO) < 0)
-            _exit(21);
-        close(pipe_fds[1]);
-        producer_fn_filter_child();
-        exit(0);
-    }
-    close(pipe_fds[1]);
-    while (used + 1u < sizeof output &&
-           (count = read(pipe_fds[0], output + used,
-                         sizeof output - used - 1u)) > 0)
-        used += (size_t)count;
-    close(pipe_fds[0]);
-    output[used] = '\0';
-    CHECK(waitpid(child, &status, 0) == child);
-    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     for (cursor = output; (cursor = strstr(cursor, "PRODUCER-DECISION"));
          cursor += sizeof "PRODUCER-DECISION" - 1u)
         ++rows;
@@ -1391,47 +1385,18 @@ static void producer_qs_filter_child(void)
 
 static void test_producer_qs_filter_precedes_row_cap(void)
 {
-    int pipe_fds[2];
-    pid_t child;
-    int status = 0;
     char output[131072];
-    size_t used = 0u;
     size_t rows = 0u;
-    ssize_t count;
     const char *cursor;
     static const char *const dedicated_names[] = {
         "facch_dl", "sacch_dl", "ua", "lu_accept", "release", "disc",
         "sdcch_dl"
     };
 
-    if (pipe(pipe_fds) != 0) {
-        CHECK(0);
+    if (!capture_monitor_report(producer_qs_filter_child, output, sizeof output)) {
+        CHECK(0 && "complete monitor report");
         return;
     }
-    child = fork();
-    if (child < 0) {
-        close(pipe_fds[0]);
-        close(pipe_fds[1]);
-        CHECK(0);
-        return;
-    }
-    if (child == 0) {
-        close(pipe_fds[0]);
-        if (dup2(pipe_fds[1], STDERR_FILENO) < 0)
-            _exit(25);
-        close(pipe_fds[1]);
-        producer_qs_filter_child();
-        exit(0);
-    }
-    close(pipe_fds[1]);
-    while (used + 1u < sizeof output &&
-           (count = read(pipe_fds[0], output + used,
-                         sizeof output - used - 1u)) > 0)
-        used += (size_t)count;
-    close(pipe_fds[0]);
-    output[used] = '\0';
-    CHECK(waitpid(child, &status, 0) == child);
-    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     for (cursor = output; (cursor = strstr(cursor, "PRODUCER-DECISION"));
          cursor += sizeof "PRODUCER-DECISION" - 1u)
         ++rows;
@@ -1465,7 +1430,7 @@ static void producer_observer_attach_child(void)
     memset(&dsp_token, 0, sizeof dsp_token);
     setup_direct_rf(&machine.cobba_rf, 0u);
     bridge.dsp = dsp;
-    bridge.tick_svc.radio.rf = &machine.cobba_rf;
+    cobba_rf_bind_radio(&bridge.tick_svc.radio, &machine.cobba_rf);
     machine.dsp_composition = DSP_COMPOSITION_C54X;
     machine.mad2.dsp_backend = &bridge;
     cosim_console_init(&console, &monitor, &tx_monitor);
@@ -1574,6 +1539,7 @@ static void test_console_dsp_snapshot_is_opt_in_and_read_only(void)
 int main(void)
 {
     setenv("GUICOSIM", "1", 1);
+    test_report_capture_capacity();
     test_producer_observation_attaches_headless();
     test_producer_fn_filter_precedes_row_cap();
     test_producer_qs_filter_precedes_row_cap();

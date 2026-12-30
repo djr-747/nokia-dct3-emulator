@@ -1,9 +1,6 @@
 #include "web/identity.h"
 #include "services/rom6_identity.h"
 #include "services/rom6_audio_provision.h"
-#ifdef DCT3_WEB_COSIM
-#include "web/cosim.h"
-#endif
 #include <emscripten.h>
 #include <stdio.h>
 
@@ -54,9 +51,6 @@ static void publish_identity(void *ctx, const Rom6IdentityReport *rep) {
     Dct3Machine *machine = ctx;
     int valid = (rep->code == ROM6_ID_CONSISTENT || rep->code == ROM6_ID_BAKED) && rep->have_msid;
     machine_set_runtime_identity(machine, rep->msid, valid, rep->cobba, valid);
-#ifdef DCT3_WEB_COSIM
-    web_cosim_set_serial(valid ? rep->cobba : NULL);
-#endif
     if (valid && rep->cobba[0] == 0) {
         int serial = rep->cobba[1] << 16 | rep->cobba[2] << 8 | rep->cobba[3];
         save_serial_hint(machine->mad2.model->name, serial);

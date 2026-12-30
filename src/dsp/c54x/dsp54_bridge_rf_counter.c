@@ -3,6 +3,31 @@
 #include "gsm/radio/clocks.h"
 #include <string.h>
 
+/* Preserve the acquisition model's existing tolerances. Each period
+ * must stay within 10 quarter-symbols. Phase is relative to the first
+ * write, so small period errors cannot drift beyond 50 quarter-symbols. */
+bool dsp54_acquisition_frame(Dsp54AcquisitionCadence *cadence, uint64_t cycle)
+{
+    const uint32_t frame = GSM_MCU_CYCLES_PER_FRAME;
+    const uint32_t jitter = 10u * GSM_QS_PER_MCU_CYCLE;
+    const uint32_t drift = 50u * GSM_QS_PER_MCU_CYCLE;
+    const uint32_t phase = (uint32_t)(cycle % frame);
+    const uint64_t delta = cadence->last_cycle ? cycle - cadence->last_cycle : 0u;
+    const uint32_t distance = phase >= cadence->phase ?
+        phase - cadence->phase : cadence->phase - phase;
+
+    cadence->last_cycle = cycle;
+    if (!cadence->count || delta < frame - jitter || delta > frame + jitter ||
+        (distance > drift && distance < frame - drift)) {
+        cadence->count = 1u;
+        cadence->phase = phase;
+        return false;
+    }
+    if (cadence->count < 8u)
+        ++cadence->count;
+    return cadence->count >= 8u;
+}
+
 void dsp54_bridge_rf_counter_init(Dsp54BridgeRfCounter *state)
 {
     uint32_t old_epoch;
@@ -20,20 +45,6 @@ void dsp54_bridge_rf_counter_init(Dsp54BridgeRfCounter *state)
     state->coarse_compare = 0x1ffu;
     state->timing_generation = old_timing_generation == UINT64_MAX
         ? 1u : old_timing_generation + 1u;
-}
-
-int dsp54_bridge_rf_counter_selected(uint8_t protocol, uint8_t protocol_valid)
-{
-    return protocol_valid && (protocol == DSP54_RF_PROTOCOL_ROM4 ||
-                              protocol == DSP54_RF_PROTOCOL_ROM5 ||
-                              protocol == DSP54_RF_PROTOCOL_ROM6);
-}
-
-int dsp54_bridge_rom4_selected(uint8_t protocol,
-                                           uint8_t protocol_valid)
-{
-    return protocol_valid != 0u &&
-           protocol == (uint8_t)DSP54_RF_PROTOCOL_ROM4;
 }
 
 /* PA0E is an inclusive terminal. A one-tick trim of a running frame

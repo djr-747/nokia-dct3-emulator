@@ -4,7 +4,6 @@
 
 #include "models/model.h"
 #include "models/mad2_sigs.h"      // shared MAD2 RTOS firmware-address signatures
-#define NSM_A_POWER_MASK 0x10  // POWER is the fifth entry in the special-scan table.
 #include "models/keylines_nsm_a.h" // NSM Family-A keypad matrix (RE'd here; now shared
                                     // with 5210/8210/8250/8855 — single source of truth)
 
@@ -54,9 +53,10 @@ const ModelProfile model_8850 = {
         .charger_circuit = DCT3_CHARGER_CHAPS_GENIO,
         .pack = DCT3_BATTERY_PACK_BLB2_650,
     },
-    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX,
     .audio_connector = DCT3_AUDIO_CONNECTOR_RM7L_JANETTE,
     .asic = {
+        .has_irda = 1,
         .irq_sources = 16,   // 8850 noted as needing the 16-source IRQ model
     },
     .fw = {

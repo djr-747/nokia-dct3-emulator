@@ -1,6 +1,7 @@
 /* Optional, bounded formatting edge for the DSP54 COMMLOG observer. */
 
 #include "dsp/host/dsp_comm_trace.h"
+#include "dsp/host/dsp54_upload_trace.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +35,36 @@ static const char *comm_trace_kname(uint32_t k)
     if (k >= 0x100 && k <= 0x4FF)
         return "UPLOAD_BUF";
     return "window";
+}
+
+/* ---- DSPIFAUDIT ---- */
+void dsp54_dspif_hint_emit(uint64_t dsp_steps, uint64_t edge)
+{
+    static unsigned count;
+    if (count < 16u)
+        fprintf(stderr, "[dsp54] HINT->IRQ4 #%u: DSP BSCR.b3 doorbell (edge %llu) -> "
+                "MCU IRQ4 @dsp_steps=%lluk\n", ++count, (unsigned long long)edge,
+                (unsigned long long)(dsp_steps / 1000u));
+}
+
+int dsp54_dspif_audit_requested(void)
+{
+    return getenv("DSP54_DSPIFAUDIT") != NULL;
+}
+
+void dsp54_dspif_audit_emit(uint64_t dsp_steps, uint32_t mcu_pc,
+                            const char* dir,
+                            uint32_t addr, int size, uint32_t value)
+{
+    static int n;
+    if (n >= 400) return;
+    if (!((addr >= 0x00030000u && addr < 0x00030040u) ||
+          (addr >= 0x00040000u && addr < 0x00040040u))) return;
+    fprintf(stderr, "[dspif-audit] @%-9llu %s [%05X] %s 0x%04X sz=%d mcu_pc=0x%06X (#%d)\n",
+            (unsigned long long)dsp_steps, dir, addr,
+            dir[0]=='W' ? "<=" : "->", (uint16_t)value, size,
+            mcu_pc & 0xFFFFFFu, n);
+    n++;
 }
 
 int dsp54_comm_trace_level(void)
@@ -133,13 +164,14 @@ void dsp54_comm_trace_emit(const Dsp54CommTraceEvent *event)
     }
 }
 
-static int mdi_injection_requested(void)
+/* Batching would hide individual MCU writes from these observers. */
+static bool hpi_batch_allowed(void)
 {
 #if C54X_DIAGNOSTIC_BUILD
-    return getenv("DSP54_MDISND_INJECT") != NULL;
-#else
-    return 0;
+    if (getenv("DSP54_MDISND_INJECT"))
+        return false;
 #endif
+    return !dsp54_comm_trace_level() && !dsp54_upload_trace_requested();
 }
 
 int dsp54_cold_upload_trial_enabled(void)
@@ -148,9 +180,7 @@ int dsp54_cold_upload_trial_enabled(void)
     if (enabled < 0) {
         const char *setting = getenv("DSP54_BATCH_COLD_UPLOAD");
         enabled = setting && setting[0] == '1' && !setting[1] &&
-                  !dsp54_comm_trace_level() && !getenv("DSP54_CELLWATCH") &&
-                  !getenv("DSP54_UPLOADLOG") && !mdi_injection_requested() &&
-                  !getenv("DSP54_PORT1ADDR");
+                  hpi_batch_allowed();
     }
     return enabled;
 }
@@ -161,9 +191,7 @@ int dsp54_resident_hpi_trial_enabled(void)
     if (enabled < 0) {
         const char *setting = getenv("DSP54_BATCH_RESIDENT_HPI");
         enabled = setting && setting[0] >= '1' && setting[0] <= '3' && !setting[1] &&
-                  !dsp54_comm_trace_level() && !getenv("DSP54_CELLWATCH") &&
-                  !getenv("DSP54_UPLOADLOG") && !getenv("DSP54_CMDLOG") &&
-                  !mdi_injection_requested() && !getenv("DSP54_PORT1ADDR") ? setting[0] - '0' : 0;
+                  hpi_batch_allowed() ? setting[0] - '0' : 0;
     }
     return enabled;
 }

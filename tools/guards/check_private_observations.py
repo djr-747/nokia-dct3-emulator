@@ -37,7 +37,12 @@ BEHAVIOR_PATHS = tuple(
     for path in sorted(DSP_C54X.glob(pattern))
     if path.name not in ("dsp54_bridge_diag.c", "dsp54_bridge_diag.h",
                          "dsp54_bridge_port_trace.c")
-) + (DSP_C54X / "mad2_dsp_c54x.c",)
+) + (
+    DSP_C54X / "mad2_dsp_c54x.c",
+    DSP_C54X / "dsp54_rx_sequence.c",
+    DSP_C54X / "dsp54_tx_port.c",
+    DSP_C54X / "dsp54_tx_port.h",
+)
 # The port-trace TU owns extracted observation wrappers.  Keep raw COBBA
 # access confined to these exact wrapper bodies; the rest remains forbidden.
 RF_OBSERVATION_SEAMS = {
@@ -51,18 +56,8 @@ RF_OBSERVATION_SEAMS = {
     "cobba_rf_fifo_dropped": ("uint32_t dsp54_diag_rf_fifo_dropped",),
     "cobba_rf_fifo_underruns": ("uint32_t dsp54_diag_rf_fifo_underruns",),
     "cobba_rf_transport_last_seq": ("uint32_t dsp54_diag_rf_transport_last_seq",),
-    "cobba_rf_fifo_prov_mode2_enabled": (
-        "int dsp54_diag_rf_fifo_prov_mode2_enabled",
-        "int dsp54_diag_rf_last_sample_provenance",
-    ),
-    "cobba_rf_fifo_prov_sch_enabled": ("int dsp54_diag_rf_fifo_prov_sch_enabled",),
-    "cobba_rf_fifo_prov_xcch_enabled": ("int dsp54_diag_rf_fifo_prov_xcch_enabled",),
-    "cobba_rf_fifo_prov_arm_mode2": (
-        "void dsp54_diag_rf_fifo_prov_arm_mode2",
-    ),
-    "cobba_rf_last_sample_provenance": (
-        "int dsp54_diag_rf_last_sample_provenance",
-    ),
+    "cobba_rf_fifo_prov_modes": ("void dsp54_diag_fifo_window",),
+    "cobba_rf_fifo_prov_arm_mode2": ("void dsp54_diag_fifo_window",),
 }
 # Sanctioned modeled-hardware datapath (NOT private observation): these
 # behavior functions touch live DARAM as the modeled silicon would — the
@@ -104,6 +99,7 @@ FORBIDDEN = (
     "cobba_rf_fifo_underruns",
     "cobba_rf_transport_last_seq",
     "cobba_rf_last_sample_provenance",
+    "cobba_rf_fifo_prov_modes",
     "cobba_rf_fifo_prov_mode2_enabled",
     "cobba_rf_fifo_prov_sch_enabled",
     "cobba_rf_fifo_prov_xcch_enabled",
@@ -126,6 +122,20 @@ def sanctioned_ranges(source: str, relpath: str) -> list[tuple[int, int, str]]:
     return spans
 
 
+def p39_trace_errors(source: str) -> list[str]:
+    try:
+        body = function_body(source, "static void p39trace_emit(")
+    except RuntimeError as exc:
+        return [str(exc)]
+    gate = (r"if \(!g_hot_env\.p39trace_on \|\| !g_hot_env\.p39trace_left "
+            r"\|\| !ctx->dsp\)\s*return;\s*"
+            r"if \(!dsp54_diag_p39_local_observe\(ctx->dsp,")
+    calls = re.findall(r"\bdsp54_diag_p39_local_observe\s*\(", source)
+    if len(calls) != 1 or not re.search(gate, body) or "--g_hot_env.p39trace_left;" not in body:
+        return ["P39 read requires the bounded trace to be enabled first"]
+    return []
+
+
 def main() -> int:
     errors: list[str] = []
     for path in BEHAVIOR_PATHS:
@@ -136,15 +146,7 @@ def main() -> int:
             return 2
         relpath = str(path.relative_to(ROOT))
         if path.name == "dsp54_bridge_cobba.c":
-            try:
-                p39 = function_body(source, "static void p39trace_emit(")
-            except RuntimeError as exc:
-                errors.append(str(exc))
-            else:
-                if not re.search(r"if \(!g_hot_env\.p39trace_on \|\| !g_hot_env\.p39trace_left "
-                                 r"\|\| !g_dsp\)\s*return;\s*if \(!dsp54_diag_p39_local_observe\(",
-                                 p39):
-                    errors.append("P39 read requires the bounded trace to be enabled first")
+            errors.extend(p39_trace_errors(source))
         try:
             exempt = sanctioned_ranges(source, relpath)
         except RuntimeError as exc:
@@ -216,11 +218,7 @@ def main() -> int:
         "dsp54_diag_rf_fifo_dropped",
         "dsp54_diag_rf_fifo_underruns",
         "dsp54_diag_rf_transport_last_seq",
-        "dsp54_diag_rf_fifo_prov_mode2_enabled",
-        "dsp54_diag_rf_fifo_prov_sch_enabled",
-        "dsp54_diag_rf_fifo_prov_xcch_enabled",
-        "dsp54_diag_rf_fifo_prov_arm_mode2",
-        "dsp54_diag_rf_last_sample_provenance",
+        "dsp54_diag_fifo_window",
     ):
         if not re.search(rf"\b{seam}\s*\(", diag + port_trace):
             errors.append(f"dsp54 bridge diagnostic modules: missing {seam} seam")

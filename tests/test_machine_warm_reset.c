@@ -3,12 +3,14 @@
 #include <string.h>
 
 #include "core/dct3_core.h"
+#include "harness/bus_observe.h"
 #include "machine/machine.h"
 #include "machine/dsp_cold_boot.h"
 #include "machine/dsp_domain.h"
 #include "hw/mad2/mmio.h"
 #include "dsp/host/dsp_hpi.h"
 #include "models/model.h"
+#include "host/power_replay.h"
 
 #define FAIL() do { fprintf(stderr, "warm reset assertion failed at line %d\n", __LINE__); return 1; } while (0)
 
@@ -312,8 +314,10 @@ static int test_event_dsp_warm_reset(void)
     if (!ops->write(backend, &services, DSP_HPI_HOST_BASE, 2, 0x1234u) ||
         !ops->read(backend, &services, DSP_HPI_HOST_BASE, 2, 0, &word) ||
         word != 0x1234u) FAIL();
+    machine->mcu_mdi_trace = (MdiTrace){ .snd_head = 7, .valid = 1 };
     machine->mad2.reset_request = 1;
     if (machine_warm_reset(core, machine, NULL) != MACHINE_WARM_RESET_DONE ||
+        machine->mcu_mdi_trace.valid || machine->mcu_mdi_trace.snd_head ||
         machine_active_dsp(machine) != ops || machine->mad2.dsp_backend != backend ||
         !machine->cobba_rf.radio.independent_ccch) FAIL();
     services = machine_dsp_services(machine);
@@ -406,6 +410,243 @@ static int test_board_flash_map(void) {
     flash_advance_to(&st, mem, DCT3_RAM_MASK, st.deadline);
     if (st.busy || mem[a - 1] || mem[a] != 0xff || mem[b - 1] != 0xff ||
         mem[b] || mem[0x5fe000] != 0x12) FAIL();
+    dct3_core_destroy(core);
+    return 0;
+}
+
+static void write_ccont(Dct3Machine *machine, uint8_t reg, uint8_t value)
+{
+    machine_write_ccont_serial(machine, reg << 3);
+    machine_write_ccont_serial(machine, value);
+}
+
+// Power-key boots restore the board's normal switch state and CCONT
+// startup cause. Serial keypads sample a released switch after PWRONX.
+static bool power_key_start(const Mad2 *m, const ModelProfile *profile)
+{
+    if (m->keypad.special_cols ||
+        (m->ccont.int_lines & 3u) != (profile->ccont_poweron_int & 3u))
+        return false;
+    if (profile->keypad.scan == KP_SCAN_SERIAL)
+        return (m->ccont.int_lines & 2u) && !m->keypad.boot_power_hold;
+    return m->keypad.boot_power_hold;
+}
+
+/* Firmware stores its reason in external SRAM, then requests a reset
+ * with a read/modify/write. Repeat with the cause still set on read. */
+static int test_software_restart(const ModelProfile *profile)
+{
+    DCT3Core *core = dct3_core_create();
+    Dct3Machine *machine = calloc(1, sizeof *machine);
+    if (!core || !machine || !profile ||
+        machine_init(machine, profile) != DSP54_IMAGE_RESOLVE_OK) FAIL();
+    Mad2 *m = &machine->mad2;
+    m->mem = core->ram;
+    m->mem_mask = DCT3_RAM_MASK;
+    const uint32_t base = DCT3_ARM_SRAM_BASE;
+    const uint32_t last = profile->mem.flash_base - 1u;
+    if (base >= last || m->reset_ctrl != MAD2_RESET_COLD) FAIL();
+    write_ccont(machine, 0x0e, 0xff);
+    const uint8_t ready = m->ccont.int_lines & CCONT_BOOT_READY;
+    const uint32_t clock = ccont_rtc_seconds(&m->rtc, 0);
+    for (unsigned i = 1; i <= 2; ++i) {
+        core->ram[base - 1u] = 0x5a;
+        core->ram[base] = i;
+        core->ram[last] = 0xa0 + i;
+        mad2_timers_tick(m, NULL, DCT3_ARM_HZ);
+        const uint8_t ctrl = mad2_read(machine, 0, MMIO_BASE + 1, 1, 0);
+        mad2_write(machine, 0, MMIO_BASE + 1, 1, ctrl | 4u);
+        if (!m->reset_request || m->power_off || machine->diag.reset_total != i) FAIL();
+        if (machine_warm_reset(core, machine, NULL) != MACHINE_WARM_RESET_DONE ||
+            machine_warm_reset(core, machine, NULL) != MACHINE_WARM_RESET_NONE) FAIL();
+        if (mad2_read(machine, 0, MMIO_BASE + 1, 1, 0) != 4u) FAIL();
+        if (core->ram[base - 1u] || core->ram[base] != i ||
+            core->ram[last] != 0xa0 + i) FAIL();
+        if (m->reset_request || m->power_off || m->rtc_mono ||
+            m->keypad.boot_power_hold || (m->ccont.int_lines & 3u) != ready ||
+            m->wdt.tripped || m->wdt.deadline_cyc != 32u * DCT3_ARM_HZ ||
+            ccont_rtc_seconds(&m->rtc, 0) != clock + i) FAIL();
+    }
+    /* A later explicit power-up must ignore the last cause readback. */
+    m->power_off = 1;
+    m->reset_request = MAD2_RESET_COLD;
+    if (machine_warm_reset(core, machine, NULL) != MACHINE_WARM_RESET_DONE ||
+        m->reset_ctrl != MAD2_RESET_COLD || !power_key_start(m, profile) ||
+        core->ram[base] || core->ram[last] || machine->diag.reset_total != 2) FAIL();
+    mad2_dsp_backend_destroy(m, machine_active_dsp(machine));
+    free(machine);
+    dct3_core_destroy(core);
+    return 0;
+}
+
+/* The first boot runs without writing either timer. The next one lets
+ * the shorter MAD interval expire, then checks the reset latch again. */
+static int test_watchdog_restart(void)
+{
+    const ModelProfile *profile = model_by_name("3310");
+    DCT3Core *core = dct3_core_create();
+    Dct3Machine *machine = calloc(1, sizeof *machine);
+    if (!core || !machine || !profile ||
+        machine_init(machine, profile) != DSP54_IMAGE_RESOLVE_OK) FAIL();
+    Mad2 *m = &machine->mad2;
+    m->mem = core->ram;
+    m->mem_mask = DCT3_RAM_MASK;
+    if (m->reset_ctrl != MAD2_RESET_COLD) FAIL();
+    core->ram[profile->mem.flash_base + 42] = 0x5a;
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        const uint32_t due = (attempt ? 1u : 32u) * DCT3_ARM_HZ;
+        if (attempt) mad2_write(machine, 0, MMIO_BASE + IO_CTSI_WDT, 1, 1);
+        core->ram[0x100020] = 0x42;
+        const uint32_t time = ccont_rtc_seconds(&m->rtc, 0);
+        mad2_timers_tick(m, NULL, due);
+        if (!m->reset_request || m->power_off ||
+            m->wdt.tripped != (attempt ? WDT_MAD : WDT_CCONT)) FAIL();
+        if (machine_warm_reset(core, machine, NULL) != MACHINE_WARM_RESET_DONE ||
+            machine_warm_reset(core, machine, NULL) != MACHINE_WARM_RESET_NONE) FAIL();
+        if (m->reset_request || m->power_off || m->rtc_mono || m->wdt.tripped ||
+            m->wdt.deadline_cyc != 32u * DCT3_ARM_HZ || m->wdt.mad_due ||
+            mad2_read(machine, 0, MMIO_BASE + 1, 1, 0) != MAD2_RESET_WATCHDOG ||
+            machine->diag.reset_total != 0 || !core->boot_rom_mapped ||
+            core->ram[profile->mem.flash_base + 42] != 0x5a || core->ram[0x100020] ||
+            ccont_rtc_seconds(&m->rtc, 0) != time + due / DCT3_ARM_HZ) FAIL();
+        dct3_run(core, 26);
+        if (core->boot_rom_mapped) FAIL();
+    }
+    mad2_dsp_backend_destroy(m, machine_active_dsp(machine));
+    free(machine);
+    dct3_core_destroy(core);
+    return 0;
+}
+
+static int test_rtc_power_cycle(const ModelProfile *profile)
+{
+    DCT3Core *core = dct3_core_create();
+    Dct3Machine *machine = calloc(1, sizeof *machine);
+    if (!core || !machine || !profile ||
+        machine_init(machine, profile) != DSP54_IMAGE_RESOLVE_OK) FAIL();
+    machine->mad2.mem = core->ram;
+    machine->mad2.mem_mask = DCT3_RAM_MASK;
+
+    // These factory builds sample ready independently of the power key.
+    // Acknowledging all latched causes must leave that status visible.
+    static const char *const ready_models[] = {
+        "3210", "3390", "5110", "5110i", "5130", "5190", "5210",
+        "6110", "6130", "6150", "6190", "6210", "6250", "7110",
+        "8210", "8250", "8290", "8810", "8850", "8855", "8890",
+    };
+    bool ready = false;
+    for (size_t i = 0; i < sizeof ready_models / sizeof ready_models[0]; ++i)
+        if (profile == model_by_name(ready_models[i])) ready = true;
+    if (ready) {
+        const uint8_t cold = profile == model_by_name("3390") ? 1u : 3u;
+        if ((machine->mad2.ccont.int_lines & 3u) != cold) FAIL();
+        write_ccont(machine, 0x0E, 0xFF);
+        if ((machine->mad2.ccont.int_lines & 3u) != 1u) FAIL();
+    }
+
+    // The clock observer survives a reset and starts counting afresh.
+    ObservationRequest probes = {0};
+    observation_request_declare(&probes, OBS_FEATURE_CCONT_WRITES);
+    harness_bind_bus(machine, &probes);
+
+    // Set 07:00:59 and arm 07:01, then reboot halfway through a second.
+    machine_seed_rtc(&machine->mad2.rtc, 59);
+    const uint8_t setup[][2] = {
+        { 0x07, 3 }, { 0x0B, 0 }, { 0x0C, 0x87 }, { 0x0D, 0x18 },
+        { 0x0B, 1 }, { 0x0C, 7 }, { 0x0F, 0x57 },
+    };
+    for (size_t i = 0; i < sizeof setup / sizeof setup[0]; ++i)
+        write_ccont(machine, setup[i][0], setup[i][1]);
+    if (machine->bus.ccont_writes[12] != 0x207) FAIL();
+    machine->mad2.rtc_mono = DCT3_ARM_HZ / 2u;
+    machine->mad2.reset_request = 1;
+    if (machine_warm_reset(core, machine, NULL) != MACHINE_WARM_RESET_DONE ||
+        machine->mad2.rtc_mono || ccont_rtc_seconds(&machine->mad2.rtc, 0) != 25259 ||
+        machine->mad2.rtc.min_next != DCT3_ARM_HZ / 2u ||
+        !power_key_start(&machine->mad2, profile)) FAIL();
+
+    if (machine->bus.ccont_writes[12]) FAIL();
+    write_ccont(machine, 5, 0);
+    if (machine->bus.ccont_writes[5] != 0x100) FAIL();
+    if (machine_advance_power_off(machine, DCT3_ARM_HZ / 2u - 1u) ||
+        !machine_advance_power_off(machine, 1)) FAIL();
+    machine->mad2.reset_request = 1;
+    if (machine_warm_reset(core, machine, NULL) != MACHINE_WARM_RESET_DONE ||
+        machine->mad2.power_off || machine->mad2.keypad.boot_power_hold ||
+        machine->mad2.keypad.special_cols || (machine->mad2.irq_pending & 1u) ||
+        (machine->mad2.ccont.int_lines & 0x82u) != 0x80 ||
+        (ready && !(machine->mad2.ccont.int_lines & 1u)) ||
+        (machine->mad2.ccont.int_mask & 0xF0u) != 0x50 ||
+        machine->mad2.ccont.regs[0x0D] != 0x18 ||
+        machine->mad2.ccont.regs[0x0B] != 1 || machine->mad2.ccont.regs[0x0C] != 7 ||
+        ccont_rtc_seconds(&machine->mad2.rtc, 0) != 25260 ||
+        machine->mad2.rtc.alr_edges != 1 || !machine->mad2.rtc.alr_fired) FAIL();
+
+    // Acknowledge the wake, then deliver the next match through the
+    // running scheduler. Only the alarm is unmasked for this check.
+    Mad2 *m = &machine->mad2;
+    write_ccont(machine, 0x0F, (uint8_t)~CCONT_INT_ALARM);
+    if (!(m->irq_pending & 4)) FAIL();
+    write_ccont(machine, 0x0E, CCONT_INT_MINUTE | CCONT_INT_ALARM);
+    if (m->irq_pending & 4) FAIL();
+    write_ccont(machine, 5, CCONT_WDT_OFF);
+    write_ccont(machine, 0x07, 3);
+    write_ccont(machine, 0x0B, 2);
+    write_ccont(machine, 0x0C, 7);
+    mad2_timers_tick(m, NULL, 60u * DCT3_ARM_HZ - 1);
+    if ((m->irq_pending & 4) || m->rtc.alr_fired || m->reset_request) FAIL();
+    mad2_timers_tick(m, NULL, 60u * DCT3_ARM_HZ);
+    if (!(m->irq_pending & 4) || !m->rtc.alr_fired ||
+        ccont_rtc_seconds(&m->rtc, m->rtc_mono) != 25320) FAIL();
+    write_ccont(machine, 0x0E, CCONT_INT_MINUTE | CCONT_INT_ALARM);
+    write_ccont(machine, 5, 0);
+    if (!m->power_off || machine_advance_power_off(machine, 86400ull * DCT3_ARM_HZ)) FAIL();
+
+    // A normal power-key restart retains the whole day spent on battery.
+    m->reset_request = 1;
+    if (machine_warm_reset(core, machine, NULL) != MACHINE_WARM_RESET_DONE ||
+        m->rtc_mono || !power_key_start(m, profile) || m->power_off ||
+        ccont_rtc_seconds(&m->rtc, 0) != 86400u + 25320u) FAIL();
+
+    // Cut at day 255, 23:59:59.250. A second on battery crosses the
+    // 8-bit day carry. Splitting it into unequal polls must preserve
+    // the quarter-second phase at the next power-key boot.
+    write_ccont(machine, 0x0B, 59);
+    write_ccont(machine, 0x0C, 0x80 | 23);
+    write_ccont(machine, 0x0A, 255);
+    m->rtc_mono = 59ull * DCT3_ARM_HZ + DCT3_ARM_HZ / 4u;
+    write_ccont(machine, 0x07, 0);
+    write_ccont(machine, 5, 0);
+    const uint64_t carry = 3u * DCT3_ARM_HZ / 4u;
+    if (machine_advance_power_off(machine, carry - 1u) ||
+        ccont_rtc_seconds(&m->rtc, m->rtc_mono) != 256u * 86400u - 1u ||
+        machine_advance_power_off(machine, 1) ||
+        ccont_rtc_seconds(&m->rtc, m->rtc_mono) != 0 ||
+        machine_advance_power_off(machine, DCT3_ARM_HZ / 4u) ||
+        m->rtc_mono != 59ull * DCT3_ARM_HZ + DCT3_ARM_HZ / 4u) FAIL();
+    m->reset_request = 1;
+    if (machine_warm_reset(core, machine, NULL) != MACHINE_WARM_RESET_DONE ||
+        m->rtc_mono || !power_key_start(m, profile) || m->power_off ||
+        ccont_rtc_seconds(&m->rtc, carry - 1u) != 0 ||
+        ccont_rtc_seconds(&m->rtc, carry) != 1 ||
+        m->rtc.min_next != 59ull * DCT3_ARM_HZ + carry ||
+        m->rtc_sec_next != carry) FAIL();
+
+    // A replay is armed until regulator cut. The first 750 ms on
+    // battery complete the second. A later cut has no scripted PWR.
+    PowerReplay replay;
+    if (!power_replay_init(&replay, "750") ||
+        power_replay_advance(&replay, machine, 0) != POWER_START_NONE || !replay.pending) FAIL();
+    write_ccont(machine, 5, 0);
+    if (power_replay_advance(&replay, machine, 2ull * DCT3_ARM_HZ) != POWER_START_KEY ||
+        replay.pending || ccont_rtc_seconds(&m->rtc, 0) != 1 ||
+        power_replay_advance(&replay, machine, 0) != POWER_START_NONE) FAIL();
+    machine_remove_battery(machine);
+    if (!power_replay_init(&replay, "3500") ||
+        power_replay_advance(&replay, machine, 0) != POWER_START_NONE ||
+        ccont_rtc_seconds(&m->rtc, 0) != 1) FAIL();
+    mad2_dsp_backend_destroy(&machine->mad2, machine_active_dsp(machine));
+    free(machine);
     dct3_core_destroy(core);
     return 0;
 }
@@ -521,6 +762,7 @@ static int test_sharp_warm_reset(void) {
 int main(void) {
     if (test_bus_timing()) return 1;
     if (test_timer_bus()) return 1;
+    if (test_watchdog_restart()) return 1;
     if (test_hpi_views()) return 1;
     if (test_rebuilt_flash_supply()) return 1;
     Dct3Machine machine;
@@ -677,6 +919,19 @@ int main(void) {
     if (test_event_dsp_warm_reset()) return 1;
     if (test_audio_connector_warm_reset()) return 1;
     if (test_board_flash_map()) return 1;
+    for (int i = 0; i < model_count(); ++i) {
+        const ModelProfile *tested = model_at(i);
+        if (test_software_restart(tested)) {
+            fprintf(stderr, "Software restart failed on %s\n", tested->name);
+            return 1;
+        }
+        if (test_rtc_power_cycle(tested)) {
+            fprintf(stderr, "RTC power cycle failed on %s\n", tested->name);
+            return 1;
+        }
+    }
+    printf("Successive software resets and cold start: %d profiles passed\n", model_count());
+    printf("RTC running alarm, battery wake and power-key restart: %d profiles passed\n", model_count());
     if (test_external_eeprom_warm_reset()) return 1;
     if (test_c3_warm_reset()) return 1;
     if (test_sharp_warm_reset()) return 1;

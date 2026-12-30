@@ -1,24 +1,9 @@
 #include "dsp54_bridge_rf_edge.h"
 
-#include "dsp54_bridge_diag.h"
-#include "dsp54_rf_schedule_trace.h"
-#include "dsp54_rf_edge_contract.h"
-#include "dsp54_rf_monitor_bridge.h"
 #include "dsp54_bridge_prelude.h"
-#include "dsp/host/dsp54_synth_trace.h"
-#include "dsp54_rf_synth.h"
-#include "dsp54_bridge_synth.h"
-#include "dsp54_descriptor_oracle.h"
-#include "gsm/radio/clocks.h"
-#include "gsm/bts/gsm_bts_ports.h"
 #include "hw/cobba/cobba_rf_phase_contract.h"
-#include "hw/cobba/cobba_rf_fcch.h"
-#include "harness/diagnostics/dsp54_diag_edge_io.h"
-#include "harness/diagnostics/dsp54_rf_signal_join.h"
-#include <limits.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include <stdint.h>
+
 void dsp54_bridge_pa09_probe_phase_clear(Dsp54Pa09CompareState *state)
 {
     if (!state)
@@ -39,7 +24,6 @@ void dsp54_bridge_pa09_probe_phase_clear(Dsp54Pa09CompareState *state)
     state->phase_deferred = 0u;
     state->phase_capture_pending = 0u;
     state->live_edge_state = DSP54_PA09_LIVE_EDGE_NONE;
-    state->live_edge_trace_reason = DSP54_PA09_LIVE_EDGE_TRACE_NONE;
 }
 
 
@@ -248,50 +232,6 @@ void dsp54_bridge_pa09_probe_phase_invalidate(Dsp54BridgeCtx *ctx)
 {
     if (!ctx)
         return;
-    if (ctx->pa09_compare.live_edge_state != DSP54_PA09_LIVE_EDGE_NONE &&
-        ctx->pa09_compare.live_edge_trace_reason !=
-            DSP54_PA09_LIVE_EDGE_TRACE_RELEASE) {
-        Dsp54Pa09CompareState *state = &ctx->pa09_compare;
-        CobbaRfOwner owner = cobba_rf_owner_from_state(
-            ctx->tick_svc.radio.rf);
-        Dsp54Pa09LiveEdgeFifoState before = { 0 };
-        const char *reason = "p03-continuity";
-        switch (state->live_edge_trace_reason) {
-        case DSP54_PA09_LIVE_EDGE_TRACE_IDENTITY:
-            reason = "p03-identity"; break;
-        case DSP54_PA09_LIVE_EDGE_TRACE_RESET:
-            reason = "p03-reset"; break;
-        case DSP54_PA09_LIVE_EDGE_TRACE_OVERRUN:
-            reason = "p03-overrun"; break;
-        case DSP54_PA09_LIVE_EDGE_TRACE_FEED:
-            reason = "p03-feed"; break;
-        case DSP54_PA09_LIVE_EDGE_TRACE_CLOSE:
-            reason = "p03-close"; break;
-        case DSP54_PA09_LIVE_EDGE_TRACE_RELEASE:
-            reason = "p03-release"; break;
-        default: break;
-        }
-        before.fifo_count = state->live_edge_trace_fifo_count_before;
-        before.fifo_dropped = state->live_edge_trace_fifo_dropped_before;
-        before.fifo_underruns =
-            state->live_edge_trace_fifo_underruns_before;
-        if (owner.handset) {
-            state->live_edge_trace_fifo_count_after =
-                owner.handset->fifo_count;
-            state->live_edge_trace_fifo_dropped_after =
-                owner.handset->fifo_dropped;
-            state->live_edge_trace_fifo_underruns_after =
-                owner.handset->fifo_underruns;
-        }
-        dsp54_bridge_pa09_live_edge_trace_event(
-            ctx, (Dsp54MachineStamp){ state->live_edge_trace_mono_cycles,
-                                      state->live_edge_trace_dsp_steps },
-            state->live_edge_trace_host_cycle, &owner, &before,
-            state->live_edge_trace_staged_first_qs,
-            state->live_edge_trace_staged_generation, reason,
-            state->live_edge_trace_reason ==
-                DSP54_PA09_LIVE_EDGE_TRACE_RELEASE);
-    }
     dsp54_bridge_pa09_probe_phase_clear(&ctx->pa09_compare);
 }
 
@@ -312,11 +252,6 @@ int dsp54_bridge_pa09_probe_phase_ready(
                                                arfcn) ||
             (state->phase_valid_until_qs &&
              window_qs > state->phase_valid_until_qs)) {
-            dsp54_bridge_pa09_live_edge_transition_trace(
-                ctx, 0u, window_qs, state->live_edge_state,
-                DSP54_PA09_LIVE_EDGE_NONE, state->phase_target_qs, 0u,
-                window_qs > state->phase_valid_until_qs
-                    ? "expiry" : "identity");
             dsp54_bridge_pa09_probe_phase_clear(state);
             return 0;
         }
@@ -328,26 +263,11 @@ int dsp54_bridge_pa09_probe_phase_ready(
                     state->phase_request_residual_qs, state->phase_period_qs,
                     window_qs, state->phase_valid_until_qs,
                     &next_target_qs)) {
-                dsp54_bridge_pa09_live_edge_transition_trace(
-                    ctx, 0u, window_qs, state->live_edge_state,
-                    DSP54_PA09_LIVE_EDGE_NONE, state->phase_target_qs, 0u,
-                    "expiry");
                 dsp54_bridge_pa09_probe_phase_clear(state);
                 return 0;
             }
-            {
-                uint64_t old_target_qs = state->phase_target_qs;
-                state->phase_target_qs = next_target_qs;
-                dsp54_bridge_pa09_live_edge_transition_trace(
-                    ctx, 0u, window_qs, state->live_edge_state,
-                    state->live_edge_state, old_target_qs, next_target_qs,
-                    "roll");
-            }
+            state->phase_target_qs = next_target_qs;
             if (next_target_qs == window_qs) {
-                dsp54_bridge_pa09_live_edge_transition_trace(
-                    ctx, 0u, window_qs, state->live_edge_state,
-                    DSP54_PA09_LIVE_EDGE_NONE, state->phase_target_qs, 0u,
-                    "exact-release");
                 dsp54_bridge_pa09_probe_phase_clear(state);
                 return 1;
             }
@@ -356,10 +276,6 @@ int dsp54_bridge_pa09_probe_phase_ready(
         }
         if (window_qs < state->phase_target_qs)
             return 0;
-        dsp54_bridge_pa09_live_edge_transition_trace(
-            ctx, 0u, window_qs, state->live_edge_state,
-            DSP54_PA09_LIVE_EDGE_NONE, state->phase_target_qs, 0u,
-            "exact-release");
         dsp54_bridge_pa09_probe_phase_clear(state);
         return 1;
     }
@@ -370,10 +286,6 @@ int dsp54_bridge_pa09_probe_phase_ready(
                                            arfcn) ||
         (state->phase_valid_until_qs &&
          window_qs > state->phase_valid_until_qs)) {
-        dsp54_bridge_pa09_live_edge_transition_trace(
-            ctx, 0u, window_qs, state->live_edge_state,
-            DSP54_PA09_LIVE_EDGE_NONE, state->phase_target_qs, 0u,
-            window_qs > state->phase_valid_until_qs ? "expiry" : "identity");
         dsp54_bridge_pa09_probe_phase_clear(state);
         return 1;
     }
@@ -384,24 +296,13 @@ int dsp54_bridge_pa09_probe_phase_ready(
          * opportunity by the measured period, release this normal attempt,
          * and let finish() preserve the new queue. */
         if (!pa09_probe_phase_roll_after(state, window_qs)) {
-            dsp54_bridge_pa09_live_edge_transition_trace(
-                ctx, 0u, window_qs, state->live_edge_state,
-                DSP54_PA09_LIVE_EDGE_NONE, state->phase_target_qs, 0u,
-                "expiry");
             dsp54_bridge_pa09_probe_phase_clear(state);
             return 1;
         }
         if (state->phase_target_qs > state->phase_valid_until_qs) {
-            dsp54_bridge_pa09_live_edge_transition_trace(
-                ctx, 0u, window_qs, state->live_edge_state,
-                DSP54_PA09_LIVE_EDGE_NONE, state->phase_target_qs, 0u,
-                "expiry");
             dsp54_bridge_pa09_probe_phase_clear(state);
             return 1;
         }
-        dsp54_bridge_pa09_live_edge_transition_trace(
-            ctx, 0u, window_qs, state->live_edge_state,
-            state->live_edge_state, 0u, state->phase_target_qs, "roll");
         state->phase_deferred = 0u;
         return 1;
     }
@@ -409,10 +310,6 @@ int dsp54_bridge_pa09_probe_phase_ready(
      * projected lattice member, never merely have passed it. */
     if (window_qs != state->phase_target_qs)
         return 0;
-    dsp54_bridge_pa09_live_edge_transition_trace(
-        ctx, 0u, window_qs, state->live_edge_state,
-        DSP54_PA09_LIVE_EDGE_NONE, state->phase_target_qs, 0u,
-        "exact-release");
     dsp54_bridge_pa09_probe_phase_clear(state);
     return 1;
 }
@@ -444,8 +341,6 @@ int dsp54_bridge_pa09_probe_phase_arm_live_edge(
 {
     Dsp54Pa09CompareState *state;
     uint64_t target_qs;
-    uint8_t old_state;
-    uint64_t old_target_qs;
 
     if (!ctx || !owner_epoch || !counter_epoch || !stream_epoch ||
         !reset_generation ||
@@ -456,8 +351,6 @@ int dsp54_bridge_pa09_probe_phase_arm_live_edge(
             &target_qs))
         return 0;
     state = &ctx->pa09_compare;
-    old_state = state->live_edge_state;
-    old_target_qs = state->phase_target_qs;
     dsp54_bridge_pa09_probe_phase_clear(state);
     state->phase_request_qs = request_origin_qs;
     state->phase_projected_qs = confirmed_edge_qs;
@@ -473,9 +366,6 @@ int dsp54_bridge_pa09_probe_phase_arm_live_edge(
     state->phase_queued = 1u;
     state->phase_deferred = 1u;
     state->live_edge_state = DSP54_PA09_LIVE_EDGE_ARMED;
-    dsp54_bridge_pa09_live_edge_transition_trace(
-        ctx, 0u, current_window_qs, old_state,
-        DSP54_PA09_LIVE_EDGE_ARMED, old_target_qs, target_qs, "arm");
     return 1;
 }
 
@@ -543,15 +433,11 @@ void dsp54_bridge_pa09_probe_live_edge_wait(
     uint16_t arfcn)
 {
     Dsp54Pa09CompareState *state;
-    uint8_t old_state;
-    uint64_t old_target_qs;
 
     if (!ctx || !owner_epoch || !counter_epoch || !stream_epoch ||
         !reset_generation || arfcn > 1023u)
         return;
     state = &ctx->pa09_compare;
-    old_state = state->live_edge_state;
-    old_target_qs = state->phase_target_qs;
     dsp54_bridge_pa09_probe_phase_clear(state);
     state->phase_request_qs = request_origin_qs;
     state->phase_request_residual_qs = request_residual_qs;
@@ -562,7 +448,4 @@ void dsp54_bridge_pa09_probe_live_edge_wait(
     state->phase_arfcn = arfcn;
     state->phase_queued = 1u;
     state->live_edge_state = DSP54_PA09_LIVE_EDGE_WAITING;
-    dsp54_bridge_pa09_live_edge_transition_trace(
-        ctx, 0u, 0u, old_state, DSP54_PA09_LIVE_EDGE_WAITING,
-        old_target_qs, 0u, "wait-open");
 }

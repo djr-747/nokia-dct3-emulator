@@ -42,21 +42,21 @@ static void fixture_init(struct slot_fixture *f, uint64_t rtc,
     f->ctx->selected_image_protocol_valid = 1u;
     f->ctx->tick_svc.clock.rtc_mono = rtc;
     f->ctx->tick_svc.clock.dsp_steps = dsp_steps;
-    dsp54_hpi_write(f->ctx->dsp, f->ctx->sem.port1_addr, 0x9623u);
-    dsp54_hpi_write(f->ctx->dsp, f->ctx->sem.port2_addr, 0x51B7u);
+    dsp54_hpi_write(f->ctx->dsp, DSP54_HPI_PA1, 0x9623u);
+    dsp54_hpi_write(f->ctx->dsp, DSP54_HPI_PA2, 0x51B7u);
     c54x_port_write(f->ctx, 0x02u, 0u); /* Test firmware initializes its mask. */
     /* The mailbox source starts idle, so the first bit3 assertion must
      * establish the request-line edge. */
     cmdlevel_eval();
     CHECK(f->ctx->requests.line == DSP54_REQUEST_LINE_LOW);
-    CHECK(f->ctx->cmdlevel_edges == 0);
+    CHECK(f->ctx->trace.cmdlevel_edges == 0);
 }
 
 static void fixture_done(struct slot_fixture *f)
 {
     if (dsp54_bridge_request_ports_independent(f->ctx)) {
-        CHECK(dsp54_hpi_read(f->ctx->dsp, f->ctx->sem.port1_addr) == 0x9623u);
-        CHECK(dsp54_hpi_read(f->ctx->dsp, f->ctx->sem.port2_addr) == 0x51B7u);
+        CHECK(dsp54_hpi_read(f->ctx->dsp, DSP54_HPI_PA1) == 0x9623u);
+        CHECK(dsp54_hpi_read(f->ctx->dsp, DSP54_HPI_PA2) == 0x51B7u);
     }
     mad2_dsp_backend_destroy(f->m, mad2_active_dsp(f->m));
 }
@@ -78,8 +78,8 @@ static void ack_bit3(struct slot_fixture *f)
         cmdlevel_eval();
         return;
     }
-    uint16_t p1 = dsp54_hpi_read(f->ctx->dsp, f->ctx->sem.port1_addr);
-    dsp54_hpi_write(f->ctx->dsp, f->ctx->sem.port1_addr,
+    uint16_t p1 = dsp54_hpi_read(f->ctx->dsp, DSP54_HPI_PA1);
+    dsp54_hpi_write(f->ctx->dsp, DSP54_HPI_PA1,
                     (uint16_t)(p1 & ~0x08u));
     cmdlevel_eval();
 }
@@ -169,7 +169,7 @@ static void test_pending_timer_does_not_repulse(void)
     dsp54_bridge_slottimer_service(f.ctx, now);
     CHECK((core_ifr(&f) & 0x0006u) == 0x0002u);
     CHECK(f.ctx->requests.line == DSP54_REQUEST_LINE_HIGH);
-    unsigned long long edges = f.ctx->cmdlevel_edges;
+    unsigned long long edges = f.ctx->trace.cmdlevel_edges;
 
     /* CPU IFR acknowledgement does not clear the peripheral request.
      * Another expiry on the already-high line cannot create a new edge. */
@@ -179,7 +179,7 @@ static void test_pending_timer_does_not_repulse(void)
     ++now.dsp_steps;
     dsp54_bridge_slottimer_service(f.ctx, now);
     CHECK(f.ctx->requests.line == DSP54_REQUEST_LINE_HIGH);
-    CHECK(f.ctx->cmdlevel_edges == edges);
+    CHECK(f.ctx->trace.cmdlevel_edges == edges);
     CHECK(c54x_port_read(f.ctx, 0x01u) & 0x0008u);
     CHECK(!(core_ifr(&f) & 0x0006u));
 
@@ -188,7 +188,7 @@ static void test_pending_timer_does_not_repulse(void)
     now.mono_cycles = f.ctx->rf_frame_counter.fine_deadline;
     ++now.dsp_steps;
     dsp54_bridge_slottimer_service(f.ctx, now);
-    CHECK(f.ctx->cmdlevel_edges == edges + 1u);
+    CHECK(f.ctx->trace.cmdlevel_edges == edges + 1u);
     CHECK((core_ifr(&f) & 0x0006u) == 0x0002u);
     fixture_done(&f);
 }
@@ -240,10 +240,10 @@ static void test_local_counter(Dsp54RfProtocol protocol)
     now.mono_cycles = first_deadline;
     now.dsp_steps = 1000001u;
     fires = f.ctx->rf_frame_counter.fine_matches;
-    edges = f.ctx->cmdlevel_edges;
+    edges = f.ctx->trace.cmdlevel_edges;
     dsp54_bridge_slottimer_service(f.ctx, now);
     CHECK(f.ctx->rf_frame_counter.fine_matches == fires + 1u);
-    CHECK(f.ctx->cmdlevel_edges == edges + 1u);
+    CHECK(f.ctx->trace.cmdlevel_edges == edges + 1u);
     CHECK(dsp54_bridge_requests_read_pa1(f.ctx) == 0x0008u);
     CHECK(core_ifr(&f) & 0x02u); /* ROM6 CTSI comparator is INT1. */
     CHECK(f.ctx->rf_frame_counter.fine_deadline ==
@@ -330,7 +330,7 @@ static void test_rom6_unsigned_compare(void)
 
         fixture_init(&f, rtc0, 1800000u);
         fixture_select_protocol(&f, DSP54_RF_PROTOCOL_ROM6);
-        f.ctx->ctsi_rx_compare_selected = 1u;
+        f.ctx->rx.compare_selected = 1u;
         unmask_timer_source(&f);
         c54x_port_write(f.ctx, 0x0Eu, 31u);
         c54x_port_write(f.ctx, 0x0Du, 0u);
@@ -340,10 +340,10 @@ static void test_rom6_unsigned_compare(void)
         CHECK(f.ctx->rf_frame_counter.fine_deadline ==
               (matches ? rtc0 + targets[i] * 12u : 0u));
         fires = f.ctx->rf_frame_counter.fine_matches;
-        edges = f.ctx->cmdlevel_edges;
+        edges = f.ctx->trace.cmdlevel_edges;
         dsp54_bridge_slottimer_service(f.ctx, now);
         CHECK(f.ctx->rf_frame_counter.fine_matches == fires + matches);
-        CHECK(f.ctx->cmdlevel_edges == edges + matches);
+        CHECK(f.ctx->trace.cmdlevel_edges == edges + matches);
         CHECK(!!(core_ifr(&f) & 0x02u) == matches);
         CHECK(dsp54_bridge_requests_read_pa1(f.ctx) ==
               (matches ? 0x0008u : 0u));
@@ -358,48 +358,73 @@ static void test_rom6_unsigned_compare(void)
     }
 }
 
+static void test_unbound_ports(Dsp54RfProtocol protocol, bool validated,
+                               Dsp54RfTopology topology)
+{
+    struct slot_fixture f;
+    fixture_init(&f, 2000000u, 1200000u);
+    fixture_select_protocol(&f, protocol);
+    f.ctx->selected_image_protocol_valid = validated;
+    f.ctx->tick_svc.radio.rf_topology = topology;
+    f.ctx->cobba_par.init = 1;
+    f.ctx->cobba_par.on = 1;
+    f.ctx->cobba_par.agc = 0x0160u;
+    const Dsp54RfCounter *counter = &f.ctx->rf_frame_counter.counter;
+    const uint32_t epoch = counter->epoch_generation;
+
+    c54x_port_write(f.ctx, 0x0Eu, 4999u);
+    c54x_port_write(f.ctx, 0x0Du, 17u);
+    c54x_port_write(f.ctx, 0x0Fu, 100u);
+    CHECK(c54x_port_read(f.ctx, 0x0Du) == 0u);
+    CHECK(!counter->configured && !counter->valid);
+    CHECK(counter->epoch_generation == epoch);
+    CHECK(!f.ctx->rf_frame_counter.compare_valid);
+    CHECK(f.ctx->rf_frame_counter.fine_deadline == 0u);
+    CHECK(f.ctx->rf_frame_counter.unbound_read_n == 1u);
+    fixture_done(&f);
+}
+
 static void test_unsupported_profiles_fail_closed(void)
 {
-    static const Dsp54RfProtocol protocols[] = {
-        DSP54_RF_PROTOCOL_UNKNOWN,
-        DSP54_RF_PROTOCOL_ROM3,
+    /* The board may physically have P09 even when the loaded image
+     * does not supply a usable RF counter protocol. */
+    static const Dsp54RfTopology boards[] = {
+        DSP54_RF_TOPOLOGY_PLUSSA_CRFU, DSP54_RF_TOPOLOGY_HAGAR,
+        DSP54_RF_TOPOLOGY_SUMMA_CRFU3, DSP54_RF_TOPOLOGY_SUMMA_ROM4,
+        DSP54_RF_TOPOLOGY_UNKNOWN
     };
-    unsigned i;
-
-    for (i = 0; i < sizeof protocols / sizeof protocols[0]; ++i) {
-        struct slot_fixture f;
-        const uint64_t rtc0 = 2000000u + (uint64_t)i * 100000u;
-        fixture_init(&f, rtc0, 1200000u + i);
-        fixture_select_protocol(&f, protocols[i]);
-        f.ctx->cobba_par.init = 1;
-        f.ctx->cobba_par.on = 1;
-        f.ctx->cobba_par.agc = 0x0160u;
-        c54x_port_write(f.ctx, 0x0Eu, 4999u);
-        c54x_port_write(f.ctx, 0x0Fu, 100u);
-        CHECK(c54x_port_read(f.ctx, 0x0Du) == 0u);
-        CHECK(f.ctx->rf_frame_counter.counter.configured == 0u);
-        CHECK(f.ctx->rf_frame_counter.compare_valid == 0u);
-        CHECK(f.ctx->rf_frame_counter.unbound_read_n == 1u);
-        CHECK(f.ctx->rf_frame_counter.fine_deadline == 0u);
-        fixture_done(&f);
+    for (unsigned i = 0; i < sizeof boards / sizeof boards[0]; ++i) {
+        test_unbound_ports(DSP54_RF_PROTOCOL_UNKNOWN, true, boards[i]);
+        test_unbound_ports(DSP54_RF_PROTOCOL_ROM3, true, boards[i]);
+        /* A stale ROM4 byte without a validated image is also unsupported. */
+        test_unbound_ports(DSP54_RF_PROTOCOL_ROM4, false, boards[i]);
     }
+}
 
-    /* An unvalidated protocol is also unsupported, even if its stale byte
-     * happens to carry the ROM4 value. */
-    {
-        struct slot_fixture f;
-        fixture_init(&f, 2600000u, 1500000u);
-        f.ctx->selected_image_protocol = (uint8_t)DSP54_RF_PROTOCOL_ROM4;
-        f.ctx->selected_image_protocol_valid = 0u;
-        f.ctx->cobba_par.init = 1;
-        f.ctx->cobba_par.on = 1;
-        f.ctx->cobba_par.agc = 0x0160u;
-        c54x_port_write(f.ctx, 0x0Eu, 4999u);
-        c54x_port_write(f.ctx, 0x0Fu, 100u);
-        CHECK(c54x_port_read(f.ctx, 0x0Du) == 0u);
-        CHECK(f.ctx->rf_frame_counter.fine_deadline == 0u);
-        CHECK(f.ctx->rf_frame_counter.unbound_read_n == 1u);
-        fixture_done(&f);
+static void test_acquisition_cadence(void)
+{
+    /* The saved v33 fields occupy 8 + 4 + 4 bytes before the flag. */
+    CHECK(offsetof(Dsp54BridgeCtx, acquisition_committed) ==
+          offsetof(Dsp54BridgeCtx, acquisition) + 16u);
+    const uint64_t frame = GSM_MCU_CYCLES_PER_FRAME;
+    for (int sign = -1; sign <= 1; sign += 2) {
+        Dsp54AcquisitionCadence cadence = {0};
+        uint64_t t = 2 * frame - sign * 50;
+        CHECK(!dsp54_acquisition_frame(&cadence, t));
+        for (unsigned i = 1; i <= 5; ++i) {
+            t += frame + sign * 120;
+            CHECK(!dsp54_acquisition_frame(&cadence, t));
+            CHECK(cadence.count == i + 1u);
+        }
+        Dsp54AcquisitionCadence over = cadence;
+        CHECK(!dsp54_acquisition_frame(&over, t + frame + sign));
+        CHECK(over.count == 1u); /* one cycle beyond the phase limit */
+        CHECK(!dsp54_acquisition_frame(&cadence, t + frame));
+        CHECK(dsp54_acquisition_frame(&cadence, t + 2 * frame));
+        CHECK(dsp54_acquisition_frame(&cadence, t + 3 * frame));
+        CHECK(cadence.count == 8u);
+        CHECK(!dsp54_acquisition_frame(&cadence, t + 4 * frame - sign * 121));
+        CHECK(cadence.count == 1u); /* outside the period limit */
     }
 }
 
@@ -601,6 +626,7 @@ int main(void)
     test_two_stage_timer(DSP54_RF_PROTOCOL_ROM4);
     test_two_stage_timer(DSP54_RF_PROTOCOL_ROM5);
     test_two_stage_timer(DSP54_RF_PROTOCOL_ROM6);
+    test_acquisition_cadence();
     test_p0e_programming_latch_readback();
     test_rom6_rollover_readback();
     test_pending_timer_does_not_repulse();

@@ -72,7 +72,7 @@ typedef enum DspBootSpeechBlock {
 typedef struct DspBootRadioAction {
     uint64_t rtc;
     DspBootRadioOp op;
-    Dsp54Rom6RxEffect effect;
+    DspRadioRxEffect effect;
     CobbaRfNativeChannelConfig dedicated;
     uint16_t capture_port4;
     bool rom4_capture_handoff;
@@ -341,6 +341,7 @@ typedef struct DspBootRadio {
     CobbaRfNativeChannelConfig rom6_grant;
     uint8_t rom6_timing_advance;
     uint16_t rom6_cbch_arfcn; /* auxiliary receive channel from MDI 04, zero when disabled */
+    Dsp54Rom6RxProfile rom6_profile;
     uint64_t rom6_sdcch_request_rtc;
     DspBootSdcchTx rom6_sdcch_tx;
     uint64_t rom6_sacch_request_rtc;

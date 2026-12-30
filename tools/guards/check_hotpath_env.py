@@ -73,25 +73,13 @@ def check_file(path: Path, owner: str, names: tuple[str, ...]) -> list[str]:
     return errors
 
 
-def check_no_occurrences_in_span(
-    path: Path, marker: str, names: tuple[str, ...]
-) -> list[str]:
-    """Reject selected getenv calls in one hot-path block only.
-
-    The boot trace intentionally has many one-shot environment reads during
-    startup and in rare diagnostic branches.  This narrow check protects the
-    ARM instruction loop without banning those legitimate reads elsewhere.
-    """
-    source = path.read_text(encoding="utf-8", errors="replace")
-    start, end = function_span(source, marker)
-    errors: list[str] = []
-    for name in names:
-        needle = f'getenv("{name}")'
-        for offset in occurrences(source, needle):
-            if start <= offset < end:
-                errors.append(
-                    f"{path}:{line_number(source, offset)}: {needle} inside {marker}"
-                )
+def check_environment_free(paths: list[Path]) -> list[str]:
+    errors = []
+    lookup = re.compile(r"\b(?:getenv|secure_getenv|dsp54_faithful)\s*\(")
+    for path in paths:
+        source = path.read_text(encoding="utf-8")
+        for match in lookup.finditer(source):
+            errors.append(f"{path}:{line_number(source, match.start())}: environment lookup")
     return errors
 
 
@@ -105,10 +93,7 @@ def check_dsp_execution(cpu: Path, device: Path) -> list[str]:
     paths = [device / "dsp54_device.c"]
     for folder in (cpu, device / "chips", device / "mu4"):
         paths.extend(p for p in folder.rglob("*") if p.suffix in (".c", ".h", ".inc"))
-    for path in paths:
-        source = path.read_text(encoding="utf-8")
-        for match in re.finditer(r"\b(?:getenv|secure_getenv)\s*\(", source):
-            errors.append(f"{path}:{line_number(source, match.start())}: environment lookup")
+    errors.extend(check_environment_free(paths))
     return errors
 
 
@@ -149,10 +134,16 @@ def main() -> int:
         help="C54x backend lifecycle/config TU (owns hot_env_lazy)",
     )
     parser.add_argument(
+        "--bridge-inputs",
+        type=Path,
+        default=Path("src/harness/diagnostics/dsp54_bridge_inputs.c"),
+        help="C54x host observation settings",
+    )
+    parser.add_argument(
         "--boot-trace",
         type=Path,
-        default=Path("tools/boot_trace.c"),
-        help="native boot-trace frontend implementation",
+        default=Path("tools/boot_trace_loop.c"),
+        help="native boot-trace interpreter",
     )
     parser.add_argument(
         "--ctsi",
@@ -182,7 +173,7 @@ def main() -> int:
         # a single definition (Phase 9.1 moved it out of the header), not a
         # hot-path sample — its own span is exempt.
         cobba = args.cobba.read_text(encoding="utf-8", errors="replace")
-        cobba_start, cobba_end = function_span(cobba, "uint32_t *lcg) {")
+        cobba_start, cobba_end = function_span(cobba, "void rf_lazy(CobbaRfOwner *owner)")
         knob_start, knob_end = function_span(
             cobba, "int dsp54_cosim_subknob_enabled(const char *name)")
         for offset in occurrences(cobba, 'getenv("'):
@@ -214,36 +205,40 @@ def main() -> int:
                 args.lifecycle,
                 "void hot_env_lazy",
                 (
-                    'getenv("DSP54_HIWIN")',
-                    'getenv("DSP54_XCCHCAP")',
-                    'getenv("DSP54_SCHTASK2")',
-                    'getenv("DSP54_RF_RESET_BCCHPHASE")',
-                    'getenv("DSP54_EQCLEAR1984")',
-                    'getenv("DSP54_EQCLEAR_N")',
-                    'getenv("DSP54_EQSET1987")',
+                    'dsp54_faithful("DSP54_COBBA")',
+                    'dsp54_faithful("DSP54_RF_CAPTURE_SETUP32")',
+                    'dsp54_bridge_inputs(',
                 ),
             )
         )
-        errors.extend(
-            check_no_occurrences_in_span(
-                args.boot_trace,
-                # boot_trace keeps the step/budget counters in its run state;
-                # protect the actual interpreter loop rather than an obsolete
-                # pre-state-extraction spelling.
-                "for (; run->steps < run->budget",
-                ("POKE2", "GETSTR", "GETSTRN", "WATCHMAX"),
-            )
-        )
-        # c54x_tick runs once per ARM step: any getenv in its span must
-        # be resolved once into a static.  STALL_DIAG is the known TEMP-DIAG
-        # probe here (callgrind showed 3M calls / 3M warm steps, ~7.8%).
-        tick = args.tick.read_text(encoding="utf-8", errors="replace")
-        uncached = tick.replace('sd_cached = getenv("STALL_DIAG")', "")
-        if 'getenv("STALL_DIAG")' in uncached:
-            errors.append(
-                f"{args.tick}: STALL_DIAG env lookup is not cached (per-step getenv)"
-            )
-
+        # A lookup in a bridge event handler fails even if the host reads it too.
+        for path, owner in ((args.lifecycle, "void hot_env_lazy"),
+                            (args.bridge_inputs, "Dsp54HotEnv dsp54_bridge_inputs")):
+            errors.extend(check_file(path, owner, (
+                'getenv("DSP54_RF_CAPTURE_SETUP32_TRACE")',
+                'getenv("DSP54_P39TRACE_FN")',
+                'getenv("DSP54_P39TRACE_HOST")',
+                'getenv("DSP54_CTSILEDGER")',
+                'getenv("DSP54_CTSI_INT2_WINDOW")',
+                'getenv("DSP54_CTSI_PORT0ETRACE")',
+                'getenv("DSP54_CTSI_PORT0FTRACE")',
+                'getenv("DSP54_P03_CLOSE_TRACE")',
+                'getenv("DSP54_RX_ADMISSION_TRACE")',
+            )))
+        # Check the interpreter and its helpers, including alternate paths
+        # supplied by tests. Only the configuration loader may read the environment.
+        function_span(args.boot_trace.read_text(encoding="utf-8"), "BootTracePhase boot_trace_execute(")
+        native = set(args.boot_trace.parent.glob("boot_trace*.[ch]"))
+        native.discard(args.boot_trace.parent / "boot_trace_config.c")
+        native.add(args.boot_trace)
+        errors.extend(check_environment_free(sorted(native)))
+        # The dispatcher and its clocks read only resolved settings.
+        errors.extend(check_environment_free([
+            args.tick,
+            args.tick.with_name("dsp54_bridge_frame.c"),
+            args.tick.with_name("dsp54_bridge_grant.c"),
+            args.tick.with_name("dsp54_bridge_tick_quiet.c"),
+        ]))
         errors.extend(check_dsp_execution(args.cpu, args.bridge.parent))
         errors.extend(check_bridge_build(Path("Makefile")))
     except (OSError, ValueError) as exc:
@@ -261,7 +256,7 @@ def main() -> int:
         "invariants=rf-getenv-only-in-rf_lazy-plus-subknob-resolver,ctsi-time-only-via-stamp-port,"
         "c54x-contract-knobs-only-in-hot_env_lazy,"
         "boot-trace-loop-knobs-cached,"
-        "cpu-and-chip-environment-free,"
+        "tick-cpu-and-chip-environment-free,"
         "c54x-lean-default-diagnostic-opt-in"
     )
     return 0

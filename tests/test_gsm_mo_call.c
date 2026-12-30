@@ -109,6 +109,14 @@ static void test_service_classmark_variants(void)
     assert_service_classmark(cm_phase1, id_6150, 1);
     assert_service_classmark(cm_spare3, id_6150, 0);
     assert_service_classmark(cm_spare4, id_6150, 0);
+    uint8_t even_id[GSM_MO_CALL_FRAME_BYTES];
+    service_sabm_classmark(even_id, cm_6150, id_6150);
+    even_id[11] &= 0xf7u;
+    even_id[18] |= 0xf0u;
+    assert_service_frame(even_id, 1);
+    even_id[18] &= 0x0fu;
+    assert_service_frame(even_id, 0);
+
     service_sabm_classmark(bad_cm_length, cm_6150, id_6150);
     bad_cm_length[6] = 0x02u; /* Classmark 2 LV length no longer matches. */
     assert_service_frame(bad_cm_length, 0);
@@ -410,6 +418,7 @@ static void test_handset_disconnect_preanswer(void)
 int main(void)
 {
     test_held_network_clear_sequence();
+    test_assignment_reply_on_both_bearers();
     test_emergency_setup();
     GsmMoCall call, before;
     GsmMoCallResult result;

@@ -24,12 +24,16 @@ extern "C" {
 // Nokia 3410 profile — see model.c's DCT3_MODEL_3410_ONLY registry.
 // Returns 0 on success, or a negative error code:
 //   -1 file not found / can't open   -2 empty file   -3 short read   -4 core alloc failed
+//   -5 invalid clock or scheduled power input
+//   -6 unsupported machine configuration
 int dct3and_boot(const char* path);
+// Supply an optional cold clock and power-key delay without changing
+// process-wide settings. Pass -1 for either input to use its normal default.
+int dct3and_boot_with_clock(const char* path, int seconds, int64_t delay_ms);
 
-// Advance the emulated clock by ~n_cycles CPU cycles (DCT3_ARM_HZ = 13 MHz), the same
-// real-time pacing dct3_web_run_cycles uses. No-op if not booted, already faulted, or
-// cleanly powered off. Safe to call from a dedicated background thread at a fixed
-// cadence (e.g. n_cycles = 13000000/30 for a 30 Hz tick).
+// Request 13 MHz machine cycles. While off only the battery clock runs.
+// Alarm or scheduled power-on returns at step zero of a new boot. The
+// next batch resumes execution. No effect before boot or after a fault.
 void dct3and_run_cycles(int n_cycles);
 
 // Active LCD geometry (valid after a successful boot; 0 before). The 3410 = 96x65.
@@ -60,8 +64,7 @@ int dct3and_read_audio(int16_t* out, int max_samples);
 // The fixed sample rate dct3and_read_audio's samples are at (EMU_AUDIO_HZ = 48000).
 int dct3and_audio_rate(void);
 
-// True once the firmware has cleanly powered itself off (CCONT regulators cut) past
-// the boot-settle window. The engine parks (stops executing) at that point.
+// True from regulator cut until a power key or alarm restarts the machine.
 int dct3and_is_powered_off(void);
 
 // True once the shared harness caught an unrecoverable fault (wild-PC / spin / heap

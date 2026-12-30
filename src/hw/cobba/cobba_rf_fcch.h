@@ -1,6 +1,7 @@
 #ifndef HW_COBBA_RF_FCCH_H
 #define HW_COBBA_RF_FCCH_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "gsm/radio/radio_acquisition.h"
@@ -17,54 +18,13 @@ typedef enum CobbaRfFcchPhysicalSource {
     COBBA_RF_FCCH_PHYSICAL_SOURCE_CAPTURE = 2
 } CobbaRfFcchPhysicalSource;
 
-/* Optional observer-time stamp for acquisition lifecycle diagnostics.  The
- * coordinate is never consulted by the detector or RF state; it only lets a
- * reset trace be admitted by a late host-cycle bound and retain the live air
- * cursor at the reset boundary. */
-typedef struct CobbaRfFcchTraceCoordinate {
-    uint64_t host_cycle;
-    uint64_t mono_cycles;
-    uint64_t dsp_steps;
-    uint64_t air_qs;
-} CobbaRfFcchTraceCoordinate;
-
-/* First-failure classification for the production detector's physical
- * provenance gate.  This is a read-only diagnostic contract: callers must
- * continue to treat every non-NONE result as ineligible. */
-typedef enum CobbaRfFcchEligibilityReason {
-    COBBA_RF_FCCH_ELIGIBILITY_NONE = 0,
-    COBBA_RF_FCCH_ELIGIBILITY_PROVENANCE,
-    COBBA_RF_FCCH_ELIGIBILITY_RX_CLOSED,
-    COBBA_RF_FCCH_ELIGIBILITY_UNDERRUN,
-    COBBA_RF_FCCH_ELIGIBILITY_DIAGNOSTIC_OR_DIRECT,
-    COBBA_RF_FCCH_ELIGIBILITY_DROP_OR_GAP,
-    COBBA_RF_FCCH_ELIGIBILITY_MISSING_QS,
-    COBBA_RF_FCCH_ELIGIBILITY_INVALID_ARFCN,
-    COBBA_RF_FCCH_ELIGIBILITY_NON_IQ
-} CobbaRfFcchEligibilityReason;
-
-/* Pure classifier used by the production gate and its opt-in observer.  It
- * does not inspect or mutate any RF/FIFO/timing state. */
-CobbaRfFcchEligibilityReason cobba_rf_fcch_sample_eligibility_reason(
-    const struct CobbaRfSampleResult *sample);
-const char *cobba_rf_fcch_eligibility_reason_name(
-    CobbaRfFcchEligibilityReason reason);
+/* Accept only timed physical I/Q words for the selected channel. */
+bool cobba_rf_fcch_sample_eligible(const struct CobbaRfSampleResult *sample);
 
 /* Reset the production signal detector for a new receiver-acquisition
  * lifetime.  This is state-only: it does not touch the RF cursor, FIFO,
  * timing map, or the legacy FCCH anchor fields. */
 void cobba_rf_fcch_reset(CobbaRadioAcquisition *acquisition);
-void cobba_rf_fcch_reset_at(
-    CobbaRadioAcquisition *acquisition,
-    const CobbaRfFcchTraceCoordinate *coordinate);
-
-/* Reset only the active tuner/acquisition run.  A confirmed physical
- * FIFO/CAPTURE lattice is retained as holdover and may be used after a
- * same-source return; an explicit cobba_rf_fcch_reset() remains the global
- * source/lattice retirement boundary. */
-void cobba_rf_fcch_tune_reset_at(
-    CobbaRadioAcquisition *acquisition,
-    const CobbaRfFcchTraceCoordinate *coordinate);
 
 /* Feed one already-constructed physical P27 result.  The sample is never
  * changed and no observer callback or environment variable is consulted. */
@@ -72,15 +32,6 @@ void cobba_rf_fcch_feed(CobbaRadioAcquisition *acquisition,
                         const struct CobbaRfSampleResult *sample,
                         uint32_t current_capture_epoch,
                         uint32_t current_fifo_generation);
-/* Same feed with an optional host-only stamp for lifecycle diagnostics.  The
- * stamp is never read by detection, FIFO, RF, or scheduling logic. */
-void cobba_rf_fcch_feed_at(
-    CobbaRadioAcquisition *acquisition,
-    const struct CobbaRfSampleResult *sample,
-    uint32_t current_capture_epoch,
-    uint32_t current_fifo_generation,
-    const CobbaRfFcchTraceCoordinate *coordinate);
-
 /* Feed a complete physically produced block that is being kept hidden from
  * P27.  The exact samples, in producer order, enter the same production
  * detector once; a later P27 read of the committed block is recognized and
@@ -88,8 +39,7 @@ void cobba_rf_fcch_feed_at(
 int cobba_rf_fcch_feed_hidden_block(
     CobbaRadioAcquisition *acquisition,
     const struct CobbaRfSampleResult *samples, unsigned count,
-    uint32_t current_capture_epoch, uint32_t current_fifo_generation,
-    const CobbaRfFcchTraceCoordinate *coordinate);
+    uint32_t current_capture_epoch, uint32_t current_fifo_generation);
 
 /* Retire duplicate-read suppression for a complete hidden block that was
  * definitively discarded rather than published to P27.  All source identity

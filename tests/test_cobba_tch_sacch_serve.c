@@ -215,7 +215,7 @@ static void test_queued_sacch_slot_origin(unsigned legacy)
     const GsmBtsSacchDl *block = cobba_rf_sacch_dl_ledger(&owner, NULL);
     const uint64_t start = block->burst_qs[0];
     assert(start & 1u); /* TN1 starts on the odd serial phase. */
-    cobba_rf_master_cycle(&owner, (start + 1u) * GSM_QS_PER_MCU_CYCLE, NULL);
+    cobba_rf_master_cycle(&owner, (start + 1u) * GSM_QS_PER_MCU_CYCLE);
     assert(block->air_pending);
 
     gsm_bcch_encode(request.l2, coded);

@@ -66,9 +66,14 @@ typedef struct {
 // Schema 18 replaces the charger sample with the last CCONT conversion.
 // Schema 19 stores the remapped vector RAM in the external SRAM bank.
 // Schema 20 preserves the serial EEPROM latch, write control and busy interval.
-#define MACHSNAP_VERSION 20u
+// Schema 21 replaces the CCONT print budget with host-bound serial handlers.
+// Schema 22 removes the host LCD capture ring from MAD2.
+// Schema 23 stores independent watchdog deadlines and the pending source.
+#define MACHSNAP_VERSION 23u
 #define MACHSNAP_SIM_VER 2u
 
+// data receives the validated payload only after a successful restore.
+// restored is false on failure and for snapshots without a PEER section.
 typedef struct MachSnapPeerRead {
     void* data;
     uint32_t size;
@@ -78,6 +83,7 @@ typedef struct MachSnapPeerRead {
     bool restored;
 } MachSnapPeerRead;
 
+// Step counts are nonnegative longs. Load returns the saved count or -1.
 int machsnap_write_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
                             long steps, const ProvenanceTimeline* timeline,
                             const void* peer, uint32_t peer_size);
@@ -112,7 +118,7 @@ void mach_machine_rebind(Dct3Machine* m, const Dct3Machine* pod,
 // MAD2 component sections: owned structs plus selected image
 // travel as tagged components (tag[8] ver u32 len u32 payload, LE) plus MCORE
 // (the pod excluding the separately encoded card and host reader).
-#define MACHSNAP_MAD2_VER 13u
+#define MACHSNAP_MAD2_VER 16u
 #define MACHSNAP_MAD2_NCOMP 11u   // 10 owned structs + MCORE
 
 // Live-layout packed length of the payload (MCORE + components).

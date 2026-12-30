@@ -108,6 +108,66 @@ static void phase_origin_configure_receiver(void)
     g_test_rf_state.radio.rx_assignment = assignment;
 }
 
+static void check_tx_assignment(int active)
+{
+    const GsmBtsState *bts = &g_test_rf_state.bts;
+    const CobbaRadio *radio = &g_test_rf_state.radio;
+    CobbaRfTxAssignmentSnapshot snapshot;
+    assert(rf_tx_active_assignment(bts, radio) == (active ? &radio->rx_assignment : NULL));
+    assert(rf_tx_service_assignment_snapshot(bts, radio, &snapshot) == active);
+    /* The service still reports an invalid tuple for diagnostics. */
+    assert(snapshot.generation == radio->rx_assignment.generation);
+    assert(snapshot.config_epoch == radio->rx_assignment.config_epoch);
+}
+
+static void test_tx_assignment_identity(void)
+{
+    phase_origin_configure_receiver();
+    GsmBtsState *bts = &g_test_rf_state.bts;
+    CobbaRadio *radio = &g_test_rf_state.radio;
+    GsmBtsRxAssignment *a = &radio->rx_assignment;
+    const GsmBtsRxAssignment serving = *a;
+    assert(!rf_tx_active_assignment(NULL, radio));
+    assert(!rf_tx_active_assignment(bts, NULL));
+    check_tx_assignment(1);
+    bts->frozen = 0;
+    check_tx_assignment(0);
+    bts->frozen = 1;
+    bts->epoch = a->config_epoch = 0;
+    check_tx_assignment(0);
+    bts->epoch = a->config_epoch = serving.config_epoch;
+    bts->assignment_generation = a->generation = 0;
+    check_tx_assignment(0);
+    bts->assignment_generation = a->generation = serving.generation;
+
+#define INVALID(field, value) do { a->field = (value); check_tx_assignment(0); *a = serving; } while (0)
+    INVALID(valid, 0);
+    INVALID(locked, 0);
+    INVALID(config_frozen, 0);
+    INVALID(config_epoch, bts->epoch + 1u);
+    INVALID(generation, bts->assignment_generation + 1u);
+    INVALID(source_seq, 0);
+    INVALID(transaction_seq, 0);
+    INVALID(tn, 8);
+    INVALID(tsc, 8);
+    INVALID(arfcn, 0);
+    INVALID(arfcn, 1024);
+    INVALID(bsic, 64);
+#undef INVALID
+
+    a->tn = a->tsc = 7;
+    a->arfcn = 1023;
+    a->bsic = 63;
+    for (unsigned type = 0; type <= 16; ++type) {
+        for (unsigned sub = 0; sub <= 8; ++sub) {
+            a->channel_type = type;
+            a->subslot = sub;
+            check_tx_assignment(type == 1 ? sub == 0 : type >= 4 && type <= 15 && sub < 8);
+        }
+    }
+    *a = serving;
+}
+
 static void phase_origin_daram_write(uint16_t current[8], uint16_t addr,
                                      uint16_t value)
 {
@@ -265,8 +325,32 @@ static void check_cobba_tx_phase_origin(uint32_t frame_epoch,
                                  &timing) == 0);
 }
 
+static void test_coded_assignment_check(void)
+{
+    GsmBtsRxAssignment a = {0};
+    assert(cobba_rf_coded_assignment_issue(NULL) ==
+           COBBA_RF_TX_CODED_DROP_ASSIGNMENT_MISSING);
+    assert(cobba_rf_coded_assignment_issue(&a) ==
+           COBBA_RF_TX_CODED_DROP_ASSIGNMENT_INVALID);
+    a.valid = 1;
+    assert(cobba_rf_coded_assignment_issue(&a) ==
+           COBBA_RF_TX_CODED_DROP_ASSIGNMENT_UNLOCKED);
+    a.locked = 1;
+    assert(cobba_rf_coded_assignment_issue(&a) ==
+           COBBA_RF_TX_CODED_DROP_ASSIGNMENT_CONFIG_UNFROZEN);
+    a.config_frozen = 1;
+    assert(cobba_rf_coded_assignment_issue(&a) ==
+           COBBA_RF_TX_CODED_DROP_ASSIGNMENT_GENERATION_ZERO);
+    a.generation = 1;
+    assert(cobba_rf_coded_assignment_issue(&a) ==
+           COBBA_RF_TX_CODED_DROP_ASSIGNMENT_CONFIG_ZERO);
+    a.config_epoch = 1;
+    assert(cobba_rf_coded_assignment_issue(&a) == 0);
+}
+
 void test_cobba_tx_phase_origin(void)
 {
+    test_coded_assignment_check();
     check_cobba_tx_phase_origin(0u, 0u);
     check_cobba_tx_phase_origin(51u, 51u);
     check_cobba_tx_phase_origin(51u, 50u);
@@ -522,6 +606,7 @@ static void test_rephase_invalidates_published_lanes(void)
 
 void test_cobba_tx_p39_scheduler_lifecycle(void)
 {
+    test_tx_assignment_identity();
     test_p39_survives_periodic_service_rolls();
     test_p39_arm_supersedes_active_lifetime();
     test_scheduler_same_frame_and_late_lane();

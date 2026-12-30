@@ -34,6 +34,11 @@ typedef enum ObservationFeature {
     OBS_FEATURE_NATIVE_JOIN,  /* native D2M latch+join (scenario-declared only) */
     OBS_FEATURE_IOHIST,     /* end-of-run peripheral histogram (IOHIST/VERBOSE) */
     OBS_FEATURE_REG_CENSUS, /* registration census join (MDILOG/VERBOSE); verdicts+GUI observers */
+    OBS_FEATURE_CCONT,      /* serial register traffic and IRQ acknowledgements */
+    OBS_FEATURE_DSPIF_LOG,  /* MCU writes to the DSP interface */
+    OBS_FEATURE_MMIO_AUDIT, /* offsets served by the RAM backing */
+    OBS_FEATURE_DSP_BUS,    /* issuing PC for DSP interface and cell traces */
+    OBS_FEATURE_CCONT_WRITES, /* clock sampler, independent of CCLOG */
     OBS_FEATURE_COUNT
 } ObservationFeature;
 

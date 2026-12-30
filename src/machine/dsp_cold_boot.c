@@ -137,15 +137,12 @@ static void copy_warm_buffer(ColdBoot *boot, uint64_t due)
             state->rom4_page = 0;
             return;
         }
-        /* ROM6's bootstrap branches into the uploaded main image before
-         * resident block 2 is requested. */
-        unsigned delay = 0;
-        if (boot->version == 4)
-            delay = rom4_boot_blocks[state->warm_block].following_rtc;
-        else if (state->warm_block == ROM6_BOOTSTRAP_BLOCK)
-            delay = 1097u;
-        else if (state->warm_block == ROM6_STARTUP_OVERLAY)
-            delay = 14u;
+        if (boot->version == 6 && state->warm_block == ROM6_RESIDENT_BLOCK)
+            state->receiver.rom6_profile = dsp54_rf_synth_rom6_profile(state->warm_words, UINT16_MAX + 1u);
+        /* ROM6 branches into the uploaded image before requesting block 2. */
+        const unsigned delay = boot->version == 4 ? rom4_boot_blocks[state->warm_block].following_rtc
+            : rom6_bootstrap_copy(boot) ? 1097u
+            : state->warm_block == ROM6_STARTUP_OVERLAY ? 14u : 0u;
         if (delay) {
             if (rom6_bootstrap_copy(boot))
                 state->codec_status = dsp_boot_cobba_selftest(&state->cobba, 6);
@@ -303,6 +300,13 @@ static void cold_advance(ColdBoot *boot, uint64_t now, const uint8_t serial[4])
             break;
         case RUN_SETUP: {
             const uint16_t before = state->shared[BOOT_MDI_SEND_HEAD];
+            /* ROM6 waits for the last serial character to leave PA34
+             * before applying the next rate or disabling the emitter. */
+            if (boot->irda.tx_due > due && before < BOOT_MDI_SEND_TAIL &&
+                state->shared[before] == mdi_frame_word(0x4c, 4)) {
+                state->deadline = boot->irda.tx_due;
+                return;
+            }
             DspBootChannelConfig channel;
             uint64_t channel_retry_rtc;
             DspBootRom6PagingSetup paging;
@@ -361,18 +365,8 @@ static void cold_advance(ColdBoot *boot, uint64_t now, const uint8_t serial[4])
             } else if (boot->version == 6 && boot->owner->mad2.model->asic.dsp_accif_baud &&
                        dsp_cold_mu4_retire_ack(boot, due)) {
                 action = DSP_BOOT_MDI_IMPORTED;
-            } else if (boot->version == 6 && dsp_boot_mdi_rom6_aux_active(
-                    &boot->aux_control, &boot->aux_parameters, state->shared)) {
+            } else if (dsp_cold_serial_control(boot, due)) {
                 action = DSP_BOOT_MDI_IMPORTED;
-                if (boot->aux_control.edge) {
-                    state->phase = RUN_AUX_CONTROL;
-                    state->deadline = due + 29u;
-                }
-            } else if (dsp_boot_mdi_aux_control(&boot->aux_control, state->shared)) {
-                boot->aux_parameters.awaiting_parameters = 0;
-                action = DSP_BOOT_MDI_IMPORTED;
-                state->phase = RUN_AUX_CONTROL;
-                state->deadline = due + (boot->version == 4 ? 7u : 5u);
             } else if (boot->version == 4 && before < BOOT_MDI_SEND_TAIL &&
                        state->shared[before] == mdi_frame_word(0x03, 0) &&
                        !state->receiver.rom4_bcch.frame_rtc && !state->receiver.rom4_sch.valid) {
@@ -506,7 +500,7 @@ static void cold_advance(ColdBoot *boot, uint64_t now, const uint8_t serial[4])
                                            : state->receiver.rom6_follow.sch_posted) &&
                        dsp_boot_mdi_serving_request(&state->mdi, state->shared, boot->version == 4
                            ? state->receiver.rom4_fcch.channel : state->receiver.rom6_hunt.channel,
-                           boot->version, (state->receiver.rom6_sweep.mode == BOOT_ROM6_SWEEP_PCS))) {
+                           boot->version, dsp_boot_rom6_pcs_sweep(state->receiver.rom6_sweep.mode))) {
                 if (boot->version == 6 && mdi_frame_opcode(state->shared[before]) == 0x0fu)
                     dsp_boot_radio_rom6_stop_serving_sweep(&state->receiver);
                 action = DSP_BOOT_MDI_IMPORTED;
@@ -584,12 +578,12 @@ static void cold_advance(ColdBoot *boot, uint64_t now, const uint8_t serial[4])
                 action = dsp_boot_mdi_dispatch(
                     &state->mdi, &state->cobba, state->shared, boot->version, serial,
                     state->codec_status, state->mdi_response);
-                if (boot->fbus && action == DSP_BOOT_MDI_UNHANDLED &&
+                if (boot->fbus && !dsp_cold_sir(boot) && action == DSP_BOOT_MDI_UNHANDLED &&
                     dsp_cold_fbus_take(state->shared))
                     action = DSP_BOOT_MDI_IMPORTED;
             }
             if (action != DSP_BOOT_MDI_UNHANDLED) {
-                if (boot->fbus)
+                if (boot->fbus && !dsp_cold_sir(boot))
                     dsp_cold_fbus_transmit(boot, before, due);
                 if (!boot->mdi_consumed)
                     boot->mdi_from = before;
@@ -749,6 +743,7 @@ static void cold_control(ColdBoot *boot, bool released, uint64_t now)
     if (released == state->released)
         return;
     state->released = released;
+    dsp_cold_irda_off(boot);
     boot->aux_control = (DspBootAuxControl){0};
     boot->rom6_paging_setup = (DspBootRom6PagingSetup){0};
     boot->rom6_aux_setup = (DspBootRom6AuxSetup){0};
@@ -845,6 +840,7 @@ static void process_event(void *context, const DspTransportMsg *message)
     ColdEvent event;
     memcpy(&event, message->payload, sizeof event);
     if (message->kind == COLD_RESET) {
+        dsp_cold_irda_off(boot);
         memset(state, 0, sizeof *state);
         boot->candidate_tone = (DspBootRom4CandidateTone){0};
         boot->aux_control = (DspBootAuxControl){0};
@@ -1083,9 +1079,7 @@ static void process_event(void *context, const DspTransportMsg *message)
                 &state->receiver, &state->mdi.search, message->rtc_mono);
         }
     }
-    dsp_cold_mu4_receive(boot, message->rtc_mono);
-    if (boot->fbus)
-        dsp_cold_fbus_receive(boot, message->rtc_mono);
+    dsp_cold_serial_receive(boot, message->rtc_mono);
 }
 
 static void cold_fiq_ack(void *context, const DspHostServices *svc,
@@ -1116,14 +1110,9 @@ uint64_t dsp_cold_next_deadline(const ColdBoot *boot)
     if (state->rom6_channel_change_due && !state->shared[DSP_SHORT_EVENT] &&
         state->rom6_channel_change_due < setup)
         setup = state->rom6_channel_change_due;
-    const uint64_t mu4 = dsp_cold_mu4_deadline(boot);
-    if (mu4 < setup)
-        setup = mu4;
-    if (boot->fbus) {
-        const uint64_t serial = dsp_cold_fbus_deadline(boot);
-        if (serial < setup)
-            setup = serial;
-    }
+    const uint64_t serial = dsp_cold_serial_deadline(boot);
+    if (serial < setup)
+        setup = serial;
     const uint64_t radio = dsp_boot_radio_next(&state->receiver);
     if (boot->tone.next_frame && boot->tone.next_frame < setup)
         setup = boot->tone.next_frame;
@@ -1180,8 +1169,7 @@ static void cold_destroy(void *context)
 
 static void cold_observe_rf(void *context, DspRfObservers observers)
 {
-    ColdBoot *boot = context;
-    boot->rf_observers = observers;
+    ((ColdBoot *)context)->rf_observers = observers;
 }
 
 static const DspOps cold_boot_ops = {
@@ -1196,6 +1184,7 @@ static const DspOps cold_boot_ops = {
     .snapshot_size = cold_snapshot_size,
     .snapshot_accepts_size = cold_snapshot_accepts_size,
     .snapshot_save = cold_snapshot_save,
+    .snapshot_prepare = cold_snapshot_prepare,
     .snapshot_load = cold_snapshot_load,
     .fiq_ack = cold_fiq_ack,
     .observe_rf = cold_observe_rf,
@@ -1205,6 +1194,8 @@ static const DspOps cold_boot_ops = {
     .cobba_audio_control = dsp_cold_cobba_audio_control,
     .mu4_attach = dsp_cold_mu4_attach,
     .fbus_attach = dsp_cold_fbus_attach,
+    .irda_attach = dsp_cold_irda_attach,
+    .irda_power = dsp_cold_irda_power,
     .mu4_key = dsp_cold_mu4_key,
     .mu4_jack = dsp_cold_mu4_jack,
     .mu4_set_jack = dsp_cold_mu4_set_jack,

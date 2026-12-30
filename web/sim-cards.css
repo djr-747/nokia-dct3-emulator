@@ -1,4 +1,4 @@
-.sim-tray {
+.sim-tray, .irda-tray {
   box-sizing: border-box;
   width: min(100%, 38rem);
   margin: .7rem auto;
@@ -9,9 +9,9 @@
   background: color-mix(in srgb, currentColor 4%, transparent);
   font-size: .9rem;
 }
-.sim-tray summary { cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
+.sim-tray summary, .irda-tray summary { cursor: pointer; font-weight: 650; overflow-wrap: anywhere; }
 .sim-tray summary span { margin-left: .35rem; font-weight: 400; }
-.sim-fields {
+.sim-fields, .irda-fields {
   display: grid;
   margin-top: .8rem;
   grid-template-columns: minmax(0, 1fr) minmax(6.6rem, .72fr);
@@ -20,7 +20,7 @@
   text-align: left;
 }
 .sim-fields label { display: grid; gap: .2rem; min-width: 0; font-size: .78rem; }
-.sim-fields input, .sim-fields select, .sim-fields button {
+.sim-fields input, .sim-fields select, .sim-fields button, .irda-fields button {
   width: 100%;
   box-sizing: border-box;
   min-width: 0;
@@ -33,14 +33,19 @@
   color: inherit;
 }
 .sim-fields option { background: Canvas; color: CanvasText; }
-.sim-fields button { font-size: .82rem; cursor: pointer; }
-.sim-fields button:disabled { opacity: .48; cursor: default; }
-.sim-fields button:enabled:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
-.sim-fields :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-.sim-fields small, .sim-fields output {
+.sim-fields button, .irda-fields button { font-size: .82rem; cursor: pointer; }
+.sim-fields button:disabled, .irda-fields button:disabled { opacity: .48; cursor: default; }
+.sim-fields button:enabled:hover, .irda-fields button:enabled:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
+.sim-fields :focus-visible, .irda-fields :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.sim-fields small, .sim-fields output, .irda-fields small, .irda-fields output {
   grid-column: 1 / -1;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.sim-fields output:empty { display: none; }
+.sim-fields output:empty, .irda-fields output:empty { display: none; }
 .sim-fields .sim-error { border-left: 3px solid #e38942; padding-left: .5rem; }
+
+.irda-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+.irda-fields a { grid-column: 1 / -1; color: inherit; overflow-wrap: anywhere; }
+.irda-fields output { font-size: .85rem; }
+.irda-fields [hidden], .irda-tray[hidden] { display: none; }

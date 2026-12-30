@@ -53,6 +53,12 @@ int dsp_domain_exec_mode(void);
  * one source of truth. */
 int dsp_domain_sched_mode(void);
 
+/* Diagnostic joins. On the issuer, count all submitted DSP grants.
+ * On the executor, identify the MCU instruction that issued this grant.
+ * Neither observer may sample the other thread's live step counter. */
+uint64_t dsp_domain_issued_step(const struct Dct3Machine *mach);
+uint64_t dsp_domain_grant_mcu_step(const struct Dct3Machine *mach);
+
 /* Completed domain frontier (dsp_steps) for a threaded machine, or 0
  * when no worker exists. Domain state is committed up to this value. */
 uint64_t dsp_domain_frontier(struct Dct3Machine *mach);
@@ -123,8 +129,7 @@ int dsp_domain_set_codec_playback(struct Dct3Machine *mach,
                                   DspDomainPlaybackSampleFn publish,
                                   DspDomainPlaybackCommitFn commit);
 int dsp_domain_publish_codec_frame(struct Dct3Machine *mach,
-                                   uint64_t cycle, uint32_t rate,
-                                   uint32_t legacy_rate, int16_t sample);
+                                   uint64_t cycle, uint32_t rate, int16_t sample);
 int dsp_domain_publish_codec_pcm(struct Dct3Machine *mach,
                                  uint64_t sample_cycle,
                                  uint32_t sample_rate_hz,

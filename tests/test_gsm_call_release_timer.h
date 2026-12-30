@@ -1,3 +1,5 @@
+#include "test_gsm_call_epoch.h"
+
 static void mt_test_current_assignment(GsmCallP1Adapter *a)
 {
     a->rf->bts.epoch = a->config_epoch;
@@ -202,20 +204,23 @@ static void test_mt_release_tail_variants(const GsmCallP1Adapter *released)
         mt_timer_restore(&a, &f);
     }
 
-    for (unsigned changed = 0; changed < 2u; ++changed) {
+    for (unsigned i = 0; i < sizeof call_epochs / sizeof call_epochs[0]; i++) {
+        const struct CallEpochCase *test = &call_epochs[i];
         f = mt_timer_begin(&a, released, &input);
-        if (changed) {
-            ++a.rf->bts.assignment_generation;
-            ++a.rf->radio.rx_assignment.generation;
-        } else {
-            ++a.rf->bts.epoch;
-            ++a.rf->radio.rx_assignment.config_epoch;
-        }
+        vary_call_epoch(a.rf, test);
         GsmBtsRxAssignment newer = a.rf->radio.rx_assignment;
+        uint64_t start = a.release_guard_since_cycle;
+        a.rf->bts.clock.cycle += 13000000u;
+        input.e[input.n++] = mt_timer_disc(&a);
+        (void)gsm_call_p1_service(&a, 1u);
+        assert(a.release_guard_since_cycle ==
+               (test->may_restart ? a.rf->bts.clock.cycle : start));
         a.rf->bts.clock.cycle += 5u * 13000000u;
         (void)gsm_call_p1_service_tick(&a);
         mt_timer_released(&a);
-        assert(!memcmp(&newer, &a.rf->radio.rx_assignment, sizeof newer));
+        if (!test->may_restart) {
+            assert(!memcmp(&newer, &a.rf->radio.rx_assignment, sizeof newer));
+        }
         mt_timer_restore(&a, &f);
     }
 

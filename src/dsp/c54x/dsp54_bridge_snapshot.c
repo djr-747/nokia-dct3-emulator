@@ -16,15 +16,17 @@
 #include <unistd.h>
 
 
-/* Version 76 identifies the selected clock even for an explicit 7/2. */
+/* v79 separates the P09 match from the first readable block. */
 #define DSP54_SNAP_MAGIC "D54SNAP\0"
-#define DSP54_SNAP_VERSION 76u
+#define DSP54_SNAP_VERSION 79u
 #define DSP54_SNAP_HDR 16u
+
+_Static_assert(DSP54_BRIDGE_SNAPSHOT_BYTES + sizeof(Dsp54BridgeTrace) ==
+               sizeof(Dsp54BridgeCtx), "trace must terminate the bridge");
 
 static int dsp54_snapshot_protocol_matches_machine(
     const uint8_t *saved_context, uint8_t live_protocol,
-    uint8_t live_error,
-    uint8_t *saved_protocol_out, uint8_t *saved_valid_out)
+    uint8_t live_error)
 {
     uint8_t saved_protocol = 0u;
     uint8_t saved_valid = 0u;
@@ -40,10 +42,6 @@ static int dsp54_snapshot_protocol_matches_machine(
            saved_context + offsetof(Dsp54BridgeCtx,
                                     selected_image_protocol_valid),
            sizeof saved_valid);
-    if (saved_protocol_out)
-        *saved_protocol_out = saved_protocol;
-    if (saved_valid_out)
-        *saved_valid_out = saved_valid;
     return live_error == (uint8_t)DSP54_IMAGE_RESOLVE_OK &&
            live_protocol != (uint8_t)DSP54_RF_PROTOCOL_UNKNOWN &&
            saved_valid == 1u &&
@@ -63,11 +61,11 @@ static void dsp54_snapshot_clear_host_fields(uint8_t *dst)
     CLEAR_HOST(dsp);
     CLEAR_HOST(p39.block_commit_cb);
     CLEAR_HOST(p39.block_commit_opaque);
-    CLEAR_HOST(tick_svc.mem.base);
     CLEAR_HOST(tick_svc.irq.raise_irq);
     CLEAR_HOST(tick_svc.irq.raise_fiq);
     CLEAR_HOST(tick_svc.irq.ctx);
-    CLEAR_HOST(tick_svc.radio.rf);
+    CLEAR_HOST(tick_svc.radio.rf_endpoint);
+    CLEAR_HOST(tick_svc.radio.reserved);
     CLEAR_HOST(rach_service);
     CLEAR_HOST(sem.rf_runtime);
 #undef CLEAR_HOST
@@ -79,7 +77,7 @@ static int dsp54_snapshot_context_matches(const void *saved_context,
                                           const Dsp54BridgeCtx *live)
 {
     if (!saved_context || !live) return 0;
-    size_t n = sizeof *live;
+    size_t n = DSP54_BRIDGE_SNAPSHOT_BYTES;
     uint8_t *pair = malloc(n * 2);
     if (!pair) return 0;
     memcpy(pair, saved_context, n);
@@ -98,82 +96,120 @@ static void dsp54_snapshot_clear_tx_iq_observer(Dsp54BridgeCtx *bridge)
 
 static int dsp54_snapshot_diagnostic_active(const Dsp54BridgeCtx *c)
 {
-    /* The native PA09 cadence is part of the saved bridge context.
-     * Independent diagnostic probes and the descriptor oracle are outside it. */
+    /* PA09 cadence is guest state. Its live trace cannot veto a save. */
     return dsp54_descriptor_oracle_active(c) ||
-           (c && (c->accessory.controller.board || c->accessory.external)) ||
-           dsp54_diag_pa09_probe_mode() != DSP54_PA09_PROBE_DISABLED ||
+           (c && (c->accessory.controller.board || c->accessory.external || c->accessory.infrared)) ||
            (c && c->pa09_compare.mode != DSP54_PA09_PROBE_DISABLED &&
             (c->pa09_compare.mode != DSP54_PA09_PROBE_CADENCE ||
              !dsp54_rf_topology_has_pa09(c->tick_svc.radio.rf_topology)));
 }
 
-static size_t snapshot_size(void)
+/* v77 stores just the two contiguous runs of TX collector fields.
+ * Copying the native stamp as a struct also copies two bytes of stack
+ * padding after valid. The image is byte-aligned, like the input buffer. */
+#define FIELD_END(type, field) (offsetof(type, field) + sizeof(((type *)0)->field))
+typedef struct {
+    uint8_t collector[FIELD_END(Dsp54CodedXcchTxState, rejected)];
+    uint8_t stamp[FIELD_END(Dsp54CodedXcchTxStamp, valid)];
+} TxImage;
+#undef FIELD_END
+_Static_assert(sizeof(TxImage) == 101u, "review the v77 coded TX layout");
+
+static TxImage snapshot_tx(const Dsp54RfRuntime *runtime)
 {
-    return DSP54_SNAP_HDR + sizeof(Dsp54BridgeCtx) +
-           sizeof(Dsp54CodedXcchTxRuntime) + dsp54_device_state_size();
+    TxImage image = {0};
+    if (runtime) {
+        const Dsp54CodedXcchTxState *tx = &runtime->coded_xcch_tx;
+        memcpy(image.collector, tx, sizeof image.collector);
+        memcpy(image.stamp, &tx->stamp, sizeof image.stamp);
+    }
+    return image;
 }
 
-size_t c54x_snapshot_size_impl(struct Mad2 *m)
+/* Decode before allocating a replacement core. A missing runtime has
+ * one representation, so clearing enabled cannot silently lose a block. */
+static bool decode_tx(Dsp54CodedXcchTxState *tx, const uint8_t *data)
 {
-    Dsp54BridgeCtx *c = m ? m->dsp_backend : NULL;
+    static const TxImage empty;
+    TxImage image;
+    memcpy(&image, data, sizeof image);
+    memcpy(tx, image.collector, sizeof image.collector);
+    memcpy(&tx->stamp, image.stamp, sizeof image.stamp);
+    if (!tx->enabled)
+        return memcmp(&image, &empty, sizeof image) == 0;
+    return tx->enabled == 1u && tx->word_count <= DSP54_CODED_XCCH_TX_WORDS &&
+           tx->collecting <= 1u && tx->ready <= 1u && tx->rejected <= 1u &&
+           tx->stamp.air_origin_valid <= 1u && tx->stamp.valid <= 1u;
+}
+
+size_t c54x_snapshot_size(void *ctx)
+{
+    const Dsp54BridgeCtx *c = ctx;
     if (!c || c->state != 1 || !c->dsp || dsp54_snapshot_diagnostic_active(c))
         return 0;
-    return snapshot_size();
+    return DSP54_SNAP_HDR + DSP54_BRIDGE_SNAPSHOT_BYTES +
+           sizeof(TxImage) + dsp54_device_state_size();
 }
 
-bool c54x_snapshot_accepts_size_impl(const Dsp54BridgeCtx *c, size_t size)
+bool c54x_snapshot_accepts_size(void *ctx, size_t size)
 {
-    return c && c->state == 1 && c->dsp && !dsp54_snapshot_diagnostic_active(c) &&
-           size == snapshot_size();
+    return size && size == c54x_snapshot_size(ctx);
 }
 
-int c54x_snapshot_save_impl(struct Mad2* m, void* buf, size_t len)
+int c54x_snapshot_save(void *ctx, void *buf, size_t len)
 {
-    Dsp54BridgeCtx* c = m ? (Dsp54BridgeCtx*)m->dsp_backend : 0;
-    const size_t tx_off = DSP54_SNAP_HDR + sizeof(Dsp54BridgeCtx);
-    if (!buf || !c54x_snapshot_accepts_size_impl(c, len))
+    Dsp54BridgeCtx *c = ctx;
+    const size_t tx_off = DSP54_SNAP_HDR + DSP54_BRIDGE_SNAPSHOT_BYTES;
+    if (!buf || !c54x_snapshot_accepts_size(c, len))
         return -1;
     c->sem.bscr_hint_edges = dsp54_hint_edges(c->dsp);
     memset(buf, 0, len);
     memcpy(buf, DSP54_SNAP_MAGIC, 8);
-    uint32_t ver = DSP54_SNAP_VERSION, cb = (uint32_t)sizeof(Dsp54BridgeCtx);
+    uint32_t ver = DSP54_SNAP_VERSION, cb = (uint32_t)DSP54_BRIDGE_SNAPSHOT_BYTES;
     memcpy((uint8_t*)buf + 8, &ver, 4);
     memcpy((uint8_t*)buf + 12, &cb, 4);
-    memcpy((uint8_t*)buf + DSP54_SNAP_HDR, c, sizeof(Dsp54BridgeCtx));
+    memcpy((uint8_t*)buf + DSP54_SNAP_HDR, c, DSP54_BRIDGE_SNAPSHOT_BYTES);
     ((uint8_t*)buf)[DSP54_SNAP_HDR + offsetof(Dsp54BridgeCtx, cmdlevel_sample_current)] = 0;
     dsp54_snapshot_clear_host_fields((uint8_t *)buf + DSP54_SNAP_HDR);
-    /* The next-due bound is transient test-shim state, never a
-     * scheduling input; serialize it as zero in both fields. */
-    memset((uint8_t*)buf + DSP54_SNAP_HDR +
-               offsetof(Dsp54BridgeCtx, next_due_mono),
-           0, sizeof c->next_due_mono + sizeof c->next_due_generation);
-    if (c->sem.rf_runtime)
-        memcpy((uint8_t*)buf + tx_off, &c->sem.rf_runtime->coded_xcch_tx,
-               sizeof(Dsp54CodedXcchTxRuntime));
-    return dsp54_device_save(c->dsp, (uint8_t *)buf + tx_off + sizeof(Dsp54CodedXcchTxRuntime),
+    const TxImage tx = snapshot_tx(c->sem.rf_runtime);
+    memcpy((uint8_t *)buf + tx_off, &tx, sizeof tx);
+    return dsp54_device_save(c->dsp, (uint8_t *)buf + tx_off + sizeof tx,
                              dsp54_device_state_size());
 }
 
-int c54x_snapshot_load_impl(Dsp54BridgeCtx* c, const void* buf, size_t len,
-                           const struct Dct3Machine* mach,
-                           const DspRadioPort* live_radio)
+typedef struct {
+    const uint8_t *context;  /* Borrowed until install or discard. */
+    Dsp54DeviceRestore *device;
+    Dsp54RfRuntime *runtime;
+} BridgeRestore;
+
+static void release_restore(void *data)
 {
-    struct Mad2* live_owner;
-    uint8_t saved_protocol = 0u, saved_protocol_valid = 0u;
-    uint8_t live_image_protocol = 0u, live_image_error = 0u;
-    if (dsp54_snapshot_diagnostic_active(c))
-        return -1;
-    if (!buf || !c54x_snapshot_accepts_size_impl(c, len) || memcmp(buf, DSP54_SNAP_MAGIC, 8) != 0)
+    BridgeRestore *restore = data;
+    free(restore->device);
+    free(restore->runtime);
+    free(restore);
+}
+
+static void install_restore(void *ctx, void *data, const DspHostServices *svc);
+
+int c54x_snapshot_prepare(void *ctx, const void *buf, size_t len,
+                          const DspHostServices *svc, DspSnapshotRestore *out)
+{
+    Dsp54BridgeCtx *c = ctx;
+    if (!svc || !buf || !c54x_snapshot_accepts_size(c, len) ||
+        memcmp(buf, DSP54_SNAP_MAGIC, 8) != 0)
         return -1;
     uint32_t ver, cb;
     memcpy(&ver, (const uint8_t*)buf + 8, 4);
     memcpy(&cb, (const uint8_t*)buf + 12, 4);
-    if (ver != DSP54_SNAP_VERSION || cb != sizeof(Dsp54BridgeCtx))
+    if (ver != DSP54_SNAP_VERSION || cb != DSP54_BRIDGE_SNAPSHOT_BYTES)
         return -1;                      /* incompatible schema: reject cleanly */
     size_t tx_off = DSP54_SNAP_HDR + cb;
-    Dsp54CodedXcchTxRuntime saved_tx;
-    const size_t core_off = tx_off + sizeof saved_tx;
+    Dsp54CodedXcchTxState saved_tx = {0};
+    const size_t core_off = tx_off + sizeof(TxImage);
+    if (!decode_tx(&saved_tx, (const uint8_t *)buf + tx_off))
+        return -1;
     const uint8_t *context = (const uint8_t *)buf + DSP54_SNAP_HDR;
     /* The live board owns the clock. Compare both parts of a fixed
      * grant before touching the device, even for equivalent fractions. */
@@ -188,8 +224,20 @@ int c54x_snapshot_load_impl(Dsp54BridgeCtx* c, const void* buf, size_t len,
      * before restoring any device state. */
     if (memcmp(context + offsetof(Dsp54BridgeCtx, accessory.controller.board),
                &c->accessory.controller.board, sizeof c->accessory.controller.board) ||
+        memcmp(context + offsetof(Dsp54BridgeCtx, accessory.infrared),
+               &c->accessory.infrared, sizeof c->accessory.infrared) ||
         memcmp(context + offsetof(Dsp54BridgeCtx, accessory.external),
                &c->accessory.external, sizeof c->accessory.external))
+        return -1;
+    uint16_t mode;
+    uint64_t low_due;
+    memcpy(&low_due, context + offsetof(Dsp54BridgeCtx, accessory.tx_low_due), sizeof low_due);
+    memcpy(&mode, context + offsetof(Dsp54BridgeCtx, accessory.control), sizeof mode);
+    if (memcmp(context + offsetof(Dsp54BridgeCtx, accessory.ir_fitted),
+               &c->accessory.ir_fitted, sizeof c->accessory.ir_fitted) ||
+        context[offsetof(Dsp54BridgeCtx, accessory.ir_shutdown)] > 1 ||
+        (mode & ~DSP54_ACCIF_MODE_MASK) || (mode && !c->accessory.ir_fitted) ||
+        (low_due && (!(mode & DSP54_ACCIF_SIR) || low_due == UINT64_MAX)))
         return -1;
     Dsp54Mu4Link link;
     memcpy(&link, context + offsetof(Dsp54BridgeCtx, accessory.link), sizeof link);
@@ -199,86 +247,93 @@ int c54x_snapshot_load_impl(Dsp54BridgeCtx* c, const void* buf, size_t len,
             ? MU4_FBUS_REGISTRATION_WORDS : MU4_FBUS_POWERUP_WORDS) ||
         !mu4_fbus_keys_valid(&link.keys))
         return -1;
-    memcpy(&saved_tx, (const uint8_t *)buf + tx_off, sizeof saved_tx);
-    /* Read only the authoritative live scalar projection. The serialized
-     * tick_svc inside the candidate context is untrusted until this check. */
-    if (live_radio) {
-        live_image_protocol = live_radio->dsp_image_protocol;
-        live_image_error = live_radio->dsp_image_error;
-    }
-    if (!dsp54_snapshot_protocol_matches_machine(
-            (const uint8_t *)buf + DSP54_SNAP_HDR,
-            live_image_protocol, live_image_error,
-            &saved_protocol, &saved_protocol_valid)) {
+    /* The saved service pointers belong to the writer. Use the receiving
+     * machine's protocol and reserve all resources before changing state. */
+    if (!dsp54_snapshot_protocol_matches_machine(context, svc->radio.dsp_image_protocol,
+                                                  svc->radio.dsp_image_error))
+        return -1;
+    BridgeRestore *restore = calloc(1, sizeof *restore);
+    if (!restore)
+        return -1;
+    restore->context = context;
+    restore->device = dsp54_device_prepare_restore(c->dsp,
+        (const uint8_t *)buf + core_off, len - core_off);
+    if (!restore->device) {
+        release_restore(restore);
         return -1;
     }
-    /* Keep the live device handle and rebind host pointers after restore. */
-    Dsp54* live_dsp = c->dsp;
-    if (!live_dsp) return -1;
-    Dsp54RfRuntime *runtime = NULL;
-    if (saved_tx.collector.enabled) {
-        runtime = calloc(1u, sizeof *runtime);
-        if (!runtime)
+    if (saved_tx.enabled) {
+        restore->runtime = calloc(1, sizeof *restore->runtime);
+        if (!restore->runtime) {
+            release_restore(restore);
             return -1;
-        runtime->coded_xcch_tx = saved_tx;
-        runtime->tx_lane_base = dsp54_bridge_tx_lane_base(live_image_protocol);
+        }
+        restore->runtime->coded_xcch_tx = saved_tx;
+        restore->runtime->tx_lane_base = dsp54_bridge_tx_lane_base(svc->radio.dsp_image_protocol);
     }
-    /* Restore the core before migrating bridge deadlines to its clock. */
-    dsp54_bridge_rf_schedule_boundary(c, DSP54_RF_SCHEDULE_EVENT_RESTORE, DSP54_RF_SCHEDULE_REASON_RESTORE);
-    if (dsp54_device_restore(live_dsp, (const uint8_t *)buf + core_off,
-                              len - core_off) != 0) {
-        free(runtime);
-        return -1;
-    }
+    *out = (DspSnapshotRestore){restore, install_restore, release_restore};
+    return 0;
+}
+
+static void install_restore(void *ctx, void *data, const DspHostServices *svc)
+{
+    Dsp54BridgeCtx *c = ctx;
+    BridgeRestore *restore = data;
+    const struct Dct3Machine *mach = svc->observer.mach;
+    Dsp54 *live_dsp = c->dsp;
+    struct Mad2 *live_owner = c->owner;
+    dsp54_bridge_rf_schedule_boundary(c, DSP54_RF_SCHEDULE_EVENT_RESTORE,
+                                      DSP54_RF_SCHEDULE_REASON_RESTORE);
+    dsp54_device_install_restore(live_dsp, restore->device);
     /* Rebuild the native address interest before freeing the old bitmap. */
-    mad2_dsp_data_write_observers_init(live_dsp, runtime);
-    live_owner = c->owner;
+    mad2_dsp_data_write_observers_init(live_dsp, restore->runtime);
+    /* Keep the live output budget. A restored generation number cannot
+     * continue a target selection made on the previous timeline. */
+    if (restore->runtime && c->sem.rf_runtime) {
+        restore->runtime->pa09_trace = c->sem.rf_runtime->pa09_trace;
+        if (restore->runtime->pa09_trace.selected)
+            restore->runtime->pa09_trace.retired = 1u;
+    }
     free(c->sem.rf_runtime);
-    memcpy(c, (const uint8_t*)buf + DSP54_SNAP_HDR, cb);
-    /* Do not accept process addresses from an earlier v63 writer either.
-     * Tick services and RACH are bound by the receiving machine. */
+    memcpy(c, restore->context, DSP54_BRIDGE_SNAPSHOT_BYTES);
+    /* Tick services and RACH are bound by the receiving machine. */
     dsp54_snapshot_clear_host_fields((uint8_t *)c);
     c->accessory.external = NULL;
+    c->accessory.infrared = NULL;
     c->accessory.controller = (Dsp54Mu4Controller){0};
     c->cmdlevel_sample_current = 0;
     /* rebind instance identity and host-side callbacks */
     c->dsp = live_dsp;
-    c->sem.rf_runtime = runtime;
+    c->sem.rf_runtime = restore->runtime;
+    restore->runtime = NULL;
     c->owner = live_owner;
+    dsp54_bridge_cobba_start(c);
     /* The optional borrowed IQ observer belongs to the caller's sidecar, not
      * to a cross-process bridge snapshot. The owner reattaches it after load. */
     dsp54_snapshot_clear_tx_iq_observer(c);
     /* Rebind the code pointer rather than restoring its serialized value. */
     c->p39.block_commit_cb = cobba_p39_block_commit;
-    c->p39.block_commit_opaque = mach ? (void *)&mach->cobba_rf : NULL;
+    c->p39.block_commit_opaque = &c->tick_svc.radio;
     dsp54_bridge_snapshot_set_active_ctx(c);
-    dsp54_ring_snapshot_invalidate();
     native_d2m_observer_invalidate_snapshot(mach);
-    return 0;
+    c54x_snapshot_rebind(c, svc);
 }
 
 
-/* Unit 10 fidelity probe: after a save+load round trip on the live
- * instance, emulated bridge state must equal the envelope's context section.
- * Caller-owned observer pointers are excluded and rebound by their owner;
- * the restored core must equal a fresh capture of the live core image. */
-int mad2_dsp_c54x_test_snapshot_fidelity(struct Mad2* m,
-                                         const void* env, size_t elen)
+/* Compare the restored guest state without following saved host pointers.
+ * The observer bindings belong to the receiving bridge. */
+int c54x_snapshot_compare(const Dsp54BridgeCtx *c, const void *env, size_t elen)
 {
-    Dsp54BridgeCtx* c = m ? (Dsp54BridgeCtx*)m->dsp_backend : 0;
-    if (!c || !env || elen < DSP54_SNAP_HDR) return -1;
+    if (!c || !c->dsp || !env || elen < DSP54_SNAP_HDR) return -1;
     if (memcmp(env, DSP54_SNAP_MAGIC, 8) != 0) return -1;
     uint32_t ver = 0, cb = 0;
     memcpy(&ver, (const char*)env + 8, 4);
     memcpy(&cb, (const char*)env + 12, 4);
-    if (ver != DSP54_SNAP_VERSION || cb != sizeof(Dsp54BridgeCtx)) return -2;
-    size_t tx_off = DSP54_SNAP_HDR + sizeof(Dsp54BridgeCtx);
-    Dsp54CodedXcchTxRuntime empty_tx = {0};
-    size_t core_off = tx_off + sizeof empty_tx;
-    const Dsp54CodedXcchTxRuntime *live_tx = c->sem.rf_runtime
-        ? &c->sem.rf_runtime->coded_xcch_tx : &empty_tx;
-    if (elen <= core_off || memcmp((const uint8_t *)env + tx_off,
-                                  live_tx, sizeof *live_tx))
+    if (ver != DSP54_SNAP_VERSION || cb != DSP54_BRIDGE_SNAPSHOT_BYTES) return -2;
+    size_t tx_off = DSP54_SNAP_HDR + DSP54_BRIDGE_SNAPSHOT_BYTES;
+    const TxImage tx = snapshot_tx(c->sem.rf_runtime);
+    size_t core_off = tx_off + sizeof tx;
+    if (elen <= core_off || memcmp((const uint8_t *)env + tx_off, &tx, sizeof tx))
         return -3;
     /* Compare all emulated bytes independently of host bindings. */
     if (!dsp54_snapshot_context_matches(
@@ -299,7 +354,7 @@ int mad2_dsp_c54x_test_snapshot_fidelity(struct Mad2* m,
 int mad2_dsp_c54x_test_snapshot_context_matches(
     const Dsp54BridgeCtx *live, const void *saved_context, size_t context_len)
 {
-    if (!live || !saved_context || context_len != sizeof *live)
+    if (!live || !saved_context || context_len != DSP54_BRIDGE_SNAPSHOT_BYTES)
         return -1;
     return dsp54_snapshot_context_matches(saved_context, live);
 }

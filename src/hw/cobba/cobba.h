@@ -6,12 +6,12 @@
 #define HW_COBBA_COBBA_H
 
 #include <stdint.h>
-#include "harness/diagnostics/dsp54_rf_signal_join.h"
 
 /* Explicit receiver selections, distinct from never-programmed 0xFFFF. */
 #define COBBA_RF_ARFCN_NO_MATCH 0xFFFDu
 #define COBBA_RF_ARFCN_UNTUNED 0xFFFEu
 #include <stddef.h>
+#include "dsp/host/dsp_radio.h"
 #include "gsm/radio/clocks.h"
 #include "gsm/bts/gsm_bts.h"
 #include "gsm/radio/radio.h"
@@ -24,10 +24,16 @@
 typedef struct CobbaRfState CobbaRfState;
 #endif
 
+/* Binding changes the device identity only. Keep the selected board facts
+ * through detach and reattach. The borrowed token is never dereferenced. */
+static inline void cobba_rf_bind_radio(DspRadioPort *port, CobbaRfState *rf)
+{
+    port->rf_endpoint = (struct DspRadioEndpoint *)(void *)rf;
+}
+
 /* Optional host-only stamp used by the production FCCH diagnostic seam.  The
  * definition lives with the detector header so this public RF API need only
  * carry an opaque pointer. */
-struct CobbaRfFcchTraceCoordinate;
 
 /* Observation result for the existing P04 receive-latch decision.  The
  * values identify the branch taken by the real latch path; callers must not
@@ -45,6 +51,17 @@ typedef enum CobbaRfLatchResult {
 /* Nonzero when the synthetic RX source is enabled. Native co-sim enables it by
  * default; DSP54_RFMODEL=0 is the explicit diagnostic escape hatch. */
 int cobba_rf_enabled(CobbaRfOwner *o);
+
+/* Keep the first configured match for both sample generation and field
+ * measurements. Reject an invalid count before touching either array. */
+static inline int cobba_rf_cell_index(const CobbaRadio *radio, uint16_t arfcn)
+{
+    if (radio && (unsigned)radio->ncells <= RF_MAX_CELLS)
+        for (int i = 0; i < radio->ncells; ++i)
+            if (radio->cell_arfcn[i] == arfcn)
+                return i;
+    return -1;
+}
 
 /* Update an already configured RF cell's field level. Returns nonzero on an
  * exact ARFCN match; otherwise leaves all RF state untouched. This does not
@@ -238,9 +255,7 @@ enum CobbaRfProducer {
 typedef void (*CobbaRfProducerObserver)(void *opaque,
                                         const CobbaRfProducerDecision *event);
 
-/* Caller-owned observer context.  Keeping this beside the monitor (rather
- * than in CobbaRfState) leaves the emulated state byte-for-byte snapshot
- * compatible: the snapshot serializer copies the complete RF state. */
+/* Monitor-owned callbacks and counters stay outside RF snapshots. */
 #ifndef COBBA_RF_SAMPLE_OBSERVER_CONTEXT_TYPEDEF
 #define COBBA_RF_SAMPLE_OBSERVER_CONTEXT_TYPEDEF
 typedef struct CobbaRfSampleObserverContext CobbaRfSampleObserverContext;
@@ -261,16 +276,6 @@ struct CobbaRfSampleObserverContext {
     uint8_t counts_seeded;
     uint16_t last_sample_status;
     unsigned source_have;
-    /* Host-only ownership epoch; a monitor rebind cannot join records from
-     * the previous machine lifetime. */
-    uint64_t owner_epoch;
-    /* Host-only first-producer latch.  The callback fills this in generation
-     * order; the RF bridge consumes it after the block is clocked. */
-    Dsp54RfSignalJoinProducer producer_latch;
-    uint8_t producer_latch_pending;
-    uint8_t producer_latch_seen;
-    uint8_t signal_join_armed;
-    Dsp54RfSignalJoin signal_join;
 };
 
 void cobba_rf_sample_observer_set_producer(
@@ -288,13 +293,6 @@ CobbaRfSampleResult cobba_rf_sample_result(
     CobbaRfOwner *o, uint16_t cell_arfcn,
     CobbaRfSampleObserverContext *context);
 
-/* As above, with an optional host-only stamp for detector lifecycle traces.
- * The sample/FIFO/RF result is identical to cobba_rf_sample_result(). */
-CobbaRfSampleResult cobba_rf_sample_result_at(
-    CobbaRfOwner *o, uint16_t cell_arfcn,
-    CobbaRfSampleObserverContext *context,
-    const struct CobbaRfFcchTraceCoordinate *coordinate);
-
 /* Sample through the same P27 path while synchronously reporting the actual
  * returned component.  The context is caller-owned and therefore one can be
  * supplied per machine; a NULL context is equivalent to cobba_rf_sample(). */
@@ -302,12 +300,19 @@ uint16_t cobba_rf_sample_with_observer(
     void *rf, uint16_t cell_arfcn,
     CobbaRfSampleObserverContext *context);
 
+/* These bind and compare the host observer's identity without reading or
+ * initializing the receiver. Bind a freshly initialized observer only. */
+void cobba_rf_sample_observer_bind_owner(CobbaRfSampleObserverContext *context,
+                                         const CobbaRfOwner *owner);
+bool cobba_rf_sample_observer_owns(const CobbaRfSampleObserverContext *context,
+                                   const CobbaRfOwner *owner);
+
 /* Report a P27 word that was returned by a non-native/disabled path.  This
  * does not consume RF state or advance any clock; it only feeds the supplied
  * host observer with an unknown source and the requested status bits. */
 void cobba_rf_sample_observe_returned(
-    void *rf, uint16_t cell_arfcn, uint16_t value,
-    uint16_t status, CobbaRfSampleObserverContext *context);
+    const CobbaRfOwner *owner, uint16_t value, uint16_t status,
+    CobbaRfSampleObserverContext *context);
 
 /* Clock one hardware RX block into the port-0x27 FIFO. The timed form
  * samples the air interval ending at the compare edge in master QS.
@@ -402,7 +407,7 @@ int cobba_rf_latched_capture_setup_arm(CobbaRfOwner *o);
 int cobba_rf_latched_capture_setup_arm_previous(CobbaRfOwner *o);
 int cobba_rf_latched_capture_setup_arm_completed_frame(CobbaRfOwner *o);
 const char *cobba_rf_latched_capture_setup_arm_reason(CobbaRfOwner *o);
-void cobba_rf_latched_capture_setup_invalidate(CobbaRfState *rf);
+void cobba_rf_latched_capture_setup_invalidate(CobbaRfOwner *owner);
 int cobba_rf_latched_capture_setup_discard(CobbaRfOwner *o, unsigned words);
 
 /* MIGRATION DEBT: these accessors expose the last read through persistent RF
@@ -411,16 +416,14 @@ int cobba_rf_latched_capture_setup_discard(CobbaRfOwner *o, unsigned words);
 int cobba_rf_last_sample_from_fifo(CobbaRfOwner *o);
 int cobba_rf_last_sample_empty(CobbaRfOwner *o);
 int cobba_rf_last_sample_capture_source(CobbaRfOwner *o, uint32_t *capture_epoch, uint32_t *capture_index);
-int cobba_rf_last_sample_provenance(CobbaRfOwner *o, uint64_t *src_qs, uint32_t *src_fn, uint32_t *src_pos, char *src_burst, char *src_lane, uint32_t *src_block, unsigned *index);
 int cobba_rf_xcch_active(CobbaRfOwner *o);
 unsigned cobba_rf_fifo_count(CobbaRfOwner *o);
 uint32_t cobba_rf_fifo_dropped(CobbaRfOwner *o);
 uint32_t cobba_rf_fifo_underruns(CobbaRfOwner *o);
 void cobba_rf_discard_closed_capture(CobbaRfOwner *o);
 void cobba_rf_fifo_flush_capture(CobbaRfOwner *o);
-int cobba_rf_fifo_prov_mode2_enabled(CobbaRfOwner *o);
-int cobba_rf_fifo_prov_sch_enabled(CobbaRfOwner *o);
-int cobba_rf_fifo_prov_xcch_enabled(CobbaRfOwner *o);
+enum { COBBA_FIFO_PROV_SCH = 1u, COBBA_FIFO_PROV_XCCH = 2u };
+unsigned cobba_rf_fifo_prov_modes(CobbaRfOwner *o);
 void cobba_rf_fifo_prov_arm_mode2(CobbaRfOwner *o, uint16_t desc, uint16_t win, uint16_t b1);
 
 /* Diagnostic transport-pattern metadata. UINT32_MAX means the most recent
@@ -430,17 +433,11 @@ uint32_t cobba_rf_transport_last_seq(uint32_t last_seq);
 /* Reconcile receiver reads with the continuously running air-time clock. */
 void cobba_rf_advance(CobbaRfOwner *o, uint32_t quarter_symbols);
 void cobba_rf_skip(CobbaRfOwner *o, uint32_t quarter_symbols);
-void cobba_rf_master_cycle(CobbaRfOwner *o, uint64_t cycle, unsigned *master_count);
 struct GsmRadioTxIqObserver;
 /* Machine-scheduled RF edges. Service at or after the returned deadline. */
 uint64_t cobba_rf_next_wake(const CobbaRfState *rf);
 void cobba_rf_service_wake(CobbaRfState *rf, uint64_t cycle,
                            const struct GsmRadioTxIqObserver *observer);
-void cobba_rf_master_cycle_after_init(CobbaRfOwner *o, uint64_t cycle, unsigned *master_count);
-#ifdef COBBA_RF_TEST_HOOKS
-unsigned cobba_rf_test_master_service_count(unsigned count);
-#endif
-
 /* RX enable, timeline, xCCH alignment, SCH injection, last-event cursors. */
 void cobba_rf_set_rx_enabled(CobbaRfOwner *o, int enabled);
 int cobba_rf_bts_timeline(CobbaRfOwner *o);
@@ -474,6 +471,15 @@ void cobba_rf_synth(CobbaRfOwner *o, uint16_t lo, uint16_t hi, uint16_t cfg, uin
 /* Select an ARFCN, or NO_MATCH for known programming outside modeled channels.
  * NO_MATCH keeps ADC clocks active while suppressing coherent carrier content. */
 void cobba_rf_receiver_tune(CobbaRfOwner *o, uint16_t arfcn);
+typedef struct CobbaRfTune {
+    uint16_t channel;
+    bool delivered;
+    bool changed_unassigned;
+    bool mapped;
+    bool locked;
+} CobbaRfTune;
+CobbaRfTune cobba_rf_receiver_apply(CobbaRfOwner *owner, DspRadioRxEffect effect);
+void cobba_rf_expire_scan_lock(CobbaRfOwner *owner);
 uint16_t cobba_rf_receiver_channel(CobbaRfOwner *o);
 void cobba_rf_receiver_untune(CobbaHandset *handset);
 /* Generic physical ADC amplitude control; no serial protocol decoding here.
@@ -499,13 +505,12 @@ void cobba_rf_observer_env_refresh(CobbaRfOwner *o);
 void rf_gmsk_laurent_2sps(CobbaRadio *radio, CobbaHandset *handset, const uint8_t bits[148], int16_t out[336][2]);
 void rf_gmsk_laurent_2sps_at_qs(CobbaRadio *radio, CobbaHandset *handset,
     const uint8_t bits[148], uint64_t start_absolute_qs, int16_t out[336][2]);
-/* Per-machine default state + diagnostic-observer routing. */
+/* Per-machine defaults and board configuration. */
 void cobba_rf_state_init(CobbaRfState *st);
 void cobba_rf_use_independent_ccch(CobbaRfState *st);
 void cobba_rf_settle_rx_gain(CobbaRfOwner *o);
 struct ModelProfile;
 void cobba_rf_apply_model_profile(CobbaRfState *st,
                                   const struct ModelProfile *profile);
-extern CobbaRfState *g_cobba_rf_route;
 
 #endif

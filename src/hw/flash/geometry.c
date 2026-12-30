@@ -9,6 +9,25 @@ typedef struct {
     uint32_t count, bytes;
 } Region;
 
+int flash_same_device(const FlashState *a, const FlashState *b) {
+    const FlashGeometry *x = &a->geo, *y = &b->geo;
+    /* One reported ID can cover dies with different erase regions.
+     * Check configured timing as well, since it governs pending commands. */
+    return a->command_set == b->command_set &&
+           x->id_manufacturer == y->id_manufacturer &&
+           x->id_device == y->id_device && x->revision == y->revision &&
+           x->base == y->base && x->size == y->size &&
+           x->direct_a21 == y->direct_a21 && x->eeprom_base == y->eeprom_base &&
+           x->param_base == y->param_base && x->param_block == y->param_block &&
+           x->protection.enabled == y->protection.enabled &&
+           x->program_cycles == y->program_cycles &&
+           x->param_program_cycles == y->param_program_cycles &&
+           x->param_erase_cycles == y->param_erase_cycles &&
+           x->main_erase_cycles == y->main_erase_cycles &&
+           x->suspend_cycles == y->suspend_cycles &&
+           x->erase_suspend_cycles == y->erase_suspend_cycles;
+}
+
 static uint32_t part_id(const FlashGeometry *g) {
     return DCT3_NOR_ID(g->id_manufacturer, g->id_device);
 }

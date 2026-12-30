@@ -32,27 +32,11 @@ extern "C" {
 struct TxEventMonitor;
 struct GsmBtsState;
 struct CobbaRadio;
-struct CobbaHandset;
 struct CobbaObserverState;
 #ifndef COBBA_RF_OWNER_TYPEDEF
 #define COBBA_RF_OWNER_TYPEDEF
 typedef struct CobbaRfOwner CobbaRfOwner;
 #endif
-
-/* Narrow owner port for the TX service.  The aggregate composition edge may
- * populate this once per machine; TX code never needs the aggregate type. */
-typedef struct GsmRadioTxServicePort {
-    struct GsmBtsState *bts;
-    struct CobbaRadio *radio;
-    struct CobbaHandset *handset;
-    struct CobbaObserverState *observer;
-    int *bts_on;
-    uint32_t *bts_phase_qs;
-    int *ctsi_oracle;
-    int *ctsi_bcch_sch;
-    int *log_on;
-    uint32_t *lcg;
-} GsmRadioTxServicePort;
 
 typedef struct GsmRadioTxMonitorChannel {
     uint16_t arfcn;
@@ -90,9 +74,6 @@ int rf_tx_schedule_record_with_monitor(
     struct CobbaObserverState *obs, const CobbaRfTxLaneRecord *record,
     const CobbaRfTxTiming *timing, struct TxEventMonitor *monitor,
     const GsmRadioTxMonitorChannel *channel);
-int cobba_rf_tx_service_with_monitor(
-    const GsmRadioTxServicePort *port, const CobbaRfTxTiming *timing,
-    struct TxEventMonitor *monitor);
 int cobba_rf_tx_service_observed(CobbaRfOwner *owner, const CobbaRfTxTiming *timing,
                                  struct TxEventMonitor *monitor);
 

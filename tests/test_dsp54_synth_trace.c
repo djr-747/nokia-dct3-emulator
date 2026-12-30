@@ -45,9 +45,9 @@ static FILE *synth_trace_tmpfile(void)
     }
 }
 
-static void check_timed_output_policy(int enabled,
-                                      int expect_routine_record)
+static void check_timed_output_policy(const char *setting, int query_first)
 {
+    int expect_routine_record = setting != NULL;
     int pipefd[2];
     pid_t child;
     char actual[2048];
@@ -77,11 +77,23 @@ static void check_timed_output_policy(int enabled,
         close(pipefd[0]);
         assert(dup2(pipefd[1], STDERR_FILENO) >= 0);
         close(pipefd[1]);
-        if (enabled)
-            assert(setenv("DSP54_SYNTHTRACE", "1", 1) == 0);
+        if (setting)
+            assert(setenv("DSP54_SYNTHTRACE", setting, 1) == 0);
         else
             assert(unsetenv("DSP54_SYNTHTRACE") == 0);
-        dsp54_synth_trace_emit(&transfer);
+        /* Either the bridge or the formatter may ask first. Both should
+         * keep the initial choice even if the environment changes. */
+        if (query_first)
+            assert(dsp54_synth_trace_routine_enabled() == expect_routine_record);
+        else
+            dsp54_synth_trace_emit(&transfer);
+        if (setting)
+            assert(unsetenv("DSP54_SYNTHTRACE") == 0);
+        else
+            assert(setenv("DSP54_SYNTHTRACE", "1", 1) == 0);
+        assert(dsp54_synth_trace_routine_enabled() == expect_routine_record);
+        if (query_first)
+            dsp54_synth_trace_emit(&transfer);
         dsp54_synth_trace_emit(&no_shift);
         dsp54_synth_trace_emit(&fault);
         assert(fflush(stderr) == 0);
@@ -152,8 +164,12 @@ int main(void)
     assert(length == sizeof expected - 1u);
     assert(memcmp(actual, expected, sizeof expected - 1u) == 0);
 
-    check_timed_output_policy(0, 0);
-    check_timed_output_policy(1, 1);
+    for (int first = 0; first <= 1; ++first) {
+        check_timed_output_policy(NULL, first);
+        check_timed_output_policy("1", first);
+        check_timed_output_policy("0", first);
+        check_timed_output_policy("", first);
+    }
 
     puts("test_dsp54_synth_trace: OK");
     return 0;

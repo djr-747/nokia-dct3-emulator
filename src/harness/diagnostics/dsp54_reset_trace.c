@@ -9,20 +9,6 @@ static unsigned long long steps_k(uint64_t steps)
     return (unsigned long long)(steps / 1000u);
 }
 
-static void emit_f00dump(const Dsp54ResetTraceEvent *event)
-{
-    fprintf(stderr, "[dsp54] F00DUMP (DSP 0xF00..0xF5F, true DARAM):");
-    for (unsigned i = 0; i < DSP54_RESET_TRACE_F00_WORDS; ++i) {
-        if ((i & 7u) == 0u)
-            fprintf(stderr, "\n  0x%04X:", 0xF00u + i);
-        fprintf(stderr, " %04X", (unsigned)event->f00_words[i]);
-    }
-    fprintf(stderr, "\n[dsp54] F00DUMP also 0xD00..0xD0F (rehomed IVT?):");
-    for (unsigned i = 0; i < DSP54_RESET_TRACE_IVT_WORDS; ++i)
-        fprintf(stderr, " %04X", (unsigned)event->ivt_words[i]);
-    fprintf(stderr, "\n");
-}
-
 void dsp54_reset_trace_emit(const Dsp54ResetTraceEvent *event)
 {
     if (!event)
@@ -35,20 +21,6 @@ void dsp54_reset_trace_emit(const Dsp54ResetTraceEvent *event)
                     "@dsp_steps=%lluk\n",
                     (unsigned)event->addr, (unsigned)event->value, event->size,
                     steps_k(event->dsp_steps));
-            break;
-        case DSP54_RESET_TRACE_WARM_HOMES:
-            fprintf(stderr,
-                    "[dsp54] WARM-BOOT block homes: 0xD80=0x%04X(loader2?7726) "
-                    "0xD00=0x%04X(IVT?FC00) 0x926=0x%04X(sched) | "
-                    "bufA 0x900=0x%04X bufB 0xB00=0x%04X\n",
-                    (unsigned)event->warm_homes[0],
-                    (unsigned)event->warm_homes[1],
-                    (unsigned)event->warm_homes[2],
-                    (unsigned)event->warm_homes[3],
-                    (unsigned)event->warm_homes[4]);
-            break;
-        case DSP54_RESET_TRACE_F00DUMP:
-            emit_f00dump(event);
             break;
         case DSP54_RESET_TRACE_WARM_BOOT:
             fprintf(stderr,
@@ -69,19 +41,6 @@ void dsp54_reset_trace_emit(const Dsp54ResetTraceEvent *event)
             fprintf(stderr,
                     "[dsp54] loader1 present from MCU STM upload "
                     "(DSP[0xF00]=0xF7BB) — faithful\n");
-            break;
-        case DSP54_RESET_TRACE_RELEASE_HEADER:
-            fprintf(stderr,
-                    "[dsp54] RELEASE header api_ram[0x7B..0x81] = "
-                    "destA=%04X destB=%04X remHi=%04X remLo=%04X "
-                    "mbox0=%04X mbox1=%04X len=%04X\n",
-                    (unsigned)event->release_header[0],
-                    (unsigned)event->release_header[1],
-                    (unsigned)event->release_header[2],
-                    (unsigned)event->release_header[3],
-                    (unsigned)event->release_header[4],
-                    (unsigned)event->release_header[5],
-                    (unsigned)event->release_header[6]);
             break;
         case DSP54_RESET_TRACE_RELEASED:
             fprintf(stderr,

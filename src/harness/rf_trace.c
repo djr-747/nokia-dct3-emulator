@@ -2,7 +2,6 @@
  * bodies extracted from the protocol logic; call sites pass a scalar
  * snapshot so this file owns every stderr write. */
 #include <stdio.h>
-#include <stdlib.h>
 
 #include "harness/rf_trace.h"
 
@@ -836,16 +835,6 @@ void rf_trace_sacch_dl_complete(unsigned long long seq, uint32_t block_fn,
             seq, block_fn, mask, now_qs);
 }
 
-void rf_trace_sacch_dl_drop_incomplete(unsigned long long seq,
-                                       uint32_t block_fn, unsigned mask,
-                                       unsigned long long now_qs)
-{
-    fprintf(stderr,
-            "[rf] SACCH-DL-TRACE DROP reason=INCOMPLETE "
-            "seq=%llu block_fn=%u mask=%X now_qs=%llu\n",
-            seq, block_fn, mask, now_qs);
-}
-
 void rf_trace_tx_sacch_measurement(uint32_t block_fn,
                                    unsigned long long cycle)
 {
@@ -1078,24 +1067,4 @@ void rf_trace_ua_enqueue(const char *bearer, const char *result,
             accepted, queue_changed, source_seq, cur_qs, target_qs,
             ul_fn, tn, subslot, tsc, arfcn, gen, cfg_epoch,
             native_epoch);
-}
-
-void rf_trace_mdi_fiq(const char *label, const char *field, unsigned byte,
-                      const char *origin, unsigned long long dsp_ksteps)
-{
-    fprintf(stderr, "[mdi] cosim %s %s=0x%02X %s @dsp_steps=%lluk\n",
-            label ? label : "?", field ? field : "?",
-            byte, origin ? origin : "?", dsp_ksteps);
-}
-
-void rf_trace_mdi_ptr(unsigned long long rtc, uint32_t pc, unsigned head,
-                      unsigned tail, unsigned val, const char *who)
-{
-    static unsigned n;
-    if (n >= 512u)
-        return;
-    ++n;
-    fprintf(stderr, "[mdi-ptr] rtc=%llu pc=0x%06X head=0x%04X tail=0x%04X val=0x%04X %s\n",
-            rtc, pc & 0xFFFFFFu, head & 0xFFFFu, tail & 0xFFFFu,
-            val & 0xFFFFu, who ? who : "?");
 }

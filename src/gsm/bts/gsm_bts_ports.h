@@ -131,6 +131,9 @@ bool rf_facch_dl_quiet_through(const GsmBtsState *bts, const CobbaRadio *radio,
 void cobba_rf_rach_service(CobbaRfOwner *o);
 void cobba_rf_rach_service_observed(CobbaRfOwner *o,
                                    const struct GsmRadioTxIqObserver *observer);
+/* Bind only at attachment or when a receiver changes. */
+GsmRfRachServiceContext cobba_rf_rach_context(
+    const CobbaRfOwner *owner, const struct GsmRadioTxIqObserver *observer);
 void cobba_rf_rach_service_ctx(const GsmRfRachServiceContext *ctx,
                               CobbaRfOwner *owner);
 
@@ -144,6 +147,10 @@ void cobba_rf_lu_accept_ledger(CobbaRfOwner *o, GsmBtsLuAccept *out);
 void cobba_rf_release_ledger(CobbaRfOwner *o, GsmBtsRelease *out);
 void cobba_rf_registration_ledger(const CobbaRfOwner *o,
                                   GsmBtsRegistrationLedger *out);
+
+/* Compare only the inputs used by registration. RF time can still advance. */
+bool cobba_rf_registration_matches(const CobbaRfOwner *owner,
+                                   const GsmBtsRegistrationLedger *last);
 
 /* BTS-owned empty UA acknowledging the handset DISC after Channel Release. */
 void cobba_rf_disc_ledger(CobbaRfOwner *o, GsmBtsDisc *out);

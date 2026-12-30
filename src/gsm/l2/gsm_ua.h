@@ -9,6 +9,18 @@
 #define GSM_UA_FN_MODULUS     2715648u
 #define GSM_UA_SDCCH8_PERIOD  51u
 
+/* Fixed-length LAPDm blocks use 0x2B after the last information byte.
+ * Each message parser supplies the first unused byte of its own frame. */
+static inline int gsm_ua_fill_tail_valid(const uint8_t *frame, unsigned start)
+{
+    if (!frame || start > GSM_UA_L2_BYTES)
+        return 0;
+    for (unsigned i = start; i < GSM_UA_L2_BYTES; ++i)
+        if (frame[i] != 0x2Bu)
+            return 0;
+    return 1;
+}
+
 /* Return non-zero only for the one-octet, SAPI-0 SABM forms accepted by the
  * BTS LAPDm boundary.  This predicate is shared by the trigger and builder
  * so an unsupported parsed block cannot accidentally create a UA. */
@@ -67,6 +79,10 @@ int gsm_ua_ciphering_mode_cmd_valid(const uint8_t cmd[GSM_UA_L2_BYTES]);
  * predicate fails closed on any other block so an unexpected uplink
  * can never advance BTS state or crash. */
 int gsm_ua_ciphering_complete_valid(const uint8_t ul[GSM_UA_L2_BYTES]);
+
+/* The SMS exchange expects RR 06 32 in the first SAPI-0 I-frame.
+ * N(S) is 0, N(R) is 1 and either P/F value is accepted. */
+int gsm_ua_sms_ciphering_complete_valid(const uint8_t ul[GSM_UA_L2_BYTES]);
 
 /* Validate the handset's TMSI Reallocation Complete (GSM 04.08 9.2.15a):
  * SAPI-0 MS I-frame carrying exactly MM 05 1B plus GSM fill.  The BTS

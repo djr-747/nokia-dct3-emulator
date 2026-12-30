@@ -1,3 +1,5 @@
+#include "harness/bus_observe.h"
+
 /* M7.read. Timestamps come from the Thumb replay of the recorded
  * programs. Do not make a status load itself move the serial clock. */
 static void test_gensio(void)
@@ -102,6 +104,51 @@ static void test_gensio(void)
         mad2_write(&g_tm, 0, cfg, 1, 0x25);
         mad2_write(&g_tm, 0, tx, 1, 0x24);
         CHECK_EQ("memory calibration alone gives no serial delay", g_m.gensio.deadline, 0);
+
+        /* The optional serial observer must see the same IRQ and register
+         * side effects on both controller layouts. */
+        const CcontSerialOps *plain = g_m.ccont_serial;
+        CHECK("starts without serial observer", plain == &machine_ccont_serial);
+        for (unsigned mode = 0; mode < 4; ++mode) {
+            const bool log = mode & 1u, count = mode & 2u;
+            ObservationRequest obs = {0};
+            if (log) observation_request_declare(&obs, OBS_FEATURE_CCONT);
+            if (count) observation_request_declare(&obs, OBS_FEATURE_CCONT_WRITES);
+            harness_bind_bus(&g_tm, &obs);
+            CHECK("read wrapper only for CCLOG", (g_m.ccont_serial->read != plain->read) == log);
+            CHECK("write wrapper only with a subscriber",
+                  (g_m.ccont_serial->write != plain->write) == (log || count));
+            CHECK("serial probes leave ARM bus direct",
+                  g_tm.bus.read == mad2_read && g_tm.bus.write == mad2_write);
+            g_m.ccont.int_lines = CCONT_INT_MINUTE;
+            mad2_write(&g_tm, 0, cfg, 1, 0x25);
+            mad2_write(&g_tm, 0x2240, tx, 1, (0x0e << 3) | 4);
+            CHECK_EQ("pending interrupt", mad2_read(&g_tm, 0, rx, 1, 0), CCONT_INT_MINUTE);
+            mad2_write(&g_tm, 0, cfg, 1, 0x25);
+            mad2_write(&g_tm, 0, tx, 1, 0x0e << 3);
+            CHECK_EQ("read and address do not count", g_tm.bus.ccont_writes[14], 0);
+            mad2_write(&g_tm, 0x2244, tx, 1, CCONT_INT_MINUTE);
+            CHECK_EQ("acknowledgement", g_m.ccont.int_lines, 0);
+            CHECK_EQ("count committed ACK", g_tm.bus.ccont_writes[14],
+                     count ? 0x100u | CCONT_INT_MINUTE : 0);
+            mad2_write(&g_tm, 0, cfg, 1, 0x25);
+            mad2_write(&g_tm, 0, tx, 1, 0x0e << 3);
+            mad2_write(&g_tm, 0x2246, tx, 1, 0);
+            CHECK_EQ("keep only last data byte", g_tm.bus.ccont_writes[14],
+                     count ? 0x200u : 0);
+        }
+        harness_bind_bus(&g_tm, NULL);
+        CHECK("unbind serial probes", g_m.ccont_serial == plain);
+        CHECK_EQ("fresh session", g_tm.bus.ccont_writes[14], 0);
+        mad2_write(&g_tm, 0, cfg, 1, 0x25);
+        mad2_write(&g_tm, 0, tx, 1, 0x0A << 3);
+        mad2_write(&g_tm, 0x2248, tx, 1, 45);
+        CHECK_EQ("raw RTC write retains PC", g_m.rtc.wr_pc, 0x2248);
+        mad2_write(&g_tm, 0, cfg, 1, 0x25);
+        mad2_write(&g_tm, 0, tx, 1, 7 << 3);
+        mad2_write(&g_tm, 0x224C, tx, 1, 3);
+        CHECK_EQ("ADC control preserves RTC writer", g_m.rtc.wr_pc, 0x2248);
+        CHECK_EQ("ADC control leaves seconds running", g_m.rtc.base_sec, 45u * 86400u);
         fixture();
     }
 

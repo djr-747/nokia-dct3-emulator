@@ -5,7 +5,6 @@
 #include "dsp/host/dsp_services.h"
 #include "models/dsp54_model_contract.h"
 
-void dsp_boot_radio_hw_synth(CobbaRfOwner *owner, Dsp54Rom6RxEffect effect);
 void dsp_boot_radio_hw_xcch_tx(CobbaRfOwner *owner, const DspBootRadioAction *action,
                                const DspRfObservers *observers, unsigned version);
 bool dsp_boot_radio_hw_read(CobbaRfOwner *owner, const DspBootRadioAction *action, bool verify,

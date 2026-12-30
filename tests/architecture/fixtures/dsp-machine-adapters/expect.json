@@ -1,0 +1,11 @@
+{
+  "exit": 1,
+  "match": "dsp-machine-adapter",
+  "rules": [
+    "src/dsp/hle/engine.c:2:",
+    "src/dsp/hle/hle_compat.c:2:",
+    "src/dsp/hle/moved.c:2:",
+    "src/dsp/hle/rom6.c:2:",
+    "src/dsp/host/dsp54_rx_conjugation_control.h:5:"
+  ]
+}

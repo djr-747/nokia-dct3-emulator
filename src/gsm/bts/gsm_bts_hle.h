@@ -44,10 +44,9 @@ void dsp_radio_event_init(DspRadioEvent *ev, DspRadioEventKind kind,
 /* Nonzero iff the event is current against the live BTS generation. */
 int dsp_radio_event_current(const GsmBtsState *st, const DspRadioEvent *ev);
 
-/* SI block for a BCCH TC slot from the OWNED config (fail-closed: returns
- * 0 and leaves out untouched when unfrozen). This is the single broadcast
- * source ROM4/ROM6 periodic SI emission migrates to (Phase 8.3/8.4). */
-int gsm_bts_hle_si(GsmBtsState *st, unsigned tc, uint8_t out[23]);
+/* Render a BCCH block from the installed cell. Return zero and leave
+ * the output untouched until the cell configuration has been frozen. */
+int gsm_bts_hle_si(const GsmBtsState *st, unsigned tc, uint8_t out[23]);
 
 /* Uplink kinds a ROM engine decodes from one MCU record. RACH carries the
  * single RA octet; LAPDM carries one uplink LAPDm L2 block (SABM/UA/DISC/

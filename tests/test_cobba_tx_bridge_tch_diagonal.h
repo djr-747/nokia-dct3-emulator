@@ -43,7 +43,7 @@ static void test_traffic_speech_diagonal_reaches_bts_codec_frame(void)
     for (unsigned group = 0; group < 3u; ++group) {
         for (unsigned phase = 0; phase < COBBA_RF_TX_LANES; ++phase) {
             CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-            cobba_rf_master_cycle(&cobba_owner2, now, NULL);
+            cobba_rf_master_cycle(&cobba_owner2, now);
             publish_speech_bits(current, physical[group][phase]);
             timing = timing_at(now);
             CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -57,7 +57,7 @@ static void test_traffic_speech_diagonal_reaches_bts_codec_frame(void)
     /* A later native P39 arm is an equally exact boundary for the final
      * ordinary lane; it classifies the historical burst without retiming. */
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner5, now, NULL);
+    cobba_rf_master_cycle(&cobba_owner5, now);
     cobba_rf_tx_lanes_begin_block(&g_test_rf_state.bts, &g_test_rf_state.radio, &g_test_rf_state.observer);
     timing = timing_at(now);
     CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -93,7 +93,7 @@ static void test_traffic_speech_diagonal_reaches_bts_codec_frame(void)
     for (unsigned group = 0; group < 10u; ++group) {
         for (unsigned phase = 0; phase < COBBA_RF_TX_LANES; ++phase) {
             CobbaRfOwner cobba_owner8 = cobba_rf_owner_from_state(&(g_test_rf_state));
-            cobba_rf_master_cycle(&cobba_owner8, now, NULL);
+            cobba_rf_master_cycle(&cobba_owner8, now);
             publish_speech_bits(current, physical[0][phase]);
             timing = timing_at(now);
             CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -105,7 +105,7 @@ static void test_traffic_speech_diagonal_reaches_bts_codec_frame(void)
         }
     }
     CobbaRfOwner cobba_owner11 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner11, now, NULL);
+    cobba_rf_master_cycle(&cobba_owner11, now);
     cobba_rf_tx_lanes_begin_block(&g_test_rf_state.bts, &g_test_rf_state.radio, &g_test_rf_state.observer);
     timing = timing_at(now);
     CobbaRfOwner cobba_owner12 = cobba_rf_owner_from_state(&g_test_rf_state);

@@ -56,6 +56,7 @@ static void sim_rx_signal(Mad2* m) {
     if (m->sim.rx_pace_cyc > 0) {
         if (sim_stage_count(m) > 0 && m->sim.rx_release_next_cyc <= m->rtc_mono)
             m->sim.rx_release_next_cyc = m->rtc_mono;   // release the first byte on the next tick
+        peripheral_limit(&m->peripherals, sim_transport_deadline(&m->sim, 0));
         // still surface any bytes already visible in sim_rx[]
         if (sim_rx_count(m) > 0) { m->sim.uart_int |= SIM_INT_RXRDY; mad2_raise_fiq(m, 6); }
         return;
@@ -248,9 +249,10 @@ int simi_mount(Mad2 *m, const SimCard *card, int live)
     sim_reset(&st->card);
     sim_begin_epoch(&st->card);
     cache_identity(st);
-    if (swap)
+    if (swap) {
         st->insert_cyc = m->rtc_mono + 3900000u; /* 300 ms at 13 MHz */
-    else if (live)
+        peripheral_schedule(&m->peripherals, st->insert_cyc);
+    } else if (live)
         mad2_sim_set_present(m, 1);
     return 1;
 }
@@ -475,7 +477,11 @@ uint32_t sim_read(Mad2* m, uint8_t off) {
     switch (off) {
     case IO_SIM_RXD: {            // pop one received byte
         uint8_t b = sim_rx_pop(m);
-        if (sim_rx_count(m) == 0) m->sim.uart_int &= (uint8_t)~SIM_INT_RXRDY;
+        if (sim_rx_count(m) == 0) {
+            m->sim.uart_int &= (uint8_t)~SIM_INT_RXRDY;
+            // Draining RX frees the shifter, even if the next character is already due.
+            peripheral_limit(&m->peripherals, sim_transport_deadline(&m->sim, 0));
+        }
         return b;
     }
     case IO_SIM_UART_INT: return m->sim.uart_int;
@@ -522,7 +528,8 @@ void sim_write(Mad2* m, uint8_t off, uint8_t v) {
             m->sim.rx_head = m->sim.rx_tail = 0;   // flush stale RX
             m->sim.rx_stage_head = m->sim.rx_stage_tail = 0;  // flush staged (paced) RX too
             m->sim.tx_len = 0; m->sim.apdu_len = 0; // abandon any partial APDU
-            m->sim.atr_pending = 1;                // deliver shortly (paced by the tick)
+            m->sim.atr_pending = 1;
+            m->peripherals.next = 0;  // Present the answer on the next instruction boundary.
         }
         break;
     }

@@ -99,8 +99,6 @@ static void test_parallel_local_window(int mode)
     setenv("DSP54_EXEC", "threaded", 1);
     setenv("DSP54_THREAD_SCHED", "parallel", 1);
     setenv("DSP54_THREAD_WINDOW", "8192", 1);
-    unsetenv("DSP54_INITLOG");
-    unsetenv("DSP54_WINDOW_PROBE");
     ModelProfile fit;
     const ModelProfile *model = &model_3310;
     if (mode == 20) {
@@ -263,14 +261,18 @@ static void publication_service(void *opaque, Dct3Machine *mach,
                                  uint64_t rtc, uint64_t steps)
 {
     PublicationProbe *p = opaque;
-    if (steps != p->base_steps + p->calls || rtc != 3u * (steps + 1u))
+    if (steps != p->base_steps + p->calls || rtc != 3u * (steps + 1u) ||
+        dsp_domain_grant_mcu_step(mach) != steps + (p->calls < 143u ? 700u : 200u))
         p->bad = 1u;
     ++p->calls;
     /* Force backpressure without changing captured emulated time. */
     usleep(75);
     if (p->calls == 257u) {
         Dsp54BridgeCtx *bridge = mach->mad2.dsp_backend;
-        if (!dsp_domain_publish_codec_pcm(mach, rtc, 8000u, 1234))
+        /* The codec can complete a frame before the grant that delivers it.
+         * Preserve both sample cycles when the queue is drained. */
+        if (!dsp_domain_publish_codec_frame(mach, rtc - 2u, 8000u, 5678) ||
+            dsp_domain_publish_codec_pcm(mach, rtc, 8000u, 1234) != 1)
             p->bad = 1u;
         bridge->tick_svc.irq.raise_fiq(bridge->tick_svc.irq.ctx, 1u);
     }
@@ -283,7 +285,10 @@ static void publication_pcm(void *opaque, Dct3Machine *mach,
     (void)mach;
     ++p->pcm_count;
     p->pcm_cycle = cycle;
-    if (rate != 8000u || sample != 1234) p->pcm_bad = 1u;
+    if (rate != 8000u ||
+        (p->pcm_count == 1u ? (cycle != 772u || sample != 5678)
+                            : (cycle != 774u || sample != 1234)))
+        p->pcm_bad = 1u;
 }
 
 static void test_publication_window(unsigned window)
@@ -298,8 +303,6 @@ static void test_publication_window(unsigned window)
     setenv("DSP54_EXEC", "threaded", 1);
     setenv("DSP54_THREAD_SCHED", "parallel", 1);
     setenv("DSP54_THREAD_WINDOW", value, 1);
-    unsetenv("DSP54_INITLOG");
-    unsetenv("DSP54_WINDOW_PROBE");
     machine_init(&mach, &model_3310);
     mach.mad2.mem = calloc(0x100000u, 1);
     mach.mad2.mem_mask = 0xFFFFFu;
@@ -317,7 +320,10 @@ static void test_publication_window(unsigned window)
     for (unsigned n = 1; n <= 257u; ++n) {
         uint64_t issued = probe.base_steps + n;
         mach.mad2.rtc_mono = 3u * issued;
+        /* Rebase after the join. Neither clock starts at zero. */
+        mach.mad2.mcu_steps = issued - 1u + (n <= 143u ? 700u : 200u);
         dsp_domain_tick(&dom);
+        CHECK(dsp_domain_issued_step(&mach) == issued);
         CHECK(dsp_domain_frontier(&mach) >=
               (issued > window ? issued - window : 0u));
         /* An unaligned full join must flush the partial batch and
@@ -328,10 +334,10 @@ static void test_publication_window(unsigned window)
     CHECK(dsp_domain_frontier(&mach) == probe.base_steps + 257u);
     CHECK(dsp_domain_causal_horizon(&mach) == mach.mad2.rtc_mono);
     CHECK(probe.calls == 257u && !probe.bad && !probe.pcm_bad);
-    CHECK(probe.pcm_count == 1u && probe.pcm_cycle == 774u);
+    CHECK(probe.pcm_count == 2u && probe.pcm_cycle == 774u);
     CHECK(mach.mad2.fiq_pending == 2u);
     CHECK(dsp_domain_sync(&mach) == 0);
-    CHECK(probe.pcm_count == 1u && probe.calls == 257u);
+    CHECK(probe.pcm_count == 2u && probe.calls == 257u);
     dsp_domain_detach(&mach);
     free(mach.mad2.mem);
     alarm(0);
@@ -393,8 +399,6 @@ static void test_publication_generation(void)
     setenv("DSP54_EXEC", "threaded", 1);
     setenv("DSP54_THREAD_SCHED", "parallel", 1);
     setenv("DSP54_THREAD_WINDOW", "0", 1);
-    unsetenv("DSP54_INITLOG");
-    unsetenv("DSP54_WINDOW_PROBE");
     machine_init(&mach, &model_3310);
     mach.mad2.mem = calloc(0x100000u, 1);
     mach.mad2.mem_mask = 0xFFFFFu;

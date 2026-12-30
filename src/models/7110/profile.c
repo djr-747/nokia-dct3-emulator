@@ -88,9 +88,12 @@ const ModelProfile model_7110 = {
         .charger_circuit = DCT3_CHARGER_CHAPS_GENIO2,
         .pack = DCT3_BATTERY_PACK_BLS2N_900,
     },
-    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    // Bit 0 is the persistent CCONT ready status sampled by the
+    // clock record check. Bit 1 is the independent PWRONX cause.
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX,
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE5_SYSTEM,
     .asic = {
+        .has_irda = 1,
         .hookdet_mask = 0x02,
         .headdet_mask = 0x04,   // NSE-5 System Module table 9, sampled by stock at CTSI 0x0E.
         .irq_sources = 8,   // TODO: verify (88xx are 16; 7110 unconfirmed)

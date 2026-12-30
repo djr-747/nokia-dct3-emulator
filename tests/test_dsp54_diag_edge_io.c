@@ -56,9 +56,9 @@ static FILE *diag_edge_tmpfile(void)
 static void clear_daramtrace_environment(void)
 {
     unsetenv("DSP54_DARAMTRACE");
-    unsetenv("DSP54_DARAMTRACE_RANGES");
     unsetenv("DSP54_DARAMTRACE_MAX");
-    unsetenv("DSP54_DARAMTRACE_RAW");
+    unsetenv("DSP54_DARAMTRACE_AFTER");
+    unsetenv("DSP54_DARAMTRACE_UNTIL");
 }
 
 static void clear_daramreadtrace_environment(void)
@@ -334,45 +334,75 @@ static void test_daramreadtrace_emit_gate_contract(void)
     dsp54_diag_edge_config_reset();
 }
 
-static void test_range_parser_rejects_empty_fields(void)
+static void test_store_trace_config(void)
 {
     static const char *const invalid[] = {
         "0x80-0x90,",
         "0x80-0x90,,0xa0-0xb0",
-        ",0x80-0x90"
+        ",0x80-0x90",
+        "0x80-0x90;;0xa0-0xb0",
+        "1,2,3", "0x10-", "-1", "+1", "2,1", "0x10000", "0-0x10000",
+        "0xffff-0xffff,2-1", "1-2,3-4x", "1-2;3",
+        "0-1,2-3,4-5,6-7,8-9,10-11,12-13,14-15,16-17"
     };
 
     for (size_t i = 0u; i < sizeof invalid / sizeof invalid[0]; ++i) {
         clear_daramtrace_environment();
-        CHECK(setenv("DSP54_DARAMTRACE_RANGES", invalid[i], 1) == 0,
-              "set malformed DARAMTRACE_RANGES");
+        CHECK(setenv("DSP54_DARAMTRACE", invalid[i], 1) == 0,
+              "set malformed DARAMTRACE");
         dsp54_diag_edge_config_reset();
         const Dsp54DiagEdgeConfig *config = dsp54_diag_edge_config();
-        CHECK(!config->daramtrace_on,
-              "malformed DARAMTRACE_RANGES must disable the observer");
         CHECK(config->daramtrace_range_count == 0u,
-              "malformed DARAMTRACE_RANGES must discard partial ranges");
+              "malformed DARAMTRACE must discard partial ranges");
     }
 
     clear_daramtrace_environment();
-    CHECK(setenv("DSP54_DARAMTRACE_RANGES", "0x80-0x90;0xa0-0xb0", 1) == 0,
-          "set valid DARAMTRACE_RANGES");
+    CHECK(setenv("DSP54_DARAMTRACE", "0x80-0x90;0xa0-0xb0", 1) == 0,
+          "set valid DARAMTRACE");
     dsp54_diag_edge_config_reset();
     const Dsp54DiagEdgeConfig *config = dsp54_diag_edge_config();
-    CHECK(config->daramtrace_on, "valid multi-range selector is admitted");
+    CHECK(config->daramtrace_max == 131072u, "multi-range output is bounded by default");
     CHECK(config->daramtrace_range_count == 2u,
           "valid multi-range selector retains both ranges");
     CHECK(config->daramtrace_ranges[0].lo == 0x80u &&
           config->daramtrace_ranges[1].hi == 0xb0u,
           "valid multi-range selector preserves endpoints");
+
+    setenv("DSP54_DARAMTRACE", "0xffff", 1);
+    dsp54_diag_edge_config_reset();
+    config = dsp54_diag_edge_config();
+    CHECK(config->daramtrace_range_count == 1u &&
+          config->daramtrace_ranges[0].lo == UINT16_MAX &&
+          config->daramtrace_ranges[0].hi == UINT16_MAX &&
+          config->daramtrace_max == 131072u, "single word, same bounded default");
+    setenv("DSP54_DARAMTRACE", "0,0xffff", 1);
+    dsp54_diag_edge_config_reset();
+    config = dsp54_diag_edge_config();
+    CHECK(config->daramtrace_range_count == 1u &&
+          config->daramtrace_ranges[0].lo == 0u &&
+          config->daramtrace_ranges[0].hi == UINT16_MAX, "inclusive address pair");
+
+    const char *const limits[] = {"", "0", "-1", "42bad", "18446744073709551616"};
+    for (unsigned i = 0; i < sizeof limits / sizeof limits[0]; ++i) {
+        setenv("DSP54_DARAMTRACE_MAX", limits[i], 1);
+        dsp54_diag_edge_config_reset();
+        CHECK(!dsp54_diag_edge_config()->daramtrace_range_count,
+              "empty, zero or invalid cap disables store callbacks");
+    }
+    unsetenv("DSP54_DARAMTRACE_MAX");
+    setenv("DSP54_DARAMTRACE_AFTER", "9", 1);
+    setenv("DSP54_DARAMTRACE_UNTIL", "8", 1);
+    dsp54_diag_edge_config_reset();
+    CHECK(!dsp54_diag_edge_config()->daramtrace_range_count,
+          "reversed host interval disables store callbacks");
     clear_daramtrace_environment();
     dsp54_diag_edge_config_reset();
 }
 
-static void test_found2627_accumulator_output_width(void)
+static void test_store_output_width(void)
 {
     Dsp54DiagEdgeEvent event = {
-        .kind = DSP54_DIAG_EDGE_FOUND2627_ROW
+        .kind = DSP54_DIAG_EDGE_DARAMTRACE_RAW
     };
     FILE *capture = diag_edge_tmpfile();
     int saved_stderr = dup(STDERR_FILENO);
@@ -388,7 +418,9 @@ static void test_found2627_accumulator_output_width(void)
         return;
     }
 
-    event.data.found2627.acc_a = UINT32_C(0x89abcdef);
+    event.data.daramtrace.host = UINT64_C(4294967299);
+    event.data.daramtrace.addr = 0x2627u;
+    event.data.daramtrace.new_value = 0x0080u;
     fflush(stderr);
     CHECK(dup2(fileno(capture), STDERR_FILENO) >= 0,
           "redirect stderr to capture file");
@@ -400,8 +432,8 @@ static void test_found2627_accumulator_output_width(void)
     rewind(capture);
     CHECK(fgets(output, sizeof output, capture) != NULL,
           "read captured event output");
-    CHECK(strstr(output, "Alo=89abcdef") != NULL,
-          "FOUND2627 emits all 32 accumulator bits");
+    CHECK(strstr(output, "host=4294967299 addr=2627 old=0000 new=0080") != NULL,
+          "the generic store trace preserves long timestamps and the observed bit");
     fclose(capture);
 }
 
@@ -411,8 +443,8 @@ int main(void)
     test_p29trace_step_window();
     test_daramreadtrace_insn_gate_contract();
     test_daramreadtrace_emit_gate_contract();
-    test_range_parser_rejects_empty_fields();
-    test_found2627_accumulator_output_width();
+    test_store_trace_config();
+    test_store_output_width();
     if (failures) {
         fprintf(stderr, "dsp54 diag edge: %d failure(s)\n", failures);
         return 1;

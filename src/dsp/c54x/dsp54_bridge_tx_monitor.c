@@ -25,105 +25,32 @@ static struct TxEventMonitor *dsp54_bridge_tx_monitor_for(
     return binding->tx_monitor;
 }
 
-static inline int dsp54_bridge_tx_service_bound(
-    const DspRadioPort *radio, const CobbaRfTxTiming *timing,
-    struct TxEventMonitor *monitor,
-    const struct Dsp54BridgeCtx *bridge, const struct Dsp54 *dsp)
-{
-    GsmRadioTxServicePort tx_port;
-
-    if (!radio || !radio->rf || !timing)
-        return 0;
-    if (cobba_rf_tx_try_clock_only(&radio->rf->radio,
-                                   &radio->rf->observer, timing))
-        return 1;
-    /* Clock-only service never publishes TX events. Resolve the live
-     * binding only when the full service may use the monitor. */
-    if (bridge)
-        monitor = dsp54_bridge_tx_monitor_for(bridge, dsp);
-    if (!monitor) {
-        CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(radio->rf);
-        return cobba_rf_tx_service(&cobba_owner, timing);
-    }
-    tx_port = (GsmRadioTxServicePort){
-        &radio->rf->bts, &radio->rf->radio, &radio->rf->handset,
-        &radio->rf->observer, &radio->rf->bts_on, &radio->rf->bts_phase_qs,
-        &radio->rf->ctsi_oracle, &radio->rf->ctsi_bcch_sch,
-        &radio->rf->log_on, &radio->rf->lcg
-    };
-    return cobba_rf_tx_service_with_monitor(&tx_port, timing, monitor);
-}
-
-int dsp54_bridge_tx_service(
-    const DspRadioPort *radio, const CobbaRfTxTiming *timing,
-    struct TxEventMonitor *monitor)
-{
-    return dsp54_bridge_tx_service_bound(radio, timing, monitor, NULL, NULL);
-}
-
 int dsp54_bridge_tx_service_current(
     const struct Dsp54BridgeCtx *bridge, const struct Dsp54 *dsp,
-    const DspRadioPort *radio, const CobbaRfTxTiming *timing)
+    CobbaRfOwner *owner, const CobbaRfTxTiming *timing)
 {
-    return dsp54_bridge_tx_service_bound(radio, timing, NULL, bridge, dsp);
-}
-
-int dsp54_bridge_rach_tx_with_report(
-    const DspRadioPort *radio, int ready, int bts_locked,
-    uint32_t bts_lock_fn, uint64_t bts_lock_read,
-    const uint16_t words[15], uint64_t request_cycle,
-    uint64_t release_cycle, uint64_t air_start_cycle,
-    uint64_t report_cycle, struct TxEventMonitor *monitor)
-{
-    /* dsp54_p27_tx_release() returns 1 only for a release paired with a
-     * valid 01F4 request; zero means no active transaction and -1 means the
-     * P27 payload was committed without that request.  The legacy tick
-     * forwarded only the strictly positive result, so preserve that gate
-     * here instead of treating every nonzero value as ready. */
-    if (!radio || !radio->rf || ready <= 0 || !radio->rf->radio.on)
+    if (!owner || !owner->radio || !timing)
         return 0;
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(radio->rf);
-    cobba_owner.bts_locked = &(bts_locked);
-    cobba_owner.bts_lock_fn = &(bts_lock_fn);
-    cobba_owner.bts_lock_read = &(bts_lock_read);
-    return cobba_rf_rach_p27_tx_at_with_report(
-        &cobba_owner, words, request_cycle, release_cycle, air_start_cycle,
-        report_cycle, monitor);
+    /* Clock-only service cannot publish events. Resolve the borrowed
+     * monitor only when a full service is due. */
+    if (cobba_rf_tx_try_clock_only(owner->radio, owner->observer, timing))
+        return 1;
+    return cobba_rf_tx_service_observed(
+        owner, timing, dsp54_bridge_tx_monitor_for(bridge, dsp));
 }
 
 int dsp54_bridge_rach_tx(
-    const DspRadioPort *radio, int ready, int bts_locked,
-    uint32_t bts_lock_fn, uint64_t bts_lock_read,
-    const uint16_t words[15], uint64_t request_cycle,
-    uint64_t release_cycle, uint64_t air_start_cycle, struct TxEventMonitor *monitor)
-{
-    return dsp54_bridge_rach_tx_with_report(
-        radio, ready, bts_locked, bts_lock_fn, bts_lock_read, words,
-        request_cycle, release_cycle, air_start_cycle, air_start_cycle, monitor);
-}
-
-int dsp54_bridge_rach_tx_current(
     const struct Dsp54BridgeCtx *bridge, const struct Dsp54 *dsp,
-    const DspRadioPort *radio, int ready, int bts_locked,
-    uint32_t bts_lock_fn, uint64_t bts_lock_read,
-    const uint16_t words[15], uint64_t request_cycle,
-    uint64_t release_cycle, uint64_t air_start_cycle)
+    const DspRadioPort *radio, int ready, const uint16_t words[15],
+    Dsp54RachTiming timing)
 {
-    return dsp54_bridge_rach_tx_current_with_report(
-        bridge, dsp, radio, ready, bts_locked, bts_lock_fn, bts_lock_read,
-        words, request_cycle, release_cycle, air_start_cycle, air_start_cycle);
-}
-
-int dsp54_bridge_rach_tx_current_with_report(
-    const struct Dsp54BridgeCtx *bridge, const struct Dsp54 *dsp,
-    const DspRadioPort *radio, int ready, int bts_locked,
-    uint32_t bts_lock_fn, uint64_t bts_lock_read,
-    const uint16_t words[15], uint64_t request_cycle,
-    uint64_t release_cycle, uint64_t air_start_cycle,
-    uint64_t report_cycle)
-{
-    return dsp54_bridge_rach_tx_with_report(
-        radio, ready, bts_locked, bts_lock_fn, bts_lock_read, words,
-        request_cycle, release_cycle, air_start_cycle, report_cycle,
-        dsp54_bridge_tx_monitor_for(bridge, dsp));
+    /* Zero means no release, -1 means a payload without a paired 01F4. */
+    if (ready <= 0)
+        return 0;
+    CobbaRfOwner owner = cobba_rf_owner_from_radio(radio);
+    if (!owner.radio || !owner.radio->on)
+        return 0;
+    return cobba_rf_rach_p27_tx_at_with_report(
+        &owner, words, timing.request, timing.release, timing.air_start,
+        timing.report, dsp54_bridge_tx_monitor_for(bridge, dsp));
 }

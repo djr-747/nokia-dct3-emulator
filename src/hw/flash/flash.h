@@ -139,6 +139,9 @@ typedef struct FlashState {
 } FlashState;
 
 void     flash_init(FlashState *st, const FlashGeometry *geo);
+/* Compare the fitted part and board wiring after flash_init. Array data,
+ * protection bytes, lock bits, pins and pending operations are mutable. */
+int      flash_same_device(const FlashState *a, const FlashState *b);
 uint16_t flash_query_word(const FlashState *st, uint32_t offset);
 /* The owner advances guest time independently of bus polling. Commits due
  * operations before subsequent array reads/fetches and persistence saves. */

@@ -1,6 +1,6 @@
 /* Native D2M telemetry only: no RF queue or protocol-state transition. */
 #include "harness/scenarios/gsm_mt_sms_native.h"
-#include "harness/scenarios/gsm_mt_sms_link.h"
+#include "gsm/l2/gsm_ua.h"
 #include <string.h>
 
 static int native_tuple_match(const GsmMtSmsAdapter *a,
@@ -44,7 +44,7 @@ static int native_ua_shape(const NativeD2mReport *r)
         return 0;
     ua = r->body + 10u;
     return ua[0] == 0x01u && ua[1] == 0x73u && ua[2] == 0x41u &&
-           gsm_mt_sms_link_fill_tail(ua, 19u);
+           gsm_ua_fill_tail_valid(ua, 19u);
 }
 
 int gsm_mt_sms_native_join_ready(const GsmMtSmsAdapter *a)

@@ -9,17 +9,52 @@
 #include "../../gsm/bts/gsm_bts_rx_assignment.h"
 #include "../../gsm/radio/radio.h"
 
+static inline void dsp54_trace_setup_discard(uint64_t host, uint64_t dsp, uint64_t rtc)
+{
+    fprintf(stderr, "[dsp54] RF-CAPTURE-SETUP32 DISCARD host=%llu "
+            "dsp=%llu rtc=%llu effective_offset=64\n",
+            (unsigned long long)host, (unsigned long long)dsp, (unsigned long long)rtc);
+}
+
+static inline void dsp54_trace_setup_latch(
+    uint64_t host, uint64_t dsp, uint64_t rtc,
+    const CobbaRfCaptureSetupState *before, const CobbaRfCaptureSetupState *after,
+    CobbaRfLatchResult result)
+{
+    /* P04 only publishes the token. P29 owns the later readout arm. */
+    fprintf(stderr, "[dsp54] RF-CAPTURE-SETUP32 P04 host=%llu dsp=%llu rtc=%llu "
+            "pre=e%u g%u/%u ag%u v%u a%u p%u c%u/%u f%u "
+            "post=e%u g%u/%u ag%u v%u a%u p%u c%u/%u f%u "
+            "published=%u rearm=0 latch=%u\n",
+            (unsigned long long)host, (unsigned long long)dsp, (unsigned long long)rtc,
+            before->capture_epoch, before->capture_block_generation,
+            before->fifo_block_generation, before->capture_setup_arm_generation,
+            before->capture_valid, before->capture_active, before->setup_pending,
+            before->capture_cursor, before->capture_count, before->fifo_count,
+            after->capture_epoch, after->capture_block_generation,
+            after->fifo_block_generation, after->capture_setup_arm_generation,
+            after->capture_valid, after->capture_active, after->setup_pending,
+            after->capture_cursor, after->capture_count, after->fifo_count,
+            after->capture_epoch != before->capture_epoch ? 1u : 0u, (unsigned)result);
+}
+
+/* Both P04 and P29 report one observation of the selected receiver. */
+typedef struct Dsp54CaptureTrace {
+    GsmBtsRxAssignment assignment;
+    CobbaRfNativeChannelState native;
+    char config[16];
+    unsigned synth_arfcn, readout;
+    uint64_t air_qs, lock_read, src0_qs;
+    uint32_t phase_qs, lock_fn, src0_fn;
+    unsigned src0_valid;
+} Dsp54CaptureTrace;
+
 static inline void dsp54_trace_capture_p04(
     uint64_t host, uint64_t dsp,
     const CobbaRfCaptureSetupState *before,
-    const CobbaRfCaptureSetupState *after, const char *rf_config,
-    const GsmBtsRxAssignment *assignment,
-    uint32_t native_generation, unsigned native_valid,
-    unsigned native_channel_type, unsigned synth_arfcn, unsigned readout,
-    uint64_t air_qs, uint32_t phase_qs, uint32_t lock_fn,
-    uint64_t lock_read, unsigned src0_valid, uint32_t src0_fn,
-    uint64_t src0_qs)
+    const CobbaRfCaptureSetupState *after, const Dsp54CaptureTrace *trace)
 {
+    const GsmBtsRxAssignment *assignment = &trace->assignment;
     fprintf(stderr,
             "[dsp54] RF-CAPTURE-OBS P04 host=%llu dsp=%llu "
             "pre=e%u g%u/%u tok=%u/%u/%u/%u/%u v%u a%u p%u c%u/%u "
@@ -42,13 +77,14 @@ static inline void dsp54_trace_capture_p04(
             after->token_native_config_epoch, (unsigned)after->token_arfcn,
             after->capture_valid, after->capture_active,
             after->setup_pending, after->capture_cursor, after->capture_count,
-            rf_config, assignment->generation, assignment->config_epoch,
+            trace->config, assignment->generation, assignment->config_epoch,
             assignment->native_config_epoch, assignment->valid ? 1u : 0u,
-            (unsigned)assignment->arfcn, native_generation, native_valid,
-            native_channel_type, synth_arfcn, readout,
-            (unsigned long long)air_qs, phase_qs, lock_fn,
-            (unsigned long long)lock_read, src0_valid, src0_fn,
-            (unsigned long long)src0_qs,
+            (unsigned)assignment->arfcn, trace->native.generation,
+            trace->native.valid ? 1u : 0u,
+            (unsigned)trace->native.channel_type, trace->synth_arfcn, trace->readout,
+            (unsigned long long)trace->air_qs, trace->phase_qs, trace->lock_fn,
+            (unsigned long long)trace->lock_read, trace->src0_valid, trace->src0_fn,
+            (unsigned long long)trace->src0_qs,
             (unsigned)assignment->channel_type, (unsigned)assignment->tn,
             (unsigned)assignment->subslot, (unsigned)assignment->tsc,
             (unsigned)assignment->bsic, after->local_phase_valid,
@@ -61,14 +97,10 @@ static inline void dsp54_trace_capture_p04(
 
 static inline void dsp54_trace_capture_p29(
     uint16_t value, uint64_t host, uint64_t dsp,
-    unsigned terminal, unsigned old_stage, unsigned readout,
-    const char *reason, const CobbaRfCaptureSetupState *cap,
-    const char *rf_config, const GsmBtsRxAssignment *assignment,
-    uint32_t native_generation, unsigned native_valid,
-    unsigned native_channel_type, unsigned synth_arfcn, uint64_t air_qs,
-    uint32_t phase_qs, uint32_t lock_fn, uint64_t lock_read,
-    unsigned src0_valid, uint32_t src0_fn, uint64_t src0_qs)
+    unsigned terminal, unsigned old_stage, const char *reason,
+    const CobbaRfCaptureSetupState *cap, const Dsp54CaptureTrace *trace)
 {
+    const GsmBtsRxAssignment *assignment = &trace->assignment;
     fprintf(stderr,
             "[dsp54] RF-CAPTURE-OBS P29 value=%04x host=%llu dsp=%llu "
             "terminal=%u stage=%u readout=%u reason=%s "
@@ -78,19 +110,20 @@ static inline void dsp54_trace_capture_p29(
             "slot=%u/%u/%u/%u/%u loc=%u/%u prevloc=%u/%u "
             "bank=%u/%u/%u prevbank=%u/%u carry=%u\n",
             value, (unsigned long long)host, (unsigned long long)dsp,
-            terminal, old_stage, readout, reason,
+            terminal, old_stage, trace->readout, reason,
             cap->capture_epoch, cap->capture_block_generation,
             cap->fifo_block_generation, cap->token_valid,
             cap->token_config_epoch, cap->token_assignment_generation,
             cap->token_native_config_epoch, (unsigned)cap->token_arfcn,
             cap->capture_valid, cap->capture_active, cap->setup_pending,
-            cap->capture_cursor, cap->capture_count, rf_config,
+            cap->capture_cursor, cap->capture_count, trace->config,
             assignment->generation, assignment->config_epoch,
             assignment->native_config_epoch, assignment->valid ? 1u : 0u,
-            (unsigned)assignment->arfcn, native_generation, native_valid,
-            native_channel_type, synth_arfcn, (unsigned long long)air_qs,
-            phase_qs, lock_fn, (unsigned long long)lock_read, src0_valid,
-            src0_fn, (unsigned long long)src0_qs,
+            (unsigned)assignment->arfcn, trace->native.generation,
+            trace->native.valid ? 1u : 0u,
+            (unsigned)trace->native.channel_type, trace->synth_arfcn, (unsigned long long)trace->air_qs,
+            trace->phase_qs, trace->lock_fn, (unsigned long long)trace->lock_read, trace->src0_valid,
+            trace->src0_fn, (unsigned long long)trace->src0_qs,
             (unsigned)assignment->channel_type, (unsigned)assignment->tn,
             (unsigned)assignment->subslot, (unsigned)assignment->tsc,
             (unsigned)assignment->bsic, cap->local_phase_valid,
@@ -104,15 +137,17 @@ static inline void dsp54_trace_capture_p29(
 /* read_arfcn is read-time tune context, not FIFO producer channel attribution. */
 static inline void dsp54_trace_p27_source(
     unsigned sequence, uint64_t host, uint64_t dsp,
-    uint16_t value, unsigned have_source, unsigned from_capture,
-    uint32_t capture_epoch, uint32_t capture_index, uint64_t source_qs,
-    uint32_t source_fn, uint32_t source_pos, char source_burst,
-    char source_lane, uint32_t source_block, uint16_t p03, uint16_t p04,
-    unsigned empty, unsigned fifo, unsigned rx, uint16_t arfcn,
-    CobbaRfSampleReason reason, uint16_t source_arfcn,
-    enum CobbaRfSampleSource source, uint32_t diagnostic_provider,
-    uint32_t diagnostic_window, uint64_t diagnostic_offset)
+    const CobbaRfSampleResult *sample, uint16_t p03, uint16_t p04, unsigned rx)
 {
+    /* The legacy coordinates describe FIFO words only. Direct samples
+     * still carry their explicit source and reason. */
+    unsigned fifo = (sample->status & COBBA_RF_SAMPLE_STATUS_FIFO) != 0u;
+    unsigned have_source = fifo && (sample->status & COBBA_RF_SAMPLE_STATUS_PROVENANCE);
+    unsigned from_capture = have_source && (sample->status & COBBA_RF_SAMPLE_STATUS_CAPTURE);
+    unsigned empty = (sample->status &
+        (COBBA_RF_SAMPLE_STATUS_RX_CLOSED | COBBA_RF_SAMPLE_STATUS_UNDERRUN)) != 0u;
+    CobbaRfSampleReason reason = sample->reason;
+    enum CobbaRfSampleSource source = sample->source;
     fprintf(stderr,
             "[dsp54] P27SOURCE #%u host=%llu dsp=%llu "
             "value=%04x have=%u capture=%u cap_epoch=%u cap_index=%u "
@@ -121,22 +156,25 @@ static inline void dsp54_trace_p27_source(
             "read_arfcn=%04x reason=%s(%u) source_arfcn=%04x "
             "source=%s provider=%u window=%u window_offset=%llu\n",
             sequence, (unsigned long long)host, (unsigned long long)dsp,
-            value, have_source, from_capture, capture_epoch, capture_index,
-            (unsigned long long)source_qs, source_fn, source_pos,
-            source_burst, source_lane, source_block, p03, p04, empty, fifo,
-            rx, (unsigned)arfcn,
+            sample->value, have_source, from_capture, sample->capture_epoch,
+            sample->capture_index, have_source ? (unsigned long long)sample->source_qs : 0ull,
+            have_source ? sample->source_fn : 0u, have_source ? sample->source_pos : 0u,
+            have_source && sample->burst ? sample->burst : '-',
+            have_source && sample->lane ? sample->lane : '-',
+            have_source ? sample->source_block : 0u, p03, p04, empty, fifo,
+            rx, (unsigned)sample->arfcn,
             reason == COBBA_RF_SAMPLE_REASON_FIFO ? "fifo" :
             reason == COBBA_RF_SAMPLE_REASON_RX_CLOSED ? "rx-closed" :
             reason == COBBA_RF_SAMPLE_REASON_FIFO_UNDERRUN ? "fifo-underrun" :
             reason == COBBA_RF_SAMPLE_REASON_PRECLOCK_DIRECT
                 ? "preclock-direct" : "unknown",
-            (unsigned)reason, (unsigned)source_arfcn,
+            (unsigned)reason, (unsigned)sample->source_arfcn,
             source == COBBA_RF_SAMPLE_SOURCE_DIAGNOSTIC ? "diagnostic-UNFAITHFULL" :
             source == COBBA_RF_SAMPLE_SOURCE_FIFO ? "fifo" :
             source == COBBA_RF_SAMPLE_SOURCE_CAPTURE ? "capture" :
             source == COBBA_RF_SAMPLE_SOURCE_DIRECT ? "direct" : "unknown",
-            diagnostic_provider, diagnostic_window,
-            (unsigned long long)diagnostic_offset);
+            sample->diagnostic_provider, sample->diagnostic_window,
+            (unsigned long long)sample->diagnostic_offset);
 }
 
 #endif /* DSP54_CAPTURE_TRACE_FORMAT_H */

@@ -5,17 +5,12 @@
 #include <string.h>
 
 #include "mad2/cobba.h"
-#include "harness/diagnostics/dsp54_rf_signal_join.h"
 
 enum {
     COBBA_RF_FCCH_REQUIRED_STEPS = 64u,
     COBBA_RF_FCCH_MIN_ENERGY = 1u,
     COBBA_RF_FCCH_PHASE_STEP_Q4 = 2,
-    COBBA_RF_FCCH_PHASE_TOLERANCE_Q4 = 1,
-    /* PA09 can miss the immediately following lattice edge while a
-     * producer opportunity is busy.  Retain one additional measured period
-     * so the next physical edge remains reachable, but never indefinitely. */
-    COBBA_RF_FCCH_VALID_PERIODS = 2u
+    COBBA_RF_FCCH_PHASE_TOLERANCE_Q4 = 1
 };
 
 static const GsmRadioFcchDetectorConfig g_fcch_config = {
@@ -24,63 +19,6 @@ static const GsmRadioFcchDetectorConfig g_fcch_config = {
     COBBA_RF_FCCH_MIN_ENERGY,
     COBBA_RF_FCCH_REQUIRED_STEPS
 };
-
-static void fcch_phase_trace_signal(
-    Dsp54FcchPhaseTraceKind kind, const CobbaRadioFcchSignal *signal,
-    int candidate, int physical, const char *reason,
-    const CobbaRfFcchTraceCoordinate *coordinate,
-    uint64_t detector_generation, uint32_t fifo_generation)
-{
-    Dsp54FcchPhaseTraceEvent event = { 0 };
-    int use_candidate;
-
-    if (!signal)
-        return;
-    /* A reset can retire a candidate before an anchor exists.  Keep the
-     * pre-reset identity visible in that case; ordinary detector events still
-     * use their explicit candidate/anchor selector. */
-    use_candidate = candidate || (!signal->anchor_valid &&
-                                  signal->candidate_valid);
-    event.kind = kind;
-    event.qs = use_candidate ? signal->candidate_qs : signal->anchor_qs;
-    event.valid_until_qs = 0u;
-    event.period_qs = use_candidate ? 0u : signal->lattice_period_qs;
-    if (!use_candidate && event.period_qs <= UINT64_MAX / 2u &&
-        event.qs <= UINT64_MAX - event.period_qs * 2u)
-        event.valid_until_qs = event.qs + event.period_qs * 2u;
-    event.residual_qs = use_candidate ? signal->candidate_residual_qs
-                                  : signal->anchor_residual_qs;
-    event.owner_epoch = use_candidate ? signal->candidate_owner_epoch
-                                  : signal->anchor_valid
-                                    ? signal->anchor_owner_epoch
-                                    : signal->owner_epoch;
-    event.counter_epoch = use_candidate ? signal->candidate_counter_epoch
-                                    : signal->anchor_valid
-                                      ? signal->anchor_counter_epoch
-                                      : signal->counter_epoch;
-    event.stream_epoch = signal->anchor_valid
-                       ? signal->anchor_stream_epoch
-                       : signal->counter_epoch;
-    event.arfcn = use_candidate ? signal->candidate_arfcn : signal->anchor_arfcn;
-    event.phase_residual_q4 = use_candidate
-        ? signal->candidate_phase_residual_q4
-        : signal->anchor_phase_residual_q4;
-    event.detector_generation = detector_generation;
-    event.fifo_generation = fifo_generation;
-    event.confidence = use_candidate ? signal->candidate_confidence
-                                 : signal->anchor_confidence;
-    event.valid = (uint8_t)(use_candidate ? signal->candidate_valid
-                                      : signal->anchor_valid);
-    event.physical = (uint8_t)(physical != 0);
-    if (coordinate) {
-        event.host_cycle = coordinate->host_cycle;
-        event.mono_cycles = coordinate->mono_cycles;
-        event.dsp_steps = coordinate->dsp_steps;
-        event.window_qs = coordinate->air_qs;
-    }
-    event.reason = reason;
-    dsp54_rf_signal_join_fcch_phase_trace_observe(&event);
-}
 
 static void fcch_pending_clear(CobbaRadioFcchSignal *signal)
 {
@@ -172,12 +110,6 @@ static uint64_t fcch_reset_generation_next(uint64_t generation)
      * allowing a reset identity to become zero. */
     return generation == 0u || generation == UINT64_MAX
         ? 1u : generation + 1u;
-}
-
-static int fcch_physical_source(uint8_t source)
-{
-    return source == COBBA_RF_SAMPLE_SOURCE_FIFO ||
-           source == COBBA_RF_SAMPLE_SOURCE_CAPTURE;
 }
 
 void fcch_holdover_clear(CobbaRadioFcchSignal *signal)
@@ -311,9 +243,7 @@ static void fcch_counter_bump(CobbaRadioFcchSignal *signal)
         ++signal->counter_epoch;
 }
 
-static void fcch_full_invalidate(
-    CobbaRadioFcchSignal *signal, const char *reason,
-    const CobbaRfFcchTraceCoordinate *coordinate);
+static void fcch_full_invalidate(CobbaRadioFcchSignal *signal);
 
 /* Validate producer metadata against the retained physical source floor.
  * `span_words` is one for a consumed P27 word and 32 for a producer block;
@@ -323,8 +253,7 @@ static void fcch_full_invalidate(
 int fcch_holdover_source_metadata_valid(
     CobbaRadioFcchSignal *signal, uint8_t source, uint16_t source_arfcn,
     uint64_t source_qs, uint64_t owner_epoch, uint32_t counter_epoch,
-    unsigned span_words, const char *reason,
-    const CobbaRfFcchTraceCoordinate *coordinate)
+    unsigned span_words)
 {
     if (!signal || !signal->holdover_valid)
         return 0;
@@ -340,7 +269,7 @@ int fcch_holdover_source_metadata_valid(
         source != signal->holdover_source ||
         signal->holdover_last_source_qs == UINT64_MAX ||
         source_qs <= signal->holdover_last_source_qs) {
-        fcch_full_invalidate(signal, reason, coordinate);
+        fcch_full_invalidate(signal);
         return 0;
     }
     return 1;
@@ -402,15 +331,14 @@ static void fcch_holdover_capture(CobbaRadioFcchSignal *signal)
  * source has rebound/rolled back.  The caller retires all active evidence on
  * the latter path; no stale lattice is allowed to cross it. */
 static int fcch_holdover_observe(
-    CobbaRadioFcchSignal *signal, const CobbaRfSampleResult *sample,
-    const CobbaRfFcchTraceCoordinate *coordinate)
+    CobbaRadioFcchSignal *signal, const CobbaRfSampleResult *sample)
 {
     if (!signal || !sample || !signal->holdover_valid)
         return 1;
     if (!fcch_holdover_source_metadata_valid(
             signal, (uint8_t)sample->source, sample->source_arfcn,
             sample->source_qs, signal->owner_epoch, signal->counter_epoch,
-            1u, "holdover-source-rebind", coordinate)) {
+            1u)) {
         return 0;
     }
     signal->holdover_last_source_qs = sample->source_qs;
@@ -422,14 +350,10 @@ static int fcch_holdover_observe(
 /* A delivery gap is not an acquisition-lifetime boundary.  Throw away only
  * the half-pair/continuity and pure detector accumulation; an accepted
  * candidate or lattice remains evidence for the next clean physical run. */
-static void fcch_run_reset(
-    CobbaRadioFcchSignal *signal, const char *reason,
-    const CobbaRfFcchTraceCoordinate *coordinate)
+static void fcch_run_reset(CobbaRadioFcchSignal *signal)
 {
     if (!signal)
         return;
-    fcch_phase_trace_signal(DSP54_FCCH_PHASE_TRACE_DETECTOR_RESET,
-                            signal, 0, 0, reason, coordinate, 0u, 0u);
     if (signal->detector_ready)
         gsm_radio_fcch_detector_reset(&signal->detector);
     fcch_pending_clear(signal);
@@ -440,31 +364,18 @@ static void fcch_run_reset(
 /* Explicit rebind/rollback boundary.  Only this path retires the accepted
  * candidate and lattice, and advances the stable stream epoch used by the
  * phase query. */
-static void fcch_full_invalidate(CobbaRadioFcchSignal *signal,
-                                 const char *reason,
-                                 const CobbaRfFcchTraceCoordinate *coordinate)
+static void fcch_full_invalidate(CobbaRadioFcchSignal *signal)
 {
     if (!signal)
         return;
-    if (signal->anchor_valid)
-        fcch_phase_trace_signal(DSP54_FCCH_PHASE_TRACE_ANCHOR_INVALIDATED,
-                                signal, 0, 1, reason, coordinate, 0u, 0u);
-    fcch_phase_trace_signal(DSP54_FCCH_PHASE_TRACE_DETECTOR_RESET,
-                            signal, 0, 0, reason, coordinate, 0u, 0u);
-    if (signal->detector_ready)
-        gsm_radio_fcch_detector_reset(&signal->detector);
+    fcch_run_reset(signal);
     fcch_counter_bump(signal);
-    fcch_pending_clear(signal);
-    fcch_last_sample_clear(signal);
     fcch_candidate_clear(signal);
-    fcch_conflict_clear(signal);
     fcch_anchor_clear(signal);
     fcch_holdover_clear(signal);
 }
 
-void cobba_rf_fcch_reset_at(
-    CobbaRadioAcquisition *acquisition,
-    const CobbaRfFcchTraceCoordinate *coordinate)
+void cobba_rf_fcch_reset(CobbaRadioAcquisition *acquisition)
 {
     CobbaRadioFcchSignal *signal;
     uint64_t owner_epoch;
@@ -473,29 +384,15 @@ void cobba_rf_fcch_reset_at(
 
     if (!acquisition)
         return;
-    dsp54_rf_signal_join_fcch_phase_trace_prepare();
     reset_generation = fcch_reset_generation_next(
         acquisition->fcch_reset_generation);
     signal = &acquisition->fcch_signal;
-    owner_epoch = signal->owner_epoch;
-    if (owner_epoch == UINT64_MAX || owner_epoch == 0u)
-        owner_epoch = 1u;
-    else
-        ++owner_epoch;
+    owner_epoch = fcch_reset_generation_next(signal->owner_epoch);
     stream_epoch = signal->counter_epoch;
     if (stream_epoch == 0u || stream_epoch == UINT32_MAX)
         stream_epoch = 1u;
     else
         ++stream_epoch;
-    if (signal->anchor_valid)
-        fcch_phase_trace_signal(DSP54_FCCH_PHASE_TRACE_ANCHOR_INVALIDATED,
-                                signal, 0, 1, "acquisition-reset",
-                                coordinate, reset_generation, 0u);
-    fcch_phase_trace_signal(DSP54_FCCH_PHASE_TRACE_DETECTOR_RESET,
-                            signal, 0,
-                            signal->anchor_valid || signal->candidate_valid,
-                            "acquisition-reset", coordinate,
-                            reset_generation, 0u);
     memset(signal, 0, sizeof *signal);
     memset(&acquisition->physical_consumption, 0,
            sizeof acquisition->physical_consumption);
@@ -513,76 +410,22 @@ void cobba_rf_fcch_reset_at(
     signal->detector_ready = 1u;
 }
 
-void cobba_rf_fcch_tune_reset_at(
-    CobbaRadioAcquisition *acquisition,
-    const CobbaRfFcchTraceCoordinate *coordinate)
+void gsm_radio_fcch_tune_reset(CobbaRadioAcquisition *acquisition)
 {
-    CobbaRadioFcchSignal *signal;
-    CobbaRadioFcchSignal previous;
-    uint64_t owner_epoch;
-    uint32_t stream_epoch;
-    uint64_t reset_generation;
-
     if (!acquisition)
         return;
-    dsp54_rf_signal_join_fcch_phase_trace_prepare();
-    reset_generation = fcch_reset_generation_next(
-        acquisition->fcch_reset_generation);
-    signal = &acquisition->fcch_signal;
+    CobbaRadioFcchSignal *signal = &acquisition->fcch_signal;
 
     /* Capture the confirmed lattice before retiring the active detector.
      * If this run already carried a held lattice, a conflicting new period
      * is cleared by fcch_holdover_capture rather than silently overwritten. */
     fcch_holdover_capture(signal);
-    previous = *signal;
-    owner_epoch = signal->owner_epoch;
-    if (owner_epoch == UINT64_MAX) {
-        /* Do not let an owner identity wrap and reuse a held lattice. */
-        fcch_holdover_clear(&previous);
-        owner_epoch = 1u;
-    } else if (owner_epoch == 0u) {
-        owner_epoch = 1u;
-    } else {
-        ++owner_epoch;
-    }
-    stream_epoch = signal->counter_epoch;
-    if (stream_epoch == UINT32_MAX) {
-        /* The lattice epoch is part of the evidence identity; wrapping it is
-         * a source discontinuity, not a valid retune continuation. */
-        fcch_holdover_clear(&previous);
-        stream_epoch = 1u;
-    } else if (stream_epoch == 0u) {
-        stream_epoch = 1u;
-    } else {
-        ++stream_epoch;
-    }
-    if (signal->anchor_valid)
-        fcch_phase_trace_signal(DSP54_FCCH_PHASE_TRACE_ANCHOR_INVALIDATED,
-                                signal, 0, 1, "tune-reset", coordinate,
-                                reset_generation, 0u);
-    fcch_phase_trace_signal(DSP54_FCCH_PHASE_TRACE_DETECTOR_RESET,
-                            signal, 0,
-                            signal->anchor_valid || signal->candidate_valid,
-                            "tune-reset", coordinate, reset_generation, 0u);
-    memset(signal, 0, sizeof *signal);
-    memset(&acquisition->physical_consumption, 0,
-           sizeof acquisition->physical_consumption);
-    acquisition->fcch_reset_generation = reset_generation;
-    signal->owner_epoch = owner_epoch;
-    signal->counter_epoch = stream_epoch;
-    signal->anchor_arfcn = 0xFFFFu;
-    signal->pending_arfcn = 0xFFFFu;
-    signal->last_sample_arfcn = 0xFFFFu;
-    signal->candidate_arfcn = 0xFFFFu;
-    signal->holdover_arfcn = 0xFFFFu;
-    signal->pending_lane = '-';
-    signal->last_sample_lane = '-';
-    gsm_radio_fcch_detector_init(&signal->detector, &g_fcch_config);
-    signal->detector_ready = 1u;
-
-    /* Holdover is host acquisition evidence, not an active epoch.  Copy only
-     * its fields across the reset; all current P03/counter/run state stays
-     * freshly initialized. */
+    /* Epoch reuse retires holdover. The reset also clears validation,
+     * so a fresh physical sample is required even on a same-channel return. */
+    const CobbaRadioFcchSignal previous = *signal;
+    cobba_rf_fcch_reset(acquisition);
+    if (previous.owner_epoch == UINT64_MAX || previous.counter_epoch == UINT32_MAX)
+        return;
     signal->holdover_anchor_qs = previous.holdover_anchor_qs;
     signal->holdover_period_qs = previous.holdover_period_qs;
     signal->holdover_phase_residual_q4 = previous.holdover_phase_residual_q4;
@@ -592,29 +435,7 @@ void cobba_rf_fcch_tune_reset_at(
     signal->holdover_lattice_epoch = previous.holdover_lattice_epoch;
     signal->holdover_last_source_qs = previous.holdover_last_source_qs;
     signal->holdover_source = previous.holdover_source;
-    /* The held lattice must be revalidated by a physical sample in this new
-     * owner/counter lifetime; never carry validation across a tune reset. */
-    signal->holdover_validation_owner_epoch = 0u;
-    signal->holdover_validation_counter_epoch = 0u;
     signal->holdover_valid = previous.holdover_valid;
-}
-
-void gsm_radio_fcch_tune_reset(CobbaRadioAcquisition *acquisition,
-                               uint64_t host_cycle, uint64_t air_qs)
-{
-    CobbaRfFcchTraceCoordinate coordinate = {
-        .host_cycle = host_cycle,
-        .mono_cycles = host_cycle,
-        .dsp_steps = 0u,
-        .air_qs = air_qs,
-    };
-
-    cobba_rf_fcch_tune_reset_at(acquisition, &coordinate);
-}
-
-void cobba_rf_fcch_reset(CobbaRadioAcquisition *acquisition)
-{
-    cobba_rf_fcch_reset_at(acquisition, NULL);
 }
 
 static int fcch_candidate_matches(const CobbaRadioFcchSignal *signal,
@@ -644,8 +465,7 @@ static void fcch_candidate_store(CobbaRadioFcchSignal *signal,
                                  uint32_t capture_epoch,
                                  uint32_t fifo_generation,
                                  uint16_t arfcn,
-                                 uint8_t source,
-                                 const CobbaRfFcchTraceCoordinate *coordinate)
+                                 uint8_t source)
 {
     signal->candidate_qs = observation->first_air_qs;
     signal->candidate_phase_residual_q4 = observation->phase_residual_q4;
@@ -659,10 +479,6 @@ static void fcch_candidate_store(CobbaRadioFcchSignal *signal,
     signal->candidate_counter_epoch = signal->counter_epoch;
     signal->candidate_source = source;
     signal->candidate_valid = 1u;
-    fcch_phase_trace_signal(DSP54_FCCH_PHASE_TRACE_CANDIDATE,
-                            signal, 1, 1, "detector-candidate", coordinate,
-                            acquisition->fcch_reset_generation,
-                            fifo_generation);
 }
 
 static void fcch_conflict_store(
@@ -687,10 +503,8 @@ static void fcch_conflict_store(
 static void fcch_anchor_store(
     CobbaRadioFcchSignal *signal,
     const GsmRadioFcchObservation *observation, uint32_t capture_epoch,
-    uint64_t detector_generation, uint32_t fifo_generation,
     uint16_t arfcn, uint8_t source, int64_t residual_qs,
-    uint64_t period_qs, const char *reason,
-    const CobbaRfFcchTraceCoordinate *coordinate)
+    uint64_t period_qs)
 {
     signal->anchor_qs = observation->first_air_qs;
     signal->anchor_phase_residual_q4 = observation->phase_residual_q4;
@@ -704,10 +518,6 @@ static void fcch_anchor_store(
     signal->anchor_source = source;
     signal->lattice_period_qs = period_qs;
     signal->anchor_valid = 1u;
-    fcch_phase_trace_signal(DSP54_FCCH_PHASE_TRACE_ANCHOR_PUBLISHED,
-                            signal, 0, 1, reason, coordinate,
-                            detector_generation,
-                            fifo_generation);
 }
 
 /* If a confirmed new period was observed while a tuner holdover existed, the
@@ -748,8 +558,7 @@ static void fcch_publish(CobbaRadioFcchSignal *signal,
                          uint32_t capture_epoch,
                          uint32_t fifo_generation,
                          uint16_t arfcn,
-                         uint8_t source,
-                         const CobbaRfFcchTraceCoordinate *coordinate)
+                         uint8_t source)
 {
     int64_t positional_residual;
     uint64_t period;
@@ -766,13 +575,10 @@ static void fcch_publish(CobbaRadioFcchSignal *signal,
             signal, observation->first_air_qs, positional_residual,
             arfcn, source, &period)) {
         fcch_conflict_clear(signal);
-        fcch_anchor_store(signal, observation, capture_epoch,
-                          acquisition->fcch_reset_generation,
-                          fifo_generation, arfcn, source,
-                          positional_residual, period, "trusted-lattice",
-                          coordinate);
+        fcch_anchor_store(signal, observation, capture_epoch, arfcn, source,
+                          positional_residual, period);
         fcch_candidate_store(signal, acquisition, observation, capture_epoch,
-                             fifo_generation, arfcn, source, coordinate);
+                             fifo_generation, arfcn, source);
         return;
     }
 
@@ -816,13 +622,10 @@ static void fcch_publish(CobbaRadioFcchSignal *signal,
                                 source, positional_residual, period);
             return;
         }
-        fcch_anchor_store(signal, observation, capture_epoch,
-                          acquisition->fcch_reset_generation,
-                          fifo_generation, arfcn, source,
-                          positional_residual, period,
-                          "period-change-confirmed", coordinate);
+        fcch_anchor_store(signal, observation, capture_epoch, arfcn, source,
+                          positional_residual, period);
         fcch_candidate_store(signal, acquisition, observation, capture_epoch,
-                             fifo_generation, arfcn, source, coordinate);
+                             fifo_generation, arfcn, source);
         fcch_conflict_clear(signal);
         fcch_holdover_replace_from_anchor(signal);
         return;
@@ -833,34 +636,25 @@ static void fcch_publish(CobbaRadioFcchSignal *signal,
     if (!fcch_candidate_matches(signal, arfcn, source) ||
         signal->candidate_residual_qs != positional_residual ||
         observation->first_air_qs <= signal->candidate_qs) {
-        if (signal->anchor_valid)
-            fcch_phase_trace_signal(
-                DSP54_FCCH_PHASE_TRACE_ANCHOR_INVALIDATED, signal, 0, 1,
-                "candidate-reseed", coordinate,
-                acquisition->fcch_reset_generation, fifo_generation);
         fcch_anchor_clear(signal);
         fcch_conflict_clear(signal);
         fcch_candidate_store(signal, acquisition, observation, capture_epoch,
-                             fifo_generation, arfcn, source, coordinate);
+                             fifo_generation, arfcn, source);
         return;
     }
 
     period = observation->first_air_qs - signal->candidate_qs;
-    fcch_anchor_store(signal, observation, capture_epoch,
-                      acquisition->fcch_reset_generation,
-                      fifo_generation, arfcn, source,
-                      positional_residual, period, "two-anchor-lattice",
-                      coordinate);
+    fcch_anchor_store(signal, observation, capture_epoch, arfcn, source,
+                      positional_residual, period);
     fcch_candidate_store(signal, acquisition, observation, capture_epoch,
-                         fifo_generation, arfcn, source, coordinate);
+                         fifo_generation, arfcn, source);
 }
 
-void cobba_rf_fcch_feed_at(
+void cobba_rf_fcch_feed(
     CobbaRadioAcquisition *acquisition,
     const struct CobbaRfSampleResult *sample_arg,
     uint32_t current_capture_epoch,
-    uint32_t current_fifo_generation,
-    const CobbaRfFcchTraceCoordinate *coordinate)
+    uint32_t current_fifo_generation)
 {
     const CobbaRfSampleResult *sample = sample_arg;
     CobbaRadioFcchSignal *signal;
@@ -868,7 +662,6 @@ void cobba_rf_fcch_feed_at(
     GsmRadioFcchObservation observation;
     uint32_t capture_epoch;
     uint32_t fifo_generation;
-    CobbaRfFcchEligibilityReason eligibility_reason;
 
     if (!acquisition || !sample)
         return;
@@ -914,12 +707,8 @@ void cobba_rf_fcch_feed_at(
         }
     }
 
-    eligibility_reason = cobba_rf_fcch_sample_eligibility_reason(sample);
-    if (eligibility_reason != COBBA_RF_FCCH_ELIGIBILITY_NONE) {
-        fcch_eligibility_observe(signal, sample, current_capture_epoch,
-                                 current_fifo_generation,
-                                 eligibility_reason);
-        fcch_run_reset(signal, "sample-ineligible", coordinate);
+    if (!cobba_rf_fcch_sample_eligible(sample)) {
+        fcch_run_reset(signal);
         return;
     }
     if (!signal->counters_valid) {
@@ -935,16 +724,16 @@ void cobba_rf_fcch_feed_at(
         signal->seen_fifo_dropped = sample->fifo_dropped;
         signal->seen_fifo_underruns = sample->fifo_underruns;
         if (counter_rebind)
-            fcch_full_invalidate(signal, "counter-rebind", coordinate);
+            fcch_full_invalidate(signal);
         else
-            fcch_run_reset(signal, "fifo-counter-change", coordinate);
+            fcch_run_reset(signal);
         return;
     }
 
     /* A retune may have left a confirmed lattice while the active detector
      * is empty.  Advance its physical-source floor before any new detector
      * pairing; a source/type change or qS rollback retires it immediately. */
-    (void)fcch_holdover_observe(signal, sample, coordinate);
+    (void)fcch_holdover_observe(signal, sample);
 
     capture_epoch = sample->capture_epoch
                   ? sample->capture_epoch : current_capture_epoch;
@@ -952,7 +741,7 @@ void cobba_rf_fcch_feed_at(
                     ? sample->source_block : current_fifo_generation;
     if (!signal->last_sample_valid &&
         fcch_preserved_state_rebind(signal, sample))
-        fcch_full_invalidate(signal, "physical-rebind", coordinate);
+        fcch_full_invalidate(signal);
     if (signal->last_sample_valid) {
         FcchSampleRelation relation = fcch_sample_relation(
             signal->last_sample_qs, signal->last_sample_arfcn,
@@ -961,9 +750,9 @@ void cobba_rf_fcch_feed_at(
             sample, capture_epoch, fifo_generation);
 
         if (relation == FCCH_SAMPLE_FULL_REBIND)
-            fcch_full_invalidate(signal, "source-rebind", coordinate);
+            fcch_full_invalidate(signal);
         else if (relation == FCCH_SAMPLE_RUN_GAP)
-            fcch_run_reset(signal, "source-discontinuity", coordinate);
+            fcch_run_reset(signal);
         if (relation != FCCH_SAMPLE_CONTIGUOUS) {
             /* The eligible word starts a fresh physical run; it must not be
              * paired with a word before the gap or rollback. */
@@ -986,9 +775,9 @@ void cobba_rf_fcch_feed_at(
             capture_epoch, fifo_generation);
 
         if (relation == FCCH_SAMPLE_FULL_REBIND)
-            fcch_full_invalidate(signal, "pair-rebind", coordinate);
+            fcch_full_invalidate(signal);
         else if (relation == FCCH_SAMPLE_RUN_GAP)
-            fcch_run_reset(signal, "pair-discontinuity", coordinate);
+            fcch_run_reset(signal);
         if (relation != FCCH_SAMPLE_CONTIGUOUS) {
             fcch_pending_store(signal, sample, capture_epoch, fifo_generation);
             fcch_last_sample_store(signal, sample, capture_epoch,
@@ -1013,22 +802,13 @@ void cobba_rf_fcch_feed_at(
                                      &detector_sample, &observation)) {
         fcch_publish(signal, acquisition, &observation, capture_epoch,
                      fifo_generation, sample->source_arfcn,
-                     (uint8_t)sample->source, coordinate);
+                     (uint8_t)sample->source);
         /* Keep the detector reported latch set for this continuous tone
          * episode, matching the passive observer.  Subsequent phase-valid
          * windows are ignored; the detector's own phase-break path clears
          * reported and seeds the next physical episode.  No GSM period or
          * model/ROM timing is used to re-arm it. */
     }
-}
-
-void cobba_rf_fcch_feed(CobbaRadioAcquisition *acquisition,
-                        const struct CobbaRfSampleResult *sample,
-                        uint32_t current_capture_epoch,
-                        uint32_t current_fifo_generation)
-{
-    cobba_rf_fcch_feed_at(acquisition, sample, current_capture_epoch,
-                          current_fifo_generation, NULL);
 }
 
 uint32_t cobba_rf_fcch_stream_epoch(

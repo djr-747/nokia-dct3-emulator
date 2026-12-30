@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE_PATH = ROOT / "src/hw/cobba/cobba.c"
 HEADER_PATH = ROOT / "src/mad2/cobba.h"
+PORT_TRACE_PATH = ROOT / "src/harness/diagnostics/dsp54_port_trace.c"
 BRIDGE_DIR = ROOT / "src/dsp/c54x"
 EDGE_CONTRACT_PATH = ROOT / "src/dsp/c54x/dsp54_rf_edge_contract.h"
 
@@ -87,6 +88,7 @@ def main() -> int:
         state += source
         edge_contract = EDGE_CONTRACT_PATH.read_text(
             encoding="utf-8", errors="replace")
+        port_trace = PORT_TRACE_PATH.read_text(encoding="utf-8")
         bridge = "\n".join(path.read_text(encoding="utf-8")
                            for path in sorted(BRIDGE_DIR.glob("*.c")))
         definitions = bridge + "\n".join(path.read_text(encoding="utf-8")
@@ -97,14 +99,17 @@ def main() -> int:
 
     errors: list[str] = []
     try:
-        lazy = function_body(source, "void rf_lazy(GsmBtsState *bts,")
+        lazy = function_body(source, "void rf_lazy(CobbaRfOwner *owner)")
         sync = function_body(source, "void cobba_rf_sync_advance")
         sch = function_body(source, "void cobba_rf_align_sch")
         xcch = function_body(source, "void cobba_rf_align_next_xcch")
         align = function_body(
             source,
-            "static void cobba_rf_align_frame_at_lead(GsmBtsState *bts,",
+            "static void cobba_rf_align_frame_at_lead(CobbaRfOwner *owner,",
         )
+        settings = function_body(port_trace, "Dsp54PortLog dsp54_port_log_settings(")
+        init = function_body(bridge, "static int c54x_init_ctx(")
+        ledger = function_body(bridge, "static void rf_window_end_mode2(")
         sample = function_body(source, "uint16_t rf_generate_sample")
         incoherent = function_body(
             source, "int cobba_rf_receiver_incoherent"
@@ -193,13 +198,12 @@ def main() -> int:
             "handset->synth_arfcn != bts->cfg.arfcn" not in incoherent):
         errors.append("sample path lacks the frozen-BTS versus synth-channel discriminator")
     if not re.search(
-        r"int incoherent_offchannel\s*=\s*(?:[^\n;]*\?\s*0\s*:\s*"
-        r"|!rx_on_cell_fallback\s*&&\s*!on_scan_cell\s*&&\s*)?"
-        r"cobba_rf_receiver_incoherent\(handset,\s*bts\)\s*;",
+        r"int incoherent_offchannel\s*=\s*!rx_on_cell_fallback\s*&&\s*!on_scan_cell\s*&&\s*"
+        r"\(\s*tune_arfcn\s*==\s*COBBA_RF_ARFCN_UNTUNED\s*\|\|\s*"
+        r"cobba_rf_receiver_incoherent\(handset,\s*bts\)\s*\)\s*;",
         sample,
-        re.DOTALL,
     ):
-        errors.append("sample path does not consume the receiver incoherence helper")
+        errors.append("sample path lost the untuned or incoherent receiver gate")
     if "COBBA_RF_ARFCN_UNTUNED" not in incoherent:
         errors.append("incoherence helper does not recognize explicit untuned state")
     if ("incoherent_offchannel" not in sample or
@@ -335,10 +339,17 @@ def main() -> int:
             "cobba_rf_fcch_relative_sch_capture_qs" in bridge or
             "cobba_rf_ctsi_oracle_enabled" in bridge):
         errors.append("bridge behavior still reaches a host RF/SCH timing oracle")
-    if "DSP54_RF_WINDOWTRACE" not in bridge or "WINDOW-MODE2" not in bridge:
-        errors.append("port-3-scoped transport ledger is missing")
-    if "rf_window_mode2_valid" not in bridge or "mode2_valid_words" not in bridge \
-            or "expected_words=736" not in bridge:
+    # Parse once in the harness and use the policy of this bridge instance.
+    if ('.rf_windowtrace = nonzero(getenv("DSP54_RF_WINDOWTRACE"))' not in settings
+            or "DSP54_RF_WINDOWTRACE" in definitions):
+        errors.append("RF window trace setting must be owned by the host port policy")
+    if ("c->trace.policy.ports = dsp54_port_log_settings();" not in init
+            or "#define g_rf_windowtrace (g_bc->trace.policy.ports.rf_windowtrace)" not in definitions):
+        errors.append("bridge does not bind the RF window trace policy")
+    if not re.search(r'if\s*\(g_rf_windowtrace\)\s*fprintf\(stderr,\s*"\[rf\] WINDOW-MODE2 ', ledger):
+        errors.append("port-3-scoped transport ledger is missing or unguarded")
+    if ("rf_window_mode2_valid" not in bridge or "mode2_valid_words" not in ledger
+            or "expected_words=736" not in ledger):
         errors.append("transport ledger does not isolate the 23x32 semantic mode-2 window")
     if "cobba_rf_set_rx_enabled" not in bridge or "rf_window_note_read" not in bridge:
         errors.append("receiver-enable/read provenance is not bridged")
@@ -352,7 +363,7 @@ def main() -> int:
     # Environment parsing is confined to rf_lazy; the sample path must remain
     # integer-only once the run has started.
     for match in re.finditer(r'getenv\("', source):
-        if match.start() >= source.find("void rf_lazy(GsmBtsState *bts,") and match.start() < source.find("}\n\nint cobba_rf_enabled"):
+        if match.start() >= source.find("void rf_lazy(CobbaRfOwner *owner)") and match.start() < source.find("}\n\nint cobba_rf_enabled"):
             continue
         # The source has no other RF lazy helper.  Keep this conservative so a
         # future knob cannot accidentally land in rf_generate_sample().

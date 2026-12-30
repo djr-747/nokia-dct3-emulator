@@ -107,6 +107,18 @@ void observation_request_resolve(ObservationRequest *request)
         request->mask |= (ObservationMask)1u << OBS_FEATURE_REPLAY;
     if (knob_any_on(k_checkpoint))
         request->mask |= (ObservationMask)1u << OBS_FEATURE_CHECKPOINT;
+    if (knob_on("DSPIF_LOG"))
+        request->mask |= (ObservationMask)1u << OBS_FEATURE_DSPIF_LOG;
+    /* The interface audit tests presence and the comm trace parses a level. */
+    const char *comm = getenv("DSP54_COMMLOG");
+    if ((comm && atoi(comm)) || getenv("DSP54_DSPIFAUDIT") || getenv("DSP54_CELLWATCH"))
+        request->mask |= (ObservationMask)1u << OBS_FEATURE_DSP_BUS;
+    if (knob_on("MMIOAUDIT"))
+        request->mask |= (ObservationMask)1u << OBS_FEATURE_MMIO_AUDIT;
+    if (knob_on("CCONT_WRITE_COUNTS"))
+        request->mask |= (ObservationMask)1u << OBS_FEATURE_CCONT_WRITES;
+    if (knob_on("CCLOG"))
+        request->mask |= (ObservationMask)1u << OBS_FEATURE_CCONT;
     if (knob_any_on(k_iohist))
         request->mask |= (ObservationMask)1u << OBS_FEATURE_IOHIST;
     if (knob_any_on(k_regcensus))

@@ -12,6 +12,15 @@ enum {
     DSP54_ACCIF_P1_SERIAL = DSP54_ACCIF_P1_TX | DSP54_ACCIF_P1_RX,
     DSP54_ACCIF_TX_PORT = 0x34u,
     DSP54_ACCIF_RX_PORT = 0x35u,
+    DSP54_ACCIF_GENOUT = 0x0cu,
+    DSP54_ACCIF_IRON = 0x0008u,
+    DSP54_ACCIF_PINS = 0x1cu,
+    DSP54_ACCIF_IRONX = 0x0200u,
+    DSP54_ACCIF_CONTROL = 0x36u,
+    DSP54_ACCIF_SIR = 0x0020u,
+    DSP54_ACCIF_TX_OCTET = 0x0100u,
+    DSP54_ACCIF_TX_IDLE = 0x1000u,
+    DSP54_ACCIF_MODE_MASK = 0x01ffu,
 };
 
 /* The observed FBUS mode transfers two characters per DSP data access.
@@ -101,12 +110,40 @@ typedef struct Dsp54AccessoryPort {
     Dsp54Mu4Link link;
     Dsp54Mu4Controller controller;
     struct DspFbus *external;
+    uint16_t control;
+    bool ir_fitted, ir_shutdown;
+    struct DspIrda *infrared;
+    uint64_t tx_low_due;
+    uint8_t tx_low;
 } Dsp54AccessoryPort;
 
 uint64_t dsp54_mu4_rejoin_deadline(const struct DspFbus *bus);
 void dsp54_mu4_rejoin(Dsp54Mu4Controller *controller, struct DspFbus *bus,
                       uint64_t now, bool busy, uint32_t wire_delay);
-uint64_t dsp54_accessory_deadline(const Dsp54AccessoryPort *port);
+
+uint64_t dsp54_accessory_active_deadline(const Dsp54AccessoryPort *port);
+uint64_t dsp54_accessory_idle_peer_deadline(const Dsp54AccessoryPort *port);
+
+/* A disconnected, idle interface has no clock edge to schedule. Inspect
+ * the shifters before the peer so detaching a cable cannot drop a byte
+ * already in flight. */
+static inline uint64_t dsp54_accessory_deadline(const Dsp54AccessoryPort *port)
+{
+    /* Keep the live IR receiver in the transfer path even when both
+     * shifters are idle. A peer can supply the next octet at any grant. */
+    if (port->serial.tx_due | port->serial.rx_due | port->link.powerup_due |
+        port->link.keys.count | port->controller.count | (port->control & DSP54_ACCIF_SIR))
+        return dsp54_accessory_active_deadline(port);
+    if (port->external || port->controller.board || port->controller.ready)
+        return dsp54_accessory_idle_peer_deadline(port);
+    return UINT64_MAX;
+}
+
+struct Dsp54BridgeCtx;
+void dsp54_bridge_accif_start(struct Dsp54BridgeCtx *bridge);
+uint16_t dsp54_accessory_control_read(const Dsp54AccessoryPort *port);
+void dsp54_accessory_ir_shutdown(Dsp54AccessoryPort *port, bool shutdown);
+void dsp54_accessory_control_write(Dsp54AccessoryPort *port, uint16_t value);
 bool dsp54_accessory_read(Dsp54AccessoryPort *port, uint32_t baud, uint16_t *value);
 bool dsp54_accessory_write(Dsp54AccessoryPort *port, uint32_t baud, uint16_t value, uint64_t rtc);
 void dsp54_accessory_set_mask(Dsp54AccessoryPort *port, uint16_t mask);

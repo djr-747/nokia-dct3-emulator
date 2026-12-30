@@ -128,6 +128,7 @@
     </div>
 
     <details class="sim-tray" id="sim-tray"><summary>SIM cards</summary></details>
+    <details class="irda-tray" id="irda" hidden><summary>Infrared</summary></details>
 
     <!-- ============================ LOAD A JAVA GAME ============================ -->
     <!-- 3410 only: replaces the built-in MIDlet slot with a user-supplied J2ME game,
@@ -178,7 +179,7 @@
         <label><input type="checkbox" id="chk-sim" checked> SIM inserted</label>
         <label class="dev-range">
           Battery
-          <input type="range" id="sl-battery" min="384" max="704" step="8" value="704">
+          <input type="range" id="sl-battery" min="384" max="704" step="1" value="704">
           <span id="out-battery" class="val"></span>
         </label>
       </div>
@@ -280,6 +281,9 @@
         .then(function () { return load("../sim-cards.js?v=" + v); })
         .then(function () { return load("../mu4.js?v=" + v); })
         .then(function () { return load("../pcm.js?v=" + v); })
+        .then(function () { return load("../irda-port.js?v=" + v); })
+        .then(function () { return load("../irda-peer.js?v=" + v); })
+        .then(function () { return load("../irda-ui.js?v=" + v); })
         .then(function () { return load("main.js?v=" + v); })
         .catch(function (err) {
           // Fallback if main.js itself didn't load — wire the banner here so

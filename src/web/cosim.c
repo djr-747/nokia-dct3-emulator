@@ -21,23 +21,6 @@
 #include <string.h>
 #include <unistd.h>
 
-void web_cosim_set_serial(const uint8_t *serial) {
-    /* The ROM reads its serial from COBBA on first port access. Install the
-     * identity of the final flash/EEPROM image before the first instruction. */
-    if (serial) {
-        uint16_t reg5, reg6;
-        char value[8];
-        rom6_cobba_regs(serial, &reg5, &reg6);
-        snprintf(value, sizeof value, "0x%X", reg5);
-        setenv("DSP54_COBBA_REG5", value, 1);
-        snprintf(value, sizeof value, "0x%X", reg6);
-        setenv("DSP54_COBBA_REG6", value, 1);
-    } else {
-        unsetenv("DSP54_COBBA_REG5");
-        unsetenv("DSP54_COBBA_REG6");
-    }
-}
-
 Dsp54ImageResolveError web_radio_machine_init(Dct3Machine *machine,
                                               const ModelProfile *profile) {
 #ifdef DCT3_WEB_HLE
@@ -45,7 +28,6 @@ Dsp54ImageResolveError web_radio_machine_init(Dct3Machine *machine,
         return DSP54_IMAGE_RESOLVE_INVALID_BINDING;
 #endif
     const char *cold_boot = getenv("HLE_COLD_BOOT");
-    web_cosim_set_serial(NULL);
     if (cold_boot && strcmp(cold_boot, "1") == 0) {
         /* HLE v2 uses the physical RF path from its first receive event. */
         if (unsetenv("DSP54_COSIM") || setenv("DSP54_RFMODEL", "1", 1) ||
@@ -74,6 +56,16 @@ Dsp54ImageResolveError web_radio_machine_init(Dct3Machine *machine,
 
 static GsmLivePeer g_web_peer;
 static const Mad2 *web_handset;
+
+/* A location update belongs to one BTS epoch. A handset may keep the
+ * carrier in EEPROM when it powers off, then register again on boot. */
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_radio_registered(void)
+{
+    const GsmBtsState *bts = g_web_peer.ports.bts;
+    return g_web_peer.initialized && bts &&
+           gsm_bts_lu_accept_current(&bts->lu_accept, bts->epoch);
+}
 
 /* The browser mounts its saved card after creating the peer. Address a new
  * transaction to that card and keep the same target through any retries. */
@@ -226,7 +218,7 @@ const char *dct3_web_radio_status(void)
         bts->cfg.arfcn, bts->cfg.bsic, bts->cfg.cid, bts->cfg.lac,
         network, home, provider, gsm_bts_cbch_enabled(bts), !bts->cbch_disabled,
         air_qs_to_fn(now).fn, air_qs_to_tn(now).tn,
-        !!gsm_bts_lu_accept_current(&bts->lu_accept, bts->epoch),
+        dct3_web_radio_registered(),
         (unsigned)auth->enabled, auth->phase == GSM_BTS_AUTH_ACTIVE,
         auth->phase == GSM_BTS_AUTH_REJECTED,
         !!gsm_bts_cipher_key(bts, generation, frame, 1),
@@ -402,7 +394,7 @@ static void web_codec_frame(void *ctx, Dct3Machine *machine, uint64_t cycle,
 }
 #endif
 
-int web_peer_init(Dct3Machine *machine) {
+int web_peer_init(Dct3Machine *machine, const uint8_t replay_input[16]) {
     if (!web_bind_mu4(machine))
         return 0;
     /* Pick the mode once per boot. Never downgrade a failed challenge. */
@@ -413,11 +405,11 @@ int web_peer_init(Dct3Machine *machine) {
     if (mode && strcmp(mode, "A5/0") == 0) {
         *auth = (GsmBtsRegistrationAuth){0};
     } else {
-        uint8_t challenge[16];
+        uint8_t fresh[16];
         if ((mode && strcmp(mode, "A5/1") != 0) ||
-            getentropy(challenge, sizeof challenge) != 0)
+            (!replay_input && getentropy(fresh, sizeof fresh) != 0))
             return 0;
-        gsm_live_peer_test_auth(auth, challenge);
+        gsm_live_peer_test_auth(auth, replay_input ? replay_input : fresh);
     }
     GsmLivePeerConfig config = {0};
     GsmLivePeerRadioPort ports;

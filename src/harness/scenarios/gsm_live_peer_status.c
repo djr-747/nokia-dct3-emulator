@@ -2,40 +2,6 @@
 
 #include <string.h>
 
-static int unpack_number(char *dst, size_t cap, const uint8_t *raw,
-                         size_t raw_len)
-{
-    size_t at = 0u;
-    int international;
-
-    if (!dst || cap < 2u || !raw || raw_len < 2u ||
-        raw_len > 1u + GSM_SMS_MAX_ADDRESS_BYTES)
-        return 0;
-    international = (raw[0] & 0x70u) == 0x10u;
-    if (international) {
-        if (at + 1u >= cap)
-            return 0;
-        dst[at++] = '+';
-    }
-    for (size_t i = 1u; i < raw_len; ++i) {
-        uint8_t low = raw[i] & 0x0Fu;
-        uint8_t high = raw[i] >> 4;
-
-        if (low > 9u || at + 1u >= cap)
-            return 0;
-        dst[at++] = (char)('0' + low);
-        if (high == 0x0Fu)
-            break;
-        if (high > 9u || at + 1u >= cap)
-            return 0;
-        dst[at++] = (char)('0' + high);
-    }
-    if (!at || (international && at == 1u))
-        return 0;
-    dst[at] = '\0';
-    return 1;
-}
-
 const char *gsm_live_peer_progress_name(GsmLivePeerProgress progress)
 {
     static const char *const names[] = {
@@ -185,20 +151,13 @@ void gsm_live_peer_status(const GsmLivePeer *peer, GsmLivePeerStatus *status)
         status->physical_complete = status->protocol_complete &&
                                      !peer->mo_call.pending.pending;
     } else if (peer->state == GSM_LIVE_PEER_MO_SMS) {
-        uint8_t raw[1u + GSM_SMS_MAX_ADDRESS_BYTES];
-
         status->protocol_complete = gsm_mo_sms_adapter_protocol_complete(&peer->mo_sms);
         status->physical_complete = gsm_mo_sms_adapter_physical_complete(&peer->mo_sms);
         status->payload_valid = peer->mo_sms.sms.payload_valid;
         status->mo_sms_text_len = peer->mo_sms.sms.submit.ud_len;
-        if (peer->mo_sms.sms.submit.da_len <= GSM_SMS_MAX_ADDRESS_BYTES) {
-            raw[0] = peer->mo_sms.sms.submit.da_toa;
-            memcpy(raw + 1u, peer->mo_sms.sms.submit.da,
-                   peer->mo_sms.sms.submit.da_len);
-            (void)unpack_number(status->mo_sms_recipient,
-                                sizeof status->mo_sms_recipient, raw,
-                                peer->mo_sms.sms.submit.da_len + 1u);
-        }
+        (void)gsm_sms_submit_destination(&peer->mo_sms.sms.submit,
+                                         status->mo_sms_recipient,
+                                         sizeof status->mo_sms_recipient);
     }
     memcpy(status->caller_number, peer->caller_number,
            sizeof status->caller_number);

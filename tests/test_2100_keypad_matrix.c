@@ -62,9 +62,9 @@ int main(void) {
      * 0x2FE4A4 drives DIR=(1<<drive) + row_sig=~(1<<drive); specials on the
      * 0xE1 all-driven pass; 8850-class matrix IRQ source). */
     CHECK("family A", model_2100.keypad.family == KP_FAMILY_8210);
-    CHECK("dir-aware scan", model_2100.keypad.scan == KP_SCAN_DIR_AWARE);
+    CHECK("dir-aware scan", model_2100.keypad.scan == KP_SCAN_DIR_AWARE_ROW0);
     CHECK("matrix IRQ source", model_2100.keypad.uif_irq == 1);
-    CHECK("PWR special col bit1", model_2100.keypad.power_special_cols == 0x02);
+    CHECK("PWR special col bit4", model_2100.keypad.power_special_cols == 0x10);
 
     /* Every matrix line must land on a non-none firmware cell, with the
      * exact keycode the firmware will decode for it. */
@@ -126,7 +126,7 @@ int main(void) {
         int i, pwr_ok = 0, n = model_2100.keypad.n_lines;
         const KeyLine *ls = model_2100.keypad.lines;
         for (i = 0; i < n; i++)
-            if (ls[i].id == KK_PWR && ls[i].special == 0x02) pwr_ok = 1;
+            if (ls[i].id == KK_PWR && ls[i].special == 0x10) pwr_ok = 1;
         CHECK("PWR special-scan only", pwr_ok);
     }
 

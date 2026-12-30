@@ -93,9 +93,15 @@ static void single_issue_only(void)
     cpu.ar[2] = 0x200;
     assert(c54_run_until(&cpu, 3) == C54_STOP_UNMAPPED);
     assert(cpu.pc == 1 && cpu.repeat == 8 && cpu.ar[2] == 0x200);
+    /* A missing extension cannot publish a sample. The retry must
+     * see the issue inputs, including an updated BIO pin. */
+    assert(cpu.history[0].tag == 1 && !cpu.history[1].tag);
+    cpu.bio = 1;
     bus.fetch.count = 5;
     assert(c54_run_until(&cpu, 3) == C54_STOP_DEADLINE);
     assert(cpu.pc == 3 && !cpu.repeat && cpu.ar[2] == 0x201 && cpu.acc[0] == 3);
+    assert(cpu.history[1].tag == 2 && cpu.history[1].bio == 1);
+    assert(cpu.history[1].acc[0] == 0);
 
     for (unsigned taken = 0; taken < 2; ++taken) {
         code[1] = 0xf84d; /* BC 4, BEQ */

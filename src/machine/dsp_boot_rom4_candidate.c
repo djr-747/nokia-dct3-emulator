@@ -86,8 +86,8 @@ DspBootRadioAction dsp_boot_rom4_candidates_advance(DspBootRadio *radio, uint64_
         scan->deadline += ROM4_BCCH_SETUP_LEAD + OPEN_PHASE_RTC;
         action.op = DSP_BOOT_RADIO_ROM4_CAPTURE_SETUP;
         action.capture_port4 = 0x0834u;
-        action.effect = (Dsp54Rom6RxEffect){
-            .kind = DSP54_ROM6_RX_EFFECT_TUNE,
+        action.effect = (DspRadioRxEffect){
+            .kind = DSP_RADIO_RX_TUNE,
             .channel = scan->channels[scan->cursor],
         };
         break;
@@ -121,8 +121,8 @@ DspBootRadioAction dsp_boot_rom4_candidates_advance(DspBootRadio *radio, uint64_
         scan->deadline = rtc + REPORT_DELAY_RTC;
         radio->open = 0;
         action.op = DSP_BOOT_RADIO_CLOSE;
-        action.effect = (Dsp54Rom6RxEffect){
-            .kind = DSP54_ROM6_RX_EFFECT_TUNE,
+        action.effect = (DspRadioRxEffect){
+            .kind = DSP_RADIO_RX_TUNE,
             .channel = radio->rom4_fcch.channel,
         };
         break;

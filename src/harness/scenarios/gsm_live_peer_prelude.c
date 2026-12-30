@@ -1,6 +1,7 @@
 #include "harness/scenarios/gsm_live_peer_prelude.h"
 
 #include "gsm/l2/gsm_ua.h"
+#include "gsm/radio/clocks.h"
 
 #include <string.h>
 
@@ -130,16 +131,6 @@ int gsm_live_peer_mo_prelude_pending(const GsmLivePeer *peer)
              release->cfg_epoch == disc->cfg_epoch);
 }
 
-static int fn_strictly_after(uint32_t newer, uint32_t older)
-{
-    uint32_t delta;
-
-    if (newer >= GSM_UA_FN_MODULUS || older >= GSM_UA_FN_MODULUS)
-        return 0;
-    delta = (newer + GSM_UA_FN_MODULUS - older) % GSM_UA_FN_MODULUS;
-    return delta != 0u && delta < GSM_UA_FN_MODULUS / 2u;
-}
-
 static int sabm_is_causal(const CobbaRfP1Event *assignment,
                           const CobbaRfP1Event *event)
 {
@@ -158,7 +149,7 @@ static int sabm_is_causal(const CobbaRfP1Event *assignment,
     anchor_fn = assignment->delivery_fn < GSM_UA_FN_MODULUS &&
                 assignment->delivery_fn != 0u
                   ? assignment->delivery_fn : assignment->block_fn;
-    if (!fn_strictly_after(sabm_fn, anchor_fn))
+    if (!gsm_fn_strictly_after(sabm_fn, anchor_fn))
         return 0;
     if (assignment->timing_qs && event->timing_qs &&
         event->timing_qs <= assignment->timing_qs)

@@ -1,4 +1,5 @@
 #include "mad2/cobba.h"
+#include "models/model.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -75,6 +76,28 @@ static void read_zeros(CobbaRfState *st, uint16_t arfcn, unsigned n)
         assert(read_sample(st, arfcn) == 0u);
 }
 
+static void record_sample(void *opaque, const CobbaRfProducerDecision *event)
+{
+    *(uint16_t *)opaque = event->sample;
+}
+
+static int16_t read_iq_word(CobbaRfOwner *owner, int mode, unsigned component)
+{
+    /* Lane names describe the selected component before sign inversion. */
+    static const char *const order[] = {
+        "IQ", "QI", "IQ", "IQ", "IQ", "QI", "QI", "QI"
+    };
+    CobbaRfSampleObserverContext context;
+    uint16_t produced = 0;
+    cobba_rf_sample_observer_context_init(&context, NULL, NULL);
+    cobba_rf_sample_observer_set_producer(&context, record_sample, &produced);
+    CobbaRfSampleResult word = cobba_rf_sample_result(owner, 586u, &context);
+    assert(word.source == COBBA_RF_SAMPLE_SOURCE_DIRECT);
+    assert(word.lane == order[mode][component & 1u]);
+    assert(produced == word.value);
+    return (int16_t)word.value;
+}
+
 /* Hunt-phase tone presentation: the diagnostic IQ modes permute/sign the
  * (I,Q) axes of the port-0x27 tone serialization with the same mapping as
  * the SCH branch. Mode 0 is the historical even=I/odd=Q order. Negated
@@ -91,7 +114,7 @@ static void read_tone_window(CobbaRfState *st, int mode, int16_t *out)
     owner = cobba_rf_owner_from_state(st);
     cobba_rf_inject_fcch(&owner, 100000u, 0u);
     for (i = 0u; i < 32u; i++)
-        out[i] = (int16_t)read_sample(st, 586u);
+        out[i] = read_iq_word(&owner, mode, i);
 }
 
 static void check_tone_presentation(void)
@@ -164,12 +187,13 @@ static void check_tone_presentation(void)
 #define SCH_TS0_READS 625u
 #define SCH_LEGACY_WINDOW 592u
 
-static void read_sch_ts0(CobbaRfState *st, int q_set, int q, int16_t *out)
+static void read_sch_ts0(CobbaRfState *st, int q_set, unsigned q, int mode, int16_t *out)
 {
     unsigned i;
     CobbaRfOwner owner;
 
     fixture_rf(st);
+    st->radio.acquisition.iqmode = mode;
     st->handset.sch_burst_q_set = q_set;
     st->handset.sch_burst_q = q;
     owner = cobba_rf_owner_from_state(st);
@@ -180,7 +204,8 @@ static void read_sch_ts0(CobbaRfState *st, int q_set, int q, int16_t *out)
     assert(st->radio.last_burst == 'F');
     assert(!st->radio.acquisition.sch_capture_armed);
     for (i = 0u; i < SCH_TS0_READS; i++)
-        out[i] = (int16_t)read_sample(st, 586u);
+        out[i] = i >= q && i - q < SCH_LEGACY_WINDOW
+            ? read_iq_word(&owner, mode, i - q) : (int16_t)read_sample(st, 586u);
     assert(st->radio.last_burst == 'S');
 }
 
@@ -191,8 +216,8 @@ static void check_sch_placement_q(unsigned q)
     unsigned i;
     uint64_t e = 0u;
 
-    read_sch_ts0(&rf_dflt, 0, 0, dflt);
-    read_sch_ts0(&rf_q, 1, (int)q, cur);
+    read_sch_ts0(&rf_dflt, 0, 0u, 0, dflt);
+    read_sch_ts0(&rf_q, 1, q, 0, cur);
 
     /* Leading margin is exact-zero air, not the pre-lock tone refill. */
     for (i = 0u; i < q; i++)
@@ -216,10 +241,81 @@ static void check_sch_placement(void)
     /* ETS position and the proven post-sync origin. */
     check_sch_placement_q(44u);
     check_sch_placement_q(56u);
+    /* An odd diagnostic shift flips air parity relative to waveform
+     * parity. The sample and first-producer latch must still agree. */
+    check_sch_placement_q(1u);
+    int16_t samples[SCH_TS0_READS];
+    for (int mode = 1; mode < 8; ++mode)
+        read_sch_ts0(&g_struct_rf, 1, 1u, mode, samples);
+}
+
+static void check_sch_offset_limits(void)
+{
+    static const uint32_t gains[] = {0u, 1u, 32768u, UINT32_MAX};
+    CobbaRfState *st = &g_struct_rf;
+    for (unsigned n = 0; n < sizeof gains / sizeof *gains; ++n) {
+        fixture_rf(st);
+        st->bts_emit_qs = FCCH_FRAME_READS; /* start of the SCH frame */
+        st->radio.acquisition.sch_capture_armed = 1;
+        st->handset.schdc_i_set = st->handset.schdc_q_set = 1;
+        st->handset.schdc_i = INT32_MAX;
+        st->handset.schdc_q = INT32_MIN;
+        CobbaRfOwner owner = cobba_rf_owner_from_state(st);
+        cobba_rf_receiver_gain_set(&owner, gains[n]);
+        for (unsigned pos = 0; pos < SCH_LEGACY_WINDOW; ++pos) {
+            int16_t word = (int16_t)cobba_rf_sample(&owner, 586u);
+            assert(st->radio.last_burst == 'S');
+            int expected = pos & 1u ? INT16_MIN : INT16_MAX;
+            assert(word == (gains[n] ? expected : 0));
+        }
+    }
+}
+
+/* The DC measurement can precede the first synthesizer command. A live
+ * base station still advances in time while the handset hears only noise. */
+static void test_before_first_tune(void)
+{
+    CobbaRfState *st = &g_struct_rf;
+    ModelProfile profile = { .rf_synth_model = RF_SYNTH_NSK,
+                             .rf_adc_full_scale_dbm = -40 };
+    fixture_rf(st);
+    st->handset.chforce = -1;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(st);
+    /* The legacy lab source and explicit test channel remain selectable. */
+    assert(cobba_rf_sample_source_arfcn(&owner, UINT16_MAX) == 586u);
+    cobba_rf_apply_model_profile(st, &profile);
+    st->handset.chforce = 600;
+    assert(cobba_rf_sample_source_arfcn(&owner, 586u) == 600u);
+    st->handset.chforce = -1;
+    assert(cobba_rf_sample_source_arfcn(&owner, 586u) == COBBA_RF_ARFCN_UNTUNED);
+    assert(cobba_rf_sample_source_arfcn(&owner, UINT16_MAX) == COBBA_RF_ARFCN_UNTUNED);
+    st->bts.clock.qs = 32u;
+    cobba_rf_clock_block(&owner, UINT16_MAX, 32u);
+    assert(st->handset.synth_arfcn == UINT16_MAX);
+    assert(st->bts_emit_qs == 32u);
+    assert(st->handset.fifo_count == 32u);
+    unsigned nonzero = 0u;
+    for (unsigned i = 0; i < 32u; ++i) {
+        CobbaRfSampleResult word = cobba_rf_sample_result(&owner, 586u, NULL);
+        assert(word.source == COBBA_RF_SAMPLE_SOURCE_FIFO);
+        assert(word.source_arfcn == COBBA_RF_ARFCN_UNTUNED);
+        assert(word.source_qs == i);
+        int value = (int16_t)word.value;
+        assert(value >= -10 && value <= 10);  /* -110 dBm at -40 dBm full scale */
+        nonzero += value != 0;
+    }
+    assert(nonzero > 0u);
+    cobba_rf_receiver_tune(&owner, 586u);
+    assert(cobba_rf_sample_source_arfcn(&owner, 586u) == 586u);
+    st->bts.clock.qs += 32u;
+    cobba_rf_clock_block(&owner, 586u, 32u);
+    assert(read_energy(st, 586u, 32u) > 32u * 10u * 10u);
+    assert(cobba_rf_sample_source_arfcn(&owner, UINT16_MAX) == 586u);
 }
 
 int main(void)
 {
+    test_before_first_tune();
     /* Structured hold: 1 pure-tone read, then the 51-multiframe schedule. */
     fixture_rf(&g_struct_rf);
     CobbaRfOwner struct_owner = cobba_rf_owner_from_state(&g_struct_rf);
@@ -290,5 +386,6 @@ int main(void)
 
     check_tone_presentation();
     check_sch_placement();
+    check_sch_offset_limits();
     return 0;
 }

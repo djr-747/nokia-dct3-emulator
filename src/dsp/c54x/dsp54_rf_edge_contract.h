@@ -66,10 +66,9 @@ typedef struct Dsp54RfRachTxOrigin {
     uint64_t air_start_cycle;
 } Dsp54RfRachTxOrigin;
 
-/* The P0F compare release is the shared physical air-start edge.  PLUSSA's
- * DSP reports the request edge. The PA09 boards report the air edge.
- * ROM4's request-edge contract is also established for boards whose topology
- * remains unknown (6150). The verified ROM5 boards use HAGAR. */
+/* P0F release starts transmission. PLUSSA and the early SUMMA boards
+ * report the request. HAGAR and later SUMMA report the air edge.
+ * P09 receive timing has no bearing on which timestamp is reported. */
 static inline Dsp54RfRachTxOrigin dsp54_rf_rach_tx_origin(
     Dsp54RfProtocol protocol, int protocol_valid,
     Dsp54RfTopology topology, uint64_t request_cycle,
@@ -80,37 +79,33 @@ static inline Dsp54RfRachTxOrigin dsp54_rf_rach_tx_origin(
         DSP54_RF_RACH_REPORT_UNMODELED,
         0u
     };
+    const int early = topology == DSP54_RF_TOPOLOGY_UNKNOWN ||
+                      topology == DSP54_RF_TOPOLOGY_SUMMA_ROM4;
+    const int plussa = topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU;
+    const int hagar = topology == DSP54_RF_TOPOLOGY_HAGAR;
     if (!protocol_valid)
-        return origin;
-    if (topology == DSP54_RF_TOPOLOGY_UNKNOWN || topology == DSP54_RF_TOPOLOGY_SUMMA_ROM4) {
-        if (protocol != DSP54_RF_PROTOCOL_ROM4)
-            return origin;
-        origin.kind = DSP54_RF_RACH_TX_ORIGIN_RELEASE_EDGE;
-        origin.report_edge = DSP54_RF_RACH_REPORT_REQUEST_EDGE;
-        origin.air_start_cycle = release_cycle;
-        (void)request_cycle;
-        return origin;
-    }
-    if (topology != DSP54_RF_TOPOLOGY_PLUSSA_CRFU && !dsp54_rf_topology_has_pa09(topology))
-        return origin;
-    if (topology == DSP54_RF_TOPOLOGY_SUMMA_CRFU3 && protocol != DSP54_RF_PROTOCOL_ROM6)
-        return origin;
-    if (protocol == DSP54_RF_PROTOCOL_ROM5 && topology != DSP54_RF_TOPOLOGY_HAGAR)
         return origin;
     switch (protocol) {
     case DSP54_RF_PROTOCOL_ROM4:
+        if (!early && !plussa && !hagar)
+            return origin;
+        break;
     case DSP54_RF_PROTOCOL_ROM5:
+        if (!hagar)
+            return origin;
+        break;
     case DSP54_RF_PROTOCOL_ROM6:
-        origin.kind = DSP54_RF_RACH_TX_ORIGIN_RELEASE_EDGE;
-        origin.report_edge = topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU
-                           ? DSP54_RF_RACH_REPORT_REQUEST_EDGE
-                           : DSP54_RF_RACH_REPORT_AIR_EDGE;
-        origin.air_start_cycle = release_cycle;
-        (void)request_cycle;
+        if (!plussa && !hagar && topology != DSP54_RF_TOPOLOGY_SUMMA_CRFU3)
+            return origin;
         break;
     default:
-        break;
+        return origin;
     }
+    (void)request_cycle;
+    origin.kind = DSP54_RF_RACH_TX_ORIGIN_RELEASE_EDGE;
+    origin.report_edge = early || plussa ? DSP54_RF_RACH_REPORT_REQUEST_EDGE
+                                         : DSP54_RF_RACH_REPORT_AIR_EDGE;
+    origin.air_start_cycle = release_cycle;
     return origin;
 }
 

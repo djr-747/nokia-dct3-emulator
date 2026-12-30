@@ -66,6 +66,7 @@ static void test_profile_receive_window(void)
     profile.rf_topology = DSP54_RF_TOPOLOGY_PLUSSA_CRFU;
     cobba_rf_apply_model_profile(&state, &profile);
     assert(state.radio.legacy_rf_rx_window == 1u);
+    assert(state.radio.rf_offchannel_noise == 1u);
     owner = cobba_rf_owner_from_state(&state);
     cobba_rf_clock_block(&owner, 1u, 0u);
     assert(state.observer.fs_dbm == -40);
@@ -75,8 +76,11 @@ static void test_profile_receive_window(void)
     profile.rf_adc_full_scale_dbm = -16;
     cobba_rf_apply_model_profile(&state, &profile);
     assert(state.radio.legacy_rf_rx_window == 0u);
+    assert(state.radio.rf_offchannel_noise == 1u);
     cobba_rf_clock_block(&owner, 586u, 0u);
     assert(state.observer.fs_dbm == -16);
+    cobba_rf_apply_model_profile(&state, NULL);
+    assert(state.radio.rf_offchannel_noise == 0u);
 
     assert(setenv("DSP54_RF_FS", "-28", 1) == 0);
     cobba_rf_state_init(&state);
@@ -198,13 +202,13 @@ static void restore_env_value(const char *name, SavedEnvValue *saved)
 }
 
 static void fixture_air_clock_profile(CobbaRfState *st, int continuous_setting,
-                                        uint8_t offchannel_noise)
+                                      int profiled)
 {
     CobbaRfOwner owner;
+    const ModelProfile profile = { .rf_topology = DSP54_RF_TOPOLOGY_HAGAR };
 
     cobba_rf_state_init(st);
-    /* Profile projection (cobba_rf_apply_model_profile in production). */
-    st->radio.rf_offchannel_noise = offchannel_noise;
+    cobba_rf_apply_model_profile(st, profiled ? &profile : NULL);
     st->bts.frozen = 1;
     st->bts.epoch = 7u;
     st->bts.cfg.arfcn = 586u;
@@ -429,8 +433,8 @@ static void test_configured_c0_idle_fill(void)
     assert(no_match_fcch < fill_energy / 100u);
     assert(no_match_bcch < fill_energy / 100u);
 
-    /* Legacy PLUSSA/CRFU has no continuous-carrier fallback at this C0
-     * position, while HAGAR retains its existing behavior at either lock. */
+    /* C0 carries the same idle burst independent of receiver window
+     * offset and lock. Only the transmitter's idle-fill switch mutes it. */
     fixture_air_clock(&plus_unlocked, 1);
     fixture_air_clock(&plus_locked, 1);
     fixture_air_clock(&hagar_unlocked, 1);
@@ -440,13 +444,17 @@ static void test_configured_c0_idle_fill(void)
     plus_unlocked.bts_locked = 0u;
     hagar_unlocked.bts_locked = 0u;
     assert(collect_air_window(&plus_unlocked, 853u, 2958u, 586u,
-                              plus_unlocked_wave) == 0u);
+                              plus_unlocked_wave) != 0u);
     assert(collect_air_window(&plus_locked, 853u, 2958u, 586u,
-                              plus_locked_wave) == 0u);
+                              plus_locked_wave) != 0u);
     assert(collect_air_window(&hagar_unlocked, 853u, 2958u, 586u,
                               hagar_unlocked_wave) != 0u);
     assert(collect_air_window(&hagar_locked, 853u, 2958u, 586u,
                               hagar_locked_wave) != 0u);
+    assert(memcmp(plus_locked_wave, hagar_locked_wave, sizeof plus_locked_wave) == 0);
+    assert(memcmp(plus_unlocked_wave, hagar_unlocked_wave, sizeof plus_unlocked_wave) == 0);
+    plus_unlocked.handset.continuous_carrier = 0;
+    assert(collect_air_window(&plus_unlocked, 853u, 2958u, 586u, plus_unlocked_wave) == 0u);
     assert(memcmp(hagar_locked_wave, hagar_unlocked_wave,
                   sizeof hagar_locked_wave) == 0);
 
@@ -1306,10 +1314,8 @@ static void test_diagnostic_window_snapshot_and_reset(void)
  * the frozen configured carrier hears incoherent noise, never exact zeros.
  * Exact-zero dwells corrupt the ROM-4 scan calibration (flat neighbor slots,
  * rejected SCH, then a neighbor-excursion park with no return tune);
- * coherent leakage would fabricate phantom neighbors instead. The default
- * is profile-owned (rf_offchannel_noise: 3210 needs noise, sibling ROM4s
- * keep the exact-zero floor). A never-programmed front end and
- * dedicated-window sampling keep their legacy contracts either way. */
+ * coherent leakage would fabricate phantom neighbors instead. Verify
+ * carrier fill and receiver noise separately, including before lock. */
 static void test_offcarrier_default_is_incoherent_noise(void)
 {
     SavedEnvValue saved_disc = save_env_value("DSP54_RF_SYNTHDISC");
@@ -1325,16 +1331,14 @@ static void test_offcarrier_default_is_incoherent_noise(void)
     assert(setenv("DSP54_RF_BTS", "1", 1) == 0);
     assert(unsetenv("DSP54_RF_CONTINUOUS") == 0);
 
-    /* Profile-owned default (SYNTHDISC unset): the lazy init follows the
-     * projected model bit — on for 3210-class profiles, off otherwise —
-     * regardless of the cosim harness. */
+    /* Follow the projected receiver setting with no diagnostic override. */
     assert(unsetenv("DSP54_RF_SYNTHDISC") == 0);
     assert(setenv("DSP54_COSIM", "1", 1) == 0);
     fixture_air_clock_profile(&st, -1, 1u);
     assert(st.handset.synth_discriminator == 1);
     assert(st.radio.rx_assignment.valid == 0u);
 
-    /* Standalone/profile-silent default: the exact-zero floor is kept. */
+    /* Unprofiled component fixtures retain a silent floor. */
     assert(unsetenv("DSP54_COSIM") == 0);
     assert(unsetenv("DSP54_RF_SYNTHDISC") == 0);
     fixture_air_clock(&st, -1);
@@ -1358,9 +1362,22 @@ static void test_offcarrier_default_is_incoherent_noise(void)
     st.handset.synth_arfcn = 586u;
     assert(cobba_rf_receiver_incoherent(&st.handset, &st.bts) == 0);
 
+    /* PLUSSA opens its receive window 56 QS later. The cell still
+     * transmits in otherwise idle slots during a pre-lock survey. */
+    fixture_air_clock(&st, -1);
+    st.radio.legacy_rf_rx_window = 1;
+    st.bts_locked = 0;
+    const uint64_t idle = collect_air_window(&st, 678u, 1418u, 586u, window);
+    assert(idle == fill_energy);
+    assert(collect_air_window(&st, 678u, 1842u, 586u, window) == 0u);
+    st.handset.synth_arfcn = 587u;
+    const uint64_t vacant = collect_air_window(&st, 678u, 1418u, 587u, window);
+    assert(vacant > 0u && vacant < idle / 100u);
+
     /* Explicit opt-out restores the legacy exact-zero off-carrier floor. */
     assert(setenv("DSP54_RF_SYNTHDISC", "0", 1) == 0);
-    fixture_air_clock(&st, -1);
+    fixture_air_clock_profile(&st, -1, 1u);
+    assert(st.radio.rf_offchannel_noise == 1u);
     assert(st.handset.synth_discriminator == 0);
     st.handset.synth_arfcn = 587u;
     assert(cobba_rf_receiver_incoherent(&st.handset, &st.bts) == 0);
@@ -1513,7 +1530,9 @@ int main(void)
 
     test_untimed_scan_block();
     test_configured_c0_idle_fill();
+    test_receiver_commands();
     test_receiver_gain_scales_future_adc_only();
+    test_receiver_noise_resolution();
     test_receiver_gain_midburst_snapshot();
     test_cell_dbm_set_changes_only_configured_cell_input();
     test_source_channel_provenance();

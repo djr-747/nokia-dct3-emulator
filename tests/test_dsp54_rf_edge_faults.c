@@ -12,10 +12,13 @@
 #include "hw/cobba/cobba.h"
 #include "models/model.h"
 #include "dct3_dsp54.h"
+#include "dsp/c54x/dsp54_rf_monitor_bridge.h"
+#include "dsp/c54x/dsp54_rf_monitor_binding.h"
 #include "dsp54_bridge_internal.h"
 #include "dsp/c54x/dsp54_rf_edge_contract.h"
 #include "dsp/c54x/dsp54_bridge_tick.h"
 #include "dsp/host/dsp54_rf_edge_trace.h"
+#include "dsp/host/dsp54_port_trace.h"
 #include "dsp54_bridge_test_common.h"
 
 extern const ModelProfile model_5110;
@@ -40,7 +43,7 @@ typedef struct {
 
 static P04FaultSnapshot p04_fault_snapshot(Dsp54BridgeCtx *c)
 {
-    CobbaRfOwner owner = cobba_rf_owner_from_state(c->tick_svc.radio.rf);
+    CobbaRfOwner owner = cobba_rf_owner_from_radio(&c->tick_svc.radio);
     P04FaultSnapshot snapshot = {
         c->port3_latch,
         c->port4_latch,
@@ -173,7 +176,7 @@ static void run_p04_fault_case(Dsp54BridgeCtx *c,
     FILE *log;
     char *text;
     P04FaultSnapshot before, after;
-    CobbaRfState *rf = c->tick_svc.radio.rf;
+    CobbaRfState *rf = bridge_test_radio(c);
     DspRadioPort radio;
     unsigned char *handset_before = malloc(sizeof rf->handset);
 
@@ -259,6 +262,72 @@ static void emit_port_write(Dsp54 *adapter, uint16_t port, uint16_t value)
     CHECK(dsp54_step_cycles(adapter, 1) == 1);
 }
 
+/* Monitor tokens must preserve both the read selection and exact PORTW PC.
+ * Use real core instructions so this exercises the actual installed hooks. */
+static void test_monitor_port_selection(Dsp54 *core, Dsp54BridgeCtx *c,
+                                        CobbaRfState *rf)
+{
+    const uint8_t read_p0f[] = {0x74, 0x08, 0x00, 0x0f}; /* PORTR P0F, @8 */
+    Dsp54RfMonitorBinding binding = {0};
+    CobbaRfSampleObserverContext observer = {.rf = rf};
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!i) {
+            CHECK(dsp54_rf_monitor_attach(c, core, rf, &binding, &observer, NULL));
+            CHECK(dsp54_port_opaque(core) == &binding);
+        } else {
+            dsp54_rf_monitor_detach(&binding);
+            CHECK(dsp54_port_opaque(core) == c);
+        }
+        int saved = -1;
+        FILE *log = p04_fault_log_begin(&saved);
+        const unsigned before = g_hot_env.port_trace.remaining;
+        dsp54_fixture_program(core, read_p0f, sizeof read_p0f);
+        for (unsigned n = 0; n < 8 && !dsp54_step_cycles(core, 1); ++n) {}
+        emit_port_write(core, 0x0fu, 0x0ed8u);
+        char *report = p04_fault_log_end(log, saved);
+        CHECK(report != NULL);
+        CHECK(g_hot_env.port_trace.remaining + 2u == before);
+        if (report) {
+            CHECK(strstr(report, "PORTLEDGER dir=R pa=0f") != NULL);
+            CHECK(strstr(report, "PORTLEDGER dir=W pa=0f val=0ed8") != NULL);
+            CHECK(strstr(report, "pc=0e00 pc_source=portw") != NULL);
+            free(report);
+        }
+    }
+}
+
+/* Runs inside the isolated child before installing the exact-PC profile. */
+static void test_port_ledger_filter(void)
+{
+    Dsp54PortTrace trace;
+    const char *bad[] = {"", "1", "2,1", "0,15x", "0,18446744073709551616"};
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        CHECK(setenv("DSP54_PORTLEDGER_HOST", bad[i], 1) == 0);
+        dsp54_port_trace_configure(&trace);
+        CHECK(trace.remaining == 0u);
+    }
+    CHECK(setenv("DSP54_PORTLEDGER_HOST", "20,25", 1) == 0);
+    CHECK(unsetenv("DSP54_PORTLEDGER_PORTS") == 0);
+    dsp54_port_trace_configure(&trace);
+    CHECK(!dsp54_port_ledger_accept(&trace, 19, 3));
+    CHECK(!dsp54_port_ledger_accept(&trace, 26, 3));
+    CHECK(!dsp54_port_ledger_accept(&trace, 24, 0x27));
+    CHECK(trace.remaining == 65536u);
+    CHECK(dsp54_port_ledger_accept(&trace, 20, 3));
+    CHECK(dsp54_port_ledger_accept(&trace, 25, 0x0f));
+    CHECK(trace.remaining == 65534u);
+
+    CHECK(setenv("DSP54_PORTLEDGER_PORTS", "27,ff", 1) == 0);
+    dsp54_port_trace_configure(&trace);
+    CHECK(unsetenv("DSP54_PORTLEDGER_PORTS") == 0);
+    trace.remaining = 2;
+    CHECK(!dsp54_port_ledger_accept(&trace, 21, 3));
+    CHECK(!dsp54_port_ledger_accept(&trace, 21, 0x127));
+    CHECK(dsp54_port_ledger_accept(&trace, 22, 0xff));
+    CHECK(dsp54_port_ledger_accept(&trace, 22, 0x27));
+    CHECK(!dsp54_port_ledger_accept(&trace, 22, 0x27));
+}
+
 static void run_p04_exact_pc_case(int private_obs_enabled)
 {
     Dct3Machine mach;
@@ -282,6 +351,7 @@ static void run_p04_exact_pc_case(int private_obs_enabled)
         unsetenv("DSP54_PRIVATE_OBS");
     setenv("DSP54_COSIM", "1", 1);
     setenv("DSP54_NODROM", "1", 1);
+    test_port_ledger_filter();
     setenv("DSP54_PORTLEDGER_HOST", "0,999999999999", 1);
     setenv("DSP54_PORTLEDGER_PORTS", "0f", 1);
     setenv("DSP54_PORTLEDGER_PC", "1", 1);
@@ -304,7 +374,7 @@ static void run_p04_exact_pc_case(int private_obs_enabled)
     c->tick_svc.radio.dsp_image_protocol = DSP54_RF_PROTOCOL_ROM3;
     c->port4_latch = 0x0834u;
     c->sem.host_cycle = 270544960u;
-    rf = c->tick_svc.radio.rf;
+    rf = bridge_test_radio(c);
     CHECK(rf != NULL);
     if (rf) {
         owner = cobba_rf_owner_from_state(rf);
@@ -321,8 +391,7 @@ static void run_p04_exact_pc_case(int private_obs_enabled)
     adapter = dsp54_fixture_blank(DSP54_IMAGE_ROM6_PROGRAM);
     CHECK(adapter != NULL);
     if (adapter) {
-        dsp54_set_port_io_with_pc(adapter, c54x_port_read,
-                                  c54x_port_write_with_pc, c);
+        dsp54_bridge_connect_ports(adapter, c, c);
     }
     log = p04_fault_log_begin(&saved_stderr);
     mad2_dsp_c54x_test_unknown_profile_halt(1, 1);
@@ -349,13 +418,17 @@ static void run_p04_exact_pc_case(int private_obs_enabled)
     mad2_dsp_c54x_test_unknown_profile_halt(0, 1);
     dsp54_rf_edge_fault_test_termination(0, 1);
 
-    CHECK(g_hot_env.init == 0);
+    /* The HPI bus is already bound at machine creation. A rejected
+     * P04 must leave the startup ledger untouched for the first P0F. */
+    CHECK(g_hot_env.init && g_hot_env.port_trace.include_pc);
+    CHECK(g_hot_env.port_trace.remaining == 65536u);
     log = p04_fault_log_begin(&saved_stderr);
     if (adapter)
         emit_port_write(adapter, 0x0Fu, 0x0ED8u);
     if (adapter)
         c54x_port_write(c, 0x0Fu, 0x0ED8u);
     p0f_text = p04_fault_log_end(log, saved_stderr);
+    CHECK(g_hot_env.port_trace.remaining == 65534u);
     CHECK(p0f_text != NULL);
     if (p0f_text) {
         const char *first_row = strstr(p0f_text,
@@ -370,12 +443,16 @@ static void run_p04_exact_pc_case(int private_obs_enabled)
         CHECK(first_row != NULL);
         CHECK(first_end != NULL && exact_pc != NULL && exact_pc < first_end);
         CHECK(strstr(p0f_text, legacy_pc) != NULL);
+        /* The fixture has a writer PC but no attached bridge core. */
+        CHECK(strstr(p0f_text, "pc=0e00 pc_source=portw sp=unavailable") != NULL);
         CHECK(strstr(p0f_text,
                      "\"writer_pc_available\":true,\"writer_pc\":\"0x0e00\"") != NULL);
         CHECK(strstr(p0f_text,
                      "\"writer_pc_available\":false,\"writer_pc\":\"unavailable\"") != NULL);
         free(p0f_text);
     }
+    if (adapter && rf)
+        test_monitor_port_selection(adapter, c, rf);
     if (adapter)
         dsp54_destroy(adapter);
     dsp54_bridge_activate_ctx(NULL);
@@ -448,13 +525,13 @@ static void test_closed_acquisition_setup(void)
     dsp54_bridge_activate_ctx(c);
     c->tick_svc.radio.dsp_image_protocol = DSP54_RF_PROTOCOL_ROM4;
     c->port3_latch = 0x0104u;
-    c->fcch_epoch_stage = FCCH_EPOCH_READY;
-    c->fcch_epoch_origin_qs = 50000u;
+    c->rx.epoch = FCCH_EPOCH_READY;
+    c->rx.origin_qs = 50000u;
     c->sem.host_cycle = 660000u;
     c->frame_tick_next = 720000u;
     c54x_port_write(c, 0x04u, 0x0299u);
     c54x_port_write(c, 0x29u, 0x032au);
-    CHECK(c->capture_p29_stage == 1u && c->fcch_epoch_p29_stage == 1u);
+    CHECK(c->rx.capture_step == 1u && c->rx.acquisition_step == 1u);
     c54x_port_write(c, 0x0fu, 0x09c4u);
     CHECK(ctsi_rx_profile_known());
     CHECK(!ctsi_rx_immediate_block_profile_active());
@@ -462,25 +539,25 @@ static void test_closed_acquisition_setup(void)
 
     /* A repeated P04 consumes the old capture setup only. */
     c54x_port_write(c, 0x04u, 0x0299u);
-    CHECK(c->capture_p29_stage == 0u && c->fcch_epoch_p29_stage == 1u);
+    CHECK(c->rx.capture_step == 0u && c->rx.acquisition_step == 1u);
     c54x_port_write(c, 0x0fu, 0x3a98u);
     CHECK(ctsi_rx_profile_known());
     CHECK(!ctsi_rx_immediate_block_profile_active());
     CHECK(!c->sem.rxstream_on && !c->rf_block_next);
     CHECK(c->frame_tick_next == 720000u);
 
-    c->fcch_epoch_p29_stage = 2u;
+    c->rx.acquisition_step = 2u;
     CHECK(!ctsi_rx_profile_known());
-    c->fcch_epoch_p29_stage = 1u;
-    c->capture_p29_stage = 2u;
+    c->rx.acquisition_step = 1u;
+    c->rx.capture_step = 2u;
     CHECK(!ctsi_rx_profile_known());
-    c->capture_p29_stage = 0u;
-    c->ctsi_rx_capture_selected = 1u;
+    c->rx.capture_step = 0u;
+    c->rx.capture_selected = 1u;
     CHECK(!ctsi_rx_profile_known());
-    c->ctsi_rx_capture_selected = 0u;
-    c->ctsi_rx_compare_selected = 1u;
+    c->rx.capture_selected = 0u;
+    c->rx.compare_selected = 1u;
     CHECK(!ctsi_rx_profile_known());
-    c->ctsi_rx_compare_selected = 0u;
+    c->rx.compare_selected = 0u;
     c->rf_block_next = 670000u;
     CHECK(!ctsi_rx_profile_known());
     c->rf_block_next = 0u;
@@ -490,12 +567,12 @@ static void test_closed_acquisition_setup(void)
     c->port4_latch = 0x0834u;
     CHECK(!ctsi_rx_profile_known());
     c->port4_latch = 0x0299u;
-    c->fcch_epoch_stage = FCCH_EPOCH_IDLE;
+    c->rx.epoch = FCCH_EPOCH_IDLE;
     CHECK(!ctsi_rx_profile_known());
-    c->fcch_epoch_stage = FCCH_EPOCH_READY;
-    c->fcch_epoch_origin_qs = 0u;
+    c->rx.epoch = FCCH_EPOCH_READY;
+    c->rx.origin_qs = 0u;
     CHECK(!ctsi_rx_profile_known());
-    c->fcch_epoch_origin_qs = 50000u;
+    c->rx.origin_qs = 50000u;
     c->frame_tick_next = c->sem.host_cycle;
     CHECK(!ctsi_rx_profile_known());
     c->frame_tick_next = 720000u;
@@ -698,7 +775,7 @@ static void test_p04_edge_faults_are_early(void)
     /* Leave real queued samples behind so an accidental FIFO drain/flush is
      * visible in the state comparison for both the write and restored-tick
      * fault paths. */
-    owner = cobba_rf_owner_from_state(c->tick_svc.radio.rf);
+    owner = cobba_rf_owner_from_radio(&c->tick_svc.radio);
     cobba_rf_clock_scan_block(&owner, 1u, 32u);
     CHECK(cobba_rf_fifo_count(&owner) > 0u);
 

@@ -115,15 +115,11 @@ void mad2_service_charger(Mad2 *m)
                 cc->adc[3] = 0;
             m->power_off = 1;
         }
-        return;
-    }
-
-    // The handset opens CCUT or stops PWM to sample the battery. Keep
-    // the remaining current integral across these pauses.
-    if (cc->adc[2] >= full) {
+    } else if (cc->adc[2] >= full) {
         m->battery_rise_remaining = 0;
         *rise = 0;
     } else if (!current) {
+        // Keep the remaining charge while CCUT or a PWM pause lets the handset sample VBATT.
         m->battery_rise_remaining = charge_left(pscc, previous, *rise, now, m->battery_rise_remaining);
         *rise = 0;
     } else if (m->battery_rise_remaining) {
@@ -135,6 +131,7 @@ void mad2_service_charger(Mad2 *m)
     } else if (previous != current) {
         *rise = now + ((*rise - now) * previous + current - 1u) / current;
     }
+    peripheral_schedule(&m->peripherals, *rise);
 }
 
 void mad2_set_battery_adc(Mad2 *m, uint16_t adc)
@@ -178,7 +175,7 @@ void machine_start_on_charger(Dct3Machine *mach)
     // interrupt cascade is still masked. Keep the RTC and ready bits.
     CcontState *cc = &mach->mad2.ccont;
     mach->mad2.keypad.boot_power_hold = 0;
-    cc->int_lines &= (uint8_t)~0x02u;
+    cc->int_lines &= (uint8_t)~CCONT_BOOT_PWRONX;
     if (!cc->charger_present)
         machine_set_charger_connected(mach, true);
     if (cc->charger_present)
@@ -221,6 +218,50 @@ bool machine_connect_acp9(Dct3Machine *mach)
     return true;
 }
 
+// The RTC divider runs on battery. Move its time origin without charging
+// elapsed power-off time to the ARM, DSP or any other stopped device.
+static RtcState rtc_at_epoch(RtcState rtc, uint64_t from, uint64_t to)
+{
+    const uint64_t elapsed = from - rtc.base_cyc;
+    const uint64_t phase = elapsed % DCT3_ARM_HZ;
+    rtc.base_sec = (rtc.base_sec + elapsed / DCT3_ARM_HZ) % (256u * 86400u);
+    // Unsigned subtraction also preserves a partial second across cycle zero.
+    rtc.base_cyc = to - phase;
+    rtc.min_next = to + (60u - rtc.base_sec % 60u) * (uint64_t)DCT3_ARM_HZ - phase;
+    rtc.alr_assert_cyc = 0;  // The old CPU timestamp has no meaning in the new epoch.
+    return rtc;
+}
+
+static bool rtc_requests_power(const CcontState *cc)
+{
+    return !cc->battery_removed && (cc->int_lines & ~cc->int_mask & CCONT_INT_ALARM);
+}
+
+bool machine_advance_power_off(Dct3Machine *mach, uint64_t elapsed_cycles)
+{
+    CcontState *cc = &mach->mad2.ccont;
+    RtcState *rtc = &mach->mad2.rtc;
+    if (!mach->mad2.power_off || cc->battery_removed) return false;
+    if (rtc_requests_power(cc)) return true;
+    if (!elapsed_cycles) return false;
+
+    // A late host poll stops at the first unmasked match, even when the
+    // entire alarm minute elapsed between polls.
+    const uint64_t now = mach->mad2.rtc_mono;
+    const uint64_t alarm = ccont_rtc_alarm_cycle(rtc);
+    if (!(cc->int_mask & CCONT_INT_ALARM) && alarm != UINT64_MAX &&
+        alarm - now < elapsed_cycles)
+        elapsed_cycles = alarm - now;
+    const uint64_t end = now + elapsed_cycles;
+    if (elapsed_cycles >= ccont_rtc_next_second(rtc, now) - now)
+        cc->int_lines |= CCONT_INT_SECOND;
+    mach->mad2.rtc_min_edges += ccont_rtc_advance(cc, rtc, end, &mach->mad2.irq_pending);
+    *rtc = rtc_at_epoch(*rtc, end, now);
+    mach->mad2.rtc_sec_next = ccont_rtc_next_second(rtc, now);
+    mach->mad2.peripherals.next = 0;
+    return rtc_requests_power(cc);
+}
+
 MachinePowerInputs machine_save_power_inputs(const Dct3Machine *mach)
 {
     const CcontState *cc = &mach->mad2.ccont;
@@ -229,6 +270,11 @@ MachinePowerInputs machine_save_power_inputs(const Dct3Machine *mach)
     const bool hfu2 = machine_audio_connector(mach) == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM &&
                       machine_audio_accessory(mach) == DCT3_ACCESSORY_HANDSFREE;
     return (MachinePowerInputs){
+        .rtc = rtc_at_epoch(mach->mad2.rtc, mach->mad2.rtc_mono, 0),
+        .rtc_lines = cc->int_lines & 0xF0u, .rtc_mask = cc->int_mask & 0xF0u,
+        .rtc_calibration = cc->regs[0x0D],
+        .wake_minute = cc->regs[0x0B], .wake_hour = cc->regs[0x0C],
+        .rtc_wake = mach->mad2.power_off && rtc_requests_power(cc),
         .vbatt = cc->adc[2], .bsi = cc->adc[3], .btemp = cc->adc[4],
         .charger_adc = cc->adc[5], .acp9 = ccont_charger_acp9_selected(cc),
         .accessory_adc = cc->adc[0], .audio_accessory = mach->mad2.audio_accessory,
@@ -244,7 +290,25 @@ MachinePowerInputs machine_save_power_inputs(const Dct3Machine *mach)
 
 void machine_restore_power_inputs(Dct3Machine *mach, MachinePowerInputs inputs)
 {
+    mach->mad2.peripherals.next = 0;
     CcontState *cc = &mach->mad2.ccont;
+    if (!inputs.battery_removed) {
+        mach->mad2.rtc = rtc_at_epoch(inputs.rtc, 0, mach->mad2.rtc_mono);
+        mach->mad2.rtc_sec_next = ccont_rtc_next_second(&mach->mad2.rtc, mach->mad2.rtc_mono);
+        cc->regs[0x0B] = inputs.wake_minute;
+        cc->regs[0x0C] = inputs.wake_hour;
+        // Firmware checks the calibration byte and the RTC mask
+        // nibble against the saved clock record before accepting a wake.
+        cc->regs[0x0D] = inputs.rtc_calibration;
+        cc->int_mask = (cc->int_mask & 0x0Fu) | inputs.rtc_mask;
+        cc->int_lines |= inputs.rtc_lines;
+        cc_int_update(cc, &mach->mad2.irq_pending);
+        if (inputs.rtc_wake) {
+            // PURX came from the comparator. No PWRONX or keypad transition.
+            mach->mad2.keypad.boot_power_hold = 0;
+            cc->int_lines &= (uint8_t)~CCONT_BOOT_PWRONX;
+        }
+    }
     mach->mad2.audio_accessory = inputs.audio_accessory;
     mach->mad2.battery_rise_remaining = inputs.battery_rise_remaining;
     cc->adc[0] = inputs.accessory_adc;
@@ -278,22 +342,6 @@ void machine_pscc_control_changed(Dct3Machine *mach, bool cut_pin, bool high)
 {
     if (ccont_pscc_control(&mach->mad2.ccont, cut_pin, high) && mach->mad2.ccont.adc[5])
         mad2_service_charger(&mach->mad2);
-}
-
-void machine_write_ccont_serial(Dct3Machine *mach, uint8_t value)
-{
-    CcontState *cc = &mach->mad2.ccont;
-    if (cc->have_addr && cc->addr == 0 && (value & 0x78u) == 0x08u)
-        machine_sample_accessory_adc(mach);
-    const bool pwm_change = cc->have_addr &&
-        ((cc->addr == 0 && ((cc->regs[0] ^ value) & 0x80u)) ||
-         (cc->addr == 1 && cc->regs[1] != value));
-    CcontPorts ports = { &mach->mad2.irq_pending, &mach->mad2.power_off, &mach->mad2.clk_gates,
-                         &mach->mad2.verbose, mach->mad2.cur_io_pc, mach->mad2.dsp_steps,
-                         mach->mad2.model->adc_route };
-    ccont_byte(cc, &mach->mad2.rtc, &mach->mad2.wdt, mach->mad2.rtc_mono, &ports, value);
-    if (pwm_change)
-        machine_charger_control_changed(mach);
 }
 
 void machine_write_charger_control(Dct3Machine *mach, unsigned port, uint32_t value)

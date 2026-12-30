@@ -19,6 +19,18 @@ typedef struct Dsp54RfSynthState {
 
 struct Dsp54BridgeCtx;
 struct Dsp54SynthTraceEvent;
+
+/* The 8210 ROM5/6 receive probes distinguish COBBA reset (P0C.4
+ * low) from an active digitiser with no HAGAR commands delivered.
+ * Partly programmed tuners still require the normal RF validation. */
+typedef enum {
+    DSP54_RX_NORMAL,
+    DSP54_RX_COBBA_RESET,
+    DSP54_RX_UNPROGRAMMED
+} Dsp54RxPath;
+
+Dsp54RxPath dsp54_bridge_rx_path(const struct Dsp54BridgeCtx *ctx);
+
 /* Nonreturning fault only when a caller reaches an active physical boundary
  * with unresolved delivered ROM6 state; staging/setup alone never calls it. */
 void dsp54_rf_synth_require_receiver(struct Dsp54BridgeCtx *ctx,

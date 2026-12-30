@@ -244,7 +244,10 @@ void dsp_boot_radio_hold(DspBootRadio *radio)
 
 void dsp_boot_radio_rom6_stop(DspBootRadio *radio)
 {
+    /* Leaving service does not unload the resident RF table. */
+    const Dsp54Rom6RxProfile profile = radio->rom6_profile;
     dsp_boot_radio_hold(radio);
+    radio->rom6_profile = profile;
     radio->rom6_window = ROM6_SERVING_STOPPED;
 }
 
@@ -337,11 +340,9 @@ static void rom6_program_synth(DspBootRadio *radio)
     const uint16_t p32 = rom6_preamble[slot].p32;
     uint16_t p31 = rom6_preamble[slot].p31;
     if (!p31)
-        p31 = rom6_tune_pll(radio, channel, rom6_dcs_channel(channel));
-    else if (p32 == 0x4a80u && channel && radio->rom6_sweep.mode == BOOT_ROM6_SWEEP_PCS)
-        p31 = 0x0208u;
-    else if (p32 == 0x4a80u && rom6_gsm900_channel(channel))
-        p31 = 0x0712u; /* GSM900 path used by the directed search preamble. */
+        p31 = rom6_tune_pll(radio, channel);
+    else if (p32 == 0x4a80u && channel && slot >= ROM6_STARTUP_TRANSFERS)
+        p31 = rom6_receive_path(radio, channel);
     dsp54_bridge_timed_output_stage(&radio->output, 0x30u, 0x0100u);
     dsp54_bridge_timed_output_stage(&radio->output, 0x31u, p31);
     dsp54_bridge_timed_output_stage(&radio->output, 0x32u, p32);
@@ -817,8 +818,10 @@ void dsp_boot_radio_rom4_bcch_posted(DspBootRadio *radio, uint64_t rtc)
 
 bool dsp_boot_radio_rom4_probe_active(const DspBootRadio *radio)
 {
-    return !radio->rom4_channels && radio->rom4_fcch.channel &&
-           (radio->rom4_report_flags == 0x80u || radio->rom4_report_flags == 0x10u);
+    /* Directed searches tune the FCCH carrier without a preceding
+     * sweep. A sweep retains its last power measurement during the hunt. */
+    return radio->rom4_report_flags && radio->rom4_fcch.channel &&
+           !radio->rom4_channels && !radio->rom4_power.arfcn;
 }
 
 bool dsp_boot_radio_rom4_probe_busy(const DspBootRadio *radio)
@@ -893,8 +896,8 @@ static DspBootRadioAction rom4_advance(DspBootRadio *radio, uint64_t rtc, bool p
         break;
     case ROM4_HUNT_TUNE:
         action.op = DSP_BOOT_RADIO_SYNTH;
-        action.effect = (Dsp54Rom6RxEffect){
-            .kind = DSP54_ROM6_RX_EFFECT_TUNE,
+        action.effect = (DspRadioRxEffect){
+            .kind = DSP_RADIO_RX_TUNE,
             .channel = radio->rom4_fcch.channel,
         };
         radio->rom4_phase = ROM4_HUNT_OPEN;
@@ -1275,20 +1278,6 @@ bool dsp_boot_radio_rom6_follow_after_failure(DspBootRadio *radio,
     return follow->started != 0;
 }
 
-static uint16_t rom4_probe_channel(const DspBootSearch *search)
-{
-    const bool gsm_only = search->rom4.control == 0x10u;
-    if ((!gsm_only && search->rom4.control != 0x80u) || search->rom4.channels != 1u)
-        return 0;
-    /* The DCS block starts at bit 128, with four reserved bits after GSM900. */
-    const unsigned limit = gsm_only ? DSP_BOOT_ROM4_GSM900_CHANNELS : 502u;
-    for (unsigned bit = 0; bit < limit; ++bit) {
-        if (search->rom4.bitmap[31u - bit / 16u] & (1u << (bit % 16u)))
-            return bit < 124u ? bit + 1u : (bit >= 128u ? bit + 384u : 0u);
-    }
-    return 0;
-}
-
 void dsp_boot_radio_start(DspBootRadio *radio, unsigned version,
                           const DspBootSearch *search, uint64_t now)
 {
@@ -1297,7 +1286,7 @@ void dsp_boot_radio_start(DspBootRadio *radio, unsigned version,
     if (radio->started || !radio->anchored)
         return;
     if (version == 4) {
-        const uint16_t probe = rom4_probe_channel(search);
+        const uint16_t probe = dsp_boot_radio_rom4_probe_channel(search);
         if (probe) {
             const GsmRadioFcchDetectorConfig config = {2, 1, 1u, 64u};
             radio->rom4_fcch.channel = probe;
@@ -1334,7 +1323,11 @@ bool dsp_boot_radio_rom6_start_sweep(DspBootRadio *radio, uint64_t now, DspBootR
     DspBootRom6Sweep *sweep = &radio->rom6_sweep;
     if (rom6_sweep_uses_serving_clock(request)) {
         DspBootRom6Follow *follow = &radio->rom6_follow;
-        const bool serving_scan = request == BOOT_ROM6_SWEEP_SERVING;
+        const bool serving_scan = rom6_serving_sweep(request);
+        const uint16_t carrier = radio->rom6_hunt.channel;
+        if ((request == BOOT_ROM6_SWEEP_SERVING_PCS && !rom6_pcs_carrier(radio, carrier)) ||
+            (request == BOOT_ROM6_SWEEP_SERVING_GSM900 && !rom6_gsm900_channel(carrier)))
+            return false;
         const bool ready = serving_scan ? follow->window == ROM6_FOLLOW_CCCH_PROBE ||
                                           follow->window == ROM6_FOLLOW_CCCH_PROBED
                                         : follow->window == ROM6_FOLLOW_IDLE;
@@ -1390,7 +1383,7 @@ bool dsp_boot_radio_rom6_start_sweep(DspBootRadio *radio, uint64_t now, DspBootR
 void dsp_boot_radio_rom6_stop_serving_sweep(DspBootRadio *radio)
 {
     DspBootRom6Sweep *sweep = &radio->rom6_sweep;
-    if (sweep->mode == BOOT_ROM6_SWEEP_SERVING && sweep->manual_deadline &&
+    if (rom6_serving_sweep(sweep->mode) && sweep->manual_deadline &&
         sweep->phase != ROM6_SWEEP_STOP_PATH)
         sweep->phase = ROM6_SWEEP_STOP;
 }
@@ -1461,7 +1454,7 @@ static DspBootRadioAction rom6_candidate_advance(DspBootRadio *radio, uint64_t r
     DspBootRadioAction action = { .rtc = rtc };
     switch ((Rom6CandidatePhase)scan->phase) {
     case ROM6_NEIGHBOUR_TUNE:
-        dsp_boot_rom6_deliver(radio, &action, rom6_channel_pll(candidate, rom6_dcs_channel(candidate)), 0x4400);
+        dsp_boot_rom6_deliver(radio, &action, rom6_tune_pll(radio, candidate), 0x4400);
         scan->phase = ROM6_NEIGHBOUR_OPEN;
         scan->deadline = scan->open_rtc;
         break;
@@ -1471,7 +1464,7 @@ static DspBootRadioAction rom6_candidate_advance(DspBootRadio *radio, uint64_t r
         scan->deadline = rtc + ROM6_CANDIDATE_RX_PATH;
         break;
     case ROM6_NEIGHBOUR_RX_PATH:
-        dsp_boot_rom6_deliver(radio, &action, rom6_receive_path(candidate), 0x4a80);
+        dsp_boot_rom6_deliver(radio, &action, rom6_receive_path(radio, candidate), 0x4a80);
         scan->phase = ROM6_NEIGHBOUR_CAPTURE;
         scan->deadline = scan->open_rtc + ROM6_CANDIDATE_FIRST_BLOCK;
         break;
@@ -1492,12 +1485,12 @@ static DspBootRadioAction rom6_candidate_advance(DspBootRadio *radio, uint64_t r
         }
         break;
     case ROM6_NEIGHBOUR_RESTORE_PLL:
-        dsp_boot_rom6_deliver(radio, &action, rom6_channel_pll(serving, rom6_dcs_channel(serving)), 0x4400);
+        dsp_boot_rom6_deliver(radio, &action, rom6_tune_pll(radio, serving), 0x4400);
         scan->phase = ROM6_NEIGHBOUR_RESTORE_PATH;
         scan->deadline = rtc + BLOCK_RTC;
         break;
     case ROM6_NEIGHBOUR_RESTORE_PATH:
-        dsp_boot_rom6_deliver(radio, &action, rom6_receive_path(serving), 0x4a80);
+        dsp_boot_rom6_deliver(radio, &action, rom6_receive_path(radio, serving), 0x4a80);
         scan->phase = ROM6_NEIGHBOUR_REPORT;
         scan->deadline = rtc + GSM_QS_PER_MCU_CYCLE;
         break;
@@ -1767,7 +1760,7 @@ static DspBootRadioAction rom6_serving_advance(DspBootRadio *radio, uint64_t rtc
         radio->window_close = first_block + (blocks - 1u) * BLOCK_RTC +
             (dedicated ? ROM6_SDCCH_CLOSE_TAIL : BLOCK_RTC - ROM6_SERVING_CLOSE_LEAD);
     } else if ((dedicated || ccch_probe) && rtc == rx_path) {
-        const uint16_t path = ccch_probe ? 0x0712u
+        const uint16_t path = ccch_probe ? rom6_receive_path(radio, radio->rom6_hunt.channel)
             : (rom6_dcs_channel(radio->rom6_hunt.channel) ? 0x2018u : 0x0422u);
         dsp_boot_rom6_deliver(radio, &action, path, 0x4a80);
         radio->rx_deadline = first_companion;
@@ -1793,7 +1786,7 @@ static DspBootRadioAction rom6_serving_advance(DspBootRadio *radio, uint64_t rtc
         action.op = DSP_BOOT_RADIO_CLOSE;
         radio->open = 0;
         if (ccch_probe) {
-            if (radio->rom6_sweep.mode == BOOT_ROM6_SWEEP_SERVING) {
+            if (rom6_serving_sweep(radio->rom6_sweep.mode)) {
                 rom6_enter_ccch_scan(radio, rtc);
             } else {
                 follow->window = ROM6_FOLLOW_CCCH_PROBED;
@@ -1882,7 +1875,8 @@ bool dsp_boot_radio_rom6_ccch_probe(DspBootRadio *radio,
 {
     DspBootRom6Follow *follow = &radio->rom6_follow;
     if (follow->window != ROM6_FOLLOW_BCCH || follow->bcch.pending ||
-        config->arfcn != radio->rom6_hunt.channel || !config->arfcn || config->arfcn > 124u ||
+        config->arfcn != radio->rom6_hunt.channel || !config->arfcn ||
+        (config->arfcn > 124u && !rom6_pcs_carrier(radio, config->arfcn)) ||
         config->bsic != follow->sch.bsic || config->tsc != follow->bcch.tsc ||
         config->logical != 0x60u || config->selector != 0x10u ||
         config->flags != 0x1000u || config->coding != 0x09u || config->slot_qs ||
@@ -2103,6 +2097,17 @@ bool dsp_boot_radio_rom6_release(DspBootRadio *radio, const DspBootChannelConfig
 }
 
 #ifdef DSP54_TEST_HOOKS
+bool dsp_boot_rom6_tuning_contract_test(void)
+{
+    DspBootRadio radio = { .rom6_profile = { DSP54_HAGAR_PCS_BASE, 0x0402, 0x0208 } };
+    dsp_boot_radio_rom6_stop(&radio);
+    if (rom6_tune_pll(&radio, 586) != 0x4bbd || rom6_receive_path(&radio, 586) != 0x0208 ||
+        rom6_tune_pll(&radio, 1) != 0x48c8 || rom6_receive_path(&radio, 1) != 0x0402)
+        return false;
+    dsp_boot_radio_hold(&radio);
+    return !radio.rom6_profile.high_base && rom6_tune_pll(&radio, 586) != 0x4bbd;
+}
+
 bool dsp_boot_rom6_direct_sch_contract_test(void)
 {
     const uint64_t fcch_qs = 5u * GSM_QS_PER_FRAME;
@@ -2339,12 +2344,9 @@ static DspBootRadioAction rom6_follow_advance(DspBootRadio *radio, uint64_t rtc,
         const unsigned i = follow->transfer++;
         const uint16_t hi = rom6_follow_transfers[i].hi;
         uint16_t lo = rom6_follow_transfers[i].lo;
-        if (!lo) {
-            const bool dcs = rom6_dcs_channel(hunt->channel);
-            lo = hi == 0x4400 ? rom6_tune_pll(radio, hunt->channel, dcs)
-                : radio->rom6_sweep.mode == BOOT_ROM6_SWEEP_PCS ? 0x0208u
-                : dcs ? 0x2018u : 0x0c22u;
-        }
+        if (!lo)
+            lo = hi == 0x4400 ? rom6_tune_pll(radio, hunt->channel)
+                              : rom6_receive_path(radio, hunt->channel);
         dsp_boot_rom6_deliver(radio, &action, lo, hi);
         return action;
     }
@@ -2381,7 +2383,7 @@ static DspBootRadioAction rom6_follow_advance(DspBootRadio *radio, uint64_t rtc,
     if (window == ROM6_FOLLOW_CCCH_PROBE) {
         const uint64_t open = follow->rssi.frame_rtc - ROM6_SERVING_OPEN_LEAD;
         if (rtc < open) {
-            dsp_boot_rom6_deliver(radio, &action, rom6_channel_pll(hunt->channel, false), 0x4400u);
+            dsp_boot_rom6_deliver(radio, &action, rom6_tune_pll(radio, hunt->channel), 0x4400u);
             radio->rx_deadline = open;
             return action;
         }
@@ -2764,6 +2766,8 @@ bool dsp_boot_radio_valid(const DspBootRadio *radio, unsigned version)
            (version == 4 || (!radio->rom4_candidates.phase &&
                              !radio->rom4_candidates.completion_pending)) &&
            radio->open <= 1 && radio->anchored <= 1 && radio->started <= 1 &&
+           ((!radio->rom6_profile.high_base && !radio->rom6_profile.gsm_path &&
+             !radio->rom6_profile.high_path) || dsp54_rf_synth_rom6_profile_valid(radio->rom6_profile)) &&
            radio->command <= ROM6_TRANSFERS && radio->rom6_window <= ROM6_SERVING_STOPPED &&
            (radio->rom6_window != ROM6_SERVING_STOPPED ||
             (version == 6 && !radio->started && !radio->open && radio->rx_deadline == UINT64_MAX)) &&
@@ -2828,14 +2832,14 @@ bool dsp_boot_radio_valid(const DspBootRadio *radio, unsigned version)
            (dsp_boot_radio_rom4_wide_sweep(radio) ||
             (radio->rom6_sweep.phase <= ROM6_SWEEP_STOP_PATH &&
            (radio->rom6_sweep.phase <= ROM6_SWEEP_PREAMBLE ||
-            (version == 6 && radio->rom6_sweep.mode == BOOT_ROM6_SWEEP_SERVING &&
+            (version == 6 && rom6_serving_sweep(radio->rom6_sweep.mode) &&
              radio->rom6_sweep.manual_deadline)) &&
            (radio->rom6_sweep.phase != ROM6_SWEEP_PREAMBLE ||
             (version == 6 && radio->anchored && radio->started &&
              !rom6_sweep_uses_serving_clock(radio->rom6_sweep.mode) && !radio->rom6_follow.started &&
              radio->rom6_window == ROM6_BOOT_WINDOW &&
              radio->command < ROM6_SURVEY_PREAMBLE_TRANSFERS)) &&
-           radio->rom6_sweep.mode <= BOOT_ROM6_SWEEP_SERVING &&
+           radio->rom6_sweep.mode <= BOOT_ROM6_SWEEP_SERVING_GSM900 &&
            radio->rom6_sweep.index < rom6_sweep_channel_count(&radio->rom6_sweep) &&
            radio->rom6_sweep.pass <= rom6_sweep_pass_count(&radio->rom6_sweep) &&
            radio->rom6_sweep.blocks <= ROM6_SWEEP_BLOCKS &&
@@ -3097,14 +3101,14 @@ bool dsp_boot_radio_rom4_selected(DspBootRadio *radio, const DspBootSearch *sear
                                   uint64_t rtc)
 {
     const uint16_t serving = radio->rom4_fcch.channel;
-    if (radio->rom4_manual.phase != ROM4_MANUAL_IDLE || !radio->rom4_bcch.frame_rtc ||
-        !serving || (search->rom4.control != 0x40u && search->rom4.channels != 1u))
+    if (radio->rom4_manual.phase != ROM4_MANUAL_IDLE || !radio->rom4_bcch.frame_rtc || !serving)
         return false;
 
-    /* A single-channel search bitmap can select a different carrier. */
-    const uint16_t probe = rom4_probe_channel(search);
-    const uint16_t channel = probe ? probe : serving;
-    if (!probe && !dsp_boot_radio_rom4_scan_selected(search, serving))
+    const uint16_t channel = dsp_boot_radio_rom4_probe_channel(search);
+    /* The single-band DCS and PCS follow-up confirms the sweep winner.
+     * A GSM or dual-band request can select another carrier. */
+    if (!channel || ((search->rom4.control == 0x20u || search->rom4.control == 0x40u) &&
+                     channel != serving))
         return false;
 
     radio->rom4_sch = (DspBootSch){0};

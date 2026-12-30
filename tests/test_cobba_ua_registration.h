@@ -70,10 +70,33 @@ static void test_registration_ledger_snapshot(void)
     assert(ledger.lu_accept.delivered == 0u);
     assert(ledger.release.ack_valid == 0u);
     assert(ledger.disc.delivered == 0u);
+    assert(cobba_rf_registration_matches(&owner, &ledger));
+    ledger.master_cycle++;
+    ledger.master_qs++;
+    ledger.emitted_qs++;
+    ledger.bts_phase_qs++;
+    assert(cobba_rf_registration_matches(&owner, &ledger));
+    ledger.disc.deferred_teardown_seq++;
+    assert(!cobba_rf_registration_matches(&owner, &ledger));
+    ledger.disc.deferred_teardown_seq--;
+    ledger.disc.delivered = 1u;
+    assert(!cobba_rf_registration_matches(&owner, &ledger));
+    ledger.disc.delivered = 0u;
+    ledger.release.ack_valid = 1u;
+    assert(!cobba_rf_registration_matches(&owner, &ledger));
+    ledger.release.ack_valid = 0u;
+    ledger.cell.cid++;
+    assert(!cobba_rf_registration_matches(&owner, &ledger));
+    ledger.cell.cid--;
+    ledger.bts_locked = 0u;
+    assert(!cobba_rf_registration_matches(&owner, &ledger));
+    ledger.bts_locked = 1u;
+    assert(cobba_rf_registration_matches(&owner, &ledger));
 
     g_test_rf_state.radio.rx_assignment.valid = 1u;
     g_test_rf_state.radio.rx_assignment.locked = 1u;
     g_test_rf_state.radio.rx_assignment.config_frozen = 1u;
+    assert(!cobba_rf_registration_matches(&owner, &ledger));
     cobba_rf_registration_ledger(&owner, &ledger);
     assert(ledger.assignment.valid && ledger.assignment.locked &&
            ledger.assignment.config_frozen);
@@ -82,6 +105,7 @@ static void test_registration_ledger_snapshot(void)
      * registration verdict. */
     g_test_rf_state.bts.lu_accept.pending = 1u;
     g_test_rf_state.bts.lu_accept.cfg_epoch = g_test_rf_state.bts.epoch;
+    assert(!cobba_rf_registration_matches(&owner, &ledger));
     cobba_rf_registration_ledger(&owner, &ledger);
     assert(ledger.lu_accept.pending == 1u);
     assert(ledger.lu_accept.delivered == 0u);

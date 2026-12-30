@@ -1,4 +1,5 @@
 #include "harness/scenarios/gsm_mo_call_lifecycle.h"
+#include "harness/scenarios/gsm_p1_assignment.h"
 
 #include <string.h>
 
@@ -34,11 +35,8 @@ static unsigned release_phase(const GsmMoCallP1Adapter *a)
 
 static int owns_epoch(const GsmMoCallP1Adapter *a)
 {
-    const GsmBtsRxAssignment *rx = &a->rf->radio.rx_assignment;
-    return a->rf->bts.epoch == a->config_epoch &&
-           a->rf->bts.assignment_generation == a->assignment_generation &&
-           (!rx->valid || (rx->generation == a->assignment_generation &&
-                          rx->config_epoch == a->config_epoch));
+    return gsm_p1_call_owns_epoch(&a->rf->bts, &a->rf->radio.rx_assignment,
+                                  a->assignment_generation, a->config_epoch);
 }
 
 void gsm_mo_call_lifecycle_uplink(GsmMoCallP1Adapter *a)

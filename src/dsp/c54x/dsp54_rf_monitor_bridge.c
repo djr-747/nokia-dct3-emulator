@@ -7,9 +7,6 @@
 #include <string.h>
 
 /* Narrow callback boundary: this TU never reaches Dsp54BridgeCtx layout. */
-extern uint16_t c54x_port_read(void *opaque, uint16_t pa);
-extern void c54x_port_write_with_pc(void *opaque, uint16_t pa, uint16_t val,
-                                    uint16_t pc);
 extern Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
 
 struct Dsp54BridgeCtx *dsp54_rf_monitor_bridge_from_opaque(
@@ -80,8 +77,7 @@ int dsp54_rf_monitor_attach_with_tx_iq(
     binding->tx_monitor = tx_monitor;
     binding->tx_iq_observer = tx_iq_observer;
     dsp54_bridge_tx_iq_observer_bind(bridge, tx_iq_observer);
-    dsp54_set_port_io_with_pc(dsp, c54x_port_read,
-                              c54x_port_write_with_pc, binding);
+    dsp54_bridge_connect_ports(dsp, bridge, binding);
     return 1;
 }
 
@@ -96,8 +92,6 @@ void dsp54_rf_monitor_detach(Dsp54RfMonitorBinding *binding)
     if (binding->observer)
         cobba_rf_sample_observer_context_init(binding->observer, NULL, NULL);
     if (dsp && dsp54_port_opaque(dsp) == binding)
-        dsp54_set_port_io_with_pc(dsp, c54x_port_read,
-                                  c54x_port_write_with_pc,
-                                  binding->bridge);
+        dsp54_bridge_connect_ports(dsp, binding->bridge, binding->bridge);
     memset(binding, 0, sizeof *binding);
 }

@@ -147,7 +147,9 @@ void dct3_set_io_range2(DCT3Core* core, uint32_t lo, uint32_t hi);
 void dct3_set_io2_fetch_hook(DCT3Core* core, void* ctx, dct3_io2_fetch_fn fetch);
 /* Cold mode/lifecycle change; does not discard already prefetched words. */
 void dct3_refresh_io2_fetch(DCT3Core* core);
-// Install the memory access trace hook (NULL cb = disabled). reads != 0 also traces loads.
+// Select the data handlers between instructions, outside any active access.
+// A non-NULL callback observes stores and optionally loads. NULL restores
+// the plain handlers. Always use this setter to change the subscription.
 void dct3_set_mem_trace(DCT3Core* core, void* ctx,
                         void (*cb)(void*, uint32_t, uint32_t, int, uint32_t, uint32_t, int),
                         int reads);

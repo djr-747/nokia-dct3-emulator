@@ -45,8 +45,23 @@ def main() -> int:
         keylines = read("src/models/keylines_5110.h")
         profile = read("src/models/5110/profile.c")
         rom4 = read("src/dsp/hle/rom4.c")
-        rom6 = read("src/dsp/hle/rom6.c")
-        boot_trace = read("tools/boot_trace.c")
+        adapter = read("src/dsp/hle/hle_compat.c")
+        page_entry = function_body(adapter, "int rom4_queue_incoming_page(")
+        page_engine = function_body(rom4, "int rom4_queue_page(")
+        target = function_body(adapter, "static Rom6Dsp *rom6_incoming_target(")
+        services = {
+            name: function_body(adapter, f"int rom6_queue_incoming_{name}(")
+            for name in ("call", "sms", "sms_bin")
+        }
+        boot_trace = read("tools/boot_trace_loop.c")
+        execute = function_body(boot_trace, "BootTracePhase boot_trace_execute(")
+        advance = function_body(boot_trace, "BootTraceStep boot_trace_advance(")
+        frontend = read("tools/boot_trace_frontend.c")
+        calls = read("tools/boot_trace_calls.c")
+        sources = [read(str(path.relative_to(ROOT)))
+                   for path in sorted((ROOT / "tools").glob("boot_trace*.[ch]"))]
+        poll = function_body(frontend, "BootTraceStep boot_trace_poll_frontend(")
+        commands = function_body(frontend, "static void boot_trace_host_commands(")
     except RuntimeError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 2
@@ -69,22 +84,30 @@ def main() -> int:
         errors.append("profile: native 5110 is no longer bound to mad2_dsp_c54x")
 
     # The ROM4 HLE service exposes the bounded paging fixture.
-    if re.search(r"rom4_queue_incoming_(?:call|sms)", rom4):
+    if re.search(r"rom4_queue_incoming_(?:call|sms)", rom4 + adapter):
         errors.append("rom4: unexpected incoming-call/SMS queue API")
-    page_body = function_body(rom4, "int rom4_queue_incoming_page")
-    if "dsp != &mad2_dsp_rom4" not in page_body:
+    if "dsp != &mad2_dsp_rom4" not in page_entry:
         errors.append("rom4: page API lost its ROM-4 engine guard")
-    if any(token in page_body for token in ("mdi_d2m_append", "rom4_enqueue", "m->mem[")):
+    if "rom4_queue_page(" not in page_entry or "rom4_rp_defer(" not in page_engine:
+        errors.append("rom4: missing deferred page route")
+    if any(token in page_entry + page_engine for token in ("mdi_d2m_append", "rom4_enqueue", "m->mem[")):
         errors.append("rom4: page API bypasses the paced radio scheduler")
     for name in ("rom4_queue_incoming_call", "rom4_queue_incoming_sms"):
-        if name in boot_trace:
+        if any(name in src for src in sources):
             errors.append(f"boot_trace: unexpected ROM-4 incoming-service call {name}")
+    page_calls = sum(len(re.findall(r"\brom4_queue_incoming_page\s*\(", source))
+                     for source in sources)
+    if page_calls != 1:
+        errors.append(f"boot_trace: expected one page route, found {page_calls}")
     page_route = re.search(
-        r"if\s*\(\s*incoming_page\s*&&\s*\*incoming_page\s*\)\s*"
-        r"queued\s*\|=\s*rom4_queue_incoming_page\s*\(",
-        boot_trace,
+        r"if\s*\(\s*cmd->page_pending\s*&&\s*!run->gsm_live_peer_enabled\s*&&\s*"
+        r"mad2->rtc_mono\s*>=\s*cmd->page_cycle\s*\)\s*\{\s*"
+        r"bool\s+queued\s*=\s*cmd->page_nonempty\s*&&\s*rom4_queue_incoming_page\s*\(",
+        commands,
     )
-    if page_route is None:
+    if (page_route is None or "boot_trace_host_commands(run, host)" not in poll or
+            "boot_trace_poll_frontend(run, &loop->host)" not in advance or
+            "boot_trace_advance(&loop, run, pc)" not in execute):
         errors.append("boot_trace: missing guarded ROM-4 incoming-page route")
 
     # Normal P1 output is a transition log, not a ledger-event trace.  Active
@@ -95,26 +118,26 @@ def main() -> int:
     transition_log = re.search(
         r"if\s*\((?P<gate>[^{}]*?)\)\s*\{\s*"
         r'provenance_out\("\[gsm-call\] transition ',
-        boot_trace,
+        calls,
         re.DOTALL,
     )
     if transition_log is None:
         errors.append("boot_trace: missing transition-only P1 call log")
     else:
         gate = transition_log.group("gate")
-        for token in ("run->gsm_p1.call.stage != run->gsm_p1_last_stage",
-                      "run->gsm_p1.call.reason != run->gsm_p1_last_reason"):
+        for token in ("run->gsm_p1.call.stage != run->mt_call.last_stage",
+                      "run->gsm_p1.call.reason != run->mt_call.last_reason"):
             if token not in gate:
                 errors.append(f"boot_trace: transition log gate missing {token}")
         for token in ("accepted", "last_sequence", "seq_before"):
             if token in gate:
                 errors.append(f"boot_trace: P1 event churn still drives printf via {token}")
 
-    call_body = function_body(rom6, "int rom6_queue_incoming_call")
-    sms_body = function_body(rom6, "int rom6_queue_incoming_sms")
-    for label, body in (("call", call_body), ("sms", sms_body)):
-        if "dsp == &mad2_dsp_rom6" not in body:
-            errors.append(f"rom6: incoming {label} API lost its ROM-6 engine guard")
+    if "dsp != &mad2_dsp_rom6" not in target:
+        errors.append("rom6: incoming service selector lost its ROM-6 engine guard")
+    for label, body in services.items():
+        if "rom6_incoming_target(m, dsp, imsi)" not in body or "if (!r) return 0;" not in body:
+            errors.append(f"rom6: incoming {label} API bypasses engine selection")
 
     if errors:
         print("FAIL 5110 call-audio boundary")

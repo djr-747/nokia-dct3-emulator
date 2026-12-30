@@ -1,12 +1,5 @@
-// DCT3 Android engine — see dct3_engine.h. Boot sequence mirrors
-// nokia-dct3-emulator/src/web/main.c's dct3_web_boot(); the per-step loop mirrors
-// web_step_once() / dct3_web_run_cycles() trimmed to the non-debug essentials; the key
-// primitive mirrors dct3_web_key_logical_raw() / tools/gui_sdl.c's key_apply() — a real
-// matrix edge per Android KeyEvent, no artificial auto-release timer (that timer exists
-// in the web driver only because a browser click can't carry real down/up timing; a
-// physical KeyEvent already can). Per the project's "no reimplementation" convention,
-// fault-detection + reset-recovery are NOT redone here — they go through the shared
-// src/harness/ orchestrator exactly like the web and native (boot_trace/SDL) drivers.
+// Android owns the audio buffer, input and batch pacing. The shared guest
+// step and machine lifecycle drive the 3410 under the same lock as key events.
 
 #include "dct3_engine.h"
 
@@ -21,6 +14,8 @@
 #include "hw/mad2/mad2.h"
 #include "machine/machine.h"   // Dct3Machine owns the whole handset (Phase 10.5)
 #include "host/audio.h"   // EmuHost — the shared HAL observation/input contract
+#include "host/guest_step.h"
+#include "host/power_replay.h"
 #include "models/model.h"
 #include "harness/harness.h"
 #include "harness/dsp_image_request.h"
@@ -36,16 +31,6 @@
 #define LOGI(...) fprintf(stderr, "[dct3engine] " __VA_ARGS__)
 #define LOGE(...) fprintf(stderr, "[dct3engine] " __VA_ARGS__)
 #endif
-
-// Declared (not exported via any public header) exactly as src/web/main.c and
-// tools/boot_trace.c do — the vendored ARM core's interrupt entry points.
-void ARMRaiseIRQ(struct ARMCore* cpu);
-void ARMRaiseFIQ(struct ARMCore* cpu);
-
-// The core periodically rebases cpu->cycles down by this amount (see DCT3_EVENT_SLICE
-// in src/core/dct3_core.c) to keep the signed int32 counter from overflowing; undo it
-// here when summing true elapsed cycles. Same constant the web driver uses.
-#define DCT3_CYCLE_REBASE 0x20000000
 
 // The power key is held from machine_init() (models the user holding PWR through a cold
 // boot) so the power-on-reason gate sees it; auto-release after the gate has settled,
@@ -79,70 +64,83 @@ static DCT3Core*            g_core   = NULL;
 static Dct3Machine          g_mach;   // whole handset; device model at g_mach.mad2
 static const ModelProfile*  g_model  = NULL;
 static HarnessConfig        g_hc;
-static uint64_t             g_cycles64 = 0;
+static PowerReplay          g_power_replay;
 static int64_t              g_step     = 0;
 static int                  g_booted   = 0;
 static int                  g_faulted  = 0;
-static int                  g_pwr_auto     = 1;
-static int                  g_pwr_released = 0;
+static bool                 g_release_pending;
 
 static void rom6_identity_log(void* ctx, const char* text) {
     (void)ctx;
     if (text) LOGI("%s", text);
 }
 
-// True once the firmware has cleanly powered off AND we're past the boot-settle
-// window — mirrors src/web/main.c's web_parked(). Caller must hold g_lock.
-static int engine_parked(void) {
-    return g_mach.mad2.power_off && g_step > PWR_RELEASE_STEP;
+/* Each boot resets the instruction epoch, audio queue and observers.
+ * A comparator wake has no power key to release. Caller holds g_lock. */
+static void start_frontend(PowerStart start) {
+    g_mach.mad2.pcm_sink = pcm_sink_cb;
+    g_audio_head = g_audio_tail = 0;
+    g_step = 0;
+    g_release_pending = start != POWER_START_RTC;
+    g_hc = (HarnessConfig){0};
+    harness_init(&g_hc, &g_mach, 0, 0, 16);
 }
 
-// One emulated instruction plus per-step housekeeping (timer tick, FIQ/IRQ delivery,
-// true-cycle accounting, the power-key auto-release) — mirrors web_step_once() with
-// every debug/trace/inject knob stripped out. Caller must hold g_lock.
-static void step_once(void) {
-    struct ARMCore* cpu = &g_core->cpu;
+static bool restart(PowerStart start) {
+    if (start != POWER_START_NONE)
+        g_mach.mad2.reset_request = 1;
+    if (machine_warm_reset(g_core, &g_mach, NULL) != MACHINE_WARM_RESET_DONE) {
+        LOGE("Handset reset failed\n");
+        g_faulted = 1;
+        return false;
+    }
+    start_frontend(start);
+    return true;
+}
 
+/* A terminal event or a new boot ends this budget. Do not carry the
+ * old cycle deadline into the next machine epoch. */
+static bool step_once(void) {
     HarnessStatus hs = harness_observe(&g_hc, &g_mach, g_core, g_step);
     if (hs == HARNESS_FAULT_HALT) {
         harness_fault_report(&g_hc, &g_mach, g_core, g_hc.fault_reason);
         LOGE("FAULT HALT: %s\n%s", g_hc.fault_reason ? g_hc.fault_reason : "?", g_mach.diag.postmortem);
         g_faulted = 1;
-        return;
+        return false;
     }
-
-    int32_t cyc_before = cpu->cycles;
-    dct3_step(g_core);
-    int32_t cyc_delta = cpu->cycles - cyc_before;
-    if (cyc_delta < 0) cyc_delta += DCT3_CYCLE_REBASE;   // undo the periodic rebase
-    g_cycles64 += (uint32_t)cyc_delta;
-    machine_tick(&g_mach, (uint32_t)cpu->cycles);
-
-    // Canonical ordering (converged on in src/web/main.c): apply a pending recover
-    // AFTER the step + tick, BEFORE the FIQ/IRQ raise.
+    if (hs == HARNESS_POWERED_OFF) return false;
+    if (g_release_pending && g_step >= PWR_RELEASE_STEP) {
+        g_mach.mad2.keypad.special_cols = 0;
+        g_mach.mad2.irq_pending |= 0x01;
+        g_release_pending = false;
+    }
+    guest_step_advance(&g_mach, g_core, NULL, NULL);
+    if (guest_warm_reset_pending(&g_mach)) {
+        restart(POWER_START_NONE);
+        return false;
+    }
     harness_post_step(&g_hc, &g_mach, g_core);
-
-    int raised = 0;
-    if (!cpu->cpsr.f) {
-        int fiq = mad2_fiq_poll(&g_mach.mad2);
-        if (fiq >= 0) { ARMRaiseFIQ(cpu); g_mach.mad2.fiqs_raised++; raised = 1; }
-    }
-    if (!raised && !cpu->cpsr.i) {
-        int irq = mad2_irq_poll(&g_mach.mad2);
-        if (irq >= 0) { ARMRaiseIRQ(cpu); g_mach.mad2.irqs_raised++; }
-    }
-
-    if (g_pwr_auto && !g_pwr_released && g_step >= PWR_RELEASE_STEP) {
-        g_mach.mad2.keypad.special_cols = 0;   // release the held power key
-        g_mach.mad2.irq_pending |= 0x01;    // keypad IRQ so the up-edge is seen
-        g_pwr_released = 1;
-    }
+    struct ARMCore *cpu = &g_core->cpu;
+    guest_interrupt_enter(&g_mach, cpu, guest_interrupt_poll(&g_mach, cpu), &g_hc, g_step);
     g_step++;
+    return true;
 }
 
 int dct3and_boot(const char* path) {
-    pthread_mutex_lock(&g_lock);
+    return dct3and_boot_with_clock(path, -1, -1);
+}
 
+int dct3and_boot_with_clock(const char* path, int seconds, int64_t delay_ms) {
+    if (seconds < -1 || seconds > 86399 || delay_ms < -1 || delay_ms > UINT32_MAX)
+        return -5;
+    PowerReplay plan;
+    if (delay_ms >= 0)
+        plan = (PowerReplay){.delay_ms = (uint32_t)delay_ms, .pending = true};
+    else if (!power_replay_init(&plan, getenv("POWER_ON_AFTER_MS")))
+        return -5;
+
+    pthread_mutex_lock(&g_lock);
+    g_booted = 0;
     if (!g_core) g_core = dct3_core_create();
     else         dct3_core_reset(g_core);
     if (!g_core) { pthread_mutex_unlock(&g_lock); return -4; }
@@ -219,8 +217,14 @@ int dct3and_boot(const char* path) {
     {
         Dsp54ImageRequest image_request;
         dsp54_image_request_from_env(g_model, &image_request);
-        machine_init_with_image_request(&g_mach, g_model, &image_request);
+        if (machine_init_with_image_request(&g_mach, g_model, &image_request) !=
+            DSP54_IMAGE_RESOLVE_OK) {
+            pthread_mutex_unlock(&g_lock);
+            return -6;
+        }
     }
+    if (seconds >= 0)
+        machine_seed_rtc(&g_mach.mad2.rtc, (uint32_t)seconds);
     if (have_runtime_identity)
         machine_set_runtime_identity(&g_mach, identity_report.msid,
                                     identity_report.have_msid,
@@ -230,28 +234,18 @@ int dct3and_boot(const char* path) {
         machine_restore_sim_tray(&g_mach, &retained);
     g_mach.mad2.mem = g_core->ram;
     g_mach.mad2.mem_mask = DCT3_RAM_MASK;
-    g_mach.mad2.pcm_sink = pcm_sink_cb;
-    g_audio_head = g_audio_tail = 0;
 
     model_resolve(g_model, g_core->ram, DCT3_RAM_MASK, &g_mach.mad2.fw);
 
     dct3_set_io_hooks(g_core, &g_mach, g_model->mem.io_lo, g_model->mem.io_hi, mad2_read, mad2_write);
     dct3_set_io_range2(g_core, g_model->mem.flash_base,
                        g_model->mem.flash_base + g_model->mem.flash_size);
+    dct3_set_io2_fetch_hook(g_core, &g_mach, machine_flash_fetch_words);
+    dct3_set_bus_timing(g_core, g_model->board.timing);
     dct3_boot_at(g_core, g_model->mem.boot_entry);
-
-    g_step = 0;
-    g_cycles64 = 0;
-    g_pwr_auto = 1;
-    g_pwr_released = 0;
+    g_power_replay = plan;
     g_faulted = 0;
-
-    memset(&g_hc, 0, sizeof g_hc);
-    // recovery=1 (mirrors the web default — the phone is a live device here, so it
-    // should warm-recover a recoverable reset rather than halting); wild_pc_after=16
-    // steps (the boot-ROM HLE de-pipe warmup, same as every other driver).
-    harness_init(&g_hc, &g_mach, /*recovery=*/1, /*spin_limit=*/0, /*wild_pc_after=*/16);
-
+    start_frontend(POWER_START_KEY);
     g_booted = 1;
     LOGI("booted model=%s flash=%ld bytes lcd=%dx%d", g_model->name, n,
          g_model->lcd.width, g_model->lcd.height);
@@ -263,16 +257,17 @@ int dct3and_boot(const char* path) {
 void dct3and_run_cycles(int n_cycles) {
     pthread_mutex_lock(&g_lock);
     if (!g_booted || g_faulted || n_cycles <= 0) { pthread_mutex_unlock(&g_lock); return; }
-    uint64_t until = g_cycles64 + (uint64_t)n_cycles;
-    // Safety cap, same rationale/value as dct3_web_run_cycles: a pathological low-cpi
-    // tight loop shouldn't spin the batch unbounded.
-    int guard = 20000000;
-    while (g_cycles64 < until && guard-- > 0 && !g_faulted && !engine_parked())
-        step_once();
-    // Flush the buzzer/tone mixer up to the current rtc_mono (mirrors dct3_web_run /
-    // dct3_web_run_cycles calling emu_audio_render once per batch — the buzzer's own
-    // onset is already sample-accurate from being flushed at every register write
-    // inside mad2, this just catches a tone that's still playing).
+    if (g_mach.mad2.power_off) {
+        PowerStart start = power_replay_advance(&g_power_replay, &g_mach, (uint64_t)n_cycles);
+        if (start != POWER_START_NONE) restart(start);
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    const uint64_t before = g_mach.mad2.rtc_mono;
+    for (int guard = 20000000; guard > 0 && !g_mach.mad2.power_off; --guard) {
+        if (g_mach.mad2.rtc_mono - before >= (uint64_t)n_cycles || !step_once())
+            break;
+    }
     emu_audio_render(&g_mach.mad2, machine_active_dsp(&g_mach));
     pthread_mutex_unlock(&g_lock);
 }
@@ -321,6 +316,26 @@ int dct3and_key_event(int key_id, int down) {
     if (!g_booted || !g_model) { pthread_mutex_unlock(&g_lock); return 0; }
     const KeyLine* k = emu_keyline(g_model, key_id);
     if (!k) { pthread_mutex_unlock(&g_lock); return 0; }   // key not present on the 3410
+    if (g_mach.mad2.power_off) {
+        if (key_id != KK_PWR || !down || g_mach.mad2.ccont.battery_removed) {
+            pthread_mutex_unlock(&g_lock);
+            return 1;
+        }
+        // A pending alarm wins even when PWR arrives between two batches.
+        PowerStart start = power_replay_advance(&g_power_replay, &g_mach, 0);
+        if (!restart(start == POWER_START_RTC ? start : POWER_START_KEY) ||
+            start != POWER_START_NONE) {
+            pthread_mutex_unlock(&g_lock);
+            return 1;
+        }
+    }
+    if (key_id == KK_PWR) {
+        if (!down && !(g_mach.mad2.keypad.special_cols & k->special)) {
+            pthread_mutex_unlock(&g_lock);
+            return 1;
+        }
+        g_release_pending = false;
+    }
     if (k->special) {
         emu_key_special(&g_mach.mad2, k->special, down);   // PWR-class special-scan
     } else {
@@ -335,7 +350,7 @@ int dct3and_key_event(int key_id, int down) {
 
 int dct3and_is_powered_off(void) {
     pthread_mutex_lock(&g_lock);
-    int off = g_booted && engine_parked();
+    int off = g_booted && g_mach.mad2.power_off;
     pthread_mutex_unlock(&g_lock);
     return off;
 }

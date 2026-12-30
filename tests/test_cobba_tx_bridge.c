@@ -771,7 +771,7 @@ static void test_traffic_sacch_physical_schedule_and_decode(void)
                        (uint64_t)frame_offset[lane] * 5000u * 12u;
 
         CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner2, now, NULL);
+        cobba_rf_master_cycle(&cobba_owner2, now);
         publish_traffic_sacch_lane(current, lane, 0x0600u);
         timing = timing_at(now);
         /* No optional TX monitor is attached on this scheduler/receive path. */
@@ -852,7 +852,7 @@ static void test_p1_physical_sapi_admission(void)
             uint64_t now = base + (uint64_t)lane * 5000u * 12u;
 
             CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-            cobba_rf_master_cycle(&cobba_owner2, now, NULL);
+            cobba_rf_master_cycle(&cobba_owner2, now);
             publish_control_bits(current, physical[lane], 0x0600u);
             timing = timing_at(now);
             CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -1050,7 +1050,7 @@ static void test_facch_invalidation_preserves_fully_sampled(void)
                               (uint64_t)ledger.tn * 625u + 625u + 32u;
 
         CobbaRfOwner cobba_owner8 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner8, capture_qs * 12u, NULL);
+        cobba_rf_master_cycle(&cobba_owner8, capture_qs * 12u);
         CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(&g_test_rf_state);
         cobba_rf_latch_frame_capture(&cobba_owner9, ledger.arfcn, legacy_capture_geometry);
         CobbaRfOwner cobba_owner10 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -1080,7 +1080,7 @@ static void test_facch_invalidation_preserves_fully_sampled(void)
     /* Finish the actual transmission before reconfiguring. Receiver reads
      * cannot substitute for this network-time boundary. */
     cobba_rf_master_cycle(&cobba_owner6,
-        ledger.block_active_end_qs * 12u, NULL);
+        ledger.block_active_end_qs * 12u);
     cfg = canonical_bts();
     cfg.cid++;
     CobbaRfOwner cobba_owner17 = cobba_rf_owner_from_state(&(g_test_rf_state));
@@ -1177,7 +1177,7 @@ static void test_tch_fs_silence_bearer_capture(void)
 
         assert(fn % 26u == phase && fn % 51u == 50u);
         CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner2, capture_qs * 12u, NULL);
+        cobba_rf_master_cycle(&cobba_owner2, capture_qs * 12u);
         CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&g_test_rf_state);
         cobba_rf_latch_frame_capture(&cobba_owner3, 1u, legacy_capture_geometry);
         CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -1211,7 +1211,7 @@ static void test_tch_fs_silence_bearer_capture(void)
 
         assert(fn % 26u == 0u && fn % 51u == 50u);
         CobbaRfOwner cobba_owner8 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner8, capture_qs * 12u, NULL);
+        cobba_rf_master_cycle(&cobba_owner8, capture_qs * 12u);
         CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(&g_test_rf_state);
         cobba_rf_latch_frame_capture(&cobba_owner9, 1u, legacy_capture_geometry);
         for (unsigned i = 64u; i < 64u + 608u; ++i) {
@@ -1242,7 +1242,7 @@ static void test_tch_fs_silence_bearer_capture(void)
                g_test_rf_state.radio.tchfill.previous_codec,
                sizeof disabled_previous_codec);
         CobbaRfOwner cobba_owner11 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner11, capture_qs * 12u, NULL);
+        cobba_rf_master_cycle(&cobba_owner11, capture_qs * 12u);
         CobbaRfOwner cobba_owner12 = cobba_rf_owner_from_state(&g_test_rf_state);
         cobba_rf_latch_frame_capture(&cobba_owner12, 1u, legacy_capture_geometry);
         CobbaRfOwner cobba_owner13 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -1273,7 +1273,7 @@ static uint32_t capture_ts0_hash(uint32_t fn, unsigned *nonzero)
     cobba_rf_contract_state(&cobba_owner, &clock);
     assert(air_qs >= clock.bts_phase_qs);
     CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner2, (air_qs - clock.bts_phase_qs) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner2, (air_qs - clock.bts_phase_qs) * 12u);
     CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner3, 1u, legacy_capture_geometry);
     CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -1343,8 +1343,9 @@ static uint32_t live_ccch_hash(uint16_t cell_arfcn, uint32_t fn, uint32_t pos,
     *nonzero = 0u;
     assert(target >= g_test_rf_state.bts_phase_qs);
     g_test_rf_state.bts_emit_qs = target - g_test_rf_state.bts_phase_qs;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_test_rf_state);
     for (unsigned i = 0; i < count; ++i) {
-        uint16_t word = rf_generate_sample(&g_test_rf_state.bts, &g_test_rf_state.radio, &g_test_rf_state.handset, &g_test_rf_state.observer, &g_test_rf_state.bts_on, &g_test_rf_state.bts_phase_qs, &g_test_rf_state.ctsi_oracle, &g_test_rf_state.ctsi_bcch_sch, &g_test_rf_state.log_on, &g_test_rf_state.lcg, &g_test_rf_state.bts_locked, &g_test_rf_state.bts_emit_qs, &g_test_rf_state.ctsi_sync_pending, g_test_rf_state.ctsi_release_resync, g_test_rf_state.bts_lock_fn, g_test_rf_state.bts_lock_read, &g_test_rf_state.rf_master_service_dirty, &g_test_rf_state.rf_master_service_qs, &g_test_rf_state.rf_master_service_valid, &g_test_rf_state.transport_seq, &g_test_rf_state.transport_last_seq, &g_test_rf_state.lastch, &g_test_rf_state.phase, &g_test_rf_state.parity, &g_test_rf_state.nlog, cell_arfcn, NULL, NULL);
+        uint16_t word = rf_generate_sample(&owner, cell_arfcn, NULL, NULL);
         *nonzero += (int16_t)word != 0;
         hash ^= word;
         hash *= 16777619u;
@@ -1541,7 +1542,7 @@ static void test_sacch_dl_serving_block(void)
     CobbaRfOwner cobba_owner10 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_arm_xcch(&cobba_owner10);
     CobbaRfOwner cobba_owner11 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner11, (sacch.block_start_qs + 1u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner11, (sacch.block_start_qs + 1u) * 12u);
     for (unsigned burst = 0u; burst < COBBA_RF_SACCH_DL_BURSTS; ++burst) {
         uint64_t capture_qs = sacch.burst_qs[burst] + 625u + 32u;
         uint64_t source_qs = 0u;
@@ -1550,7 +1551,7 @@ static void test_sacch_dl_serving_block(void)
         unsigned nonzero = 0u;
 
         CobbaRfOwner cobba_owner12 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner12, capture_qs * 12u, NULL);
+        cobba_rf_master_cycle(&cobba_owner12, capture_qs * 12u);
         CobbaRfOwner cobba_owner13 = cobba_rf_owner_from_state(&g_test_rf_state);
         cobba_rf_latch_frame_capture(&cobba_owner13, sacch.arfcn, legacy_capture_geometry);
         CobbaRfOwner cobba_owner14 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -1589,7 +1590,7 @@ static void test_sacch_dl_serving_block(void)
                     g_test_rf_state.radio.capture_cursor);
     }
     CobbaRfOwner cobba_owner23 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner23, (sacch.capture_deadline_qs + 1u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner23, (sacch.capture_deadline_qs + 1u) * 12u);
     CobbaRfOwner cobba_owner24 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_sacch_dl_ledger(&cobba_owner24, &sacch);
     assert(sacch.pending == 0u && sacch.air_pending == 0u &&
@@ -1680,7 +1681,7 @@ static void test_back_to_back_facch_overlap_decodes_both_blocks(void)
                        ? 0x0400u
                        : (physical_lane < 8u ? 0x0600u : 0x0200u);
         CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner2, now, NULL);
+        cobba_rf_master_cycle(&cobba_owner2, now);
         publish_control_bits(current, physical[physical_lane], steal_mask);
         timing = timing_at(now);
         CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -1814,7 +1815,7 @@ static void test_first_sacch_splits_facch_after_retune(void)
         uint32_t frame = 7405u + i;
         uint64_t cycle = ((uint64_t)frame * GSM_QS_PER_FRAME + 42u) *
                          GSM_QS_PER_MCU_CYCLE;
-        cobba_rf_master_cycle(&owner, cycle, NULL);
+        cobba_rf_master_cycle(&owner, cycle);
         if (i == 0u || i == 4u)
             cobba_rf_tx_lanes_begin_block(&rf->bts, &rf->radio, &rf->observer);
         if (i == 4u)
@@ -1926,7 +1927,7 @@ static void test_newer_hu_facch_supersedes_incomplete_block(void)
     cobba_rf_tx_lanes_begin_block(&g_test_rf_state.bts, &g_test_rf_state.radio, &g_test_rf_state.observer);
     for (unsigned lane = 0; lane < 4u; ++lane) {
         CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner2, now, NULL);
+        cobba_rf_master_cycle(&cobba_owner2, now);
         publish_control_bits(current, abandoned[lane], 0x0400u);
         timing = timing_at(now);
         CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -1943,7 +1944,7 @@ static void test_newer_hu_facch_supersedes_incomplete_block(void)
     cobba_rf_tx_lanes_begin_block(&g_test_rf_state.bts, &g_test_rf_state.radio, &g_test_rf_state.observer);
     for (unsigned lane = 0; lane < 8u; ++lane) {
         CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner5, now, NULL);
+        cobba_rf_master_cycle(&cobba_owner5, now);
         publish_control_bits(current, disc[lane],
                              lane < 4u ? 0x0400u : 0x0200u);
         timing = timing_at(now);
@@ -2017,7 +2018,7 @@ static void test_traffic_facch_and_sacch_schedule_concurrently(void)
         if (i == 1u)
             cobba_rf_tx_lanes_begin_block(&g_test_rf_state.bts, &g_test_rf_state.radio, &g_test_rf_state.observer);
         CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner2, now, NULL);
+        cobba_rf_master_cycle(&cobba_owner2, now);
         if (publications[i].stream == 0u) {
             publish_traffic_sacch_lane(current, publications[i].lane,
                                        publications[i].steal);
@@ -2082,7 +2083,7 @@ static void test_rf_contract_peek_is_nonmutating(void)
     cobba_rf_contract_state(&cobba_owner, &before);
     target_cycle = before.master_cycle + 123u * 12u;
     CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner2, target_cycle, NULL);
+    cobba_rf_master_cycle(&cobba_owner2, target_cycle);
     CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_contract_state(&cobba_owner3, &before);
 
@@ -2246,7 +2247,7 @@ static void test_sdcch8_capture_uses_assignment_without_xcch_mode(void)
     assert(target_air_qs >= g_test_rf_state.bts_phase_qs);
     CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_master_cycle(&cobba_owner6,
-            (target_air_qs - g_test_rf_state.bts_phase_qs) * 12u, NULL);
+            (target_air_qs - g_test_rf_state.bts_phase_qs) * 12u);
     CobbaRfOwner cobba_owner7 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner7, cfg.arfcn, legacy_capture_geometry);
     assert(g_test_rf_state.radio.capture_first_air_qs ==
@@ -2263,7 +2264,7 @@ static void test_sdcch8_capture_uses_assignment_without_xcch_mode(void)
     assert(target_air_qs >= g_test_rf_state.bts_phase_qs);
     CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_master_cycle(&cobba_owner9,
-            (target_air_qs - g_test_rf_state.bts_phase_qs) * 12u, NULL);
+            (target_air_qs - g_test_rf_state.bts_phase_qs) * 12u);
     CobbaRfOwner cobba_owner10 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner10, cfg.arfcn, legacy_capture_geometry);
     CobbaRfOwner cobba_owner11 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -2497,7 +2498,7 @@ static void test_p1_consumption_retires_decoder_fifo(void)
     uint32_t frame = 15u;
     for (unsigned i = 0; i < GSM_UL_COMPLETED_BLOCKS + 2u; ++i) {
         const uint64_t now = frame * frame_cycles;
-        cobba_rf_master_cycle(&owner, now, NULL);
+        cobba_rf_master_cycle(&owner, now);
         g_test_rf_state.radio.fn = frame;
         g_test_rf_state.radio.last_sched_pos = 0u;
         g_test_rf_state.bts.clock.qs = frame * (uint64_t)GSM_QS_PER_FRAME;
@@ -2636,7 +2637,7 @@ static void test_capture_p04_mid_drain_continuation(void)
     CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_fifo_flush_capture(&cobba_owner2);
     CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner3, ((uint64_t)in_flight_fn * 5000u + 1282u) * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner3, ((uint64_t)in_flight_fn * 5000u + 1282u) * 12u);
     CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner4, 1u, legacy_capture_geometry);
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -2662,7 +2663,7 @@ static void test_capture_p04_mid_drain_continuation(void)
     /* A P04 completing mid-drain must not truncate the staged words. */
     CobbaRfOwner cobba_owner11 = cobba_rf_owner_from_state(&(g_test_rf_state));
     cobba_rf_master_cycle(&cobba_owner11, ((uint64_t)(in_flight_fn + 26u) * 5000u +
-                           1282u) * 12u, NULL);
+                           1282u) * 12u);
     CobbaRfOwner cobba_owner12 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner12, 1u, legacy_capture_geometry);
     /* Hold-in-flight: the current bank still serves the in-flight image
@@ -2795,7 +2796,7 @@ static void test_traffic_speech_diagonal_publishes_to_link_port(void)
     for (unsigned group = 0; group < 3u; ++group) {
         for (unsigned phase = 0; phase < COBBA_RF_TX_LANES; ++phase) {
             CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-            cobba_rf_master_cycle(&cobba_owner2, now, NULL);
+            cobba_rf_master_cycle(&cobba_owner2, now);
             publish_speech_bits(current, physical[group][phase]);
             timing = timing_at(now);
             CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -2809,7 +2810,7 @@ static void test_traffic_speech_diagonal_publishes_to_link_port(void)
     /* A later native P39 arm is an equally exact boundary for the final
      * ordinary lane, mirroring the observer-only test above. */
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner5, now, NULL);
+    cobba_rf_master_cycle(&cobba_owner5, now);
     cobba_rf_tx_lanes_begin_block(&g_test_rf_state.bts, &g_test_rf_state.radio, &g_test_rf_state.observer);
     timing = timing_at(now);
     CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&g_test_rf_state);

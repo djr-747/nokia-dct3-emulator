@@ -15,9 +15,6 @@
 
 extern void dsp54_diag_rf_schedule_trace_observe(
     const Dsp54RfScheduleEvent *event);
-extern void dsp54_diag_pa09_probe_observe(const Dsp54Pa09ProbeEvent *event);
-extern int dsp54_diag_pa09_probe_context_enabled(void);
-
 typedef void (*Scenario)(void);
 static unsigned g_capture_index;
 
@@ -172,11 +169,68 @@ static void expect_pa09_configuration_fault(Scenario scenario,
     assert(strstr(output, reason) != NULL);
 }
 
+static void observe_pa09(Dsp54Pa09TraceSelection *selection,
+                         const Dsp54Pa09ProbeEvent *event)
+{
+    if (dsp54_diag_pa09_probe_admit(selection, event))
+        dsp54_diag_pa09_probe_emit(selection, event);
+}
+
+static void check_pa09_target(void)
+{
+    Dsp54Pa09TraceSelection a = {0}, b = {0};
+    Dsp54Pa09ProbeEvent event = {
+        .kind = DSP54_PA09_PROBE_ARM,
+        .mode = DSP54_PA09_PROBE_CADENCE,
+        .generation = 7u,
+    };
+    assert(setenv("DSP54_PA09_TRACE_ALL", "0", 1) == 0);
+    assert(unsetenv("DSP54_PA09_TRACE_TARGET") == 0);
+    Dsp54Pa09TraceSelection off = {0};
+    assert(!dsp54_diag_pa09_probe_admit(&off, &event));
+    assert(off.retired && !off.emitted);
+
+    /* Target zero is valid. Two receivers can have the same generation. */
+    assert(setenv("DSP54_PA09_TRACE_TARGET", "0", 1) == 0);
+    event.target = 1u;
+    assert(!dsp54_diag_pa09_probe_admit(&a, &event));
+    event.target = 0u;
+    assert(dsp54_diag_pa09_probe_admit(&a, &event));
+    assert(dsp54_diag_pa09_probe_admit(&b, &event));
+    event.kind = DSP54_PA09_PROBE_DUE;
+    ++event.generation;
+    assert(!dsp54_diag_pa09_probe_admit(&a, &event));
+    --event.generation;
+    assert(dsp54_diag_pa09_probe_admit(&a, &event));
+    assert(!dsp54_diag_pa09_probe_admit(&a, &event));
+    event.kind = DSP54_PA09_PROBE_RESULT;
+    event.result_status = DSP54_RF_PROBE_FIFO_BUSY;
+    assert(dsp54_diag_pa09_probe_admit(&a, &event));
+    assert(!dsp54_diag_pa09_probe_admit(&a, &event));
+    event.result_status = DSP54_RF_PROBE_PRODUCED;
+    event.produced_words = 32u;
+    for (unsigned i = 0; i < 4; ++i)
+        assert(dsp54_diag_pa09_probe_admit(&a, &event) == (i < 3u));
+    event.kind = DSP54_PA09_PROBE_REPROGRAM;
+    assert(dsp54_diag_pa09_probe_admit(&a, &event));
+    assert(!dsp54_diag_pa09_probe_admit(&a, &event));
+    event.kind = DSP54_PA09_PROBE_CANCEL;
+    assert(dsp54_diag_pa09_probe_admit(&a, &event));
+    assert(a.retired && a.emitted == 8u);
+    assert(a.omitted_events == 4u && a.omitted_misses == 1u);
+    assert(!b.retired && b.emitted == 1u && !b.omitted_events);
+    event.kind = DSP54_PA09_PROBE_DUE;
+    assert(!dsp54_diag_pa09_probe_admit(&a, &event));
+    assert(dsp54_diag_pa09_probe_admit(&b, &event));
+    assert(unsetenv("DSP54_PA09_TRACE_ALL") == 0);
+    assert(unsetenv("DSP54_PA09_TRACE_TARGET") == 0);
+}
+
 static void pa09_all_events_scenario(void)
 {
     Dsp54Pa09ProbeEvent event = {0};
 
-    assert(dsp54_diag_pa09_probe_context_enabled());
+    Dsp54Pa09TraceSelection selection = {0};
     event.kind = DSP54_PA09_PROBE_ARM;
     event.mode = DSP54_PA09_PROBE_CADENCE;
     event.target = 0x1201u;
@@ -190,26 +244,26 @@ static void pa09_all_events_scenario(void)
     event.rx_enabled = 1u;
     event.fifo_count = 32u;
     event.host_cycle = 99u;
-    dsp54_diag_pa09_probe_observe(&event);
+    observe_pa09(&selection, &event);
     event.host_cycle = 100u;
-    dsp54_diag_pa09_probe_observe(&event);
+    observe_pa09(&selection, &event);
     event.host_cycle = 101u;
-    dsp54_diag_pa09_probe_observe(&event);
+    observe_pa09(&selection, &event);
     event.host_cycle = 102u;
-    dsp54_diag_pa09_probe_observe(&event);
+    observe_pa09(&selection, &event);
 }
 
 static void pa09_zero_until_scenario(void)
 {
     Dsp54Pa09ProbeEvent event = {0};
 
-    assert(dsp54_diag_pa09_probe_context_enabled());
+    Dsp54Pa09TraceSelection selection = {0};
     event.kind = DSP54_PA09_PROBE_ARM;
     event.mode = DSP54_PA09_PROBE_CADENCE;
     event.host_cycle = 0u;
-    dsp54_diag_pa09_probe_observe(&event);
+    observe_pa09(&selection, &event);
     event.host_cycle = 1u;
-    dsp54_diag_pa09_probe_observe(&event);
+    observe_pa09(&selection, &event);
 }
 
 static void check_pa09_zero_until_range(void)
@@ -1103,6 +1157,35 @@ static void request_ack_scenario(void)
     dsp54_diag_rf_counter_trace_observe(&event);
 }
 
+static void both_trace_channels_scenario(void)
+{
+    valid_producer_scenario();
+    p01_after_quota_scenario();
+}
+
+static void check_trace_numbers(void)
+{
+    static const char *const bad[] = {
+        "+1", "-0", " 1", "\t1", "1 ", "08", "1x", "18446744073709551616"
+    };
+    char output[8192];
+
+    assert(setenv("DSP54_CTSI_PORT0FTRACE", "1", 1) == 0);
+    assert(setenv("DSP54_CTSI_PORT0FTRACE_MAX", "1", 1) == 0);
+    assert(setenv("DSP54_CTSI_PORT0FTRACE_AFTER", "0144", 1) == 0);
+    run_capture(both_trace_channels_scenario, "0xA", "024", "4", output,
+                sizeof output);
+    assert(strstr(output, "RF-SCHEDULE edge") != NULL);
+    assert(strstr(output, "CTSI-PA1-REQUEST #1 cause=timer-assert") != NULL);
+
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        assert(setenv("DSP54_CTSI_PORT0FTRACE_AFTER", bad[i], 1) == 0);
+        run_capture(both_trace_channels_scenario, bad[i], "20", "4", output,
+                    sizeof output);
+        assert(output[0] == '\0');
+    }
+}
+
 static void check_counter_p01_after_window(void)
 {
     char output[4096];
@@ -1248,6 +1331,7 @@ int main(void)
     check_trace_off_producer();
     check_inconsistent_producer_gates();
     check_out_of_range_boundaries();
+    check_trace_numbers();
     check_counter_p01_after_window();
     check_request_fault_reasons();
     check_api_payload_label();
@@ -1255,5 +1339,14 @@ int main(void)
     check_reciprocal_request_trace_details();
     check_pa09_all_events_range_and_cap();
     check_pa09_zero_until_range();
+    check_pa09_target();
+    assert(setenv("DSP54_PA09_TRACE_TARGET", "65536", 1) == 0);
+    expect_pa09_configuration_fault(pa09_zero_until_scenario,
+                                    "trace-target-must-be-uint16");
+    assert(unsetenv("DSP54_PA09_TRACE_TARGET") == 0);
+    assert(setenv("DSP54_PA09_TRACE_MAX", "0", 1) == 0);
+    expect_pa09_configuration_fault(pa09_zero_until_scenario,
+                                    "trace-max-invalid");
+    assert(unsetenv("DSP54_PA09_TRACE_MAX") == 0);
     return 0;
 }

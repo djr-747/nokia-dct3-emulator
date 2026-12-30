@@ -1,9 +1,5 @@
-/* COBBA TX service (refactor Phase 9B-7).
- * TX service plus its private pending/epoch/remove helpers — moved from
- * gsm/radio/gsm_radio_tx_sched.c (which cannot take the aggregate state
- * header under gsmpurity) and narrowed from field bundles to
- * CobbaRfState*. Lane/air/schedule/trace owners stay linked
- * transitionally via the decls below. */
+/* COBBA transmit scheduling. All paths use the same borrowed owner.
+ * The optional monitor observes publication and never supplies timing. */
 
 #include <stdint.h>
 #include <string.h>
@@ -69,41 +65,17 @@ int cobba_rf_tx_try_clock_only(CobbaRadio *radio,
         !scheduler->have_last_service || timing->rephase ||
         timing->anchor_generation != scheduler->last_anchor_generation ||
         timing->now_cycle < scheduler->last_service_cycle ||
-        radio->lanes.published_count ||
-        radio->target.lanes.published_count ||
+        rf_tx_publication_needs_service(radio) ||
         rf_tx_pending_due(scheduler, timing->now_cycle) ||
         rf_tx_pending_due(&radio->target.scheduler, timing->now_cycle))
         return 0;
     /* Every remaining full-service operation is either a pure assignment /
-     * observer projection, an empty publication drain, or a future deadline
+     * observer projection, an inactive publication drain, or a future deadline
      * scan. Preserve its clock/epoch and public stats writes exactly. */
     scheduler->last_timing_generation = timing->timing_generation;
     scheduler->last_anchor_generation = timing->anchor_generation;
     rf_tx_service_clock_finish(radio, timing);
     return 1;
-}
-
-/* P39 publications belong to the BTS IA active at the port commit.  Keep the
- * service drain on that same assignment identity; the handset's NativeD2m
- * mirror is observer-only and may remain empty. */
-static const GsmBtsRxAssignment *rf_tx_service_active_assignment(
-    const GsmBtsState *bts, const CobbaRadio *radio)
-{
-    const GsmBtsRxAssignment *a;
-
-    if (!bts || !radio)
-        return NULL;
-    a = &radio->rx_assignment;
-    if (!bts->frozen || !a->valid || !a->locked || !a->config_frozen ||
-        !a->generation || !a->config_epoch || a->config_epoch != bts->epoch ||
-        a->generation != bts->assignment_generation || !a->source_seq ||
-        !a->transaction_seq || a->tn >= 8u || a->tsc >= 8u ||
-        a->arfcn == 0u || a->arfcn > 1023u || a->bsic >= 64u ||
-        !((a->channel_type == 1u && a->subslot == 0u) ||
-          (a->channel_type >= 4u && a->channel_type <= 15u &&
-           a->subslot < 8u)))
-        return NULL;
-    return a;
 }
 
 int rf_tx_service_assignment_snapshot(
@@ -134,11 +106,11 @@ int rf_tx_service_assignment_snapshot(
     snapshot->tn = a->tn;
     snapshot->subslot = a->subslot;
     snapshot->tsc = a->tsc;
-    return rf_tx_service_active_assignment(bts, radio) != NULL;
+    return rf_tx_active_assignment(bts, radio) != NULL;
 }
 
 static void rf_tx_pending_service(
-    GsmRadioTxServicePort *port, uint64_t previous, uint64_t now,
+    CobbaRfOwner *port, uint64_t previous, uint64_t now,
     struct TxEventMonitor *monitor,
     const GsmRadioTxMonitorChannel *channel,
     CobbaRfTxScheduler *scheduler)
@@ -178,7 +150,7 @@ static void rf_tx_pending_service(
     }
 }
 static void rf_tx_timing_epoch_check(
-    GsmRadioTxServicePort *port, const CobbaRfTxTiming *timing)
+    CobbaRfOwner *port, const CobbaRfTxTiming *timing)
 {
     GsmBtsState *bts = port->bts;
     CobbaRadio *radio = port->radio;
@@ -224,18 +196,9 @@ static void rf_tx_pending_remove(CobbaRfTxScheduler *scheduler,
 }
 
 static void rf_tx_monitor_channel(
-    const GsmRadioTxServicePort *port, GsmRadioTxMonitorChannel *channel)
+    const GsmBtsRxAssignment *assignment, GsmRadioTxMonitorChannel *channel)
 {
-    const CobbaRadio *radio;
-    const GsmBtsState *bts;
-    const GsmBtsRxAssignment *assignment;
-
-    if (!port || !channel)
-        return;
-    radio = port->radio;
-    bts = port->bts;
     memset(channel, 0, sizeof *channel);
-    assignment = rf_tx_service_active_assignment(bts, radio);
     if (assignment) {
         channel->arfcn = assignment->arfcn;
         channel->bsic = assignment->bsic;
@@ -245,13 +208,14 @@ static void rf_tx_monitor_channel(
     }
 }
 
-static int cobba_rf_tx_service_impl(
-    GsmRadioTxServicePort *port, const CobbaRfTxTiming *timing,
+int cobba_rf_tx_service_observed(
+    CobbaRfOwner *port, const CobbaRfTxTiming *timing,
     struct TxEventMonitor *monitor)
 {
+    if (!port || !port->radio)
+        return 0;
     GsmBtsState *bts = port->bts;
     CobbaRadio *radio = port->radio;
-    CobbaHandset *handset = port->handset;
     CobbaObserverState *observer = port->observer;
     CobbaRfTxLaneRecord record;
     GsmRadioTxMonitorChannel monitor_channel;
@@ -260,9 +224,7 @@ static int cobba_rf_tx_service_impl(
     uint64_t previous;
 
     if (!radio->init || !observer->tx_trace_init)
-        rf_lazy(bts, radio, handset, observer,
-                port->bts_on, port->bts_phase_qs, port->ctsi_oracle,
-                port->ctsi_bcch_sch, port->log_on, port->lcg);
+        rf_lazy(port);
     if (!rf_tx_timing_valid(timing)) {
         ++radio->scheduler.stats.timing_rejected;
         ++radio->scheduler.stats.schedule_rejected;
@@ -273,11 +235,11 @@ static int cobba_rf_tx_service_impl(
         return 0;
     }
     rf_tx_timing_epoch_check(port, timing);
+    assignment = rf_tx_active_assignment(bts, radio);
     if (monitor) {
-        rf_tx_monitor_channel(port, &monitor_channel);
+        rf_tx_monitor_channel(assignment, &monitor_channel);
         channel = &monitor_channel;
     }
-    assignment = rf_tx_service_active_assignment(bts, radio);
     if (radio->scheduler.have_last_service &&
         timing->now_cycle < radio->scheduler.last_service_cycle) {
         radio->scheduler.stats.missed += radio->scheduler.count;
@@ -343,34 +305,9 @@ static int cobba_rf_tx_service_impl(
     return 1;
 }
 
-int cobba_rf_tx_service_observed(CobbaRfOwner *o, const CobbaRfTxTiming *timing,
-                                 struct TxEventMonitor *monitor)
-{
-    CobbaRfState *rf = o->state;
-    GsmRadioTxServicePort port = {
-        &rf->bts, &rf->radio, &rf->handset, &rf->observer,
-        &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle,
-        &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg
-    };
-
-    return cobba_rf_tx_service_impl(&port, timing, monitor);
-}
-
 int cobba_rf_tx_service(CobbaRfOwner *o, const CobbaRfTxTiming *timing)
 {
     return cobba_rf_tx_service_observed(o, timing, NULL);
-}
-
-int cobba_rf_tx_service_with_monitor(
-    const GsmRadioTxServicePort *port, const CobbaRfTxTiming *timing,
-    struct TxEventMonitor *monitor)
-{
-    GsmRadioTxServicePort local;
-
-    if (!port)
-        return 0;
-    local = *port;
-    return cobba_rf_tx_service_impl(&local, timing, monitor);
 }
 
 uint64_t cobba_rf_next_wake(const CobbaRfState *rf)
@@ -383,6 +320,6 @@ void cobba_rf_service_wake(CobbaRfState *rf, uint64_t cycle,
                            const struct GsmRadioTxIqObserver *observer)
 {
     CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
-    cobba_rf_master_cycle(&owner, cycle, NULL);
+    cobba_rf_master_cycle(&owner, cycle);
     cobba_rf_rach_service_observed(&owner, observer);
 }

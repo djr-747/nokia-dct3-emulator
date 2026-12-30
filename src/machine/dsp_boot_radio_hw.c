@@ -16,28 +16,6 @@
 #include <string.h>
 #endif
 
-void dsp_boot_radio_hw_synth(CobbaRfOwner *owner, Dsp54Rom6RxEffect effect)
-{
-    switch (effect.kind) {
-    case DSP54_ROM6_RX_EFFECT_GAIN:
-        cobba_rf_receiver_gain_set(owner, effect.gain_q15);
-        break;
-    case DSP54_ROM6_RX_EFFECT_TUNE:
-    case DSP54_ROM6_RX_EFFECT_NO_CARRIER: {
-        const uint16_t channel = effect.kind == DSP54_ROM6_RX_EFFECT_NO_CARRIER
-            ? COBBA_RF_ARFCN_NO_MATCH : effect.channel;
-        if (cobba_rf_receiver_channel(owner) != channel)
-            cobba_rf_receiver_tune(owner, channel);
-        break;
-    }
-    case DSP54_ROM6_RX_EFFECT_UNTUNE:
-        cobba_rf_receiver_untune(owner->handset);
-        break;
-    case DSP54_ROM6_RX_EFFECT_NONE:
-        break;
-    }
-}
-
 void dsp_boot_radio_hw_xcch_tx(CobbaRfOwner *owner, const DspBootRadioAction *action,
                                const DspRfObservers *observers, unsigned version)
 {
@@ -166,7 +144,7 @@ bool dsp_boot_radio_hw_traffic_read(CobbaRfOwner *owner, const DspBootRadioActio
                                                            compare, NULL, &slot);
         if (!slot || !ready || ready > action->rtc)
             return false;
-        cobba_rf_latched_capture_setup_invalidate(owner->state);
+        cobba_rf_latched_capture_setup_invalidate(owner);
         if (cobba_rf_latch_streaming_capture(owner, channel, setup.capture_geometry, slot) !=
             COBBA_RF_LATCH_PUBLISHED)
             return false;

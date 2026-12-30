@@ -55,7 +55,7 @@ DspBootRadioAction dsp_boot_rom6_sweep_advance(DspBootRadio *radio, uint64_t rtc
         break;
     }
     case ROM6_SWEEP_PLL: {
-        const uint16_t pll = rom6_tune_pll(radio, channel, dcs);
+        const uint16_t pll = rom6_tune_pll(radio, channel);
         dsp_boot_rom6_deliver(radio, &action, pll, 0x4400);
         sweep->phase = long_window ? ROM6_SWEEP_PATH : ROM6_SWEEP_OPEN;
         *deadline = long_window ? frame - ROM6_MANUAL_PATH_LEAD :
@@ -74,7 +74,7 @@ DspBootRadioAction dsp_boot_rom6_sweep_advance(DspBootRadio *radio, uint64_t rtc
                     manual ? frame - ROM6_MANUAL_PATH_LEAD : frame + ROM6_SWEEP_PATH_OFFSET;
         break;
     case ROM6_SWEEP_PATH: {
-        const uint16_t path = (sweep->mode == BOOT_ROM6_SWEEP_PCS) ? 0x0208u : (dcs ? 0x2018u : 0x0c22u);
+        const uint16_t path = rom6_receive_path(radio, channel);
         dsp_boot_rom6_deliver(radio, &action, path, 0x4a80);
         sweep->phase = ROM6_SWEEP_GAIN;
         *deadline = manual ? frame - ROM6_MANUAL_GAIN_LEAD : frame + ROM6_SWEEP_GAIN_OFFSET;
@@ -175,7 +175,7 @@ DspBootRadioAction dsp_boot_rom6_sweep_advance(DspBootRadio *radio, uint64_t rtc
     case ROM6_SWEEP_RESTORE_PLL:
     case ROM6_SWEEP_STOP: {
         const uint16_t serving = radio->rom6_hunt.channel;
-        dsp_boot_rom6_deliver(radio, &action, rom6_channel_pll(serving, rom6_dcs_channel(serving)), 0x4400);
+        dsp_boot_rom6_deliver(radio, &action, rom6_tune_pll(radio, serving), 0x4400);
         if (sweep->phase == ROM6_SWEEP_STOP) {
             if (sweep->manual_open && !radio->open)
                 action.op = DSP_BOOT_RADIO_CLOSE;
@@ -189,7 +189,7 @@ DspBootRadioAction dsp_boot_rom6_sweep_advance(DspBootRadio *radio, uint64_t rtc
     }
     case ROM6_SWEEP_RESTORE_PATH:
     case ROM6_SWEEP_STOP_PATH:
-        dsp_boot_rom6_deliver(radio, &action, rom6_dcs_channel(radio->rom6_hunt.channel) ? 0x2018 : 0x0c22, 0x4a80);
+        dsp_boot_rom6_deliver(radio, &action, rom6_receive_path(radio, radio->rom6_hunt.channel), 0x4a80);
         if (sweep->phase == ROM6_SWEEP_STOP_PATH) {
             sweep->phase = ROM6_SWEEP_DONE;
             *deadline = 0;

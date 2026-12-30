@@ -164,8 +164,8 @@ typedef struct DspBootAuxParameters {
     uint8_t awaiting_parameters;
 } DspBootAuxParameters;
 
-bool dsp_boot_mdi_aux_control_ready(const uint16_t *shared);
-bool dsp_boot_mdi_aux_control(DspBootAuxControl *control, uint16_t *shared);
+bool dsp_boot_mdi_aux_control_ready(const uint16_t *shared, bool ir_fitted);
+bool dsp_boot_mdi_aux_control(DspBootAuxControl *control, uint16_t *shared, bool ir_fitted);
 bool dsp_boot_mdi_rom6_aux_active(DspBootAuxControl *control,
                                   DspBootAuxParameters *parameters, uint16_t *shared);
 unsigned dsp_boot_rom6_aux_active_step(DspBootAuxControl *control,
@@ -231,7 +231,14 @@ typedef enum DspBootRom6SweepMode {
     BOOT_ROM6_SWEEP_PCS = 2,
     BOOT_ROM6_SWEEP_GSM900 = 3,
     BOOT_ROM6_SWEEP_SERVING = 4,
+    BOOT_ROM6_SWEEP_SERVING_PCS = 5,
+    BOOT_ROM6_SWEEP_SERVING_GSM900 = 6,
 } DspBootRom6SweepMode;
+
+static inline bool dsp_boot_rom6_pcs_sweep(DspBootRom6SweepMode mode)
+{
+    return mode == BOOT_ROM6_SWEEP_PCS || mode == BOOT_ROM6_SWEEP_SERVING_PCS;
+}
 
 unsigned dsp_boot_mdi_rom6_sweep_words(const uint16_t *shared, DspBootRom6SweepMode *request);
 unsigned dsp_boot_mdi_candidate_words(const uint16_t *shared,

@@ -63,11 +63,11 @@ const ModelProfile model_3610 = {
     .keypad = {
         // NSM Family-A keypad, SHARED with the 2100/5210/8850 (per base-on-2100;
         // 3610 matrix UNVERIFIED). Candybar -> has_slide stays 0.
-        .power_special_cols = 0x02,   // PWR special-scan bit1
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,    // Family A: soft keys, up/down, send/end, volume
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
-        .scan = KP_SCAN_DIR_AWARE,
+        .scan = KP_SCAN_DIR_AWARE_ROW0,
         .uif_irq = 1,                 // matrix IRQ-source decode (8850-class)
     },
     // NAM-1 v5.11 uses the same KBLIGHTS transitions as NAM-2 on boot,
@@ -97,7 +97,7 @@ const ModelProfile model_3610 = {
         .pack = DCT3_BATTERY_PACK_BLB2_650,
     },
     .audio_connector = DCT3_AUDIO_CONNECTOR_GENIO_JANETTE,
-    .ccont_poweron_int = 0x02,      // DF8 power key drives CCONT PWRONX.
+    .ccont_poweron_int = CCONT_BOOT_PWRONX,      // DF8 power key drives CCONT PWRONX.
     .asic = {
         .irq_sources = 8,           // MAD2 default
         .asic_version = 0,          // unknown -> read falls through to RAM

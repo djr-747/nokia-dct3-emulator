@@ -18,6 +18,7 @@
 #include "services/dct3_calcul.h"
 #include "machine/dsp_cold_boot.h"
 #include "dsp54_bridge_diag.h"
+#include "dsp54_device.h"
 #include "dsp54_coded_xcch_tx.h"
 #include "harness/dsp_image_request.h"
 #include "gsm/radio/radio_contract.h"
@@ -28,7 +29,6 @@
 #include "hw/cobba/cobba_rf_fcch.h"
 #include "hw/cobba/cobba_rf_phase_contract.h"
 #include "harness/diagnostics/dsp54_diag_edge_io.h"
-#include "dsp54_rf_signal_join_bridge.h"
 #include "gsm/radio/radio_owner.h"
 #include "machine/dsp_domain.h"
 
@@ -46,9 +46,6 @@ extern bool dsp_boot_paging_contract_test(void);
 extern int dsp54_bridge_descriptor_oracle_contract_tests(void);
 extern int dsp54_bridge_descriptor_oracle_child_dispatch(int argc,
                                                          char **argv);
-extern int c54x_native_tx_timing_or_service_empty(
-    Dsp54BridgeCtx *bridge, Dsp54MachineStamp now,
-    CobbaRfOwner *owner, CobbaRfTxTiming *timing);
 #if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
 extern int dsp54_bridge_test_pa09_phase_lift_to_window(
     CobbaRfPhaseProjection *projection, uint64_t request_qs,
@@ -61,20 +58,6 @@ extern void dsp54_bridge_test_rf_fifo_counter_fault(unsigned counter);
 extern void dsp54_bridge_pa09_test_load_sch_window(const int16_t *window,
                                                     unsigned count);
 extern void dsp54_bridge_pa09_test_clear_sch_window(void);
-extern void dsp54_bridge_test_pa09_defer_trace(
-    const Dsp54Pa09CompareState *state);
-extern void dsp54_bridge_test_pa09_origin_latch_trace(
-    const Dsp54RfProducerRequest *request, const Dsp54BridgeCtx *bridge,
-    const Dsp54Pa09AcquisitionBlock *block,
-    Dsp54Pa09AcquisitionBlockResult result,
-    uint8_t acquisition_invalid_before,
-    uint8_t acquisition_pending_before,
-    uint8_t acquisition_valid_before,
-    uint8_t phase_capture_pending,
-    uint64_t bts_clock_qs, uint64_t bts_phase_qs, uint64_t bts_emit_qs,
-    uint64_t source_window_qs, uint64_t source_current_qs,
-    int source_window_valid);
-extern void dsp54_rf_signal_join_fcch_phase_trace_test_reset(void);
 #endif
 
 
@@ -90,7 +73,10 @@ static void run_fresh_contract_child(const char *mode)
 {
     int status = 0; pid_t pid = fork(); CHECK(pid >= 0);
     if (pid == 0) {
-        if (!strcmp(mode, "--pa09-natural-phase-child")) {
+        if (!strcmp(mode, "--pa09-natural-phase-child") ||
+            !strcmp(mode, "--pa09-owners") ||
+            !strcmp(mode, "--pa09-redacted") ||
+            !strcmp(mode, "--early-idle-grants-child")) {
             char *const child_argv[] = {
                 "dct3_test_dsp54_bridge_contracts", (char *)mode, NULL
             };
@@ -112,113 +98,6 @@ static Dsp54ImageResolveError init_with_env(Dct3Machine *machine,
     return machine_init_with_image_request(machine, profile, &request);
 }
 #define machine_init(machine, profile) init_with_env(machine, profile)
-
-/* DARAMREADTRACE's edge seam is intentionally exercised directly here: the
- * native bridge test already links the real C54x wrapper, while a blank core
- * keeps this check deterministic and independent of firmware/RF progress.
- * Output/cap assertions are made by the focused test invocation's stderr
- * contract (the callback itself remains read-only). */
-static void test_daramtrace_multi_range_contract(void)
-{
-    const char *names[] = {
-        "DSP54_DARAMTRACE", "DSP54_DARAMTRACE_RANGES",
-        "DSP54_DARAMTRACE_RAW", "DSP54_DARAMTRACE_MAX"
-    };
-    char *saved[sizeof names / sizeof names[0]] = {0};
-    Dsp54DaramTraceRange ranges[DSP54_DARAMTRACE_MAX_RANGES] = {0};
-    Dsp54 *dsp;
-
-    for (unsigned i = 0u; i < sizeof names / sizeof names[0]; ++i) {
-        const char *value = getenv(names[i]);
-        if (value)
-            saved[i] = strdup(value);
-        unsetenv(names[i]);
-    }
-    setenv("DSP54_DARAMTRACE_RANGES", "0x0080-0x00cd,0x0518-0x0519", 1);
-    setenv("DSP54_DARAMTRACE_RAW", "1", 1);
-    setenv("DSP54_DARAMTRACE_MAX", "2", 1);
-    dsp54_diag_daramtrace_test_reset();
-    CHECK(dsp54_diag_daramtrace_range_count(ranges,
-                                             DSP54_DARAMTRACE_MAX_RANGES) == 2u);
-    CHECK(ranges[0].lo == 0x0080u && ranges[0].hi == 0x00cdu);
-    CHECK(ranges[1].lo == 0x0518u && ranges[1].hi == 0x0519u);
-    dsp = dsp54_fixture_blank(DSP54_IMAGE_ROM6_PROGRAM);
-    CHECK(dsp != NULL);
-    if (dsp) {
-        dsp54_warm_reset(dsp, 0x4bb7u);
-        dsp54_diag_daramtrace_write(dsp, 0x0080u, 0x0000u, 0x0001u);
-        dsp54_diag_daramtrace_write(dsp, 0x0518u, 0x0000u, 0x0002u);
-        dsp54_diag_daramtrace_write(dsp, 0x0100u, 0x0000u, 0x0003u);
-        dsp54_diag_daramtrace_write(dsp, 0x00cdu, 0x0000u, 0x0004u);
-        CHECK(dsp54_diag_daramtrace_emitted() == 2u);
-        CHECK(dsp54_diag_daramtrace_saturated());
-        dsp54_destroy(dsp);
-    }
-    setenv("DSP54_DARAMTRACE", "0x1234,0x1235", 1);
-    unsetenv("DSP54_DARAMTRACE_RANGES");
-    dsp54_diag_daramtrace_test_reset();
-    memset(ranges, 0, sizeof ranges);
-    CHECK(dsp54_diag_daramtrace_range_count(ranges,
-                                             DSP54_DARAMTRACE_MAX_RANGES) == 1u);
-    CHECK(ranges[0].lo == 0x1234u && ranges[0].hi == 0x1235u);
-    for (unsigned i = 0u; i < sizeof names / sizeof names[0]; ++i) {
-        unsetenv(names[i]);
-        if (saved[i]) {
-            setenv(names[i], saved[i], 1);
-            free(saved[i]);
-        }
-    }
-    dsp54_diag_daramtrace_test_reset();
-}
-
-static void test_2627_found_observer_contract(void)
-{
-    for (int admitted = 0; admitted <= 1; ++admitted) {
-        pid_t pid = fork();
-        int status = 0;
-        CHECK(pid >= 0);
-        if (pid == 0) {
-            execl("/proc/self/exe", "dct3_test_dsp54_bridge_contracts",
-                  "--2627-child", admitted ? "1" : "0", (char *)NULL);
-            _exit(127);
-        }
-        if (pid > 0) {
-            CHECK(waitpid(pid, &status, 0) == pid);
-            CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
-        }
-    }
-}
-
-static int found2627_child(int admitted)
-{
-    Dsp54 *dsp;
-    setenv("DSP54_2627TRACE", "1", 1);
-    setenv("DSP54_DARAMTRACE", "0x2627", 1);
-    if (admitted) {
-        setenv("DSP54_2627TRACE_MAX", "1", 1);
-        setenv("DSP54_PRIVATE_OBS", "1", 1);
-        setenv("DSP54_HOST_OBS", "1", 1);
-    } else {
-        unsetenv("DSP54_PRIVATE_OBS");
-    }
-    dsp54_diag_2627_trace_test_reset();
-    dsp54_diag_daramtrace_test_reset();
-    dsp = dsp54_fixture_blank(DSP54_IMAGE_ROM6_PROGRAM);
-    if (!dsp)
-        return EXIT_FAILURE;
-    if (admitted) {
-        dsp54_warm_reset(dsp, 0x220bu);
-        dsp54_diag_daramtrace_write(dsp, 0x2627u, 0x0000u, 0x0080u);
-        dsp54_diag_daramtrace_write(dsp, 0x2627u, 0x0000u, 0x0080u);
-    } else {
-        dsp54_diag_daramtrace_write(dsp, 0x2627u, 0x0000u, 0x0080u);
-    }
-    dsp54_destroy(dsp);
-    return admitted
-        ? (dsp54_diag_2627_trace_count() == 1u &&
-           dsp54_diag_2627_trace_saturated() ? EXIT_SUCCESS : EXIT_FAILURE)
-        : (dsp54_diag_2627_trace_count() == 0u ? EXIT_SUCCESS : EXIT_FAILURE);
-}
 
 static void test_rf_alignment_trace_gate(void)
 {
@@ -268,10 +147,9 @@ static int rf_alignment_child(int admitted)
            EXIT_FAILURE;
 }
 
-static void test_host_step_gate_contract(void)
+static void test_p27source_gate_contract(void)
 {
     const char *names[] = {
-        "DSP54_DARAMTRACE_AFTER", "DSP54_DARAMTRACE_UNTIL",
         "DSP54_P27SOURCE_AFTER", "DSP54_P27SOURCE_UNTIL"
     };
     char *saved[sizeof names / sizeof names[0]] = {0};
@@ -282,26 +160,17 @@ static void test_host_step_gate_contract(void)
             saved[i] = strdup(value);
         unsetenv(names[i]);
     }
-    dsp54_diag_host_step_gates_test_reset();
-    CHECK(dsp54_diag_daramtrace_host_admit(0u));
+    dsp54_diag_edge_config_reset();
     CHECK(dsp54_diag_p27source_host_admit(UINT64_MAX));
-
-    setenv("DSP54_DARAMTRACE_AFTER", "100", 1);
-    setenv("DSP54_DARAMTRACE_UNTIL", "200", 1);
-    dsp54_diag_host_step_gates_test_reset();
-    CHECK(!dsp54_diag_daramtrace_host_admit(99u));
-    CHECK(dsp54_diag_daramtrace_host_admit(100u));
-    CHECK(dsp54_diag_daramtrace_host_admit(200u));
-    CHECK(!dsp54_diag_daramtrace_host_admit(201u));
 
     setenv("DSP54_P27SOURCE_AFTER", "malformed", 1);
     unsetenv("DSP54_P27SOURCE_UNTIL");
-    dsp54_diag_host_step_gates_test_reset();
+    dsp54_diag_edge_config_reset();
     CHECK(!dsp54_diag_p27source_host_admit(0u));
     unsetenv("DSP54_P27SOURCE_AFTER");
     setenv("DSP54_P27SOURCE_AFTER", "200", 1);
     setenv("DSP54_P27SOURCE_UNTIL", "100", 1);
-    dsp54_diag_host_step_gates_test_reset();
+    dsp54_diag_edge_config_reset();
     CHECK(!dsp54_diag_p27source_host_admit(150u));
 
     for (unsigned i = 0u; i < sizeof names / sizeof names[0]; ++i) {
@@ -312,7 +181,7 @@ static void test_host_step_gate_contract(void)
             unsetenv(names[i]);
         }
     }
-    dsp54_diag_host_step_gates_test_reset();
+    dsp54_diag_edge_config_reset();
 }
 
 /* PCM contract probe. The authoritative codec-frame seam may deliver
@@ -763,22 +632,76 @@ static void test_hpi_upload_and_doorbell_gating(void)
     c.dsp = 0;
 
     dsp54_hpi_dspif_doorbell(&c, 0x00030000u, 2, 0x0004u);
-    CHECK(c.dspint_edges == 0);            /* held DSP ignores the strobe */
+    CHECK(c.trace.dspint_edges == 0);            /* held DSP ignores the strobe */
 
     c.dsp_run = 1;
     dsp54_hpi_dspif_doorbell(&c, 0x00030000u, 2, 0x0000u);
-    CHECK(c.dspint_edges == 0);            /* no bit2 -> no doorbell */
+    CHECK(c.trace.dspint_edges == 0);            /* no bit2 -> no doorbell */
 
     dsp54_hpi_dspif_doorbell(&c, 0x00030000u, 1, 0x04u);
-    CHECK(c.dspint_edges == 1);            /* even byte strobe */
+    CHECK(c.trace.dspint_edges == 1);            /* even byte strobe */
 
     dsp54_hpi_dspif_doorbell(&c, 0x00030001u, 1, 0x04u);
-    CHECK(c.dspint_edges == 2);            /* odd byte strobe */
+    CHECK(c.trace.dspint_edges == 2);            /* odd byte strobe */
 
     dsp54_hpi_dspif_doorbell(&c, 0x00030000u, 2, 0x0004u);
-    CHECK(c.dspint_edges == 3);            /* halfword strobe */
+    CHECK(c.trace.dspint_edges == 3);            /* halfword strobe */
     dsp54_hpi_dspif_doorbell(&c, 0x00030002u, 2, 0x0004u);
-    CHECK(c.dspint_edges == 3);            /* unrelated address */
+    CHECK(c.trace.dspint_edges == 3);            /* unrelated address */
+}
+
+static void count_hint_irq(void *ctx, unsigned line)
+{
+    unsigned *count = ctx;
+    CHECK(line == 4u);
+    ++*count;
+}
+
+/* A pulse in the first grant after reset can have exactly the same
+ * counter value as the last pulse before reset. Deliver it once. */
+static void test_hint_across_release(void)
+{
+    Dct3Machine mach;
+    CHECK(machine_init(&mach, &model_6110) == DSP54_IMAGE_RESOLVE_OK);
+    Mad2 *m = &mach.mad2;
+    mad2_dsp_c54x_ensure_init(m);
+    Dsp54BridgeCtx *c = m->dsp_backend;
+    CHECK(c && c->dsp);
+    if (!c || !c->dsp)
+        return;
+
+    unsigned count = 0;
+    DspTickServices svc = machine_dsp_tick_services(&mach);
+    svc.irq = (DspIrq){ .raise_irq = count_hint_irq, .ctx = &count };
+    mad2_write(&mach, 0u, DSP_HPI_HOST_BASE, 4, 0x35a64b72u);
+    for (unsigned release = 1; release <= 2; ++release) {
+        mad2_write(&mach, 0, 0x20002u, 1, 1u);
+        Dsp54Status start;
+        dsp54_status(c->dsp, &start);
+        CHECK(start.pc == 0xff80u && c->release_count == (int)release);
+        CHECK(dsp54_hpi_read(c->dsp, DSP_HPI_HOST_BASE) == 0x35a6u);
+        CHECK(dsp54_hpi_read(c->dsp, DSP_HPI_HOST_BASE + 2u) == 0x4b72u);
+        CHECK(c->dsp_run && dsp54_hint_edges(c->dsp) == 0u);
+        CHECK(c->sem.hint_irq_seen == 0u);
+        CHECK(dsp54_fixture_guest_store(c->dsp, 0x29u, 0u));
+        CHECK(dsp54_fixture_guest_store(c->dsp, 0x29u, 8u));
+        CHECK(dsp54_fixture_guest_store(c->dsp, 0x29u, 8u));
+        CHECK(dsp54_fixture_guest_store(c->dsp, 0x29u, 0u));
+        /* The upper byte and a repeated high level leave the pulse pending. */
+        mad2_write(&mach, 0, 0x20003u, 1, 0u);
+        mad2_write(&mach, 0, 0x20002u, 1, 1u);
+        CHECK(c->dsp_run && c->release_count == (int)release);
+        CHECK(dsp54_hint_edges(c->dsp) == 1u);
+        c54x_tick(c, &svc);
+        CHECK(count == release && c->sem.hint_irq_seen == 1u);
+        c54x_tick(c, &svc);
+        CHECK(count == release);
+        mad2_write(&mach, 0, 0x20002u, 1, 0u);
+        CHECK(!c->dsp_run);
+        c54x_tick(c, &svc);
+        CHECK(count == release);
+    }
+    mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 }
 
 /* The DSP drives HINT. Neither writing DSPIF nor acknowledging IRQ4
@@ -899,55 +822,32 @@ static void test_rf_block_deadline_scheduler(void)
 
 static void test_ctsi_frame_clock_domain_change(void)
 {
-    const uint64_t scale = 12u;
+    const uint32_t scale = GSM_QS_PER_MCU_CYCLE;
+    const uint32_t block = 32u * scale;
 
-    /* P0E long-period rewrites update reload without restarting the active
-     * count, including the observed 5000 <-> 1351-qs scan sequence. */
-    CHECK(!ctsi_frame_clock_domain_changed(5000u * scale,
-                                           1351u * scale, scale));
-    CHECK(!ctsi_frame_clock_domain_changed(1351u * scale,
-                                           5000u * scale, scale));
-    CHECK(!ctsi_frame_clock_domain_changed(1351u * scale,
-                                           1351u * scale, scale));
+    /* A reload preserves the count except when it crosses the FIFO boundary. */
+    CHECK(!ctsi_frame_clock_domain_changed(0u, block));
+    CHECK(!ctsi_frame_clock_domain_changed(block, 0u));
+    CHECK(!ctsi_frame_clock_domain_changed(5000u * scale, 1351u * scale));
+    CHECK(!ctsi_frame_clock_domain_changed(1351u * scale, 5000u * scale));
+    CHECK(!ctsi_frame_clock_domain_changed(1351u * scale, 1351u * scale));
+    CHECK(!ctsi_frame_clock_domain_changed(31u * scale, block));
+    CHECK(ctsi_frame_clock_domain_changed(1351u * scale, block));
+    CHECK(ctsi_frame_clock_domain_changed(block, 1351u * scale));
+    CHECK(ctsi_frame_clock_domain_changed(block, 33u * scale));
+    CHECK(ctsi_frame_clock_domain_changed(33u * scale, block));
 
-    /* P03/P04 selection can cross to or from the distinct COBBA 32-qs
-     * producer. Separate-clock candidates use this classification; the
-     * faithful shared counter still preserves its active terminal. */
-    CHECK(ctsi_frame_clock_domain_changed(1351u * scale,
-                                          32u * scale, scale));
-    CHECK(ctsi_frame_clock_domain_changed(32u * scale,
-                                          1351u * scale, scale));
-
-    /* MT-P1/MT-SMS vs 3210 dual (settled 2026-10-08, supersedes F1): the
-     * long-frame INT0 compare ticks for L1 timekeeping with RX closed --
-     * the fw scheduler is calibrated on it (a 702-long rx=0 run from boot;
-     * suppressing all RX-closed longs drifts RX phase 656 qs by 60M steps
-     * and the fw misses call/cipher SDCCH blocks: 6x SABM retry, no LAPDm).
-     * The 3210 wedge is the same tick re-entering the tone-armed audio FIR
-     * (vec16 0x3204 + vec20 0x3416 share the 33B4 engine; SPC0 RRST=1 while
-     * a McBSP0 codec transfer is in flight). The delivery rule is therefore
-     * McBSP-gated, not RX-gated: P03 gates the FIFO/short edge; longs tick
-     * unless the audio serial owns the FIR (ctsi_frame_serial_hold).
-     * 32-qs RX stays P03-gated. */
-    CHECK(!ctsi_frame_terminal_deliverable(0u, 1, scale));
-    CHECK(!ctsi_frame_terminal_deliverable(scale, 1, 0u));
-    CHECK(!ctsi_frame_terminal_deliverable(32u * scale, 0, scale));
-    CHECK(ctsi_frame_terminal_deliverable(32u * scale, 1, scale));
-    CHECK(ctsi_frame_terminal_deliverable(1351u * scale, 0, scale));
-    CHECK(ctsi_frame_terminal_deliverable(5000u * scale, 0, scale));
-    CHECK(ctsi_frame_terminal_deliverable(1351u * scale, 1, scale));
-
-    /* Serial hold: only a long terminal with RX closed AND a McBSP0 codec
-     * transfer in flight (SPC0 RRST) is withheld. Short terminals never
-     * hold here (P03-gated above); RX-open never holds; idle serial never
-     * holds. Zero period/scale fail closed (no terminal exists). */
-    CHECK(!ctsi_frame_serial_hold(0u, 0, scale, 1));
-    CHECK(!ctsi_frame_serial_hold(scale, 0, 0u, 1));
-    CHECK(!ctsi_frame_serial_hold(32u * scale, 0, scale, 1));
-    CHECK(!ctsi_frame_serial_hold(1351u * scale, 1, scale, 1));
-    CHECK(!ctsi_frame_serial_hold(1351u * scale, 0, scale, 0));
-    CHECK(ctsi_frame_serial_hold(1351u * scale, 0, scale, 1));
-    CHECK(ctsi_frame_serial_hold(5000u * scale, 0, scale, 1));
+    /* All RX and McBSP0 combinations, including the 3210 closed-RX hold. */
+    for (unsigned serial = 0; serial < 2; ++serial) {
+        for (unsigned open = 0; open < 2; ++open) {
+            CHECK(!ctsi_frame_terminal_deliverable(0u, open, serial));
+            CHECK(ctsi_frame_terminal_deliverable(31u, open, serial) == open);
+            CHECK(ctsi_frame_terminal_deliverable(32u, open, serial) == open);
+            CHECK(ctsi_frame_terminal_deliverable(33u, open, serial) == (open || !serial));
+            CHECK(ctsi_frame_terminal_deliverable(1351u, open, serial) == (open || !serial));
+            CHECK(ctsi_frame_terminal_deliverable(5000u, open, serial) == (open || !serial));
+        }
+    }
 
     CHECK(ctsi_rx_frame_hold_begin(0x0834u, 0x01F4u, 1));
     CHECK(!ctsi_rx_frame_hold_begin(0x0834u, 0x01F4u, 0));
@@ -955,53 +855,8 @@ static void test_ctsi_frame_clock_domain_change(void)
     CHECK(!ctsi_rx_frame_hold_begin(0x0032u, 0x01F4u, 1));
 }
 
-/* ---- DSP tick ratio accumulator (Unit 8 slice 1) ---------------------- */
-
-/* Independent uint64_t reference for the bridge clock conversion.  Unsigned
- * arithmetic intentionally wraps modulo 2^64, matching the production
- * accumulator's historical contract before the fixed-ratio fast path. */
-static uint64_t ratio_clocks_reference(uint64_t elapsed, uint64_t num,
-                                  uint64_t den, uint64_t *remainder)
-{
-    uint64_t scaled = elapsed * num + *remainder;
-    uint64_t budget = scaled / den;
-    *remainder = scaled % den;
-    return budget;
-}
-
 #include "test_dsp54_bridge_clock_grants.h"
-
-/* ---- COBBA free-running re-arm grid ------------------------------------ */
-
-static void test_cobba_arm_next(void)
-{
-    const uint64_t P = 1625u;   /* 8 kHz codec at 13 MHz host */
-
-    CHECK(c54x_cobba_quiet_deadline(0, 0u) == UINT64_MAX);
-    CHECK(c54x_cobba_quiet_deadline(0, P) == 0u);
-    CHECK(c54x_cobba_quiet_deadline(1, 0u) == 0u);
-    CHECK(c54x_cobba_quiet_deadline(1, P) == P);
-
-    /* Arming catches the next rtc=0-anchored grid edge, never enable+period:
-     * enabling the receiver cannot rephase the external free-running clock. */
-    CHECK(mad2_dsp_c54x_test_cobba_arm_next(1000u, P) == 1625u);
-    CHECK(mad2_dsp_c54x_test_cobba_arm_next(1625u, P) == 3250u);
-    CHECK(mad2_dsp_c54x_test_cobba_arm_next(1626u, P) == 3250u);
-    CHECK(mad2_dsp_c54x_test_cobba_arm_next(0u, P) == 1625u);
-
-    /* Grid alignment + strictly-after + within one period, over samples. */
-    {
-        static const uint64_t NOWS[] = { 1u, 1624u, 1625u, 5000u, 12345678u,
-                                         28044395u, 100000000u };
-        unsigned i;
-        for (i = 0; i < sizeof NOWS / sizeof NOWS[0]; i++) {
-            uint64_t edge = mad2_dsp_c54x_test_cobba_arm_next(NOWS[i], P);
-            CHECK(edge % P == 0u);
-            CHECK(edge > NOWS[i]);
-            CHECK(edge - NOWS[i] <= P);
-        }
-    }
-}
+#include "test_dsp54_port_observers.h"
 
 /* ---- CMDLEVEL request/cause coherence ------------------------------- */
 
@@ -1126,29 +981,29 @@ static void test_port1_timer_latch_survives_mcu_write(void)
     c54x_port_write(c, 0x01u, 0x0409u); /* acknowledge the power-on sources */
     Dsp54MachineStamp now = {0};
     dsp54_bridge_requests_assert(c, now, 0x0008u);
-    dsp54_hpi_write(c->dsp, c->sem.port1_addr, 0x6008u);
-    mad2_write(&mach, 0u, c->sem.port1_addr, 2, 0x9623u);
-    CHECK(dsp54_hpi_read(c->dsp, c->sem.port1_addr) == 0x9623u);
+    dsp54_hpi_write(c->dsp, DSP54_HPI_PA1, 0x6008u);
+    mad2_write(&mach, 0u, DSP54_HPI_PA1, 2, 0x9623u);
+    CHECK(dsp54_hpi_read(c->dsp, DSP54_HPI_PA1) == 0x9623u);
     CHECK(c54x_port_read(c, 0x01u) == 0x0008u);
     c54x_port_write(c, 0x01u, 0x001Cu);
     CHECK(c54x_port_read(c, 0x01u) == 0u);
-    CHECK(dsp54_hpi_read(c->dsp, c->sem.port1_addr) == 0x9623u);
-    mad2_write(&mach, 0u, c->sem.port2_addr, 2, 0x5678u);
+    CHECK(dsp54_hpi_read(c->dsp, DSP54_HPI_PA1) == 0x9623u);
+    mad2_write(&mach, 0u, DSP54_HPI_PA2, 2, 0x5678u);
     c54x_port_write(c, 0x02u, 0xFFFFu);
-    CHECK(dsp54_hpi_read(c->dsp, c->sem.port2_addr) == 0x5678u);
+    CHECK(dsp54_hpi_read(c->dsp, DSP54_HPI_PA2) == 0x5678u);
     /* Every volume code survives the ISR's accept and W1C paths. The old
      * alias changed these register-9 commands into register-8 commands. */
     c->dsp_run = 1; /* Unit fixture: admit CMDLEVEL sampling without stepping. */
-    unsigned long long edges = c->cmdlevel_edges;
+    unsigned long long edges = c->trace.cmdlevel_edges;
     for (unsigned code = 0; code < 16u; ++code) {
         uint16_t word = (uint16_t)(0x9620u | code);
         c54x_port_write(c, 0x02u, 0u);
-        mad2_write(&mach, 0u, c->sem.port1_addr, 2, word);
+        mad2_write(&mach, 0u, DSP54_HPI_PA1, 2, word);
         c54x_port_write(c, 0x02u, 0xFFFFu);
         c54x_port_write(c, 0x01u, 0x17FFu);
-        CHECK(dsp54_hpi_read(c->dsp, c->sem.port1_addr) == word);
+        CHECK(dsp54_hpi_read(c->dsp, DSP54_HPI_PA1) == word);
         CHECK(c54x_port_read(c, 0x01u) == 0u);
-        CHECK(c->cmdlevel_edges == edges); /* Payload cannot assert INT2. */
+        CHECK(c->trace.cmdlevel_edges == edges); /* Payload cannot assert INT2. */
     }
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
 
@@ -1288,7 +1143,7 @@ static void test_two_mad2_isolation(void)
 
     /* distinctive state through A's context */
     ca->sem.host_cycle = 123456789u;
-    ca->dspint_edges = 7;
+    ca->trace.dspint_edges = 7;
     ca->sem.ratio_num = 9;
 
     machine_init(&mach_b, &model_5110); b = &mach_b.mad2;
@@ -1297,12 +1152,12 @@ static void test_two_mad2_isolation(void)
 
     /* B starts fresh: nothing leaked from A */
     CHECK(cb->sem.host_cycle == 0);
-    CHECK(cb->dspint_edges == 0);
+    CHECK(cb->trace.dspint_edges == 0);
     CHECK(cb->sem.ratio_num == 7);      /* seeded default, not A's value */
 
     /* A's storage is untouched by B's init */
     CHECK(ca->sem.host_cycle == 123456789u);
-    CHECK(ca->dspint_edges == 7);
+    CHECK(ca->trace.dspint_edges == 7);
 
     /* destroying A leaves B's ownership intact */
     mad2_dsp_backend_destroy(a, mad2_active_dsp(a));
@@ -1312,420 +1167,7 @@ static void test_two_mad2_isolation(void)
     CHECK(b->dsp_backend == 0);
 }
 
-/* ---- snapshot envelope schema (Unit 10 slice 1) ----------------------- */
-
-/* The in-process envelope accepts the current native layout only.
- * Use a complete candidate so each rejection exercises the intended field. */
-static void test_snapshot_rejection(Dsp54BridgeCtx *c, uint8_t *snapshot,
-                                    size_t len, const DspHostServices *svc)
-{
-    uint32_t version;
-    memcpy(&version, snapshot + 8, sizeof version);
-    dsp54_hpi_write(c->dsp, 0x000100A8u, 0x3333u);
-    CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, len - 1, svc) != 0);
-    const uint32_t incompatible[] = { 4, 48, 53, 59, 60, version - 1, version + 1 };
-    for (unsigned i = 0; i < sizeof incompatible / sizeof incompatible[0]; ++i) {
-        memcpy(snapshot + 8, &incompatible[i], sizeof version);
-        CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, len, svc) != 0);
-    }
-    memcpy(snapshot + 8, &version, sizeof version);
-    const size_t invalid[] = {
-        offsetof(Dsp54BridgeCtx, accessory.link.reply_next),
-        offsetof(Dsp54BridgeCtx, accessory.link.reply_end),
-        offsetof(Dsp54BridgeCtx, accessory.link.startup_phase),
-        offsetof(Dsp54BridgeCtx, accessory.link.powerup_next),
-        offsetof(Dsp54BridgeCtx, accessory.link.keys.head),
-        offsetof(Dsp54BridgeCtx, accessory.controller.board),
-        offsetof(Dsp54BridgeCtx, accessory.external),
-    };
-    for (unsigned i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
-        uint8_t *field = snapshot + 16u + invalid[i];
-        const uint8_t saved = *field;
-        *field = 0xffu;
-        CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, len, svc) != 0);
-        CHECK(!c->accessory.controller.board && c->accessory.link.frame_words == 1u);
-        *field = saved;
-    }
-    CHECK(dsp54_hpi_read(c->dsp, 0x000100A8u) == 0x3333u);
-    CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, len, svc) == 0);
-    CHECK(dsp54_hpi_read(c->dsp, 0x000100A8u) == 0x2222u);
-}
-
-static void test_snapshot_schema_and_observer_contracts(void)
-{
-    setenv("DSP54_COSIM", "1", 1);
-    Dct3Machine mach;
-    Mad2 *m = &mach.mad2;
-    machine_init(&mach, &model_3310); m = &mach.mad2;
-    Dsp54BridgeCtx* c = (Dsp54BridgeCtx*)m->dsp_backend;
-    CHECK(c != 0);
-    CHECK(mach.dsp_image.error == DSP54_IMAGE_RESOLVE_OK);
-    CHECK(mach.dsp_image.protocol == DSP54_RF_PROTOCOL_ROM6);
-    CHECK(mach.dsp_svc_cache.radio.dsp_image_protocol ==
-          (uint8_t)DSP54_RF_PROTOCOL_ROM6);
-
-    /* no core image in the unit harness: size reports unsupported (0) and
-     * save refuses. */
-    DspHostServices svc = machine_dsp_services(&mach);
-    CHECK(mad2_dsp_c54x.snapshot_size(c) == 0);
-    uint8_t buf[64];
-    CHECK(mad2_dsp_c54x.snapshot_save(c, buf, sizeof buf) != 0);
-
-    /* load rejects bad magic, short buffers, and wrong versions without
-     * touching the context. */
-    uint8_t bad[32];
-    memset(bad, 0, sizeof bad);
-    memcpy(bad, "XXXXXXXX", 8);
-    CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-
-    memcpy(bad, "D54SNAP\0", 8);
-    uint32_t ver = 99;
-    memcpy(bad + 8, &ver, 4);
-    CHECK(mad2_dsp_c54x.snapshot_load(c, bad, sizeof bad, &svc) != 0);
-
-    /* The appended ROM6 counter registers and selected-image binding travel
-     * in the raw D54SNAP context with the existing per-machine timer state. */
-    c->dsp = dsp54_fixture_blank(DSP54_IMAGE_ROM6_PROGRAM);
-    c->state = c->dsp ? 1 : 0;
-    CHECK(c->dsp != NULL);
-    if (c->dsp) {
-        uint64_t expected_deadline = 0u;
-        size_t snap_len;
-        uint8_t *snap;
-
-        c->selected_image_protocol = (uint8_t)DSP54_RF_PROTOCOL_ROM6;
-        c->selected_image_protocol_valid = 1u;
-        dsp54_bridge_rf_counter_init(&c->rf_frame_counter);
-        CHECK(dsp54_bridge_rf_counter_write_top(
-                  &c->rf_frame_counter, 4999u, 1200u) ==
-              DSP54_RF_COUNTER_OK);
-        CHECK(dsp54_bridge_rf_counter_write_load(
-                  &c->rf_frame_counter, 0u, 1200u) ==
-              DSP54_RF_COUNTER_OK);
-        /* Nonzero coarse state must survive even where the field occupies
-         * padding in an older raw-context schema. */
-        c->rf_frame_counter.counter.loaded_rollovers = 0x1a5u;
-        dsp54_bridge_rf_counter_write_compare(&c->rf_frame_counter, 3800u);
-        CHECK(dsp54_bridge_rf_counter_deadline(
-                  &c->rf_frame_counter, 1200u,
-                  DSP54_RF_COUNTER_INCLUDE_CURRENT,
-                  &expected_deadline) == DSP54_RF_COUNTER_OK);
-        c->rf_frame_counter.compare_armed = 1u;
-        c->rf_frame_counter.fine_deadline = expected_deadline;
-        dsp54_bridge_timed_output_init(&c->timed_output);
-        CHECK(dsp54_bridge_timed_output_stage(
-                  &c->timed_output, 0x30u, 0x0100u));
-        CHECK(dsp54_bridge_timed_output_stage(
-                  &c->timed_output, 0x31u, 0x47BEu));
-        CHECK(dsp54_bridge_timed_output_stage(
-                  &c->timed_output, 0x32u, 0x4400u));
-        CHECK(dsp54_bridge_timed_output_program(
-                  &c->timed_output, &c->rf_frame_counter.counter,
-                  1200u, 3800u) == DSP54_TIMED_OUTPUT_OK);
-        CHECK(c->timed_output.pending != 0u);
-        CHECK(c->timed_output.deadline_rtc_mono == expected_deadline);
-        Dsp54BridgeRequestEdge request_edge;
-        Dsp54Status irq_status;
-        Dsp54Rom6SynthResult gain_result;
-        uint16_t previous_request;
-        /* Seed a valid delivered gain state through the chip command API so
-         * this context snapshot round-trips the newly serialized fields. */
-        CHECK(dsp54_rf_synth_rom6_deliver(&c->sem.synth.rom6,
-                  0x0024u, 0x4680u, &gain_result) == 1);
-        CHECK(c->sem.synth.rom6.gain_present == 1u);
-        CHECK(c->sem.synth.rom6.gain_valid == 1u);
-        CHECK(c->sem.synth.rom6.gain_index == 1u);
-        CHECK(c->sem.synth.rom6.gain_q15 == 4096u);
-        CHECK(dsp54_rf_synth_rom6_deliver(&c->sem.synth.rom6,
-                  0x801Eu, 0x4680u, &gain_result) == 1);
-        CHECK(dsp54_rf_synth_rom6_gain_phase(&c->sem.synth.rom6) ==
-              DSP54_ROM6_GAIN_COMPANION);
-        /* Save a reachable known-low baseline first, so the same real
-         * bridge/core snapshot path also pins known IFR2 round-tripping. */
-        dsp54_bridge_requests_init(&c->requests);
-        request_edge = dsp54_bridge_requests_sample(
-            &c->requests, DSP54_REQUEST_MESSAGES).int2;
-        CHECK(request_edge == DSP54_REQUEST_EDGE_NONE);
-        dsp54_status(c->dsp, &irq_status);
-        CHECK((irq_status.ifr_known & (1u << 2)) != 0u);
-        CHECK((irq_status.ifr & (1u << 2)) == 0u);
-        c->pa09_compare.acquisition_detector_generation =
-            0x1122334455667788ull;
-        c->pa09_compare.acquisition_origin_valid = 1u;
-        c->pa09_compare.acquisition_origin_qs = 0x123400u;
-        c->pa09_compare.acquisition_words = 5u * 32u;
-        c->pa09_compare.acquisition_last_source_qs = 0x123400u + 5u * 32u - 1u;
-        c->pa09_compare.acquisition_last_block_generation = 5u;
-        c->pa09_compare.acquisition_window_count = 992u;
-        c->pa09_compare.acquisition_replay_active = 1u;
-        c->pa09_compare.acquisition_replay_offset = 960u;
-        CHECK(dsp54_accif_transmit(&c->accessory.serial, 1200u, 2257u, 0x1e28u));
-        dsp54_mu4_link_transmitted(&c->accessory.link, 0u, 0x1e28u);
-        c->accessory.link.powerup_due = MU4_POWERUP_RTC;
-        c->accessory.link.startup_phase = MU4_STARTUP_REGISTRATION;
-        snap_len = mad2_dsp_c54x.snapshot_size(c);
-        snap = snap_len ? (uint8_t *)malloc(snap_len) : NULL;
-        CHECK(snap != NULL);
-        if (snap) {
-            CHECK(mad2_dsp_c54x.snapshot_save(c, snap, snap_len) == 0);
-            CHECK(dsp54_snapshot_bindings_contract_test(c, snap, snap_len, &svc) == 0);
-
-            CHECK(dsp54_rf_synth_rom6_deliver(&c->sem.synth.rom6,
-                      0x004Cu, 0x4680u, &gain_result) == 1);
-            CHECK(c->sem.synth.rom6.gain_index == 2u);
-            CHECK(c->sem.synth.rom6.gain_q15 == 8192u);
-
-            /* Reach UNKNOWN through the production sampler: with no PA2
-             * write, asserted PA1.0 has a possible rising edge. */
-            CHECK(dsp54_bridge_requests_state_assert(
-                      &c->requests, 0x0001u, &previous_request) ==
-                  DSP54_BRIDGE_REQUESTS_OK);
-            request_edge = dsp54_bridge_requests_sample(
-                &c->requests, DSP54_REQUEST_MESSAGES).int2;
-            CHECK(request_edge == DSP54_REQUEST_EDGE_POSSIBLE);
-            dsp54_host_interrupt_evidence(c->dsp, 18,
-                                          DSP54_REQUEST_EDGE_POSSIBLE);
-            dsp54_status(c->dsp, &irq_status);
-            CHECK((irq_status.ifr_known & (1u << 2)) == 0u);
-
-            /* Restore the earlier real known-low bridge/core/context image. */
-            c->accessory.serial = (Dsp54Accif){0};
-            c->accessory.link = (Dsp54Mu4Link){0};
-            CHECK(mad2_dsp_c54x.snapshot_load(
-                      c, snap, snap_len, &svc) == 0);
-            CHECK(dsp54_accif_deadline(&c->accessory.serial) == 3457u);
-            Dsp54AccifEvents serial = dsp54_accif_service(&c->accessory.serial, 3457u);
-            CHECK(serial.requests == DSP54_ACCIF_P1_TX);
-            CHECK(serial.transmitted == 0x1e28u);
-            CHECK(c->accessory.link.frame_words == 1u);
-            CHECK(c->accessory.link.frame_xor == 0x1e28u);
-            CHECK(c->accessory.link.powerup_due == MU4_POWERUP_RTC);
-            CHECK(c->accessory.link.startup_phase == MU4_STARTUP_REGISTRATION);
-            CHECK(c->sem.synth.rom6.gain_word == 0x801Eu);
-            CHECK(c->sem.synth.rom6.gain_present == 1u);
-            CHECK(c->sem.synth.rom6.gain_valid == 1u);
-            CHECK(c->sem.synth.rom6.gain_index == 1u);
-            CHECK(c->sem.synth.rom6.gain_q15 == 4096u);
-            CHECK(dsp54_rf_synth_rom6_gain_phase(&c->sem.synth.rom6) ==
-                  DSP54_ROM6_GAIN_COMPANION);
-            CHECK(c->requests.pending == 0u);
-            CHECK(c->requests.line_sample_valid == 1u);
-            CHECK(c->requests.line == DSP54_REQUEST_LINE_LOW);
-            dsp54_status(c->dsp, &irq_status);
-            CHECK((irq_status.ifr_known & (1u << 2)) != 0u);
-            CHECK((irq_status.ifr & (1u << 2)) == 0u);
-            CHECK(c->pa09_compare.acquisition_detector_generation ==
-                  0x1122334455667788ull);
-            CHECK(c->pa09_compare.acquisition_words == 5u * 32u);
-            CHECK(c->pa09_compare.acquisition_last_block_generation == 5u);
-            CHECK(c->pa09_compare.acquisition_replay_active == 1u);
-            CHECK(c->pa09_compare.acquisition_replay_offset == 960u);
-
-            /* Reach and save the unknown-mask state through the same APIs. */
-            CHECK(dsp54_bridge_requests_state_assert(
-                      &c->requests, 0x0001u, &previous_request) ==
-                  DSP54_BRIDGE_REQUESTS_OK);
-            request_edge = dsp54_bridge_requests_sample(
-                &c->requests, DSP54_REQUEST_MESSAGES).int2;
-            CHECK(request_edge == DSP54_REQUEST_EDGE_POSSIBLE);
-            dsp54_host_interrupt_evidence(c->dsp, 18,
-                                          DSP54_REQUEST_EDGE_POSSIBLE);
-            dsp54_status(c->dsp, &irq_status);
-            CHECK((irq_status.ifr_known & (1u << 2)) == 0u);
-            CHECK(c->requests.line == DSP54_REQUEST_LINE_UNKNOWN);
-        }
-        if (snap) {
-            CHECK(mad2_dsp_c54x.snapshot_save(c, snap, snap_len) == 0);
-            {
-                uint32_t current_schema, future_schema;
-
-                /* Restore the header actually produced by save. Rewriting it
-                 * to an old hardcoded "current" version makes all subsequent
-                 * protocol/clock restoration checks exercise a corrupt blob. */
-                memcpy(&current_schema, snap + 8, sizeof current_schema);
-                CHECK(current_schema >= 51u && current_schema < 1024u);
-                for (uint32_t prior = 0u; prior < 48u; ++prior) {
-                    memcpy(snap + 8, &prior, sizeof prior);
-                    CHECK(mad2_dsp_c54x.snapshot_load(
-                              c, snap, snap_len, &svc) != 0);
-                }
-                future_schema = current_schema + 1u;
-                memcpy(snap + 8, &future_schema, sizeof future_schema);
-                CHECK(mad2_dsp_c54x.snapshot_load(
-                          c, snap, snap_len, &svc) != 0);
-                memcpy(snap + 8, &current_schema, sizeof current_schema);
-                CHECK(c->requests.pending == 0x0001u);
-                CHECK(c->requests.line == DSP54_REQUEST_LINE_UNKNOWN);
-                dsp54_status(c->dsp, &irq_status);
-                CHECK((irq_status.ifr_known & (1u << 2)) == 0u);
-            }
-            c->selected_image_protocol =
-                (uint8_t)DSP54_RF_PROTOCOL_UNKNOWN;
-            c->selected_image_protocol_valid = 0u;
-            dsp54_bridge_rf_counter_init(&c->rf_frame_counter);
-            dsp54_bridge_timed_output_init(&c->timed_output);
-            CHECK(c->rf_frame_counter.fine_deadline == 0u);
-            mach.dsp_image.protocol = DSP54_RF_PROTOCOL_ROM4;
-            mach.dsp_svc_cache.radio.dsp_image_protocol =
-                (uint8_t)DSP54_RF_PROTOCOL_ROM4;
-            svc.radio.dsp_image_protocol =
-                (uint8_t)DSP54_RF_PROTOCOL_ROM4;
-            CHECK(mad2_dsp_c54x.snapshot_load(
-                      c, snap, snap_len, &svc) != 0);
-            CHECK(c->selected_image_protocol ==
-                  (uint8_t)DSP54_RF_PROTOCOL_UNKNOWN);
-            CHECK(c->selected_image_protocol_valid == 0u);
-            CHECK(c->rf_frame_counter.counter.configured == 0u);
-            CHECK(c->timed_output.pending == 0u);
-            CHECK(c->rf_frame_counter.fine_deadline == 0u);
-            CHECK(c->requests.pending == 0x0001u);
-            CHECK(c->requests.mask == 0u);
-            CHECK(c->requests.mask_valid == 0u);
-            CHECK(c->requests.line_sample_valid == 1u);
-            CHECK(c->requests.line == DSP54_REQUEST_LINE_UNKNOWN);
-            CHECK(c->requests.sampled_pending == 0x0001u);
-            CHECK(c->requests.sampled_mask == 0u);
-            CHECK(c->requests.sampled_mask_valid == 0u);
-            mach.dsp_image.protocol = DSP54_RF_PROTOCOL_ROM6;
-            mach.dsp_svc_cache.radio.dsp_image_protocol =
-                (uint8_t)DSP54_RF_PROTOCOL_ROM6;
-            svc.radio.dsp_image_protocol =
-                (uint8_t)DSP54_RF_PROTOCOL_ROM6;
-            CHECK(mad2_dsp_c54x.snapshot_load(
-                      c, snap, snap_len, &svc) == 0);
-            CHECK(c->selected_image_protocol ==
-                  (uint8_t)DSP54_RF_PROTOCOL_ROM6);
-            CHECK(c->selected_image_protocol_valid == 1u);
-            CHECK(c->rf_frame_counter.counter.configured == 1u);
-            CHECK(c->rf_frame_counter.counter.valid == 1u);
-            CHECK(c->rf_frame_counter.counter.loaded_rollovers == 0x1a5u);
-            CHECK(c->rf_frame_counter.compare == 3800u);
-            CHECK(c->rf_frame_counter.compare_valid == 1u);
-            CHECK(c->rf_frame_counter.compare_armed == 1u);
-            CHECK(c->rf_frame_counter.fine_deadline == expected_deadline);
-            CHECK(c->timed_output.pending != 0u);
-            CHECK(c->timed_output.target == 3800u);
-            CHECK(c->timed_output.pending_valid_mask ==
-                  DSP54_TIMED_OUTPUT_TUPLE_VALID);
-            CHECK(c->timed_output.pending_p30 == 0x0100u);
-            CHECK(c->timed_output.pending_p31 == 0x47BEu);
-            CHECK(c->timed_output.pending_p32 == 0x4400u);
-            CHECK(c->timed_output.deadline_rtc_mono == expected_deadline);
-            CHECK(c->requests.pending == 0x0001u);
-            CHECK(c->requests.mask == 0u);
-            CHECK(c->requests.mask_valid == 0u);
-            CHECK(c->requests.line_sample_valid == 1u);
-            CHECK(c->requests.line == DSP54_REQUEST_LINE_UNKNOWN);
-            CHECK(c->requests.sampled_pending == 0x0001u);
-            CHECK(c->requests.sampled_mask == 0u);
-            CHECK(c->requests.sampled_mask_valid == 0u);
-            dsp54_status(c->dsp, &irq_status);
-            CHECK((irq_status.ifr_known & (1u << 2)) == 0u);
-            request_edge = dsp54_bridge_requests_sample(
-                &c->requests, DSP54_REQUEST_MESSAGES).int2;
-            CHECK(request_edge == DSP54_REQUEST_EDGE_NONE);
-            CHECK(c->requests.line == DSP54_REQUEST_LINE_UNKNOWN);
-            CHECK(c->requests.sampled_pending == 0x0001u);
-            dsp54_status(c->dsp, &irq_status);
-            CHECK((irq_status.ifr_known & (1u << 2)) == 0u);
-            {
-                Dsp54BridgeTimedOutputEvent event;
-                CHECK(!dsp54_bridge_timed_output_take_due(
-                          &c->timed_output, expected_deadline - 1u,
-                          &event));
-                CHECK(c->timed_output.pending != 0u);
-                CHECK(dsp54_bridge_timed_output_take_due(
-                          &c->timed_output, expected_deadline, &event));
-                CHECK(event.target == 3800u);
-                CHECK(event.p30 == 0x0100u);
-                CHECK(event.p31 == 0x47BEu);
-                CHECK(event.p32 == 0x4400u);
-                CHECK(event.deadline_rtc_mono == expected_deadline);
-                CHECK(event.delivery_rtc_mono == expected_deadline);
-                CHECK(c->timed_output.pending == 0u);
-            }
-
-            /* Snapshot saves at successive states must pair each current core
-             * payload with that same save's request-context state. */
-            {
-                size_t snap2_len = mad2_dsp_c54x.snapshot_size(c);
-                uint8_t *snap2 = snap2_len
-                               ? (uint8_t *)malloc(snap2_len) : NULL;
-                CHECK(snap2 != NULL);
-                if (snap2) {
-                    /* Move from the restored reachable unknown state to a
-                     * known-low baseline, then create a real known source-2
-                     * edge for the first paired save. */
-                    CHECK(dsp54_bridge_requests_state_ack(
-                              &c->requests, 0x0001u) == 0x0001u);
-                    dsp54_bridge_requests_state_write_pa2(&c->requests,
-                                                          0xFFFFu);
-                    request_edge = dsp54_bridge_requests_sample(
-                        &c->requests, DSP54_REQUEST_MESSAGES).int2;
-                    CHECK(request_edge == DSP54_REQUEST_EDGE_NONE);
-                    dsp54_hpi_write(c->dsp, 0x000100A8u, 0x1111u);
-                    dsp54_bridge_requests_state_write_pa2(&c->requests,
-                                                          0xFFFDu);
-                    CHECK(dsp54_bridge_requests_state_assert(
-                              &c->requests, 0x0002u, &previous_request) ==
-                          DSP54_BRIDGE_REQUESTS_OK);
-                    request_edge = dsp54_bridge_requests_sample(
-                        &c->requests, DSP54_REQUEST_MESSAGES).int2;
-                    CHECK(request_edge == DSP54_REQUEST_EDGE_DEFINITE);
-                    dsp54_host_interrupt_evidence(c->dsp, 18,
-                                                  DSP54_REQUEST_EDGE_DEFINITE);
-                    CHECK(mad2_dsp_c54x.snapshot_save(
-                              c, snap, snap_len) == 0);
-
-                    dsp54_hpi_write(c->dsp, 0x000100A8u, 0x2222u);
-                    CHECK(dsp54_bridge_requests_state_ack(
-                              &c->requests, 0x0002u) == 0x0002u);
-                    dsp54_bridge_requests_state_write_pa2(&c->requests,
-                                                          0xFFFFu);
-                    request_edge = dsp54_bridge_requests_sample(
-                        &c->requests, DSP54_REQUEST_MESSAGES).int2;
-                    CHECK(request_edge == DSP54_REQUEST_EDGE_NONE);
-                    CHECK(dsp54_bridge_requests_state_assert(
-                              &c->requests, 0x0001u, &previous_request) ==
-                          DSP54_BRIDGE_REQUESTS_OK);
-                    request_edge = dsp54_bridge_requests_sample(
-                        &c->requests, DSP54_REQUEST_MESSAGES).int2;
-                    CHECK(request_edge == DSP54_REQUEST_EDGE_NONE);
-                    CHECK(mad2_dsp_c54x.snapshot_save(
-                              c, snap2, snap2_len) == 0);
-
-                    dsp54_hpi_write(c->dsp, 0x000100A8u, 0x3333u);
-                    dsp54_bridge_requests_init(&c->requests);
-                    CHECK(mad2_dsp_c54x.snapshot_load(
-                              c, snap2, snap2_len, &svc) == 0);
-                    CHECK(dsp54_hpi_read(c->dsp, 0x000100A8u) == 0x2222u);
-                    CHECK(c->requests.pending == 0x0001u);
-                    CHECK(c->requests.mask == 0xFFFFu);
-                    CHECK(c->requests.mask_valid == 1u);
-                    CHECK(c->requests.line_sample_valid == 1u);
-                    CHECK(c->requests.line == DSP54_REQUEST_LINE_LOW);
-                    CHECK(c->requests.sampled_pending == 0x0001u);
-                    CHECK(c->requests.sampled_mask == 0xFFFFu);
-                            CHECK(c->requests.sampled_mask_valid == 1u);
-                    /* The post-write MCU FIQ acknowledgement is routed to the
-                     * restored context, not stale pre-load request state. */
-                    mad2_write(&mach, 0u, 0x00020008u, 2, 0x0200u);
-                    CHECK(c->requests.pending == DSP54_REQUEST_MESSAGES);
-                    CHECK(c->requests.mask == 0xFFFFu);
-                    CHECK(c->requests.mask_valid == 1u);
-                    test_snapshot_rejection(c, snap2, snap2_len, &svc);
-                    free(snap2);
-                }
-            }
-            free(snap);
-        }
-    }
-
-    CHECK(m->dsp_backend == c && dsp54_snapshot_observer_contract_test() == 0);
-    CHECK(dsp54_core_buffer_contract_test(c->dsp) == 0);
-    mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
-}
-
+#include "test_dsp54_bridge_snapshot.h"
 
 static void test_p21_p27_tx_transaction(void)
 {
@@ -1740,73 +1182,73 @@ static void test_p21_p27_tx_transaction(void)
     memset(&ctx, 0, sizeof ctx);
     ctx.selected_image_protocol = (uint8_t)DSP54_RF_PROTOCOL_ROM4;
     ctx.selected_image_protocol_valid = 1u;
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0a55u) == 0);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0a55u) == 0);
     for (unsigned i = 0; i < 14u; ++i)
-        CHECK(dsp54_p27_tx_observe(&ctx, 0x27u, words[i]) == 0);
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0655u) == -1);
+        CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x27u, words[i]) == 0);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0655u) == -1);
     CHECK(!ctx.p27_tx.active && ctx.p27_tx.count == 0u);
 
-    dsp54_rach_tx_p0f_observe(&ctx, 0x01f4u, 12000u);
-    dsp54_rach_tx_p0f_observe(&ctx, 0x03e8u, 13000u);
-    dsp54_rach_tx_p0f_observe(&ctx, 0x0612u, 14000u);
-    dsp54_rach_tx_p0f_observe(&ctx, 0x09c4u, 15000u);
-    CHECK(ctx.rach_tx_script_stage == 4u);
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0a00u) == 0);
-    CHECK(ctx.p27_tx_request_valid &&
-          ctx.p27_tx_request_cycle == 12000u);
-    CHECK(!ctx.rach_tx_script_start_cycle &&
-          !ctx.rach_tx_script_stage);
+    dsp54_bridge_tx_compare(&ctx, 0x01f4u, 12000u);
+    dsp54_bridge_tx_compare(&ctx, 0x03e8u, 13000u);
+    dsp54_bridge_tx_compare(&ctx, 0x0612u, 14000u);
+    dsp54_bridge_tx_compare(&ctx, 0x09c4u, 15000u);
+    CHECK(ctx.tx.script_stage == 4u);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0a00u) == 0);
+    CHECK(ctx.tx.request_valid &&
+          ctx.p27_tx.request_cycle == 12000u);
+    CHECK(!ctx.p27_tx.script_start_cycle &&
+          !ctx.tx.script_stage);
     for (unsigned i = 0; i < 15u; ++i)
-        CHECK(dsp54_p27_tx_observe(&ctx, 0x27u, words[i]) == 0);
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0600u) == 1);
+        CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x27u, words[i]) == 0);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0600u) == 1);
     CHECK(!memcmp(ctx.p27_tx.words, words, sizeof words));
     CHECK(ctx.p27_tx.active == 2u && ctx.p27_tx.count == 0u);
-    CHECK(dsp54_p27_tx_release(&ctx, 0x0612u, &request_cycle) == 0);
+    CHECK(dsp54_tx_release(dsp54_tx_port(&ctx), 0x0612u, &request_cycle) == 0);
     CHECK(ctx.p27_tx.active == 2u);
-    CHECK(dsp54_p27_tx_release(&ctx, 0x09C4u, &request_cycle) == 1);
+    CHECK(dsp54_tx_release(dsp54_tx_port(&ctx), 0x09C4u, &request_cycle) == 1);
     CHECK(!ctx.p27_tx.active && request_cycle == 12000u &&
-          !ctx.p27_tx_request_valid && !ctx.p27_tx_request_cycle);
+          !ctx.tx.request_valid && !ctx.p27_tx.request_cycle);
 
     memset(&ctx, 0, sizeof ctx);
     ctx.selected_image_protocol = (uint8_t)DSP54_RF_PROTOCOL_ROM4;
     ctx.selected_image_protocol_valid = 1u;
-    dsp54_rach_tx_p0f_observe(&ctx, 0x01f4u, 0u);
-    dsp54_rach_tx_p0f_observe(&ctx, 0x03e8u, 1000u);
-    dsp54_rach_tx_p0f_observe(&ctx, 0x0612u, 2000u);
-    dsp54_rach_tx_p0f_observe(&ctx, 0x09c4u, 3000u);
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0a00u) == 0);
+    dsp54_bridge_tx_compare(&ctx, 0x01f4u, 0u);
+    dsp54_bridge_tx_compare(&ctx, 0x03e8u, 1000u);
+    dsp54_bridge_tx_compare(&ctx, 0x0612u, 2000u);
+    dsp54_bridge_tx_compare(&ctx, 0x09c4u, 3000u);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0a00u) == 0);
     for (unsigned i = 0; i < 15u; ++i)
-        CHECK(dsp54_p27_tx_observe(&ctx, 0x27u, words[i]) == 0);
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0600u) == 1);
+        CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x27u, words[i]) == 0);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0600u) == 1);
     request_cycle = UINT64_MAX;
-    CHECK(dsp54_p27_tx_release(&ctx, 0x09c4u, &request_cycle) == 1);
+    CHECK(dsp54_tx_release(dsp54_tx_port(&ctx), 0x09c4u, &request_cycle) == 1);
     CHECK(request_cycle == 0u);
 
     memset(&ctx, 0, sizeof ctx);
     ctx.selected_image_protocol = (uint8_t)DSP54_RF_PROTOCOL_ROM4;
     ctx.selected_image_protocol_valid = 1u;
-    dsp54_rach_tx_p0f_observe(&ctx, 0x01f4u, 22000u);
-    dsp54_rach_tx_p0f_observe(&ctx, 0x0612u, 23000u);
-    CHECK(!ctx.rach_tx_script_stage &&
-          !ctx.rach_tx_script_start_cycle);
+    dsp54_bridge_tx_compare(&ctx, 0x01f4u, 22000u);
+    dsp54_bridge_tx_compare(&ctx, 0x0612u, 23000u);
+    CHECK(!ctx.tx.script_stage &&
+          !ctx.p27_tx.script_start_cycle);
 
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0a00u) == 0);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0a00u) == 0);
     for (unsigned i = 0; i < 15u; ++i)
-        CHECK(dsp54_p27_tx_observe(&ctx, 0x27u, words[i]) == 0);
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0600u) == 1);
+        CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x27u, words[i]) == 0);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0600u) == 1);
     request_cycle = UINT64_MAX;
-    CHECK(dsp54_p27_tx_release(&ctx, 0x09c4u, &request_cycle) == -1);
+    CHECK(dsp54_tx_release(dsp54_tx_port(&ctx), 0x09c4u, &request_cycle) == -1);
     CHECK(request_cycle == 0u);
 
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0a00u) == 0);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0a00u) == 0);
     for (unsigned i = 0; i < 16u; ++i)
-        CHECK(dsp54_p27_tx_observe(&ctx, 0x27u, i) == 0);
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0600u) == -1);
+        CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x27u, i) == 0);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0600u) == -1);
 
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0a00u) == 0);
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x27u, words[0]) == 0);
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0000u) == 0);
-    CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0600u) == -1);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0a00u) == 0);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x27u, words[0]) == 0);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0000u) == 0);
+    CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0600u) == -1);
 
     /* The finite payload is opaque; only the selected image's external
      * arm sequence may supply its request timestamp. These are the actual
@@ -1839,26 +1281,26 @@ static void test_p21_p27_tx_transaction(void)
             memset(&ctx, 0, sizeof ctx);
             ctx.selected_image_protocol = cases[i].protocol;
             ctx.selected_image_protocol_valid = cases[i].valid;
-            ctx.rach_tx_script_stage = 2u;
-            ctx.rach_tx_script_start_cycle = 999u;
-            dsp54_rach_tx_p0f_observe(&ctx, 0x01F4u, 12000u);
-            dsp54_rach_tx_p0f_observe(&ctx, 0x03E8u, 13000u);
-            dsp54_rach_tx_p0f_observe(&ctx, cases[i].arm, 14000u);
-            dsp54_rach_tx_p0f_observe(&ctx, 0x09C4u, 15000u);
-            CHECK(ctx.rach_tx_script_stage == (cases[i].accepted ? 4u : 0u));
-            CHECK(ctx.rach_tx_script_start_cycle ==
+            ctx.tx.script_stage = 2u;
+            ctx.p27_tx.script_start_cycle = 999u;
+            dsp54_bridge_tx_compare(&ctx, 0x01F4u, 12000u);
+            dsp54_bridge_tx_compare(&ctx, 0x03E8u, 13000u);
+            dsp54_bridge_tx_compare(&ctx, cases[i].arm, 14000u);
+            dsp54_bridge_tx_compare(&ctx, 0x09C4u, 15000u);
+            CHECK(ctx.tx.script_stage == (cases[i].accepted ? 4u : 0u));
+            CHECK(ctx.p27_tx.script_start_cycle ==
                   (cases[i].accepted ? 12000u : 0u));
-            CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0A00u) == 0);
-            CHECK(ctx.p27_tx_request_valid == cases[i].accepted);
+            CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0A00u) == 0);
+            CHECK(ctx.tx.request_valid == cases[i].accepted);
             for (unsigned word = 0u; word < 15u; ++word)
-                CHECK(dsp54_p27_tx_observe(&ctx, 0x27u, rom6_words[word]) == 0);
-            CHECK(dsp54_p27_tx_observe(&ctx, 0x21u, 0x0600u) == 1);
+                CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x27u, rom6_words[word]) == 0);
+            CHECK(dsp54_tx_write(dsp54_tx_port(&ctx), 0x21u, 0x0600u) == 1);
             CHECK(!memcmp(ctx.p27_tx.words, rom6_words, sizeof rom6_words));
             request_cycle = UINT64_MAX;
-            CHECK(dsp54_p27_tx_release(&ctx, 0x09C4u, &request_cycle) ==
+            CHECK(dsp54_tx_release(dsp54_tx_port(&ctx), 0x09C4u, &request_cycle) ==
                   (cases[i].accepted ? 1 : -1));
             CHECK(request_cycle == (cases[i].accepted ? 12000u : 0u));
-            CHECK(ctx.p27_tx.active == 0u && !ctx.p27_tx_request_valid);
+            CHECK(ctx.p27_tx.active == 0u && !ctx.tx.request_valid);
         }
     }
 }
@@ -1888,37 +1330,37 @@ static void test_rx_unknown_profile_coverage(void)
     c54x_port_write(c, 0x04u, 0x3A98u);
     CHECK(ctsi_rx_profile_known());
     /* p29-pending outside the scan selection matches no producer. */
-    c->fcch_epoch_p29_stage = 1u;
+    c->rx.acquisition_step = 1u;
     CHECK(!ctsi_rx_profile_known());
-    c->fcch_epoch_p29_stage = 0u;
+    c->rx.acquisition_step = 0u;
     CHECK(ctsi_rx_profile_known());
     /* SCH-capture terminal: 0834 plus a phase-bank compare (here the observed
      * 03e8) while the P29 transaction is in flight. Same live service as the
      * immediate profile; P0F=01F4 stays reserved for the settled
      * serving-measurement terminal. */
     c54x_port_write(c, 0x04u, 0x0834u);
-    c->fcch_epoch_p29_stage = 1u;
+    c->rx.acquisition_step = 1u;
     c->rf_frame_counter.compare = 0x03e8u;
-    c->ctsi_rx_compare_selected = 1u;
+    c->rx.compare_selected = 1u;
     CHECK(ctsi_rx_sch_terminal_profile_active());
     CHECK(ctsi_rx_profile_known());
     c->rf_frame_counter.compare = 0x01F4u;
     CHECK(!ctsi_rx_sch_terminal_profile_active());
     CHECK(!ctsi_rx_profile_known());
-    c->fcch_epoch_p29_stage = 0u;
+    c->rx.acquisition_step = 0u;
     c->rf_frame_counter.compare = 0u;
-    c->ctsi_rx_compare_selected = 0u;
+    c->rx.compare_selected = 0u;
     CHECK(ctsi_rx_profile_known());
 
     /* The gain loop needs block IRQs before its second P29 update.
      * P03 and acquisition state gate it, independently of P0F. */
     c->port4_latch = 0x0299u;
     c->port3_latch = 0x0105u;
-    c->fcch_epoch_stage = FCCH_EPOCH_READY;
+    c->rx.epoch = FCCH_EPOCH_READY;
     c->frame_tick_next = 0u;
     static const uint16_t script[] = {0x01f4u, 0x03e8u, 0x03e9u, 0x0ed8u, 0x3a98u};
     for (unsigned stage = 1; stage <= 2; ++stage) {
-        c->fcch_epoch_p29_stage = stage;
+        c->rx.acquisition_step = stage;
         for (unsigned i = 0; i < sizeof script / sizeof script[0]; ++i) {
             c->rf_frame_counter.compare = script[i];
             CHECK(ctsi_rx_profile_known());
@@ -1929,7 +1371,7 @@ static void test_rx_unknown_profile_coverage(void)
     c->port3_latch = 0x0104u;
     CHECK(!ctsi_rx_profile_known());
     c->port3_latch = 0x0105u;
-    c->fcch_epoch_stage = FCCH_EPOCH_IDLE;
+    c->rx.epoch = FCCH_EPOCH_IDLE;
     CHECK(!ctsi_rx_profile_known());
 }
 
@@ -2098,979 +1540,8 @@ static void test_mdisnd_inject_replay_seam(void)
     }
 }
 
-/* Serving-carrier measurement slot (NSK/NSB camp persistence): the ROM
- * 0x36DA walker advances through an all-zero 0x1F31 chain on these builds
- * and the uploaded handler zeroes the 0x216D/0x21B6 buffers every round,
- * so without bridge programming no strobe ever carries serving and op8B
- * record0 never nominates it.  Driven entirely through production edges
- * (real P31/P32 tunes, real pa49/50/4 strobe ports, the engine drain):
- * the camp tune programs both 0x21B6-family slots with the camp pair
- * (NSK 600 = 0x3417/0x0030) beside the measured level; a handler-wipe
- * (zeroed slots) is re-asserted by the next strobe; a genuine retune
- * clears; dead air and legacy models never program.  Pre-fix code
- * programs nothing (this test fails on the slot CHECKs); post-fix it
- * passes. */
-/* 5130-family (NSK/NSB) search-scan dwell: the MCU search tunes each ARFCN
- * with a direct pa31/32 walk + FIFO reads and never completes the
- * pa31->32->04 triplet, so the P04 timing latch stays consumed (0) after
- * the first P03 close. The dwell must still serve the cell-table carrier
- * tone through the scan-block producer: an unlocked dwell on ch600
- * (-60 dBm) yields 'P' words with live carrier energy. Pre-fix it takes
- * the timed path with scheduled-burst provenance (never 'P'): a fresh
- * cursor sits on the FCCH frame so the timed words carry full-energy
- * F-tone here, while live the free-running cursor lands off-burst and
- * the same path serves exact zeros (live 5130 trace: eleven 0x0000
- * PORTR 0x27 reads on the ch600 dwell). Either way the dwell reads the
- * wrong producer. */
-static CobbaRfState searchdwell_rf;
-
-static void searchdwell_attach_rf(Dsp54BridgeCtx *c, uint16_t arfcn)
-{
-    CobbaRfBtsConfig inst;
-
-    setenv("DSP54_RF_CELLS", "600:-60,650:-70", 1);
-    cobba_rf_state_init(&searchdwell_rf);
-    memset(&inst, 0, sizeof inst);
-    inst.lac = 1; inst.cid = 1; inst.arfcn = arfcn; inst.bsic = 5;
-    /* Plain BCCH BTS with no dedicated assignment: the timed path falls
-     * through to the unlocked zero-baseline else-branch, exactly the
-     * production search-dwell condition. */
-    inst.agch_assignment_valid = 0;
-    inst.agch_tn = 1; inst.agch_subslot = 0; inst.agch_tsc = 5;
-    inst.agch_arfcn = arfcn;
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(searchdwell_rf));
-    cobba_rf_install_bts_config(&cobba_owner, &inst);
-    searchdwell_rf.bts_on = 1;
-    c->tick_svc.radio.rf = &searchdwell_rf;
-}
-
-/* A P03 deadline at the end of a multi-cycle grant owns the entire
- * preceding 32-QS interval. With one stale air tick this used to leave
- * word 671 in the live capture and displace the next burst. */
-static void test_streaming_block_grant(void)
-{
-    Dct3Machine mach;
-    CHECK(machine_init(&mach, &model_6110) == DSP54_IMAGE_RESOLVE_OK);
-    mad2_dsp_c54x_ensure_init(&mach.mad2);
-    Dsp54BridgeCtx *c = mach.mad2.dsp_backend;
-    CHECK(c && c->dsp);
-    if (!c || !c->dsp)
-        return;
-    mad2_write(&mach, 0, 0x20002u, 1, 1u);
-    CHECK(c->dsp_run && c->cosim_active);
-    c->tick_svc = machine_dsp_tick_services(&mach);
-    searchdwell_attach_rf(c, 1u);
-    CobbaRfState *rf = c->tick_svc.radio.rf;
-    CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
-    rf->radio.on = rf->handset.rx_enabled = 1u;
-    c->sem.rf_sync_generation = 1u;
-    c->sem.rxstream_on = 1u;
-    c->port3_latch = 0x0155u;
-    c->port4_latch = 0x0834u;
-    const uint64_t end_qs = 1289u;
-    const uint64_t due = 12u * end_qs;
-    c->rf_block_next = due;
-    rf->radio.capture_active = rf->radio.capture_streaming = 1u;
-    rf->radio.capture_count = RF_CAPTURE_WORDS;
-    rf->radio.capture_cursor = RF_CAPTURE_WORDS - 32u;
-    for (unsigned i = 0; i < RF_CAPTURE_WORDS; ++i)
-        rf->radio.capture_src_qs[i] = end_qs - RF_CAPTURE_WORDS + i;
-    c->sem.dsp_advanced_cycle = due - 4u;
-    DspTickServices tick = c->tick_svc;
-    for (unsigned edge = 0; edge < 2; ++edge) {
-        const uint64_t now = edge ? due : due - 3u;
-        c->sem.host_cycle = tick.clock.rtc_mono = tick.clock.dsp_steps = now;
-        c54x_tick(c, &tick);
-        CHECK(rf->bts.clock.qs == now / 12u);
-        CHECK(cobba_rf_fifo_count(&owner) == (edge ? 32u : 0u));
-        CHECK(rf->radio.capture_active == !edge);
-        CHECK(rf->radio.capture_cursor == RF_CAPTURE_WORDS - (edge ? 0u : 32u));
-        CHECK(c->rf_block_next == due + (edge ? 384u : 0u));
-    }
-    /* P03 opens before the next TS0. Its setup interval gates the
-     * FIFO, but P04 already selected the completed common-channel bank.
-     * A second capture here used to replace the unread BCCH frame. */
-    const uint64_t slot = 10000u;
-    const uint64_t arm = (slot - 200u) * 12u;
-    rf->bts_locked = 1;
-    rf->handset.synth_arfcn = rf->bts.cfg.arfcn;
-    rf->radio.acquisition.rpf = 5000;
-    rf->bts.clock.qs = arm / 12u;
-    rf->radio.capture_frame = 1u;
-    rf->radio.capture_valid = 1u;
-    rf->radio.capture_cursor = 0u;
-    rf->radio.capture_streaming = 0u;
-    for (unsigned i = 0; i < RF_CAPTURE_WORDS; ++i)
-        rf->radio.capture_src_qs[i] = 4992u + i;
-    c->rf_frame_counter.compare = 0x01F4u;
-    c->ctsi_rx_compare_selected = 1u;
-    c->rf_frame_counter.fine_deadline = (slot + 500u) * 12u;
-    c->sem.host_cycle = c->tick_svc.clock.rtc_mono = arm;
-    Dsp54MachineStamp stamp = { arm, c->tick_svc.clock.dsp_steps };
-    c->sem.rxstream_on = 0u;
-    c54x_port_write(c, 0x03u, 0x0155u);
-    const uint64_t first = c->rf_block_next;
-    const uint32_t generation = c->rf_block_generation;
-    CHECK(first == (slot + 56u) * 12u);
-    Dsp54Status irq;
-    dsp54_interrupt_clear(c->dsp, 16);
-    c->sem.host_cycle = c->tick_svc.clock.rtc_mono = stamp.mono_cycles = first - 1u;
-    rf->bts.clock.qs = stamp.mono_cycles / 12u;
-    CHECK(!ctsi_rx_block_service(stamp, rf, DSP54_RF_BLOCK_SERVICE_ASYNC));
-    CHECK(c->rf_block_next == first);
-    dsp54_status(c->dsp, &irq);
-    CHECK((irq.ifr_known & 1u) && !(irq.ifr & 1u));
-    c->sem.host_cycle = c->tick_svc.clock.rtc_mono = stamp.mono_cycles = first;
-    rf->bts.clock.qs = first / 12u;
-    CHECK(ctsi_rx_block_service(stamp, rf, DSP54_RF_BLOCK_SERVICE_ASYNC) == 1u);
-    CHECK(rf->radio.capture_frame == 1u && !rf->radio.capture_streaming);
-    CHECK(rf->radio.capture_src_qs[0] == 4992u);
-    CHECK(c->rf_block_generation == generation + 1u);
-    CHECK(c->rf_block_next == first + 384u);
-    dsp54_status(c->dsp, &irq);
-    CHECK(irq.ifr_known & irq.ifr & 1u);
-    dsp54_interrupt_clear(c->dsp, 16);
-    CHECK(!ctsi_rx_block_service(stamp, rf, DSP54_RF_BLOCK_SERVICE_TICK));
-    dsp54_status(c->dsp, &irq);
-    CHECK((irq.ifr_known & 1u) && !(irq.ifr & 1u));
-    CHECK(c->rf_block_generation == generation + 1u);
-    CHECK(c->rf_block_next == first + 384u);
-
-    /* Gate service, keeping the same armed deadline across three
-     * edges. A physical close below must instead retire the deadline. */
-    rf->radio.on = 0u;
-    stamp.mono_cycles = first + 3u * 384u;
-    c->sem.host_cycle = c->tick_svc.clock.rtc_mono = stamp.mono_cycles;
-    CHECK(!ctsi_rx_block_service(stamp, rf, DSP54_RF_BLOCK_SERVICE_ASYNC));
-    CHECK(c->rf_block_next == first + 384u);
-    rf->radio.on = 1u;
-    rf->bts.clock.qs = stamp.mono_cycles / 12u;
-    CHECK(ctsi_rx_block_service(stamp, rf, DSP54_RF_BLOCK_SERVICE_TICK) == 3u);
-    dsp54_status(c->dsp, &irq);
-    CHECK(irq.ifr_known & irq.ifr & 1u);
-    CHECK(c->rf_block_next == first + 4u * 384u);
-    CHECK(c->rf_block_generation == generation + 2u);
-    CHECK(!ctsi_rx_block_service(stamp, rf, DSP54_RF_BLOCK_SERVICE_ASYNC));
-    c54x_port_write(c, 0x03u, 0x0154u);
-    CHECK(!c->rf_block_next);
-    dsp54_status(c->dsp, &irq);
-    CHECK((irq.ifr_known & 1u) && !(irq.ifr & 1u));
-
-    /* The frame counter can also have period 32. P04=0032 selects
-     * shared measurement, so a numerically identical P0E reload must
-     * not arm the independent P03 producer. */
-    c54x_port_write(c, 0x04u, 0x0032u);
-    c54x_port_write(c, 0x03u, 0x0155u);
-    CHECK(c->sem.rxstream_on && !c->rf_block_next);
-    c54x_port_write(c, 0x0Eu, 31u);
-    c54x_port_write(c, 0x0Du, 0u);
-    c->frame_tick_next = stamp.mono_cycles + 384u;
-    c->frame_period_cycles = 384u;
-    tick = c->tick_svc;
-    tick.clock.rtc_mono = tick.clock.dsp_steps = c->frame_tick_next;
-    c->sem.host_cycle = c->sem.dsp_advanced_cycle = c->frame_tick_next;
-    c54x_tick(c, &tick);
-    CHECK(c->frame_tick_next == stamp.mono_cycles + 768u);
-    CHECK(!c->rf_block_next);
-    mad2_dsp_backend_destroy(&mach.mad2, mad2_active_dsp(&mach.mad2));
-}
-
-static void searchdwell_clock_peak(Dsp54BridgeCtx *c, uint16_t arfcn,
-                                   char *tag_out, int *peak_out)
-{
-    CobbaRfState *rf = c->tick_svc.radio.rf;
-    char tag = '-';
-    int peak = 0;
-    unsigned guard = 0u;
-    dsp54_bridge_rf_produce_window(
-        rf, arfcn, 0u, DSP54_RF_PRODUCER_TRIGGER_FRAME_EDGE);
-    CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
-    CHECK(cobba_rf_fifo_count(&cobba_owner) == 32u);
-    while (cobba_rf_fifo_count(&cobba_owner) > 0u && guard++ < 128u) {
-        CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(rf);
-        int16_t w = (int16_t)cobba_rf_sample(&cobba_owner2, arfcn);
-        int a = w < 0 ? -w : w;
-        if (a > peak)
-            peak = a;
-        tag = rf->handset.last_sample_src_burst;
-    }
-    *tag_out = tag;
-    *peak_out = peak;
-}
-
-/* Live projection probes: production projects these predicates from the
- * owning tick-services radio port, so the contract checks project from the
- * attached live rf the same way (a detached NULL port keeps reading
- * false), rather than reaching the shared static directly. */
-static int searchdwell_profile_live(Dsp54BridgeCtx *c)
-{
-    const CobbaRfState *rf = (c != NULL) ? c->tick_svc.radio.rf : NULL;
-    return rf != NULL &&
-        ctsi_rx_search_dwell_profile_active(rf->bts_locked,
-                                            rf->handset.synth_arfcn);
-}
-
-static int searchdwell_audible_live(Dsp54BridgeCtx *c, uint16_t channel)
-{
-    const CobbaRfState *rf = (c != NULL) ? c->tick_svc.radio.rf : NULL;
-    return rf != NULL &&
-        ctsi_rx_search_audible_dwell_active(channel, rf->bts.cfg.arfcn,
-                                            &rf->radio,
-                                            rf->observer.noise_dbm);
-}
-
-static int searchdwell_verify_live(Dsp54BridgeCtx *c)
-{
-    const CobbaRfState *rf = (c != NULL) ? c->tick_svc.radio.rf : NULL;
-    return rf != NULL &&
-        ctsi_rx_search_verify_dwell_active(rf->handset.synth_arfcn);
-}
-
-static void test_search_dwell_serves_cell_tone(void)
-{
-    Dct3Machine mach;
-    Mad2 *m = &mach.mad2;
-    Dsp54BridgeCtx *c;
-    char tag = '-';
-    int peak = 0;
-    char *saved_cosim = NULL, *saved_cobba = NULL, *saved_cells = NULL;
-    const char *v;
-
-    v = getenv("DSP54_COSIM"); if (v) saved_cosim = strdup(v);
-    v = getenv("DSP54_COBBA"); if (v) saved_cobba = strdup(v);
-    v = getenv("DSP54_RF_CELLS"); if (v) saved_cells = strdup(v);
-    setenv("DSP54_COSIM", "1", 1);
-    setenv("DSP54_COBBA", "1", 1);
-
-    /* Reproduce the production search choreography on NSK (5130): one
-     * P04=0032 publication, then per-channel pa31/32 tunes + P03
-     * open/FIFO-read/close with no per-dwell P04 rewrite. The close
-     * consumes the timing latch, exactly as on hardware. */
-    machine_init(&mach, &model_5130);
-    c = (Dsp54BridgeCtx *)m->dsp_backend;
-    dsp54_bridge_bind_synthetic_rom4_contract(&mach, c);
-    mad2_dsp_c54x_ensure_init(m);
-    CHECK(c != NULL && c->dsp != NULL);
-    if (!c || !c->dsp)
-        return;
-    c->tick_svc = machine_dsp_tick_services(&mach);
-    /* BTS camps on 1 while the search scans 600: the production
-     * off-channel condition, where the timed path serves exact zeros. */
-    searchdwell_attach_rf(c, 1u);
-    CHECK(!dsp54_rf_synth_port_write(c, 0x0Cu, 0x0021u));
-    c54x_port_write(c, 0x04u, 0x0032u);
-    c54x_port_write(c, 0x03u, 0x0104u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    c54x_port_write(c, 0x03u, 0x0104u);
-    CHECK(c->port4_latch == 0u);
-    CHECK(!ctsi_rx_scan_block_profile_active());
-    c54x_port_write(c, 0x31u, 0x3417u);
-    c54x_port_write(c, 0x32u, 0x0030u);
-    CHECK(searchdwell_rf.handset.synth_arfcn == 600u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    searchdwell_clock_peak(c, 600u, &tag, &peak);
-    CHECK(tag == 'P');
-    CHECK(peak > 1000);
-    CHECK(searchdwell_profile_live(c));
-    c54x_port_write(c, 0x03u, 0x0104u);
-
-    /* Locked receivers keep the timed path even with a consumed latch. */
-    searchdwell_rf.bts_locked = 1;
-    c54x_port_write(c, 0x03u, 0x0105u);
-    searchdwell_clock_peak(c, 600u, &tag, &peak);
-    CHECK(tag != 'P');
-    CHECK(!searchdwell_profile_live(c));
-    c54x_port_write(c, 0x03u, 0x0104u);
-    searchdwell_rf.bts_locked = 0;
-    c->tick_svc.radio.rf = NULL;
-    mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
-
-    /* Legacy models keep the timed path under the same latch state. */
-    machine_init(&mach, &model_5110);
-    m = &mach.mad2;
-    c = (Dsp54BridgeCtx *)m->dsp_backend;
-    mad2_dsp_c54x_ensure_init(m);
-    CHECK(c != NULL && c->dsp != NULL);
-    if (!c || !c->dsp)
-        return;
-    c->tick_svc = machine_dsp_tick_services(&mach);
-    searchdwell_attach_rf(c, 1u);
-    c54x_port_write(c, 0x04u, 0x0032u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    c54x_port_write(c, 0x03u, 0x0104u);
-    CHECK(c->port4_latch == 0u);
-    c54x_port_write(c, 0x31u, 0x2727u);
-    c54x_port_write(c, 0x32u, 0x0030u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    searchdwell_clock_peak(c, 1u, &tag, &peak);
-    CHECK(tag != 'P');
-    CHECK(!searchdwell_profile_live(c));
-    c54x_port_write(c, 0x03u, 0x0104u);
-    c->tick_svc.radio.rf = NULL;
-    mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
-
-    /* Unprogrammed synthesizer: pre-tune blocks keep the timed path. */
-    machine_init(&mach, &model_5130);
-    m = &mach.mad2;
-    c = (Dsp54BridgeCtx *)m->dsp_backend;
-    mad2_dsp_c54x_ensure_init(m);
-    CHECK(c != NULL && c->dsp != NULL);
-    if (!c || !c->dsp)
-        return;
-    c->tick_svc = machine_dsp_tick_services(&mach);
-    searchdwell_attach_rf(c, 1u);
-    CHECK(searchdwell_rf.handset.synth_arfcn == 0xFFFFu);
-    c54x_port_write(c, 0x04u, 0x0032u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    c54x_port_write(c, 0x03u, 0x0104u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    searchdwell_clock_peak(c, 600u, &tag, &peak);
-    CHECK(tag != 'P');
-    CHECK(!searchdwell_profile_live(c));
-    c54x_port_write(c, 0x03u, 0x0104u);
-    c->tick_svc.radio.rf = NULL;
-    mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
-
-    if (saved_cosim) { setenv("DSP54_COSIM", saved_cosim, 1); free(saved_cosim); }
-    else unsetenv("DSP54_COSIM");
-    if (saved_cobba) { setenv("DSP54_COBBA", saved_cobba, 1); free(saved_cobba); }
-    else unsetenv("DSP54_COBBA");
-    if (saved_cells) { setenv("DSP54_RF_CELLS", saved_cells, 1); free(saved_cells); }
-    else unsetenv("DSP54_RF_CELLS");
-}
-
-/* Search dwell keeps BTS air running. The FIFO still serves the scan-block
- * carrier tone every block, but the emission cursor and frame schedule must
- * advance exactly as on the timed path. Regression: the dwell early return
- * used to bypass the per-word BTS service, freezing frame generation for
- * the whole search (64 vs 1761 [rf] frame lines on a 5130 120M COSIM run,
- * epoch_gen=0, no op83 commits). */
-static void test_search_dwell_keeps_bts_air(void)
-{
-    Dct3Machine mach;
-    Mad2 *m = &mach.mad2;
-    Dsp54BridgeCtx *c;
-    char tag = '-';
-    int peak = 0;
-    uint64_t emit0;
-    uint32_t fn0;
-    char *saved_cosim = NULL, *saved_cobba = NULL, *saved_cells = NULL;
-    const char *v;
-
-    v = getenv("DSP54_COSIM"); if (v) saved_cosim = strdup(v);
-    v = getenv("DSP54_COBBA"); if (v) saved_cobba = strdup(v);
-    v = getenv("DSP54_RF_CELLS"); if (v) saved_cells = strdup(v);
-    setenv("DSP54_COSIM", "1", 1);
-    setenv("DSP54_COBBA", "1", 1);
-
-    machine_init(&mach, &model_5130);
-    c = (Dsp54BridgeCtx *)m->dsp_backend;
-    dsp54_bridge_bind_synthetic_rom4_contract(&mach, c);
-    mad2_dsp_c54x_ensure_init(m);
-    CHECK(c != NULL && c->dsp != NULL);
-    if (!c || !c->dsp)
-        return;
-    c->tick_svc = machine_dsp_tick_services(&mach);
-    searchdwell_attach_rf(c, 1u);
-    CHECK(!dsp54_rf_synth_port_write(c, 0x0Cu, 0x0021u));
-    c54x_port_write(c, 0x04u, 0x0032u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    c54x_port_write(c, 0x03u, 0x0104u);
-    c54x_port_write(c, 0x31u, 0x3417u);
-    c54x_port_write(c, 0x32u, 0x0030u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    CHECK(searchdwell_profile_live(c));
-    emit0 = searchdwell_rf.bts_emit_qs;
-    fn0 = searchdwell_rf.radio.fn;
-    /* 200 dwell blocks = 6400 qs > one 5000-qs frame: tone every block while
-     * the air cursor crosses a frame boundary underneath. */
-    for (unsigned k = 0; k < 200u; k++) {
-        searchdwell_clock_peak(c, 600u, &tag, &peak);
-        CHECK(tag == 'P');
-        CHECK(peak > 1000);
-    }
-    CHECK(searchdwell_rf.bts_emit_qs == emit0 + 200u * 32u);
-    CHECK(searchdwell_rf.radio.fn > fn0);
-    c54x_port_write(c, 0x03u, 0x0104u);
-    c->tick_svc.radio.rf = NULL;
-    mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
-
-    /* Controls: models outside the NSK/NSB gate never enter the dwell arm
-     * under the same latch choreography, so their timed path is untouched. */
-    {
-        static const ModelProfile *const control_models[] = {
-            &model_3210, &model_5110, &model_6150, &model_7110,
-        };
-        for (unsigned mi = 0; mi < 4u; mi++) {
-            machine_init(&mach, control_models[mi]);
-            m = &mach.mad2;
-            c = (Dsp54BridgeCtx *)m->dsp_backend;
-            dsp54_bridge_bind_synthetic_rom4_contract(&mach, c);
-            mad2_dsp_c54x_ensure_init(m);
-            CHECK(c != NULL && c->dsp != NULL);
-            if (!c || !c->dsp)
-                return;
-            c->tick_svc = machine_dsp_tick_services(&mach);
-            searchdwell_attach_rf(c, 1u);
-            c54x_port_write(c, 0x04u, 0x0032u);
-            c54x_port_write(c, 0x03u, 0x0105u);
-            c54x_port_write(c, 0x03u, 0x0104u);
-            c54x_port_write(c, 0x03u, 0x0105u);
-            CHECK(!searchdwell_profile_live(c));
-            searchdwell_clock_peak(c, 1u, &tag, &peak);
-            CHECK(tag != 'P');
-            c54x_port_write(c, 0x03u, 0x0104u);
-            c->tick_svc.radio.rf = NULL;
-            mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
-        }
-    }
-
-    if (saved_cosim) { setenv("DSP54_COSIM", saved_cosim, 1); free(saved_cosim); }
-    else unsetenv("DSP54_COSIM");
-    if (saved_cobba) { setenv("DSP54_COBBA", saved_cobba, 1); free(saved_cobba); }
-    else unsetenv("DSP54_COBBA");
-    if (saved_cells) { setenv("DSP54_RF_CELLS", saved_cells, 1); free(saved_cells); }
-    else unsetenv("DSP54_RF_CELLS");
-}
-
-/* Out-of-sequence verify dwell serves timed burst context. Production
- * NSK/NSB searches revisit the nominated channel out of sweep order after
- * the op8B vector nominates it (observed 5130: ...885, 600, 512... once per
- * 120M run, right after the round that posts op8A NO_PSW_FOUND on 600).
- * First-visit sequential power dwells off the serving cell read the
- * scan-block producer: 'P'-tagged words with frozen fn/pos — the
- * nomination input (tone power WITHOUT burst timing). A dwell on the
- * serving cell itself (tuned == BTS cfg, audible) takes the timed
- * live-air producer once it persists past the power-scan bound (the
- * hunt): schedule-burst tags with real advancing fn/pos/qs, the commit
- * input the ROM sync hunt locks onto (without it the nominated-600 hunt
- * reads tone with frozen fn and posts op8A). Brief serving dwells keep
- * tone so ranking is undisturbed. The out-of-sequence revisit of an
- * off-serving channel takes live air via the walk window at once. It is
- * the regression net for the op83-commit contract: power (peak) AND
- * timing (fn/pos/burst) are both required to nominate ch600 and reach
- * FCCH hunt. */
-static void test_search_dwell_verify_serves_burst_context(void)
-{
-    Dct3Machine mach;
-    Mad2 *m = &mach.mad2;
-    Dsp54BridgeCtx *c;
-    char tag = '-';
-    int peak = 0;
-    char *saved_cosim = NULL, *saved_cobba = NULL, *saved_cells = NULL;
-    const char *v;
-
-    v = getenv("DSP54_COSIM"); if (v) saved_cosim = strdup(v);
-    v = getenv("DSP54_COBBA"); if (v) saved_cobba = strdup(v);
-    v = getenv("DSP54_RF_CELLS"); if (v) saved_cells = strdup(v);
-    setenv("DSP54_COSIM", "1", 1);
-    setenv("DSP54_COBBA", "1", 1);
-
-    /* NSK (5130) verify choreography, production-shaped: the BTS camps on
-     * the nominated 600 while the search power-sweeps it (tone), walks on
-     * to 512 (tone), then jumps back out of sequence to 600 (the observed
-     * ...885,600,512... revisit). The revisit must serve timed live-air
-     * burst context; first-visit power dwells keep the tone. */
-    machine_init(&mach, &model_5130);
-    c = (Dsp54BridgeCtx *)m->dsp_backend;
-    dsp54_bridge_bind_synthetic_rom4_contract(&mach, c);
-    mad2_dsp_c54x_ensure_init(m);
-    CHECK(c != NULL && c->dsp != NULL);
-    if (!c || !c->dsp)
-        return;
-    c->tick_svc = machine_dsp_tick_services(&mach);
-    searchdwell_attach_rf(c, 600u);
-    /* The shared attach's install is rejected by normalize (valid bit
-     * clear with nonzero AGCH fields), leaving bts.cfg at 0; the
-     * serving-cell tests camp the fixture BTS on 600 explicitly. */
-    searchdwell_rf.bts.cfg.arfcn = 600u;
-    CHECK(!dsp54_rf_synth_port_write(c, 0x0Cu, 0x0021u));
-    c54x_port_write(c, 0x04u, 0x0032u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    c54x_port_write(c, 0x03u, 0x0104u);
-    /* Serving-cell power dwell on the nominated 600 (BTS camps here):
-     * still tone — the brief dwell is a ranking input, and the serving
-     * arm only takes air once the dwell persists (the hunt). The serving
-     * predicate already selects it; persistence has not matured. */
-    c54x_port_write(c, 0x31u, 0x3417u);
-    c54x_port_write(c, 0x32u, 0x0030u);
-    CHECK(searchdwell_rf.handset.synth_arfcn == 600u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    CHECK(searchdwell_profile_live(c));
-    CHECK(searchdwell_audible_live(c, 600u));
-    CHECK(!searchdwell_verify_live(c));
-    searchdwell_clock_peak(c, 600u, &tag, &peak);
-    CHECK(tag == 'P');
-    CHECK(peak > 1000);
-    c54x_port_write(c, 0x03u, 0x0104u);
-    /* Walk on to 512: still a first visit, still tone. */
-    c54x_port_write(c, 0x31u, 0x333Fu);
-    c54x_port_write(c, 0x32u, 0x0030u);
-    CHECK(searchdwell_rf.handset.synth_arfcn == 512u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    searchdwell_clock_peak(c, 512u, &tag, &peak);
-    CHECK(tag == 'P');
-    CHECK(searchdwell_profile_live(c));
-    CHECK(!searchdwell_verify_live(c));
-    c54x_port_write(c, 0x03u, 0x0104u);
-    /* Out-of-sequence revisit of the nominated cell: timed live-air burst
-     * context — schedule-burst tags with real advancing fn/pos/qs across
-     * consecutive blocks, the commit input the ROM sync verify needs
-     * (both the serving arm and the walk arm agree here). */
-    c54x_port_write(c, 0x31u, 0x3417u);
-    c54x_port_write(c, 0x32u, 0x0030u);
-    CHECK(searchdwell_rf.handset.synth_arfcn == 600u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    CHECK(searchdwell_audible_live(c, 600u));
-    {
-        CobbaRfState *rf = c->tick_svc.radio.rf;
-        unsigned n = 0u;
-        int saw_p = 0;
-        uint32_t fn_lo = 0xFFFFFFFFu, fn_hi = 0u;
-        uint32_t pos_lo = 0xFFFFFFFFu, pos_hi = 0u;
-        uint64_t qs_lo = 0xFFFFFFFFFFFFFFFFull, qs_hi = 0u;
-        peak = 0;
-        CHECK(searchdwell_profile_live(c));
-        CHECK(searchdwell_verify_live(c));
-        /* 200 blocks = 6400 qs > one 5000-qs frame: the air cursor must
-         * cross a frame boundary underneath the dwell. */
-        for (unsigned k = 0u; k < 200u; k++) {
-            unsigned guard = 0u;
-            dsp54_bridge_rf_produce_window(
-                rf, 600u, 0u, DSP54_RF_PRODUCER_TRIGGER_FRAME_EDGE);
-            CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
-            CHECK(cobba_rf_fifo_count(&cobba_owner) == 32u);
-            while (cobba_rf_fifo_count(&cobba_owner) > 0u && guard++ < 128u) {
-                CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(rf);
-                int16_t w = (int16_t)cobba_rf_sample(&cobba_owner2, 600u);
-                int a = w < 0 ? -w : w;
-                uint32_t fn, pos;
-                uint64_t qs;
-                if (a > peak)
-                    peak = a;
-                if (rf->handset.last_sample_src_burst == 'P')
-                    saw_p = 1;
-                fn = rf->handset.last_sample_src_fn;
-                pos = rf->handset.last_sample_src_pos;
-                qs = rf->handset.last_sample_src_qs;
-                if (fn < fn_lo)
-                    fn_lo = fn;
-                if (fn > fn_hi)
-                    fn_hi = fn;
-                if (pos < pos_lo)
-                    pos_lo = pos;
-                if (pos > pos_hi)
-                    pos_hi = pos;
-                if (qs < qs_lo)
-                    qs_lo = qs;
-                if (qs > qs_hi)
-                    qs_hi = qs;
-                n++;
-            }
-        }
-        CHECK(n > 0u);
-        CHECK(!saw_p);
-        CHECK(peak > 0);
-        /* Contiguous live air: the quarter-symbol cursor advances every
-         * block and the frame/position context advances with it — never
-         * the frozen fn/pos = 0 tone signature. */
-        CHECK(qs_hi > qs_lo);
-        CHECK(fn_hi > fn_lo || pos_hi > pos_lo);
-    }
-    c54x_port_write(c, 0x03u, 0x0104u);
-    /* The revisit rule is channel-walk based, not cell based: a revisit
-     * of 512 takes the timed producer too (off-channel live air). */
-    c54x_port_write(c, 0x31u, 0x333Fu);
-    c54x_port_write(c, 0x32u, 0x0030u);
-    CHECK(searchdwell_rf.handset.synth_arfcn == 512u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    CHECK(searchdwell_verify_live(c));
-    searchdwell_clock_peak(c, 512u, &tag, &peak);
-    CHECK(tag != 'P');
-    c54x_port_write(c, 0x03u, 0x0104u);
-    c->tick_svc.radio.rf = NULL;
-    mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
-
-    /* Controls: models outside the NSK/NSB gate never enter the dwell arm,
-     * even across repeated dwells, so their timed path is untouched. */
-    {
-        static const ModelProfile *const control_models[] = {
-            &model_3210, &model_5110, &model_6150, &model_7110,
-        };
-        for (unsigned mi = 0; mi < 4u; mi++) {
-            machine_init(&mach, control_models[mi]);
-            m = &mach.mad2;
-            c = (Dsp54BridgeCtx *)m->dsp_backend;
-            dsp54_bridge_bind_synthetic_rom4_contract(&mach, c);
-            mad2_dsp_c54x_ensure_init(m);
-            CHECK(c != NULL && c->dsp != NULL);
-            if (!c || !c->dsp)
-                return;
-            c->tick_svc = machine_dsp_tick_services(&mach);
-            searchdwell_attach_rf(c, 1u);
-            c54x_port_write(c, 0x04u, 0x0032u);
-            c54x_port_write(c, 0x03u, 0x0105u);
-            c54x_port_write(c, 0x03u, 0x0104u);
-            c54x_port_write(c, 0x03u, 0x0105u);
-            CHECK(!searchdwell_profile_live(c));
-            CHECK(!searchdwell_verify_live(c));
-            searchdwell_clock_peak(c, 1u, &tag, &peak);
-            CHECK(tag != 'P');
-            c54x_port_write(c, 0x03u, 0x0104u);
-            c54x_port_write(c, 0x03u, 0x0105u);
-            CHECK(!searchdwell_profile_live(c));
-            CHECK(!searchdwell_verify_live(c));
-            searchdwell_clock_peak(c, 1u, &tag, &peak);
-            CHECK(tag != 'P');
-            c54x_port_write(c, 0x03u, 0x0104u);
-            c->tick_svc.radio.rf = NULL;
-            mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
-        }
-    }
-
-    if (saved_cosim) { setenv("DSP54_COSIM", saved_cosim, 1); free(saved_cosim); }
-    else unsetenv("DSP54_COSIM");
-    if (saved_cobba) { setenv("DSP54_COBBA", saved_cobba, 1); free(saved_cobba); }
-    else unsetenv("DSP54_COBBA");
-    if (saved_cells) { setenv("DSP54_RF_CELLS", saved_cells, 1); free(saved_cells); }
-    else unsetenv("DSP54_RF_CELLS");
-}
-
-/* Serving-cell hunt after a full sweep (the op8A=0258 regression pin).
- * Production 5130 sweeps 512..885 (374 tunes) before hunting the
- * nominated 600 with P03 open and P04 never published. By hunt time 600
- * has fallen out of the 256-entry walk window, so the walk arm cannot
- * route it to air — yet the hunt must still read live bursts, not scan
- * tone (tone carries frozen fn and no FCCH/SCH; the ROM times out and
- * posts op8A). The serving arm keys on tuned == BTS cfg + audibility
- * instead of walk recency: it holds across the full sweep. Pre-fix this
- * fails on the audible CHECK and the census reads all-'P' with frozen
- * fn; post-fix the hunt gets schedule-burst tags with advancing fn. */
-static void test_search_hunt_serves_live_air(void)
-{
-    Dct3Machine mach;
-    Mad2 *m = &mach.mad2;
-    Dsp54BridgeCtx *c;
-    char tag = '-';
-    int peak = 0;
-    char *saved_cosim = NULL, *saved_cobba = NULL, *saved_cells = NULL;
-    const char *v;
-
-    v = getenv("DSP54_COSIM"); if (v) saved_cosim = strdup(v);
-    v = getenv("DSP54_COBBA"); if (v) saved_cobba = strdup(v);
-    v = getenv("DSP54_RF_CELLS"); if (v) saved_cells = strdup(v);
-    setenv("DSP54_COSIM", "1", 1);
-    setenv("DSP54_COBBA", "1", 1);
-
-    /* BTS camps on the nominated 600 (production post-nomination shape). */
-    machine_init(&mach, &model_5130);
-    c = (Dsp54BridgeCtx *)m->dsp_backend;
-    dsp54_bridge_bind_synthetic_rom4_contract(&mach, c);
-    mad2_dsp_c54x_ensure_init(m);
-    CHECK(c != NULL && c->dsp != NULL);
-    if (!c || !c->dsp)
-        return;
-    c->tick_svc = machine_dsp_tick_services(&mach);
-    searchdwell_attach_rf(c, 600u);
-    /* Same rejected-install fixture as above: camp the BTS on 600. */
-    searchdwell_rf.bts.cfg.arfcn = 600u;
-    /* Full 512..885 power sweep through real pa31/32 (NSK N=6079+ch):
-     * 374 tunes evict 600 from the 256-entry walk window. */
-    for (unsigned ch = 512u; ch <= 885u; ch++) {
-        unsigned nn = 6079u + ch;
-        uint16_t lo = (uint16_t)(((nn >> 6) << 7) | (nn & 63u));
-        c54x_port_write(c, 0x31u, lo);
-        c54x_port_write(c, 0x32u, 0x0030u);
-        c54x_port_write(c, 0x03u, 0x0105u);
-        c54x_port_write(c, 0x03u, 0x0104u);
-    }
-    CHECK(c->tick_svc.radio.rf->handset.synth_arfcn == 885u);
-    CHECK(c->search_dwell_hist_n == 374u);
-    /* Hunt: retune the nominated cell, P03 open, P04 never published. */
-    {
-        unsigned nn = 6079u + 600u;
-        uint16_t lo = (uint16_t)(((nn >> 6) << 7) | (nn & 63u));
-        c54x_port_write(c, 0x31u, lo);
-        c54x_port_write(c, 0x32u, 0x0030u);
-    }
-    CHECK(c->tick_svc.radio.rf->handset.synth_arfcn == 600u);
-    c54x_port_write(c, 0x03u, 0x0105u);
-    CHECK(searchdwell_profile_live(c));
-    CHECK(!searchdwell_verify_live(c));
-    CHECK(searchdwell_audible_live(c, 600u));
-    CHECK(!searchdwell_audible_live(c, 512u));
-    /* Impersistent head: the first blocks still serve tone. */
-    searchdwell_clock_peak(c, 600u, &tag, &peak);
-    CHECK(tag == 'P');
-    {
-        CobbaRfState *rf = c->tick_svc.radio.rf;
-        unsigned n = 0u;
-        int saw_p = 0;
-        uint32_t fn_lo = 0xFFFFFFFFu, fn_hi = 0u;
-        /* Drain past the persistence bound; the census below must cross
-         * a frame boundary (200 blocks = 6400 qs > one 5000-qs frame),
-         * proving live air rather than frozen tone. */
-        for (unsigned k = 0u; k < 80u; k++) {
-            unsigned guard = 0u;
-            dsp54_bridge_rf_produce_window(
-                rf, 600u, 0u, DSP54_RF_PRODUCER_TRIGGER_FRAME_EDGE);
-            CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(rf);
-            CHECK(cobba_rf_fifo_count(&cobba_owner) == 32u);
-            while (cobba_rf_fifo_count(&cobba_owner) > 0u && guard++ < 128u)
-                (void)cobba_rf_sample(&cobba_owner, 600u);
-        }
-        peak = 0;
-        for (unsigned k = 0u; k < 200u; k++) {
-            unsigned guard = 0u;
-            dsp54_bridge_rf_produce_window(
-                rf, 600u, 0u, DSP54_RF_PRODUCER_TRIGGER_FRAME_EDGE);
-            CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(rf);
-            CHECK(cobba_rf_fifo_count(&cobba_owner2) == 32u);
-            while (cobba_rf_fifo_count(&cobba_owner2) > 0u && guard++ < 128u) {
-                CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(rf);
-                int16_t w = (int16_t)cobba_rf_sample(&cobba_owner3, 600u);
-                int a = w < 0 ? -w : w;
-                uint32_t fn;
-                if (a > peak)
-                    peak = a;
-                if (rf->handset.last_sample_src_burst == 'P')
-                    saw_p = 1;
-                fn = rf->handset.last_sample_src_fn;
-                if (fn < fn_lo)
-                    fn_lo = fn;
-                if (fn > fn_hi)
-                    fn_hi = fn;
-                n++;
-            }
-        }
-        CHECK(n > 0u);
-        CHECK(!saw_p);
-        CHECK(peak > 0);
-        CHECK(fn_hi > fn_lo);
-    }
-    c54x_port_write(c, 0x03u, 0x0104u);
-    c->tick_svc.radio.rf = NULL;
-    mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
-
-    /* Controls: models outside the NSK/NSB gate never enter the serving
-     * arm under identical gates. */
-    {
-        static const ModelProfile *const control_models[] = {
-            &model_3210, &model_5110, &model_6150, &model_7110,
-        };
-        for (unsigned mi = 0; mi < 4u; mi++) {
-            machine_init(&mach, control_models[mi]);
-            m = &mach.mad2;
-            c = (Dsp54BridgeCtx *)m->dsp_backend;
-            dsp54_bridge_bind_synthetic_rom4_contract(&mach, c);
-            mad2_dsp_c54x_ensure_init(m);
-            CHECK(c != NULL && c->dsp != NULL);
-            if (!c || !c->dsp)
-                return;
-            c->tick_svc = machine_dsp_tick_services(&mach);
-            searchdwell_attach_rf(c, 600u);
-            c54x_port_write(c, 0x03u, 0x0105u);
-            CHECK(!searchdwell_profile_live(c));
-            CHECK(!searchdwell_audible_live(c, 600u));
-            c54x_port_write(c, 0x03u, 0x0104u);
-            c->tick_svc.radio.rf = NULL;
-            mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
-        }
-    }
-
-    if (saved_cosim) { setenv("DSP54_COSIM", saved_cosim, 1); free(saved_cosim); }
-    else unsetenv("DSP54_COSIM");
-    if (saved_cobba) { setenv("DSP54_COBBA", saved_cobba, 1); free(saved_cobba); }
-    else unsetenv("DSP54_COBBA");
-    if (saved_cells) { setenv("DSP54_RF_CELLS", saved_cells, 1); free(saved_cells); }
-    else unsetenv("DSP54_RF_CELLS");
-}
-
-/* Audible lab-cell default follows the installed BTS carrier. The machine
- * install moves the cell AND the assignment to the profile carrier (600 on
- * the NSK/NSB single-band labs), but the level table kept the legacy
- * {1:-60} default: tune-600 sat at the noise floor, the scan peaked
- * elsewhere, no SCH commit followed the verify, op83 stayed 0000-prefixed
- * and no RACH ever emitted. Pre-fix this fails on the 5130 carrier CHECK;
- * post-fix the four single-band labs hear their own carrier while every
- * legacy-carrier control stays exactly {1:-60} and an explicit
- * DSP54_RF_CELLS list still wins outright. */
-static void test_lab_carrier_audible_cells_default(void)
-{
-    Dct3Machine mach;
-    char *saved_cells = NULL;
-    const char *v;
-    static const ModelProfile *const camp_models[] = {
-        &model_5130, &model_6130, &model_5190, &model_6190,
-    };
-    static const ModelProfile *const control_models[] = {
-        &model_3210, &model_5110, &model_6150, &model_7110,
-    };
-    unsigned i;
-
-    v = getenv("DSP54_RF_CELLS"); if (v) saved_cells = strdup(v);
-    unsetenv("DSP54_RF_CELLS");
-    for (i = 0u; i < 4u; i++) {
-        machine_init(&mach, camp_models[i]);
-        CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&mach.cobba_rf);
-        CHECK(cobba_rf_enabled(&cobba_owner));
-        CHECK(mach.cobba_rf.radio.ncells == 1);
-        CHECK(mach.cobba_rf.radio.cell_arfcn[0] == 600u);
-        CHECK(mach.cobba_rf.radio.cell_dbm[0] == -60);
-    }
-    for (i = 0u; i < 4u; i++) {
-        machine_init(&mach, control_models[i]);
-        CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&mach.cobba_rf);
-        CHECK(cobba_rf_enabled(&cobba_owner2));
-        CHECK(mach.cobba_rf.radio.ncells == 1);
-        CHECK(mach.cobba_rf.radio.cell_arfcn[0] == 1u);
-        CHECK(mach.cobba_rf.radio.cell_dbm[0] == -60);
-    }
-    /* Explicit list wins: the carrier default must not shadow it. */
-    setenv("DSP54_RF_CELLS", "42:-65", 1);
-    machine_init(&mach, &model_5130);
-    CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&mach.cobba_rf);
-    CHECK(cobba_rf_enabled(&cobba_owner3));
-    CHECK(mach.cobba_rf.radio.ncells == 1);
-    CHECK(mach.cobba_rf.radio.cell_arfcn[0] == 42u);
-    CHECK(mach.cobba_rf.radio.cell_dbm[0] == -65);
-
-    if (saved_cells) { setenv("DSP54_RF_CELLS", saved_cells, 1); free(saved_cells); }
-    else unsetenv("DSP54_RF_CELLS");
-}
-
-/* Explicitly admitted diagnostic samples use the real P27 port dispatcher
- * while the radio and RX stream remain off.  This is a diagnostic queue
- * contract only: no DSP-private RAM value selects or supplies the words. */
-static void test_diagnostic_p27_window_radio_off(void)
-{
-    Dct3Machine mach;
-    Mad2 *m;
-    Dsp54BridgeCtx *c = NULL;
-    CobbaRfOwner owner;
-    CobbaRfDiagnosticWindow window;
-    int16_t words[32];
-    char *old_rfmodel = getenv("DSP54_RFMODEL")
-        ? strdup(getenv("DSP54_RFMODEL")) : NULL;
-    unsigned i;
-    unsigned fifo_head_before_reset;
-    uint32_t fifo_generation_before_reset;
-    uint16_t offpath_before, offpath_after;
-    int radio_on_before, rx_enabled_before;
-    uint16_t p03_before;
-
-    setenv("DSP54_RFMODEL", "0", 1);
-    machine_init(&mach, &model_3310);
-    m = &mach.mad2;
-    c = (Dsp54BridgeCtx *)m->dsp_backend;
-    CHECK(c != NULL);
-    if (!c)
-        goto cleanup;
-    mad2_dsp_c54x_ensure_init(m);
-    CHECK(c->dsp != NULL);
-    if (!c->dsp)
-        goto cleanup;
-    c->tick_svc = machine_dsp_tick_services(&mach);
-    owner = cobba_rf_owner_from_state(&mach.cobba_rf);
-
-    /* Establish the ordinary radio-off/stream-closed state through the
-     * external port, then preserve that exact state around diagnostic reads. */
-    c54x_port_write(c, 0x03u, 0x0104u);
-    CHECK(!mach.cobba_rf.radio.on);
-    CHECK(!mach.cobba_rf.handset.rx_enabled);
-    CHECK((c->port3_latch & 1u) == 0u);
-    CHECK(cobba_rf_fifo_count(&owner) == 0u);
-    offpath_before = c54x_port_read(c, 0x27u);
-    radio_on_before = mach.cobba_rf.radio.on;
-    rx_enabled_before = mach.cobba_rf.handset.rx_enabled;
-    p03_before = c->port3_latch;
-
-    for (i = 0u; i < 32u; ++i)
-        words[i] = (int16_t)(0x3100u + i * 17u);
-    memset(&window, 0, sizeof window);
-    window.words = words;
-    window.count = 32u;
-    window.provider_id = 0xD1u;
-    window.window_id = 0xA7u;
-    window.first_word = 0x40u;
-    window.source_arfcn = 586u;
-    window.burst = 'D';
-    CHECK(cobba_rf_enqueue_diagnostic_window(&owner, &window) ==
-          COBBA_RF_WINDOW_OK);
-    CHECK(cobba_rf_diagnostic_window_pending(&owner));
-    CHECK(mach.cobba_rf.radio.on == radio_on_before);
-    CHECK(mach.cobba_rf.handset.rx_enabled == rx_enabled_before);
-    CHECK(c->port3_latch == p03_before);
-
-    /* Consume a prefix, use the DSP-only warm-reset API, then prove the
-     * peripheral-owned diagnostic FIFO survives the core reset and remains
-     * readable through P27. */
-    for (i = 0u; i < 5u; ++i) {
-        CHECK(c54x_port_read(c, 0x27u) == (uint16_t)words[i]);
-        CHECK(mach.cobba_rf.radio.on == radio_on_before);
-        CHECK(mach.cobba_rf.handset.rx_enabled == rx_enabled_before);
-        CHECK(c->port3_latch == p03_before);
-    }
-    CHECK(cobba_rf_fifo_count(&owner) == 27u);
-    fifo_head_before_reset = mach.cobba_rf.handset.fifo_head;
-    fifo_generation_before_reset =
-        mach.cobba_rf.handset.fifo_block_generation;
-    CHECK(mach.cobba_rf.handset.fifo_diagnostic_provider[
-              fifo_head_before_reset] == window.provider_id);
-    CHECK(mach.cobba_rf.handset.fifo_diagnostic_window[
-              fifo_head_before_reset] == window.window_id);
-    CHECK(mach.cobba_rf.handset.fifo_diagnostic_offset[
-              fifo_head_before_reset] == window.first_word + 5u);
-    CHECK(mach.cobba_rf.handset.fifo_src_arfcn[
-              fifo_head_before_reset] == window.source_arfcn);
-    CHECK(mach.cobba_rf.handset.fifo_src_lane[
-              fifo_head_before_reset] == 'Q');
-    Dsp54 *const core_before_reset = c->dsp;
-    dsp54_warm_reset(core_before_reset, 0xFF80u);
-    CHECK(c->dsp == core_before_reset);
-    CHECK(cobba_rf_fifo_count(&owner) == 27u);
-    CHECK(mach.cobba_rf.handset.fifo_head == fifo_head_before_reset);
-    CHECK(mach.cobba_rf.handset.fifo_block_generation ==
-          fifo_generation_before_reset);
-    CHECK(cobba_rf_diagnostic_window_pending(&owner));
-    CHECK(mach.cobba_rf.handset.fifo_diagnostic_provider[
-              fifo_head_before_reset] == window.provider_id);
-    CHECK(mach.cobba_rf.handset.fifo_diagnostic_window[
-              fifo_head_before_reset] == window.window_id);
-    CHECK(mach.cobba_rf.handset.fifo_diagnostic_offset[
-              fifo_head_before_reset] == window.first_word + 5u);
-    CHECK(mach.cobba_rf.handset.fifo_src_arfcn[
-              fifo_head_before_reset] == window.source_arfcn);
-    CHECK(mach.cobba_rf.handset.fifo_src_lane[
-              fifo_head_before_reset] == 'Q');
-    CHECK(!mach.cobba_rf.radio.on);
-    CHECK(!mach.cobba_rf.handset.rx_enabled);
-    CHECK(c->port3_latch == p03_before);
-
-    for (i = 5u; i < 32u; ++i) {
-        CHECK(c54x_port_read(c, 0x27u) == (uint16_t)words[i]);
-        CHECK(mach.cobba_rf.radio.on == radio_on_before);
-        CHECK(mach.cobba_rf.handset.rx_enabled == rx_enabled_before);
-    }
-    CHECK(cobba_rf_fifo_count(&owner) == 0u);
-    CHECK(!cobba_rf_diagnostic_window_pending(&owner));
-    offpath_after = c54x_port_read(c, 0x27u);
-    CHECK(offpath_after == offpath_before);
-    CHECK(mach.cobba_rf.radio.on == radio_on_before);
-    CHECK(mach.cobba_rf.handset.rx_enabled == rx_enabled_before);
-    CHECK(c->port3_latch == p03_before);
-
-cleanup:
-    if (c)
-        mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
-    if (old_rfmodel) {
-        setenv("DSP54_RFMODEL", old_rfmodel, 1);
-        free(old_rfmodel);
-    } else {
-        unsetenv("DSP54_RFMODEL");
-    }
-}
-
+#include "test_dsp54_receiver_scan.h"
+#include "test_dsp54_bridge_windows.h"
 #include "test_dsp54_bridge_contracts_pa09_physical.h"
 #include "test_dsp54_bridge_contracts_pa09_cadence.h"
 #include "test_dsp54_bridge_contracts_pa09_contracts.h"
@@ -3104,7 +1575,7 @@ static void test_sch_gain_handoff(void)
     dsp54_bridge_activate_ctx(&c);
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         memset(&c, 0, sizeof c);
-        c.tick_svc.radio.rf = &rf;
+        cobba_rf_bind_radio(&c.tick_svc.radio, &rf);
         c.tick_svc.radio.dsp_image_protocol = DSP54_RF_PROTOCOL_ROM4;
         c.tick_svc.radio.rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN;
         rf.radio.on = cases[i].radio;
@@ -3115,7 +1586,7 @@ static void test_sch_gain_handoff(void)
         c.frame_tick_next = gain + scale;
         CHECK(ctsi_fcch_epoch_commit((Dsp54MachineStamp){ gain, 0u }, 1u));
         CHECK(c.frame_tick_next == cases[i].expected);
-        CHECK(c.fcch_epoch_origin_qs == cases[i].frame);
+        CHECK(c.rx.origin_qs == cases[i].frame);
         CHECK(c.rf_block_next == (cases[i].rx && cases[i].radio
               ? cases[i].expected : cases[i].deadline));
     }
@@ -3132,7 +1603,7 @@ static void test_native_tx_frame_timing(void)
     memset(&c, 0, sizeof c);
     dsp54_bridge_activate_ctx(&c);
     /* An unprogrammed counter cannot supply a lane clock. */
-    CHECK(mad2_dsp_c54x_test_native_tx_timing(&c, now, 0u, &timing) == 0);
+    CHECK(tx_timing_at(&c, now, &timing) == 0);
 
     /* A valid RF P0E/P0D/P0F transaction exposes both physical edges.  This
      * pins the audited counter state: current=4292 at now=117180337,
@@ -3154,8 +1625,7 @@ static void test_native_tx_frame_timing(void)
         c.rf_frame_counter.compare_armed = 1u;
         c.rf_frame_counter.fine_deadline = 117187500u;
         memset(&timing, 0, sizeof timing);
-        CHECK(mad2_dsp_c54x_test_native_tx_timing(
-                  &c, rf_now, 0u, &timing) == 1);
+        CHECK(tx_timing_at(&c, rf_now, &timing) == 1);
         CHECK(timing.frame_wrap_cycle == 117188832u);
         CHECK(timing.compare_edge_cycle == 117187500u);
         CHECK(timing.frame_next == timing.compare_edge_cycle);
@@ -3165,35 +1635,21 @@ static void test_native_tx_frame_timing(void)
         test_unassigned_rf_tail(&c, rf_now);
         test_scan_timing(&c, rf_now);
         test_live_tx_frame_trim(&c, rf_now);
-        /* ATD1: next-due bound is the earlier TX edge, lowered by a
-         * pending PA09 compare. */
-        CHECK(mad2_dsp_c54x_test_next_due_mono(&c, rf_now, 0u) ==
-              117187500u);
-        c.pa09_compare.pending = 1u;
-        c.pa09_compare.deadline_rtc_mono = 117185000u;
-        CHECK(mad2_dsp_c54x_test_next_due_mono(&c, rf_now, 0u) ==
-              117185000u);
-        c.pa09_compare.pending = 0u;
-        CHECK(mad2_dsp_c54x_test_next_due_mono(&c, rf_now, 0u) ==
-              117187500u);
-        /* An earlier coarse compare and a pending timed-output
-         * deadline each lower the published bound; clearing them
-         * restores the TX bound. */
+        /* Check the production deadlines individually. Neither alone
+         * covers every event that can occur in a clock grant. */
         c.selected_image_protocol = (uint8_t)DSP54_RF_PROTOCOL_ROM6;
         c.selected_image_protocol_valid = 1u;
         c.rf_frame_counter.coarse_deadline = 117186000u;
-        CHECK(mad2_dsp_c54x_test_next_due_mono(&c, rf_now, 0u) ==
-              117186000u);
+        CHECK(dsp54_bridge_slot_deadline(&c) == 117186000u);
+        c.rf_frame_counter.coarse_deadline = 0u;
+        CHECK(dsp54_bridge_slot_deadline(&c) == 117187500u);
         c.timed_output.pending = 1u;
         c.timed_output.deadline_valid = 1u;
         c.timed_output.deadline_rtc_mono = 117184000u;
-        CHECK(mad2_dsp_c54x_test_next_due_mono(&c, rf_now, 0u) ==
-              117184000u);
+        CHECK(dsp54_bridge_timed_output_deadline(&c.timed_output) == 117184000u);
         c.timed_output.pending = 0u;
+        CHECK(dsp54_bridge_timed_output_deadline(&c.timed_output) == UINT64_MAX);
         c.timed_output.deadline_valid = 0u;
-        c.rf_frame_counter.coarse_deadline = 0u;
-        CHECK(mad2_dsp_c54x_test_next_due_mono(&c, rf_now, 0u) ==
-              117187500u);
         rf_epoch = c.rf_frame_counter.counter.epoch_generation;
         stable_anchor = timing.anchor_generation;
         rf_timing_generation = timing.timing_generation;
@@ -3207,8 +1663,7 @@ static void test_native_tx_frame_timing(void)
               DSP54_RF_COUNTER_OK);
         CHECK(c.rf_frame_counter.counter.epoch_generation == rf_epoch);
         memset(&timing, 0, sizeof timing);
-        CHECK(mad2_dsp_c54x_test_native_tx_timing(
-                  &c, rf_now, 0u, &timing) == 1);
+        CHECK(tx_timing_at(&c, rf_now, &timing) == 1);
         CHECK(timing.anchor_generation == stable_anchor &&
               timing.timing_generation != rf_timing_generation &&
               timing.compare_edge_cycle == 117187500u);
@@ -3219,8 +1674,7 @@ static void test_native_tx_frame_timing(void)
                                                  rf_now) ==
               DSP54_RF_COUNTER_OK);
         memset(&timing, 0, sizeof timing);
-        CHECK(mad2_dsp_c54x_test_native_tx_timing(
-                  &c, rf_now, 0u, &timing) == 1);
+        CHECK(tx_timing_at(&c, rf_now, &timing) == 1);
         CHECK(timing.anchor_generation != stable_anchor);
     }
 
@@ -3228,24 +1682,24 @@ static void test_native_tx_frame_timing(void)
      * fall back to CTSI or any reference clock. */
     c.rf_frame_counter.compare_valid = 0u;
     memset(&timing, 0, sizeof timing);
-    CHECK(mad2_dsp_c54x_test_native_tx_timing(&c, 117180337u, 0u,
-                                              &timing) == 0);
+    CHECK(tx_timing_at(&c, 117180337u, &timing) == 0);
     c.rf_frame_counter.compare_valid = 1u;
     c.rf_frame_counter.compare_armed = 1u;
 
     /* Reject timestamps before a new anchor, and unpublished state. */
     const uint64_t anchor = c.rf_frame_counter.counter.anchor_tick * 12u;
-    CHECK(!mad2_dsp_c54x_test_native_tx_timing(&c, anchor - 1u, 0u, &timing));
-    CHECK(mad2_dsp_c54x_test_native_tx_timing(&c, anchor, 0u, &timing));
+    CHECK(!tx_timing_at(&c, anchor - 1u, &timing));
+    CHECK(tx_timing_at(&c, anchor, &timing));
     CHECK(timing.unified_valid && timing.phase_valid && timing.now_cycle == anchor);
     CHECK(timing.frame_period_cycles == 60000u);
     c.rf_frame_counter.counter.valid = 0u;
-    CHECK(!mad2_dsp_c54x_test_native_tx_timing(&c, now, 0u, &timing));
+    CHECK(!tx_timing_at(&c, now, &timing));
 
     /* TX timing must be independent of how often the scheduler samples it.
      * Start at a real SCH handoff and skip several frames in one projection. */
     {
         static CobbaRfState rf;
+        CobbaRfOwner owner = cobba_rf_owner_from_state(&rf);
         const uint64_t origin = 117u;
         const uint64_t period = GSM_QS_PER_FRAME * GSM_QS_PER_MCU_CYCLE;
         const uint64_t edge = (origin + 51u * GSM_QS_PER_FRAME + 32u) *
@@ -3253,21 +1707,21 @@ static void test_native_tx_frame_timing(void)
         Dsp54MachineStamp stamp = { 12345u, 0u };
         CobbaRfTxTiming direct, stepped;
         c.frame_tick_next = stamp.mono_cycles + 12u;
-        CHECK(!ctsi_sch_epoch_commit(stamp, &rf, 0u));
-        CHECK(!ctsi_sch_epoch_commit(stamp, &rf, UINT64_MAX / GSM_QS_PER_MCU_CYCLE));
-        CHECK(ctsi_sch_epoch_commit(stamp, &rf, origin));
+        CHECK(!ctsi_sch_epoch_commit(stamp, &owner, 0u));
+        CHECK(!ctsi_sch_epoch_commit(stamp, &owner, UINT64_MAX / GSM_QS_PER_MCU_CYCLE));
+        CHECK(ctsi_sch_epoch_commit(stamp, &owner, origin));
         CHECK(c.frame_tick_next == edge);
         Dsp54BridgeCtx saved = c;
-        CHECK(mad2_dsp_c54x_test_native_tx_timing(&c, edge - 1u, 0, &timing));
+        CHECK(tx_timing_at(&c, edge - 1u, &timing));
         CHECK(timing.frame_next == edge && timing.frame_phase_qs == origin + 32u);
-        CHECK(mad2_dsp_c54x_test_native_tx_timing(&c, edge + 3u * period, 0, &direct));
+        CHECK(tx_timing_at(&c, edge + 3u * period, &direct));
         CHECK(direct.frame_next == edge + 4u * period);
         CHECK(direct.timing_generation == 5u);
         CHECK(c.sch_frame_origin == edge && c.rx_frame_next == edge);
         CHECK(c.frame_tick_next == edge);
         c = saved;
         for (unsigned n = 0; n <= 3u; ++n)
-            CHECK(mad2_dsp_c54x_test_native_tx_timing(&c, edge + n * period, 0, &stepped));
+            CHECK(tx_timing_at(&c, edge + n * period, &stepped));
         CHECK(stepped.frame_next == direct.frame_next);
         CHECK(stepped.frame_phase_qs == direct.frame_phase_qs);
         CHECK(stepped.anchor_generation == direct.anchor_generation);
@@ -3276,9 +1730,9 @@ static void test_native_tx_frame_timing(void)
         c.frame_tick_next = stamp.mono_cycles + 12u;
         CHECK(ctsi_fcch_epoch_commit(stamp, origin));
         CHECK(!c.sch_frame_origin && c.rx_frame_next == edge);
-        CHECK(!mad2_dsp_c54x_test_native_tx_timing(&c, edge, 0, &timing));
+        CHECK(!tx_timing_at(&c, edge, &timing));
         ctsi_epoch_reset();
-        CHECK(!mad2_dsp_c54x_test_native_tx_timing(&c, edge, 0, &timing));
+        CHECK(!tx_timing_at(&c, edge, &timing));
     }
     dsp54_bridge_activate_ctx(NULL);
     g_hot_env = saved_env;
@@ -3368,17 +1822,17 @@ static void diag_tx_ram_oracle_guest_store_pair(
     CHECK(dsp54_step_cycles(c->dsp, 6) == 2);
     CHECK(dsp54_step_cycles(c->dsp, 1) == 1);
     if (enabled && c->sem.rf_runtime) {
-        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.collecting);
-        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.word_count == 1u);
-        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.next_address ==
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.collecting);
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.word_count == 1u);
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.next_address ==
               DSP54_CODED_XCCH_TX_FIRST_ADDR - 1u);
     }
     CHECK(dsp54_step_cycles(c->dsp, 1) == 1);
     dsp54_status(c->dsp, &store_status);
     CHECK(store_status.pc == 0x7FF2u);
     if (enabled && c->sem.rf_runtime) {
-        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.word_count == 2u);
-        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.next_address ==
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.word_count == 2u);
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.next_address ==
               DSP54_CODED_XCCH_TX_FIRST_ADDR - 2u);
     } else {
         CHECK(*target_callback_count == 0u);
@@ -3526,7 +1980,7 @@ static void diag_tx_ram_oracle_lifecycle_child(int mode)
               c->tick_svc.clock.rtc_mono);
         CHECK(c->sem.rf_runtime->rx_conjugation.until_master_cycle ==
               c->tick_svc.clock.rtc_mono + 100u);
-        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.enabled != 0u);
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.enabled != 0u);
     }
     if (rx_enabled) {
         services = machine_dsp_services(&mach);
@@ -3537,8 +1991,8 @@ static void diag_tx_ram_oracle_lifecycle_child(int mode)
         if (!snapshot)
             goto done;
         CHECK(mad2_dsp_c54x.snapshot_save(c, snapshot, size) == 0);
-        CHECK(size >= 16u + sizeof *c);
-        if (size >= 16u + sizeof *c) {
+        CHECK(size >= 16u + DSP54_BRIDGE_SNAPSHOT_BYTES);
+        if (size >= 16u + DSP54_BRIDGE_SNAPSHOT_BYTES) {
             memcpy(&saved_pointer,
                    snapshot + 16u + offsetof(Dsp54BridgeCtx, sem) +
                        offsetof(Dsp54Sem, rf_runtime),
@@ -3548,7 +2002,7 @@ static void diag_tx_ram_oracle_lifecycle_child(int mode)
         CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, size, &services) == 0);
         CHECK(c->sem.rf_runtime != NULL);
         if (c->sem.rf_runtime) {
-            CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.enabled);
+            CHECK(c->sem.rf_runtime->coded_xcch_tx.enabled);
             CHECK(!c->sem.rf_runtime->rx_conjugation.enabled);
         }
         goto done;
@@ -3590,32 +2044,35 @@ static void diag_tx_ram_oracle_lifecycle_child(int mode)
         goto done;
 
     CHECK(dsp54_coded_xcch_tx_data_write(
-              &c->sem.rf_runtime->coded_xcch_tx.collector,
+              &c->sem.rf_runtime->coded_xcch_tx,
               0x0456u, 0u) == DSP54_CODED_XCCH_TX_STARTED);
-    CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.collecting != 0u);
+    CHECK(c->sem.rf_runtime->coded_xcch_tx.collecting != 0u);
     /* Exercise the real host HOLD/release path, not backend-reset alone.
      * HOLD must retire staged words without disabling the configured probe. */
     mad2_write(&mach, 0u, 0x00020002u, 2, 0u);
     CHECK(c->sem.rf_runtime != NULL);
     if (!c->sem.rf_runtime)
         goto done;
-    CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.enabled != 0u);
-    CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.word_count == 0u);
-    CHECK(!c->sem.rf_runtime->coded_xcch_tx.collector.collecting);
-    CHECK(!c->sem.rf_runtime->coded_xcch_tx.collector.ready);
-    CHECK(!c->sem.rf_runtime->coded_xcch_tx.lanes_ready);
+    CHECK(c->sem.rf_runtime->coded_xcch_tx.enabled != 0u);
+    CHECK(c->sem.rf_runtime->coded_xcch_tx.word_count == 0u);
+    CHECK(!c->sem.rf_runtime->coded_xcch_tx.collecting);
+    CHECK(!c->sem.rf_runtime->coded_xcch_tx.ready);
     mad2_write(&mach, 0u, 0x00020002u, 2, 1u);
     {
         uint8_t lanes[4][114];
         CHECK(dsp54_coded_xcch_tx_take_lanes(
-                  &c->sem.rf_runtime->coded_xcch_tx.collector,
+                  &c->sem.rf_runtime->coded_xcch_tx,
                   lanes, NULL) == DSP54_CODED_XCCH_TX_WAITING);
-        CHECK(!c->sem.rf_runtime->coded_xcch_tx.lanes_ready);
+        CHECK(!c->sem.rf_runtime->coded_xcch_tx.ready);
     }
-    /* Only fresh writes can begin the subsequent snapshot candidate. */
-    CHECK(dsp54_coded_xcch_tx_data_write(
-              &c->sem.rf_runtime->coded_xcch_tx.collector,
-              0x0456u, 0u) == DSP54_CODED_XCCH_TX_STARTED);
+    /* A partially filled collector must retain its source stamp, but
+     * the compiler's trailing alignment bytes are not radio state. */
+    Dsp54CodedXcchTxStamp source = {
+        .host_cycle = 1234u, .local_qs = 55u, .valid = 1u,
+    };
+    CHECK(dsp54_coded_xcch_tx_data_write_stamped(
+              &c->sem.rf_runtime->coded_xcch_tx,
+              0x0456u, 0u, &source) == DSP54_CODED_XCCH_TX_STARTED);
     services = machine_dsp_services(&mach);
     size = mad2_dsp_c54x.snapshot_size(c);
     CHECK(size > 0u);
@@ -3625,10 +2082,16 @@ static void diag_tx_ram_oracle_lifecycle_child(int mode)
         goto done;
     CHECK(mad2_dsp_c54x.snapshot_save(c, snapshot, size) == 0);
     CHECK(c->sem.rf_runtime != NULL);
+    Dsp54CodedXcchTxStamp *stamp = &c->sem.rf_runtime->coded_xcch_tx.stamp;
+    const size_t end = offsetof(Dsp54CodedXcchTxStamp, valid) + sizeof stamp->valid;
+    memset((uint8_t *)stamp + end, 0x5a, sizeof *stamp - end);
+    CHECK(c54x_snapshot_compare(c, snapshot, size) == 0);
+    stamp->valid = 0;
+    CHECK(c54x_snapshot_compare(c, snapshot, size) != 0);
     /* Existing D54SNAP envelope is magic8/version4/ctx_bytes4. Read only
      * the corresponding pointer slot of its copied context. */
-    CHECK(size >= 16u + sizeof *c);
-    if (size >= 16u + sizeof *c) {
+    CHECK(size >= 16u + DSP54_BRIDGE_SNAPSHOT_BYTES);
+    if (size >= 16u + DSP54_BRIDGE_SNAPSHOT_BYTES) {
         memcpy(&saved_pointer,
                snapshot + 16u + offsetof(Dsp54BridgeCtx, sem) +
                    offsetof(Dsp54Sem, rf_runtime),
@@ -3640,11 +2103,14 @@ static void diag_tx_ram_oracle_lifecycle_child(int mode)
     CHECK(mad2_dsp_c54x.snapshot_load(c, snapshot, size, &services) == 0);
     CHECK(c->sem.rf_runtime != NULL);
     if (c->sem.rf_runtime) {
+        const Dsp54CodedXcchTxStamp *saved =
+            &c->sem.rf_runtime->coded_xcch_tx.stamp;
+        CHECK(saved->valid && saved->host_cycle == 1234u && saved->local_qs == 55u);
         CHECK(c->sem.rf_runtime->tx_lane_base == 0x2A84u);
-        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.enabled);
-        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.collecting);
-        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.word_count == 1u);
-        CHECK(c->sem.rf_runtime->coded_xcch_tx.collector.next_address ==
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.enabled);
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.collecting);
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.word_count == 1u);
+        CHECK(c->sem.rf_runtime->coded_xcch_tx.next_address ==
               DSP54_CODED_XCCH_TX_FIRST_ADDR - 1u);
         CHECK(!c->sem.rf_runtime->rx_conjugation.enabled);
     }
@@ -4017,20 +2483,89 @@ static void test_domain_live_switch(void)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && (!strcmp(argv[1], "--store-filter") ||
+                      !strcmp(argv[1], "--store-trace") ||
+                      !strcmp(argv[1], "--store-mdi"))) {
+        unsetenv("DSP54_DARAMTRACE");
+        unsetenv("DSP54_DARAMTRACE_AFTER");
+        unsetenv("DSP54_DARAMTRACE_UNTIL");
+        unsetenv("DSP54_RF_WINDOWTRACE");
+        unsetenv("DSP54_RF_FIFOPROV_MODE2");
+        unsetenv("DSP54_RF_FIFOPROV_XCCH");
+        unsetenv("DSP54_UNKNOWN_PROFILE_HALT");
+        unsetenv("DSP54_RSSI_SWEEP_TRACE");
+        unsetenv("DSP54_FIRST_OP80_PRODUCER");
+        unsetenv("MDILOG");
+        test_store_filter(!strcmp(argv[1], "--store-trace"),
+                          !strcmp(argv[1], "--store-mdi"));
+        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "--pa09-owners") ||
+                      !strcmp(argv[1], "--pa09-redacted"))) {
+        test_pa09_trace_owners(!strcmp(argv[1], "--pa09-owners"));
+        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--window-owners")) {
+        setenv("DSP54_COSIM", "1", 1);
+        setenv("DSP54_RF_WINDOWTRACE", "1", 1);
+        setenv("DSP54_RF_FIFOPROV_MODE2", "1", 1);
+        setenv("DSP54_RF_FIFOPROV_XCCH", "1", 1);
+        test_window_owners();
+        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "--codec-clock") ||
+                      !strcmp(argv[1], "--codec-record") ||
+                      !strcmp(argv[1], "--codec-off"))) {
+        const int enabled = strcmp(argv[1], "--codec-off") != 0;
+        setenv("DSP54_COSIM", "1", 1);
+        if (!enabled)
+            setenv("DSP54_COBBA", "0", 1);
+        else
+            unsetenv("DSP54_COBBA");
+        test_codec_clock(enabled, !strcmp(argv[1], "--codec-record"));
+        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
+#if C54X_DIAGNOSTIC_BUILD || defined(DSP54_TEST_HOOKS)
+    if (argc == 2 && !strcmp(argv[1], "--early-idle-grants-child")) {
+        setenv("DSP54_COSIM", "1", 1);
+        setenv("DSP54_EXEC", "inline", 1);
+        test_early_idle_grants();
+        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
+#endif
     if (argc == 2 && !strcmp(argv[1], "--clock-grants")) {
-        test_tick_ratio_clocks();
-        test_tick_mcu_issue_offset();
-        test_long_clock_grant();
+        test_clock_grants();
         if (!failures)
             puts("DSP cycle grants: PASS");
+        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--receiver-scan-child")) {
+        setenv("DSP54_COSIM", "1", 1);
+        setenv("DSP54_COBBA", "1", 1);
+        unsetenv("DSP54_RFMODEL");
+        unsetenv("DSP54_RF_BTS");
+        unsetenv("DSP54_RF_CELLS");
+        unsetenv("BTS_ARFCN");
+        test_p27_read_tap();
+        test_search_dwell_serves_cell_tone();
+        test_search_dwell_keeps_bts_air();
+        test_search_dwell_verify_serves_burst_context();
+        test_search_hunt_serves_live_air();
+        test_lab_carrier_audible_cells_default();
+        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "--rf-route-child") ||
+                      !strcmp(argv[1], "--rf-redacted-child"))) {
+        test_rf_observer_binding(!strcmp(argv[1], "--rf-route-child"));
         return failures ? EXIT_FAILURE : EXIT_SUCCESS;
     }
     if (argc == 2 && !strcmp(argv[1], "--tick-services-child")) {
         test_worker_tick_services();
         return failures ? EXIT_FAILURE : EXIT_SUCCESS;
     }
-    if (argc == 3 && !strcmp(argv[1], "--raw-memory-child")) {
-        test_raw_memory_window((unsigned)atoi(argv[2]));
+    if (argc == 2 && (!strcmp(argv[1], "--mailbox-bound") ||
+                      !strcmp(argv[1], "--mailbox-cold"))) {
+        test_mailbox_window(!strcmp(argv[1], "--mailbox-cold"));
         return failures ? EXIT_FAILURE : EXIT_SUCCESS;
     }
     if (argc == 2 && (!strcmp(argv[1], "--ring-snapshot-child") ||
@@ -4049,14 +2584,6 @@ int main(int argc, char **argv)
         test_parallel_local_window(atoi(argv[2]));
         return failures ? EXIT_FAILURE : EXIT_SUCCESS;
     }
-    if (argc == 2 && (!strcmp(argv[1], "--initlog-domain-child") ||
-                      !strcmp(argv[1], "--window-probe-domain-child"))) {
-        setenv("DSP54_THREAD_SCHED", "parallel", 1);
-        setenv(!strcmp(argv[1], "--initlog-domain-child") ?
-               "DSP54_INITLOG" : "DSP54_WINDOW_PROBE", "1", 1);
-        test_domain_live_switch();
-        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
-    }
     if (argc == 2 && !strcmp(argv[1], "--native-mdi-ownership-child")) {
         test_native_mdi_ownership();
         return failures ? EXIT_FAILURE : EXIT_SUCCESS;
@@ -4066,6 +2593,11 @@ int main(int argc, char **argv)
         if (!result)
             printf("ROM6 output contracts: PASS\n");
         return result ? 1 : 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "--ctsi-budget-child") ||
+                      !strcmp(argv[1], "--ctsi-window-child"))) {
+        test_ctsi_trace_budgets(!strcmp(argv[1], "--ctsi-window-child"));
+        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
     }
     if (argc == 2 && !strcmp(argv[1], "--port1-timer-child")) {
         setenv("DSP54_COSIM", "1", 1);
@@ -4103,10 +2635,10 @@ int main(int argc, char **argv)
         rf_compare_edge_child(4u, 12u, PA0F_ARM_NEXT);
         rf_compare_edge_child(2u, 12u, PA04_AND_PA0F_ALREADY_ARMED);
         rf_compare_edge_child(4u, 12u, PA04_AND_PA0F_ALREADY_ARMED);
-        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
-    }
-    if (argc == 2 && !strcmp(argv[1], "--pa09-join-child")) {
-        pa09_probe_cadence_child();
+        test_pll_slot_edge(false, true, true);
+        test_pll_slot_edge(false, false, true);
+        test_pll_slot_edge(true, false, true);
+        test_pll_slot_edge(true, false, false);
         return failures ? EXIT_FAILURE : EXIT_SUCCESS;
     }
     if (argc == 2 && !strcmp(argv[1], "--pa09-live-phase-child")) {
@@ -4137,16 +2669,10 @@ int main(int argc, char **argv)
         pa09_phase_capture_legacy_child();
         return failures ? EXIT_FAILURE : EXIT_SUCCESS;
     }
-    if (argc == 2 && !strcmp(argv[1], "--pa09-origin-lifecycle-child")) {
-        pa09_origin_lifecycle_child();
-        return failures ? EXIT_FAILURE : EXIT_SUCCESS;
-    }
     int child_status = dsp54_bridge_descriptor_oracle_child_dispatch(argc,
                                                                       argv);
     if (child_status >= 0)
         return child_status;
-    if (argc == 3 && !strcmp(argv[1], "--2627-child"))
-        return found2627_child(atoi(argv[2]) != 0);
     if (argc == 3 && !strcmp(argv[1], "--rf-alignment-child"))
         return rf_alignment_child(atoi(argv[2]) != 0);
 #if defined(C54X_DIAGNOSTIC_BUILD) && C54X_DIAGNOSTIC_BUILD
@@ -4179,6 +2705,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--message-ports")) {
         test_hpi_lanes();
         test_dspif_hint_mailbox();
+        test_hint_across_release();
         test_message_port_profiles();
         test_streaming_block_grant();
         if (failures) {
@@ -4188,16 +2715,8 @@ int main(int argc, char **argv)
         puts("dsp54 message ports: PASS");
         return EXIT_SUCCESS;
     }
-    if (getenv("DSP54_2627_TEST")) {
-        test_2627_found_observer_contract();
-        if (failures) {
-            fprintf(stderr, "FOUND2627 observer: %d check(s) FAILED\n",
-                    failures);
-            return 1;
-        }
-        printf("FOUND2627 observer: PASS\n");
-        return 0;
-    }
+    /* Only the isolated recording fixture may arm a file in the suite. */
+    unsetenv("DSP54_PCMCAP");
     /* Isolate the explicitly enabled host fixture before any ordinary bridge
      * test can initialize the process-cached diagnostic loader. */
 #if C54X_DIAGNOSTIC_BUILD
@@ -4207,14 +2726,12 @@ int main(int argc, char **argv)
     test_rf_alignment_trace_gate();
     test_cobba_producer_trace_is_passive();
     test_daramtrace_multi_range_contract();
-    test_2627_found_observer_contract();
-    test_host_step_gate_contract();
+    test_p27source_gate_contract();
     test_pa09_phase_defer_fixture();
     test_pa09_phase_defer_closed_holdover_fixture();
     test_pa09_live_edge_target_fixture();
     test_pa09_phase_lift_contract();
     test_pa09_acquisition_origin_contract();
-    test_pa09_queued_trace_without_origin();
     test_pa09_compare_probe();
     failures += dsp54_bridge_descriptor_oracle_contract_tests();
     test_dspops_precedence();
@@ -4226,11 +2743,7 @@ int main(int argc, char **argv)
     failures += cobba_serial_contract_test();
     failures += cobba_meas_join_contract_test();
     failures += cobba_meas_engine_contract_test();
-    test_search_dwell_serves_cell_tone();
-    test_search_dwell_keeps_bts_air();
-    test_search_dwell_verify_serves_burst_context();
-    test_search_hunt_serves_live_air();
-    test_lab_carrier_audible_cells_default();
+    run_fresh_contract_child("--receiver-scan-child");
     test_hpi_mapping();
     test_rom4_dual_band_setup();
     CHECK(dsp_boot_rom4_serving_compare_contract_test());
@@ -4257,12 +2770,23 @@ int main(int argc, char **argv)
     test_rf_block_deadline_scheduler();
     test_ctsi_frame_roll_strict();
     test_ctsi_frame_clock_domain_change();
+    run_fresh_contract_child("--store-filter");
+    run_fresh_contract_child("--store-trace");
+    run_fresh_contract_child("--store-mdi");
+    run_fresh_contract_child("--window-owners");
+    run_fresh_contract_child("--pa09-owners");
+    run_fresh_contract_child("--pa09-redacted");
+    run_fresh_contract_child("--codec-clock");
+    run_fresh_contract_child("--codec-off");
+    run_fresh_contract_child("--codec-record");
     run_fresh_contract_child("--clock-grants");
     test_codec_adc_word();
     test_codec_frame_rx_word_sourceless();
     test_codec_input_source_presence();
     test_cobba_arm_next();
     run_fresh_contract_child("--port1-timer-child");
+    run_fresh_contract_child("--ctsi-budget-child");
+    run_fresh_contract_child("--ctsi-window-child");
     test_apicmd_mailbox_clear_sync();
     test_c54x_gsmbridge_does_not_synthesize_mdircv();
     test_two_mad2_isolation();
@@ -4271,11 +2795,12 @@ int main(int argc, char **argv)
     run_fresh_contract_child("--rom6-request-child");
     run_fresh_contract_child("--domain-switch-child");
     run_fresh_contract_child("--native-mdi-ownership-child");
-    run_fresh_contract_child("--initlog-domain-child");
-    run_fresh_contract_child("--window-probe-domain-child");
     test_parallel_local_windows();
     test_publication_windows();
-    test_raw_memory_windows();
+    run_fresh_contract_child("--mailbox-bound");
+    run_fresh_contract_child("--mailbox-cold");
+    run_fresh_contract_child("--rf-route-child");
+    run_fresh_contract_child("--rf-redacted-child");
     run_fresh_contract_child("--tick-services-child");
     run_fresh_contract_child("--publication-generation-child");
     run_fresh_contract_child("--ring-snapshot-child");

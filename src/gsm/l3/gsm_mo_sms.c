@@ -216,11 +216,13 @@ int gsm_mo_sms_prepare_tx(const GsmMoSms *sms, GsmMoSmsTx *tx)
                 return GSM_SMS_INVALID;
         } else {
             if (sms->outcome == GSM_MO_SMS_OUTCOME_SUCCESS) {
-                GsmSmsRpAck ack = { 0x03u, sms->rp_mr };
+                GsmSmsRpAck ack = { .mti = 0x03u, .mr = sms->rp_mr };
                 if (gsm_sms_rp_ack_encode(&ack, rp, sizeof rp, &rp_len) != GSM_SMS_OK)
                     return GSM_SMS_INVALID;
             } else {
-                GsmSmsRpError error = { 0x05u, sms->rp_mr, sms->rp_error_cause };
+                GsmSmsRpError error = {
+                    .mti = 0x05u, .mr = sms->rp_mr, .cause = sms->rp_error_cause
+                };
                 if (gsm_sms_rp_error_encode(&error, rp, sizeof rp, &rp_len) != GSM_SMS_OK)
                     return GSM_SMS_INVALID;
             }

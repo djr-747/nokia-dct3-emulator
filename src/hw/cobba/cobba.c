@@ -30,7 +30,7 @@
 //   DSP54_RFLOG=1                  one line per tuned-channel change + per synth word
 //   DSP54_RF_CHTAP=synth           take the channel from the RF SYNTHESIZER programming
 //                                  (cobba_rf_synth) instead of the bridge's cell tap
-//   DSP54_RF_SYNTHDISC=1           opt-in hardware discriminator: while the frozen BTS
+//   DSP54_RF_SYNTHDISC=0|1         override receiver setting: while the frozen BTS
 //                                  config and synth channel disagree, suppress coherent
 //                                  scheduled bursts and return deterministic low-level noise
 //   DSP54_RF_CONTINUOUS=0           diagnostic opt-out from configured-carrier
@@ -56,6 +56,7 @@
 //   DSP54_RF_SCHPROV_MAX=<N>       observer row cap per SCH/correlation stream
 
 #include "mad2/cobba.h"
+#include "cobba_capture_internal.h"
 #include "hw/cobba/cobba_rf_sch.h"
 #include "gsm/l1/gsm_dl.h"
 #include "gsm/l1/gsm_gmsk.h"
@@ -81,31 +82,10 @@ int g_rf_captrace_on = 0;
  * cursor after RF decoding; it neither advances time nor decides whether a
  * page, RACH, or assignment is admitted. */
 
-#define RF_POST_ACQ_GAIN_Q15 0x2000u /* modelled 1/4 level; silicon control unresolved */
-
 /* SDCCH/8 downlink block starts in the 51-multiframe.  Subslots 5..7 follow
  * the SACCH gap, so this cannot be reduced to subslot*4. */
 const uint8_t rf_sdcch8_start_mod51[8] =
     { 0u, 4u, 8u, 12u, 16u, 25u, 29u, 33u };
-
-/* Investigation-only finite capture image.  The active P04 image remains in
- * the legacy fields below so the default path and snapshot prefixes are
- * unchanged; this side buffer retains the immediately preceding 672-word
- * image plus all source/generation metadata needed to apply the same arm
- * guards when a delayed P03 edge consumes it. */
-
-// Diagnostic-observer routing: NULL until mad2_init binds the live machine.
-CobbaRfState *g_cobba_rf_route = 0;
-static uint64_t g_rf_observer_epoch;
-
-static uint64_t cobba_rf_observer_epoch_next(void)
-{
-    if (g_rf_observer_epoch == UINT64_MAX)
-        g_rf_observer_epoch = 1u;
-    else
-        ++g_rf_observer_epoch;
-    return g_rf_observer_epoch;
-}
 
 static void cobba_rf_sample_observer_emit(
     CobbaRfSampleObserverContext *context, void *rf_opaque,
@@ -179,8 +159,6 @@ void cobba_rf_sample_observer_context_init(
     memset(context, 0, sizeof *context);
     context->observer = observer;
     context->opaque = opaque;
-    context->owner_epoch = cobba_rf_observer_epoch_next();
-    dsp54_rf_signal_join_init(&context->signal_join);
 }
 
 void cobba_rf_sample_observer_set_producer(
@@ -194,27 +172,20 @@ void cobba_rf_sample_observer_set_producer(
 }
 
 void cobba_rf_sample_observe_returned(
-    void *rf, uint16_t cell_arfcn, uint16_t value,
-    uint16_t status, CobbaRfSampleObserverContext *context)
+    const CobbaRfOwner *owner, uint16_t value, uint16_t status,
+    CobbaRfSampleObserverContext *context)
 {
-    CobbaRfState *state = (CobbaRfState *)rf;
-    CobbaRfSampleResult sample;
-
-    if (!rf || !context)
+    if (!owner || !owner->handset || !owner->state || !context)
         return;
-    memset(&sample, 0, sizeof sample);
-    sample.arfcn = cell_arfcn;
-    sample.source_arfcn = 0xFFFFu;
-    sample.value = value;
-    sample.status = status;
-    sample.source = COBBA_RF_SAMPLE_SOURCE_UNKNOWN;
-    sample.reason = COBBA_RF_SAMPLE_REASON_DISABLED;
-    sample.capture_index = UINT32_MAX;
-    sample.fifo_dropped = state->handset.fifo_dropped;
-    sample.fifo_underruns = state->handset.fifo_underruns;
-    sample.burst = '-';
-    sample.lane = '-';
-    cobba_rf_sample_observer_emit(context, rf, &sample);
+    CobbaRfSampleResult sample = {
+        .arfcn = owner->handset->synth_arfcn, .source_arfcn = 0xFFFFu,
+        .value = value, .status = status, .source = COBBA_RF_SAMPLE_SOURCE_UNKNOWN,
+        .reason = COBBA_RF_SAMPLE_REASON_DISABLED, .capture_index = UINT32_MAX,
+        .fifo_dropped = owner->handset->fifo_dropped,
+        .fifo_underruns = owner->handset->fifo_underruns,
+        .burst = '-', .lane = '-',
+    };
+    cobba_rf_sample_observer_emit(context, owner->state, &sample);
 }
 
 // Per-machine default state (refactor Phase 6): the canonical defaults,
@@ -292,10 +263,12 @@ void cobba_rf_apply_model_profile(CobbaRfState *st,
 {
     if (!st)
         return;
+    st->handset.rx_requires_tune = profile && profile->rf_synth_model != RF_SYNTH_LEGACY;
     st->radio.legacy_rf_rx_window = (uint8_t)(
         profile && profile->rf_topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU);
-    st->radio.rf_offchannel_noise =
-        (uint8_t)(profile && profile->rf_offchannel_noise);
+    /* All profiled receivers hear a floor on a vacant channel. Silent
+     * I/Q can produce FF6Ch on NHM-5, read as +108 by the MCU. */
+    st->radio.rf_offchannel_noise = profile != NULL;
     st->observer.fs_dbm = profile ? profile->rf_adc_full_scale_dbm : 0;
 }
 
@@ -503,7 +476,6 @@ int dsp54_cosim_subknob_enabled(const char *name)
     return getenv("DSP54_COSIM") != NULL;
 }
 
-
 /* Reentrytrace stays in the hub until Phase-11 observer roles land. */
 
 void rf_reentrytrace(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, uint64_t emit_qs, int sync_pending, int release_resync, const char *event)
@@ -540,16 +512,22 @@ void rf_reentrytrace(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset,
                      radio->acquisition.fcch_reference_valid ? 1u : 0u);
 }
 
-void rf_lazy(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset,
-             CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs,
-             int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg) {
-    /* radio->init is committed only after the immutable configuration below
-     * has been installed.  Snapshot restore clears tx_trace_init before its
-     * required refresh, so this fast path never bypasses host-trace setup. */
+void rf_lazy(CobbaRfOwner *owner)
+{
+    CobbaRadio *radio = owner->radio;
+    CobbaObserverState *obs = owner->observer;
+    /* Restore invalidates the host trace binding even for a configured radio. */
     if (radio->init && obs->tx_trace_init)
         return;
-    /* Hoisted: DSP54_RF_UA_TRACE was parsed twice below (tx-trace cfg and
-     * ua-trace cfg); one read serves both. */
+
+    GsmBtsState *bts = owner->bts;
+    CobbaHandset *handset = owner->handset;
+    int *bts_on = owner->bts_on;
+    uint32_t *bts_phase_qs = owner->bts_phase_qs;
+    int *ctsi_oracle = owner->ctsi_oracle;
+    int *ctsi_bcch_sch = owner->ctsi_bcch_sch;
+    int *log_on = owner->log_on;
+    uint32_t *lcg = owner->lcg;
     const char *ua_trace_shared = getenv("DSP54_RF_UA_TRACE");
     if (!obs->tx_trace_cfg_valid) {
         const char *tx_trace = getenv("DSP54_RF_TX_TRACE");
@@ -762,11 +740,9 @@ void rf_lazy(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset,
         *bts_phase_qs = (uint32_t)strtoul(v, NULL, 0);
     if ((v = getenv("DSP54_RF_CHFORCE")) && *v) handset->chforce = atoi(v);
     if ((v = getenv("DSP54_RF_CHTAP"))   && *v) handset->synthtap = (*v == 's');
-    /* The board profile selects receiver noise when the synthesiser is
-     * tuned away from the cell. Exact-zero samples disturb the NSE-8
-     * calibration and put vacant channels on the NHM-5 search list.
-     * Other ROM4 profiles still depend on the zero floor. The explicit
-     * diagnostic override also applies to standalone RF fixtures. */
+    /* Vacant channels carry receiver noise. Exact zeros distort the power
+     * survey and can put empty channels on the search list. The override
+     * also applies to standalone RF fixtures without a board. */
     handset->synth_discriminator = radio->rf_offchannel_noise;
     if ((v = getenv("DSP54_RF_SYNTHDISC")) && *v)
         handset->synth_discriminator = atoi(v) != 0;
@@ -958,7 +934,9 @@ void rf_refresh_air_cursor(GsmBtsState *bts, CobbaRadio *radio,
 /* AGCH-invalidate folded into cobba_svc.c (Phase 9.9c). */
 
 int cobba_rf_enabled(CobbaRfOwner *o) {
-    CobbaRfState *rf = o->state; rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg); return rf->radio.on; }
+    rf_lazy(o);
+    return o->radio->on;
+}
 
 /* BTS config moved to cobba_config.c (Phase 9.8v). */
 int rf_bts_config_copy(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int bts_on, int bts_locked, uint64_t emit_qs, int sync_pending, int release_resync, int *dirty, uint64_t *service_qs, int *valid, const CobbaRfBtsConfig *config);
@@ -969,11 +947,6 @@ void cobba_rf_reconfigure_bts(CobbaRfOwner *o, const CobbaRfBtsConfig *config) {
     CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int bts_locked = *o->bts_locked;
     uint64_t bts_emit_qs = *o->bts_emit_qs;
     int ctsi_sync_pending = *o->ctsi_sync_pending;
@@ -981,7 +954,7 @@ void cobba_rf_reconfigure_bts(CobbaRfOwner *o, const CobbaRfBtsConfig *config) {
     int *master_dirty = o->rf_master_service_dirty;
     uint64_t *master_qs = o->rf_master_service_qs;
     int *master_valid = o->rf_master_service_valid;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (!config)
         return;
     if (!rf_bts_config_copy(bts, radio, handset, obs, *bts_on, bts_locked, bts_emit_qs, ctsi_sync_pending, ctsi_release_resync, master_dirty, master_qs, master_valid, config)) {
@@ -998,22 +971,16 @@ void cobba_rf_reconfigure_bts(CobbaRfOwner *o, const CobbaRfBtsConfig *config) {
 
 int cobba_rf_cell_dbm_set(CobbaRfOwner *o, uint16_t arfcn, int dbm)
 {
-    if (!o || !o->radio)
+    int i = cobba_rf_cell_index(o ? o->radio : NULL, arfcn);
+    if (i < 0)
         return 0;
-    CobbaRadio *radio = o->radio;
-    if (radio->ncells < 0 || radio->ncells > RF_MAX_CELLS)
-        return 0;
-    for (int i = 0; i < radio->ncells; ++i) {
-        if (radio->cell_arfcn[i] == arfcn) {
-            radio->cell_dbm[i] = dbm;
-            return 1;
-        }
-    }
-    return 0;
+    o->radio->cell_dbm[i] = dbm;
+    return 1;
 }
+
 uint32_t cobba_rf_time(CobbaRfOwner *o) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (rf->bts_on)
         rf_refresh_air_cursor(&rf->bts, &rf->radio, rf->bts_on, rf->bts_phase_qs);
     return rf->radio.nreads;
@@ -1093,7 +1060,7 @@ int rf_facch_dl_state_assignment_ok(const GsmBtsRxAssignment *a,
 
 void cobba_rf_skip(CobbaRfOwner *o, uint32_t quarter_symbols) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     if (rf->bts_on) {
         /* The next FIFO block is positioned by the master-cycle snapshot in
          * cobba_rf_clock_block(st), never by this receiver-off interval. */
@@ -1105,18 +1072,6 @@ void cobba_rf_skip(CobbaRfOwner *o, uint32_t quarter_symbols) {
         return;
     rf->radio.nreads += quarter_symbols;
     rf_refresh_air_cursor(&rf->bts, &rf->radio, rf->bts_on, rf->bts_phase_qs);
-}
-
-// dBm -> peak amplitude, relative to full-scale at g_rf.fs_dbm. Each -6 dB halves the
-// amplitude; the 0..5 dB fraction is a Q15 table of 10^(-k/20) (no libm dependency).
-static uint16_t rf_amp_for_dbm(const CobbaObserverState *ob, int dbm) {
-    int64_t att = (int64_t)ob->fs_dbm - (int64_t)dbm; // dB below full-scale
-    if (att <= 0) return 32767;
-    static const uint16_t frac[6] = { 32767, 29204, 26028, 23197, 20675, 18426 };
-    if ((uint64_t)att / 6u >= 15u) return 0;
-    unsigned oct = (unsigned)((uint64_t)att / 6u);
-    unsigned rem = (unsigned)((uint64_t)att % 6u);
-    return (uint16_t)(((uint32_t)frac[rem]) >> oct);
 }
 
 // Q15 cos(2*pi*k/16); sin(k) = cos((k-4) & 15).
@@ -1173,19 +1128,14 @@ void cobba_rf_clock_scan_block(CobbaRfOwner *o, uint16_t tuned_arfcn, unsigned w
         tuned_arfcn = COBBA_RF_ARFCN_NO_MATCH;
     handset->fifo_clocked = 1;
     uint32_t source_block = ++handset->fifo_block_generation;
-    int cell_dbm = observer->noise_dbm;
-    int matched = 0;
-    for (int i = 0; i < radio->ncells; ++i) {
-        if (radio->cell_arfcn[i] == tuned_arfcn) {
-            cell_dbm = radio->cell_dbm[i];
-            matched = 1;
-            break;
-        }
+    int cell = cobba_rf_cell_index(radio, tuned_arfcn);
+    int matched = cell >= 0;
+    uint16_t carrier_amp = 0u, noise_amp = 0u;
+    if (matched) {
+        carrier_amp = observer->raw_amp >= 0 ? (uint16_t)observer->raw_amp
+                                             : rf_amp_for_dbm(observer, radio->cell_dbm[cell]);
+        noise_amp = rf_amp_for_dbm(observer, observer->noise_dbm);
     }
-    uint16_t carrier_amp = observer->raw_amp >= 0
-                         ? (uint16_t)observer->raw_amp
-                         : rf_amp_for_dbm(observer, cell_dbm);
-    uint16_t noise_amp = rf_amp_for_dbm(observer, observer->noise_dbm);
     uint32_t scan_lcg = 0x6d2b79f5u ^
                         ((uint32_t)tuned_arfcn * 0x9e3779b9u) ^
                         (source_block * 0x85ebca6bu);
@@ -1194,19 +1144,22 @@ void cobba_rf_clock_scan_block(CobbaRfOwner *o, uint16_t tuned_arfcn, unsigned w
     for (unsigned i = 0; i < words; ++i) {
         unsigned lane = scan_lane;
         int16_t noise = rf_noise_sample(&scan_lcg);
-        int32_t sample = ((int32_t)noise * (int32_t)noise_amp) >> 15;
+        int16_t sample;
         if (matched) {
             /* One complex tone is sufficient for a power dwell. The
              * receiver's FIR/SQDST integrates both lanes, so this carries
              * stable energy without pretending to be a GSM burst. */
             int16_t c = lane ? rf_cos16[(scan_phase - 4u) & 15u]
                              : rf_cos16[scan_phase & 15u];
-            sample += ((int32_t)c * (int32_t)carrier_amp) >> 15;
+            int32_t mix = ((int32_t)noise * noise_amp) >> 15;
+            mix += ((int32_t)c * carrier_amp) >> 15;
+            sample = cobba_rf_adc_scale(handset, mix);
             if (lane)
                 scan_phase = (scan_phase + 1u) & 15u;
+        } else {
+            sample = rf_noise_adc_sample(handset, observer, noise);
         }
         scan_lane ^= 1u;
-        sample = cobba_rf_adc_scale(handset, sample);
         if (handset->fifo_count == RF_FIFO_WORDS) {
             handset->fifo_head =
                 (handset->fifo_head + 1u) % RF_FIFO_WORDS;
@@ -1215,7 +1168,7 @@ void cobba_rf_clock_scan_block(CobbaRfOwner *o, uint16_t tuned_arfcn, unsigned w
         }
         unsigned tail = (handset->fifo_head + handset->fifo_count) %
                         RF_FIFO_WORDS;
-        handset->fifo[tail] = (uint16_t)(int16_t)sample;
+        handset->fifo[tail] = (uint16_t)sample;
         handset->fifo_src_arfcn[tail] =
             tuned_arfcn <= 1023u || tuned_arfcn == COBBA_RF_ARFCN_NO_MATCH
                 ? tuned_arfcn : 0xFFFFu;
@@ -1410,7 +1363,6 @@ static int rf_bts_ccch_burst(uint32_t fn, unsigned *burst)
     return 0;
 }
 
-
 /* An opt-in carrier-occupancy source for non-TS0 slots.  Keep it separate from
  * the scheduled common-control cache: the latter is part of the camp contract
  * and must remain byte/waveform-identical when this discriminator is enabled. */
@@ -1568,21 +1520,11 @@ void cobba_rf_receiver_tune(CobbaRfOwner *o, uint16_t arfcn)
     GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
     int *bts_on = o->bts_on;
     uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     int *bts_locked = o->bts_locked;
     uint64_t bts_emit_qs = *o->bts_emit_qs;
-    int *ctsi_sync_pending = o->ctsi_sync_pending;
-    int *ctsi_release_resync = o->ctsi_release_resync;
-    int *master_dirty = o->rf_master_service_dirty;
-    uint64_t *master_qs = o->rf_master_service_qs;
-    int *master_valid = o->rf_master_service_valid;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (!radio->on || handset->synth_arfcn == arfcn ||
         (arfcn > 1023u && arfcn != COBBA_RF_ARFCN_NO_MATCH))
         return;
@@ -1619,23 +1561,7 @@ void cobba_rf_receiver_tune(CobbaRfOwner *o, uint16_t arfcn)
                                        bts->cfg.arfcn);
         if (!excursion_suspends) {
             CobbaRfOwner cobba_owner = *o;
-            cobba_owner.bts = bts;
-            cobba_owner.radio = radio;
-            cobba_owner.handset = handset;
-            cobba_owner.observer = obs;
-            cobba_owner.bts_on = bts_on;
-            cobba_owner.bts_phase_qs = bts_phase_qs;
-            cobba_owner.ctsi_oracle = ctsi_oracle;
-            cobba_owner.ctsi_bcch_sch = ctsi_bcch_sch;
-            cobba_owner.log_on = log_on;
-            cobba_owner.lcg = lcg;
-            cobba_owner.bts_locked = bts_locked;
             cobba_owner.bts_emit_qs = &(bts_emit_qs);
-            cobba_owner.ctsi_sync_pending = ctsi_sync_pending;
-            cobba_owner.ctsi_release_resync = ctsi_release_resync;
-            cobba_owner.rf_master_service_dirty = master_dirty;
-            cobba_owner.rf_master_service_qs = master_qs;
-            cobba_owner.rf_master_service_valid = master_valid;
             cobba_rf_reset_acquisition(&cobba_owner);
         }
         /* Dwell-holdover arm/disarm.  A departure from the serving carrier
@@ -1706,15 +1632,15 @@ void cobba_rf_receiver_tune(CobbaRfOwner *o, uint16_t arfcn)
 uint16_t cobba_rf_receiver_channel(CobbaRfOwner *o)
 {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     return rf->handset.synth_arfcn;
 }
 
 /* Resolve the exact receiver channel used by rf_generate_sample() before it
  * updates lastch. Each FIFO word records this at its own production point. */
 static uint16_t rf_resolve_sample_source_arfcn(
-    GsmBtsState *bts, CobbaHandset *handset, uint32_t lastch,
-    uint16_t cell_arfcn)
+    const GsmBtsState *bts, const CobbaHandset *handset,
+    uint32_t lastch, uint16_t cell_arfcn)
 {
     uint16_t arfcn;
     /* A known oscillator selection outside modeled carriers is explicit,
@@ -1722,28 +1648,28 @@ static uint16_t rf_resolve_sample_source_arfcn(
      * fallback may turn it back into a coherent carrier. */
     if (handset->synth_arfcn == COBBA_RF_ARFCN_NO_MATCH)
         return COBBA_RF_ARFCN_NO_MATCH;
+    /* The first RX window can measure DC offset before any PLL pair.
+     * Keep the raw "never programmed" state for the search controller,
+     * but the ADC sees only noise. Neither a readout tap nor an installed
+     * base station programs the handset. Respect an explicit test source. */
+    if (handset->rx_requires_tune && handset->synth_arfcn == UINT16_MAX &&
+        handset->chforce < 0)
+        return COBBA_RF_ARFCN_UNTUNED;
     arfcn = handset->synthtap ? handset->synth_arfcn : cell_arfcn;
 
     if (handset->chforce >= 0)
         arfcn = (uint16_t)handset->chforce;
-    // Values that are not ARFCNs at all (the cell tap goes stale mid-hunt:
-    // measured 30488, 12614, 7950, 2114, ...) mean "no retune" — hold the
-    // last valid channel, exactly as the RF module keeps its synthesizer
-    // setting until reprogrammed.
-    // UNFAITHFULL: with no held channel, dormant-tune (0xFFFF) falls back to
-    // the configured BTS ARFCN, though receiver tuning is unproven. Faithfully
-    // derive/retain the RX PLL channel from observed synth programming and
-    // gate coherent content on a known match. Pre-install (cfg 0) stays quiet.
-    if (arfcn > 1023u) {
-        if (lastch <= 1023u)
-            arfcn = (uint16_t)lastch;
-        else if (handset->synth_arfcn == 0xFFFFu &&
-                 bts->cfg.arfcn >= 1u && bts->cfg.arfcn <= 1023u)
-            arfcn = bts->cfg.arfcn;
-        else
-            arfcn = 0u;
-    }
-    return arfcn;
+    if (arfcn <= 1023u)
+        return arfcn;
+    /* A stale cell tap during search leaves the last valid channel held. */
+    if (lastch <= 1023u)
+        return (uint16_t)lastch;
+    /* UNFAITHFULL: receivers without a decoded PLL still borrow the
+     * installed lab carrier when there is no channel to hold. */
+    if (handset->synth_arfcn == UINT16_MAX &&
+        bts->cfg.arfcn >= 1u && bts->cfg.arfcn <= 1023u)
+        return bts->cfg.arfcn;
+    return 0u;
 }
 
 uint16_t cobba_rf_sample_source_arfcn(CobbaRfOwner *o,
@@ -1759,6 +1685,33 @@ uint16_t cobba_rf_sample_source_arfcn(CobbaRfOwner *o,
         return 0xFFFFu;
     return rf_resolve_sample_source_arfcn(
         &rf->bts, &rf->handset, rf->lastch, cell_arfcn);
+}
+
+typedef struct {
+    int16_t value;
+    char lane;
+} RfIqWord;
+
+/* The SCH waveform and the hunt tone use the same port-0x27 order.
+ * Apply the sign before Q15 scaling. It never changes the lane. */
+static RfIqWord rf_iq_word(int mode, unsigned component, int16_t i, int16_t q)
+{
+    enum { I_AXIS = 1, Q_AXIS = 2 };
+    static const int8_t order[8][2] = {
+        { I_AXIS, Q_AXIS}, { Q_AXIS, I_AXIS},
+        {-I_AXIS, Q_AXIS}, { I_AXIS,-Q_AXIS},
+        {-I_AXIS,-Q_AXIS}, {-Q_AXIS,-I_AXIS},
+        { Q_AXIS,-I_AXIS}, {-Q_AXIS, I_AXIS}
+    };
+    int axis = order[(unsigned)mode < 8u ? mode : 0][component != 0u];
+    bool quadrature = axis == Q_AXIS || axis == -Q_AXIS;
+    int value = quadrature ? q : i;
+    return (RfIqWord){(int16_t)(axis < 0 ? -value : value), quadrature ? 'Q' : 'I'};
+}
+
+char rf_serial_lane(CobbaRadio *radio, unsigned component)
+{
+    return rf_iq_word(radio->acquisition.iqmode, component, 0, 0).lane;
 }
 
 static void rf_producer_observe(
@@ -1821,27 +1774,26 @@ static void rf_producer_observe(
         air_qs >= sdcch->start_qs && air_qs < sdcch->end_qs);
     event.sdcch_fallback = (uint8_t)(event.sdcch_span && !sdcch_hit);
     event.source_arfcn = arfcn;
-    /* The producer callback is chronological: it fires from the generator
-     * before the word enters the circular FIFO.  Latch only the first event
-     * for the bridge's pending block; never recover it later by sorting the
-     * FIFO's modulo-frame positions (which reverses a 4999 -> 0 boundary). */
-    if (context->producer_latch_pending &&
-        !context->producer_latch_seen) {
-        Dsp54RfSignalJoinProducer *latch = &context->producer_latch;
-
-        latch->source_qs = event.source_qs;
-        latch->source_arfcn = event.source_arfcn;
-        latch->source_fn = event.fn;
-        latch->source_pos = event.pos;
-        latch->lane = rf_serial_lane(radio, event.pos & 1u);
-        if (event.provider == COBBA_RF_PRODUCER_TRANSPORT)
-            latch->physical = 0u;
-        context->producer_latch_seen = 1u;
-    }
     context->producer_observer(context->producer_opaque, &event);
 }
 
-uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int *bts_on, uint32_t *bts_phase_qs, int *ctsi_oracle, int *ctsi_bcch_sch, int *log_on, uint32_t *lcg, int *bts_locked, uint64_t *bts_emit_qs, int *ctsi_sync_pending, int ctsi_release_resync, uint32_t bts_lock_fn, uint64_t bts_lock_read, int *master_dirty, uint64_t *master_qs, int *master_valid, uint32_t *transport_seq, uint32_t *transport_last_seq, uint32_t *lastch, unsigned *phase, unsigned *parity, unsigned *nlog, uint16_t cell_arfcn, char *sample_lane, CobbaRfSampleObserverContext *producer_context) {
+uint16_t rf_generate_sample(CobbaRfOwner *owner, uint16_t cell_arfcn,
+                            char *sample_lane, CobbaRfSampleObserverContext *producer_context)
+{
+    GsmBtsState *bts = owner->bts;
+    CobbaRadio *radio = owner->radio;
+    CobbaHandset *handset = owner->handset;
+    CobbaObserverState *obs = owner->observer;
+    int *bts_on = owner->bts_on;
+    uint32_t *bts_phase_qs = owner->bts_phase_qs;
+    int *bts_locked = owner->bts_locked;
+    uint64_t *bts_emit_qs = owner->bts_emit_qs;
+    uint32_t *lastch = owner->lastch;
+    unsigned *phase = owner->phase, *parity = owner->parity;
+    int *log_on = owner->log_on;
+    unsigned *nlog = owner->nlog;
+    uint32_t *lcg = owner->lcg;
+
     unsigned selected_provider = COBBA_RF_PRODUCER_TONE;
     unsigned selected_hit = 0u;
     unsigned sdcch_hit = 0u;
@@ -1851,19 +1803,19 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
     uint32_t producer_pos = radio->last_sched_pos;
     uint64_t producer_air_qs = *bts_emit_qs + (uint64_t)*bts_phase_qs;
     if (sample_lane) *sample_lane = '-';
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
-    *transport_last_seq = UINT32_MAX;
+    rf_lazy(owner);
+    *owner->transport_last_seq = UINT32_MAX;
     if (obs->transport_pattern) {
         /* Full-period affine sequence with alternating high-bit whitening.  It
          * spans signed 16-bit values and makes drops, duplicates and I/Q swaps
          * immediately visible.  The diagnostic sequence has its own counter;
          * in BTS mode it must not turn nreads back into a read-driven air clock. */
-        uint32_t n = (*transport_seq)++;
+        uint32_t n = (*owner->transport_seq)++;
         if (*bts_on)
             (*bts_emit_qs)++;
         else
             radio->nreads++;
-        *transport_last_seq = n;
+        *owner->transport_last_seq = n;
         uint16_t v = (uint16_t)(0x1357u + n * 0x9e37u);
         v = (uint16_t)(v ^ ((n & 1u) ? 0x8000u : 0u));
         rf_producer_observe(producer_context, bts, radio, *bts_on,
@@ -1874,11 +1826,7 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
         return v;
     }
     uint16_t amp;
-    // Channel selection. `DSP54_RF_CHTAP=synth` uses the synthesizer programming (the
-    // physically right answer — see cobba_rf_synth). The default still uses the caller's
-    // cell tap because the DSP's own tune path is dormant in the co-sim (measured: ONE
-    // port-0x31 write in a 300M-step run), so a synth-only model would sit on the noise
-    // floor forever and lose the working RSSI report.
+    /* Use the same source selection as FIFO and direct-read provenance. */
     uint16_t arfcn = rf_resolve_sample_source_arfcn(
         bts, handset, *lastch, cell_arfcn);
     /* ROM6 capture-poison guard.  The DSP pipelines an unmodeled PLL count
@@ -1949,22 +1897,25 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                               bts && (*bts_locked || rx_dwell_holdover) &&
                               bts->frozen &&
                               bts->cfg.arfcn >= 1u && bts->cfg.arfcn <= 1023u;
-    uint16_t tune_arfcn = rx_on_cell_fallback ? bts->cfg.arfcn
-                                              : handset->synth_arfcn;
+    uint16_t tune_arfcn = handset->synth_arfcn;
     if (rx_on_cell_fallback)
         arfcn = bts->cfg.arfcn;
+    if (rx_on_cell_fallback || arfcn == COBBA_RF_ARFCN_UNTUNED)
+        tune_arfcn = arfcn;
     /* Alternate broadcast uses the same physical air clock. */
     const bool on_scan_cell = *bts_on && bts->scan_cell.arfcn != 0u &&
         tune_arfcn == bts->scan_cell.arfcn && arfcn == tune_arfcn;
     const GsmBtsConfig *broadcast = on_scan_cell ? &bts->scan_cell : &bts->cfg;
     const uint16_t bcch_arfcn = broadcast->arfcn;
     int incoherent_offchannel = !rx_on_cell_fallback && !on_scan_cell &&
-        cobba_rf_receiver_incoherent(handset, bts);
+        (tune_arfcn == COBBA_RF_ARFCN_UNTUNED ||
+         cobba_rf_receiver_incoherent(handset, bts));
     int dbm = obs->noise_dbm;
     if (obs->raw_amp >= 0) amp = (uint16_t)obs->raw_amp;
     else {
-        for (int i = 0; i < radio->ncells; i++)
-            if (radio->cell_arfcn[i] == arfcn) { dbm = radio->cell_dbm[i]; break; }
+        int cell = cobba_rf_cell_index(radio, arfcn);
+        if (cell >= 0)
+            dbm = radio->cell_dbm[cell];
         amp = rf_amp_for_dbm(obs, dbm);
     }
     if (incoherent_offchannel) {
@@ -1972,25 +1923,6 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
         amp = rf_amp_for_dbm(obs, dbm);
     }
     if (arfcn != *lastch) {
-            CobbaRfOwner cobba_owner = { 0 };
-            cobba_owner.bts = bts;
-            cobba_owner.radio = radio;
-            cobba_owner.handset = handset;
-            cobba_owner.observer = obs;
-            cobba_owner.bts_on = bts_on;
-            cobba_owner.bts_phase_qs = bts_phase_qs;
-            cobba_owner.ctsi_oracle = ctsi_oracle;
-            cobba_owner.ctsi_bcch_sch = ctsi_bcch_sch;
-            cobba_owner.log_on = log_on;
-            cobba_owner.lcg = lcg;
-            cobba_owner.bts_locked = bts_locked;
-            cobba_owner.bts_emit_qs = bts_emit_qs;
-            cobba_owner.ctsi_sync_pending = ctsi_sync_pending;
-            cobba_owner.ctsi_release_resync = &(ctsi_release_resync);
-            cobba_owner.rf_master_service_dirty = master_dirty;
-            cobba_owner.rf_master_service_qs = master_qs;
-            cobba_owner.rf_master_service_valid = master_valid;
-
         /* The caller-provided tap can change during dedicated-mode neighbour
          * measurements just like the handset RX synthesizer above.  That
          * retunes the sampled downlink, but it cannot release the independent
@@ -2007,7 +1939,7 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             !radio->retune_anchor.armed &&
             !(*bts_locked && cobba_rf_serving_timing_map_current(
                 bts, radio, handset, *bts_on, *bts_phase_qs, arfcn)))
-            cobba_rf_reset_acquisition(&cobba_owner);
+            cobba_rf_reset_acquisition(owner);
         *lastch = arfcn;
         *phase = 0; *parity = 0;
         *lcg = 0x1234567u ^ (arfcn * 2654435761u);
@@ -2018,6 +1950,7 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
     int step = obs->tone_step;
     int direct = 0;
     int16_t direct_sample = 0;
+    char direct_lane = 0;
     int bts_ua_active = 0;
     if (radio->acquisition.fcch_on) {
         uint64_t sched_read64 = *bts_on
@@ -2088,21 +2021,15 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                 (tch_mod - (tch_mod >= 12u)) / 4u;
             tch_ready = radio->tchfill.fr_group == tch_group;
         }
-        CobbaRfOwner carrier = {
-            .bts = bts, .radio = radio, .handset = handset, .observer = obs,
-            .bts_on = bts_on, .bts_phase_qs = bts_phase_qs, .bts_locked = bts_locked,
-            .ctsi_oracle = ctsi_oracle, .ctsi_bcch_sch = ctsi_bcch_sch,
-            .log_on = log_on, .lcg = lcg
-        };
         if (!tch_ready)
-            cobba_rf_tchfill_advance(&carrier, radio->fn);
+            cobba_rf_tchfill_advance(owner, radio->fn);
         {
             const GsmBtsRxAssignment *fa = &radio->rx_assignment;
             if (!radio->tchfill.on && !radio->tchfill.explicit_disable &&
                 fa->valid && fa->locked && fa->config_frozen &&
                 fa->channel_type == 1u && fa->subslot == 0u &&
                 *bts_on && bts->frozen)
-                cobba_rf_tchfill_enable(&carrier, fa->tsc);
+                cobba_rf_tchfill_enable(owner, fa->tsc);
         }
         int __ded_hit = 0;
         unsigned __ded_who = COBBA_RF_DEDICATED_NONE;
@@ -2136,7 +2063,7 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                                             &direct_sample)))
             { __ded_who = COBBA_RF_DEDICATED_DISC; }
         if (!__ded_hit &&
-            (__ded_hit = cobba_rf_sdcch_dl_sample(&carrier, sched_read64, radio->fn, pos, arfcn,
+            (__ded_hit = cobba_rf_sdcch_dl_sample(owner, sched_read64, radio->fn, pos, arfcn,
                                                   &direct_sample)))
             { __ded_who = COBBA_RF_DEDICATED_SDCCH_DL; }
         if (__ded_hit) {
@@ -2151,9 +2078,9 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             dedicated_subprovider = __ded_who;
             sdcch_hit = __ded_who == COBBA_RF_DEDICATED_SDCCH_DL;
         }
-        else if (rf_bts_sacch_sample(&carrier, sched_read64, radio->fn, pos, arfcn,
+        else if (rf_bts_sacch_sample(owner, sched_read64, radio->fn, pos, arfcn,
                                      &direct_sample) ||
-                 rf_bts_tch_sacch_sample(&carrier, radio->fn, pos, arfcn,
+                 rf_bts_tch_sacch_sample(owner, radio->fn, pos, arfcn,
                                          &direct_sample)) {
             direct = 1;
             bts_ua_active = 1;
@@ -2289,7 +2216,9 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                 uint8_t bits[148];
                 gsm_sch_burst(radio->fn, broadcast->bsic, bits);
                 if (!on_scan_cell)
-                    rf_sch_provenance_record(bts, radio, obs, *bts_locked, *bts_phase_qs, bts_lock_fn, bts_lock_read, *ctsi_sync_pending, sched_read64, radio->fn, pos);
+                    rf_sch_provenance_record(bts, radio, obs, *bts_locked, *bts_phase_qs,
+                                             *owner->bts_lock_fn, *owner->bts_lock_read,
+                                             *owner->ctsi_sync_pending, sched_read64, radio->fn, pos);
                 /* Differential precoding now lives inside
                  * rf_gmsk_laurent_2sps_at_qs (true-bits contract); the old
                  * call-site XOR diagnostic is gone — it would double-precode. */
@@ -2298,17 +2227,10 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             unsigned wave_pos = pos - sch_burst_q;
             unsigned cs = wave_pos >> 1;
             unsigned component = wave_pos & 1u;
-            int16_t i = sb_wave[cs][0], q = sb_wave[cs][1];
-            switch (radio->acquisition.iqmode) {
-            case 1: direct_sample = component ? i : q;  break; /* Q,I */
-            case 2: direct_sample = component ? q : -i; break; /* -I,Q */
-            case 3: direct_sample = component ? -q : i; break; /* I,-Q */
-            case 4: direct_sample = component ? -q : -i; break; /* -I,-Q */
-            case 5: direct_sample = component ? -i : -q; break; /* -Q,-I */
-            case 6: direct_sample = component ? -i : q; break; /* Q,-I */
-            case 7: direct_sample = component ? i : -q; break; /* -Q,I */
-            default: direct_sample = component ? q : i; break; /* I,Q */
-            }
+            RfIqWord word = rf_iq_word(radio->acquisition.iqmode,
+                                       component, sb_wave[cs][0], sb_wave[cs][1]);
+            direct_sample = word.value;
+            direct_lane = word.lane;
             direct = 1;
         }
         /* Broadcast energy follows the tuned carrier, not the acquisition
@@ -2330,9 +2252,9 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                  bt == 'B' && pos >= rx_window_origin &&
                  pos < rx_window_origin + 672u) {
             if (obs->transport_bcch) {
-                uint32_t n = (*transport_seq)++;
+                uint32_t n = (*owner->transport_seq)++;
                 uint16_t v = (uint16_t)(0x1357u + n * 0x9e37u);
-                *transport_last_seq = n;
+                *owner->transport_last_seq = n;
                 v = (uint16_t)(v ^ ((n & 1u) ? 0x8000u : 0u));
                 rf_producer_observe(producer_context, bts, radio, *bts_on,
                                     *bts_locked, radio->fn, pos,
@@ -2514,8 +2436,7 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
          * empty. */
         else if (!handset->noise_force && *bts_on && bts->frozen &&
                  (tune_arfcn == bts->cfg.arfcn ||
-                  tune_arfcn == 0xFFFFu) &&
-                 !radio->legacy_rf_rx_window &&
+                  (!radio->legacy_rf_rx_window && tune_arfcn == 0xFFFFu)) &&
                  arfcn == bts->cfg.arfcn &&
                  rf_bts_continuous_sample(bts, radio, handset, obs, *bts_on, radio->fn, pos, &direct_sample)) {
             /* The helper follows absolute FN/position, preserves special
@@ -2537,7 +2458,7 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             step = radio->acquisition.fcch_step;
         }
         else if (*bts_on && !*bts_locked &&
-                 handset->synth_arfcn == 0xFFFFu &&
+                 tune_arfcn == 0xFFFFu &&
                  bts->frozen && bts->epoch != 0u) {
             /* UNFAITHFULL pre-lock lab-cell hold: an untuned receiver gets
              * a synthetic FCCH tone rather than its programmed RF input.
@@ -2565,71 +2486,19 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
         }
     }
     if (incoherent_offchannel && !bts_ua_active &&
-        handset->synth_arfcn != 0xFFFFu) {
+        tune_arfcn != 0xFFFFu) {
         /* The scheduler above still advances the immutable air clock and keeps
          * burst provenance current, but its coherent waveform must not escape
-         * an off-channel RF tap.  A never-programmed (0xFFFF) front end keeps
-         * the deliberate pre-lock serve, and assignment-authorized dedicated
-         * windows keep their coherent bursts (the BTS transmits regardless
-         * of UE tune); every other off-channel dwell — idle scans, neighbor
-         * excursions, and the unmatched selector — hears honest noise. */
+         * an off-channel RF tap. Only the legacy dormant receiver keeps
+         * its pre-lock waveform. Assignment-authorized dedicated windows
+         * retain their bursts independently of the receiver tune. */
         direct = 0;
         step = -1;
-        amp = rf_amp_for_dbm(obs, obs->noise_dbm);
     }
     if (direct) {
-        /* UNFAITHFULL legacy fixed gain shortcut: no delivered gain register
-         * controls this historical post-acquisition level adjustment.
-         * FCCH acquisition runs at the hunt gain.  Once synchronization has
-         * armed the scheduled-burst path, this model applies the observed
-         * PLUSSA/COBBA post-acquisition gain boundary: carrying the hunt level
-         * through the resident STH ...,2 preprocessing overdrives SCH/xCCH by
-         * exactly four.  The settled level is derived from the selected RF
-         * amplitude so RF_FS/raw dBm changes remain coherent.  BURSTAMP remains
-         * an explicit A/B override of this modeled analog transition; the exact
-         * silicon gain register/control bit is unresolved. */
-        uint16_t direct_amp = amp;
-        if (radio->acquisition.agc_settled && !handset->rx_gain_valid)
-            direct_amp = obs->burst_amp >= 0
-                       ? (uint16_t)obs->burst_amp
-                       : (uint16_t)(((uint32_t)amp * RF_POST_ACQ_GAIN_Q15) >> 15);
-        int32_t sample = ((int32_t)direct_sample * (int32_t)direct_amp) >> 15;
-        /* Diagnostic for the COBBA ADC common-mode contract.  The resident
-         * calibration subtracts independent I/Q offsets before its mode-2
-         * FIR; a zero-centred synthetic ADC therefore leaves a large false
-         * DC component.  Keep this post-sync/SCH-only until measurement
-         * establishes whether these offsets belong in the default model. */
-        if (radio->last_burst == 'S' && radio->acquisition.sch_capture_armed) {
-            if (radio->last_sched_pos & 1u) {
-                if (handset->schdc_q_set)
-                    sample += (int32_t)handset->schdc_q;
-            } else if (handset->schdc_i_set) {
-                sample += (int32_t)handset->schdc_i;
-            }
-        }
-        int16_t scaled;
-        if (handset->rx_gain_valid) {
-            int64_t amplified =
-                (int64_t)sample * handset->rx_gain_q15 / 32768;
-            /* ROM6 STH gain restores the measured dedicated burst level
-             * when the programmed analog gain sits at its lowest ordinal.
-             * The handset's BCCH/CCCH configuration ends the boost even
-             * while the BTS retains the assignment for its release timer. */
-            if (radio->rx_assignment.valid && radio->rx_assignment.locked &&
-                !rf_native_channel_idle_configured(radio))
-                amplified *= 16;
-            if (amplified > 32767)
-                amplified = 32767;
-            else if (amplified < -32768)
-                amplified = -32768;
-            scaled = (int16_t)amplified;
-        } else {
-            if (sample > 32767)
-                sample = 32767;
-            else if (sample < -32768)
-                sample = -32768;
-            scaled = (int16_t)sample;
-        }
+        int16_t scaled = rf_burst_adc_sample(radio, handset, obs, direct_sample, amp);
+        if (!direct_lane)
+            direct_lane = rf_serial_lane(radio, radio->last_sched_pos & 1u);
         if (radio->last_burst == 'S' && radio->acquisition.sch_capture_armed &&
             handset->schsample_on) {
             static unsigned schsample_n;
@@ -2637,11 +2506,9 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
             if (schsample_n <= 800u)
                 rf_trace_schsamp(schsample_n, radio->fn,
                                  radio->last_sched_pos,
-                                 (radio->last_sched_pos & 1u) ? 'Q' : 'I',
-                                 scaled);
+                                 direct_lane, scaled);
         }
-        if (sample_lane)
-            *sample_lane = rf_serial_lane(radio, radio->last_sched_pos & 1u);
+        if (sample_lane) *sample_lane = direct_lane;
         rf_producer_observe(producer_context, bts, radio, *bts_on,
                             *bts_locked, producer_fn, producer_pos,
                             producer_air_qs, arfcn, selected_provider,
@@ -2652,10 +2519,10 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
     if (step < 0) {                     // white-noise source (A/B reference)
         if (sample_lane && radio->acquisition.fcch_on)
             *sample_lane = rf_serial_lane(radio, radio->last_sched_pos & 1u);
-        if (radio->acquisition.fcch_on) amp = rf_amp_for_dbm(obs, obs->noise_dbm);
-        int32_t u = rf_noise_sample(lcg);
-        uint16_t scaled = (uint16_t)cobba_rf_adc_scale(
-            handset, (u * (int32_t)amp) >> 15);
+        int16_t noise = rf_noise_sample(lcg);
+        uint16_t scaled = (uint16_t)(radio->acquisition.fcch_on
+            ? rf_noise_adc_sample(handset, obs, noise)
+            : cobba_rf_adc_scale(handset, (noise * (int32_t)amp) >> 15));
         rf_producer_observe(producer_context, bts, radio, *bts_on,
                             *bts_locked, producer_fn, producer_pos,
                             producer_air_qs, arfcn, COBBA_RF_PRODUCER_NOISE,
@@ -2663,34 +2530,18 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                             dedicated_hit, scaled);
         return scaled;
     }
-    // Constant-envelope tone: even read = I = A*cos, odd read = Q = A*sin, then advance.
-    // The diagnostic IQ modes permute/sign those axes with the same mapping as the
-    // SCH branch above: the radio presents the same (I,Q) pair and only the port-0x27
-    // serialization differs. The hunt correlator consumes this tone, so hunt-phase
-    // presentation A/B (order swap, rotation, sign) must reach it here; mode 0 is
-    // bit-identical to the historical serialization.
     /* The scheduled burst starts at one phase on the air. Random-access
      * capture reads and live reads use the same position and I/Q lane. */
     const bool scheduled_tone = scheduled_tone_pos != UINT32_MAX;
     const unsigned serial_parity = scheduled_tone ? scheduled_tone_pos & 1u : *parity;
     const unsigned tone_phase = scheduled_tone ? (scheduled_tone_pos >> 1) * (unsigned)step : *phase;
-    const int16_t ti = rf_cos16[tone_phase & 15u], tq = rf_cos16[(tone_phase - 4u) & 15u];
-    int16_t c;
-    switch (radio->acquisition.iqmode) {
-    case 1: c = serial_parity ? ti : tq;  break; /* Q,I */
-    case 2: c = serial_parity ? tq : -ti; break; /* -I,Q */
-    case 3: c = serial_parity ? -tq : ti; break; /* I,-Q */
-    case 4: c = serial_parity ? -tq : -ti; break; /* -I,-Q */
-    case 5: c = serial_parity ? -ti : -tq; break; /* -Q,-I */
-    case 6: c = serial_parity ? -ti : tq; break; /* Q,-I */
-    case 7: c = serial_parity ? ti : -tq; break; /* -Q,I */
-    default: c = serial_parity ? tq : ti; break; /* I,Q */
-    }
-    if (sample_lane) *sample_lane = rf_serial_lane(radio, serial_parity);
+    RfIqWord tone = rf_iq_word(radio->acquisition.iqmode, serial_parity,
+                               rf_cos16[tone_phase & 15u], rf_cos16[(tone_phase - 4u) & 15u]);
+    if (sample_lane) *sample_lane = tone.lane;
     if (*parity) *phase = (*phase + (unsigned)step) & 15u;
     *parity ^= 1u;
     uint16_t scaled = (uint16_t)cobba_rf_adc_scale(
-        handset, ((int32_t)c * (int32_t)amp) >> 15);
+        handset, ((int32_t)tone.value * (int32_t)amp) >> 15);
     rf_producer_observe(producer_context, bts, radio, *bts_on,
                         *bts_locked, producer_fn, producer_pos,
                         producer_air_qs, arfcn, COBBA_RF_PRODUCER_TONE,
@@ -2698,13 +2549,6 @@ uint16_t rf_generate_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *h
                         dedicated_hit, scaled);
     return scaled;
 }
-
-/* Name the waveform component serialized on a port-0x27 word.  The normal
- * source is I,Q for even,odd waveform components; the diagnostic IQ modes
- * permute/sign those axes.  Sign does not change the physical lane name. */
-/* Frame capture + clock moved to cobba_capture.c (Phase 9.8p). */
-
-/* Quiet-block folded into cobba_capture.c (Phase 9.8y). */
 
 static void cobba_rf_sample_result_finish(
     CobbaRfState *rf, CobbaRfSampleResult *sample)
@@ -2725,10 +2569,10 @@ static CobbaRfSampleResult cobba_rf_sample_result_complete(
 }
 
 static CobbaRfSampleResult cobba_rf_sample_impl(
-    void *rf_opaque, uint16_t cell_arfcn,
+    CobbaRfOwner *owner, uint16_t cell_arfcn,
     CobbaRfSampleObserverContext *observer_context)
 {
-    CobbaRfState *rf = (CobbaRfState *)rf_opaque;
+    CobbaRfState *rf = owner->state;
     CobbaRfSampleResult sample;
 
     memset(&sample, 0, sizeof sample);
@@ -2741,7 +2585,7 @@ static CobbaRfSampleResult cobba_rf_sample_impl(
      * must not lazily initialize radio/RX flags or the immutable air source. */
     if (!rf->handset.fifo_count ||
         !rf->handset.fifo_diagnostic_provider[rf->handset.fifo_head])
-        rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+        rf_lazy(owner);
     rf->handset.last_sample_from_fifo = 0;
     rf->handset.last_sample_empty = 0;
     rf->handset.last_sample_prov_valid = 0;
@@ -2754,7 +2598,6 @@ static CobbaRfSampleResult cobba_rf_sample_impl(
     rf->handset.last_sample_from_capture = 0;
     rf->handset.last_sample_src_burst = '-';
     rf->handset.last_sample_src_lane = '-';
-    rf->handset.last_sample_prov_index = UINT_MAX;
     if (rf->handset.fifo_count != 0u) {
         unsigned before = rf->handset.fifo_count;
         unsigned head = rf->handset.fifo_head;
@@ -2788,7 +2631,6 @@ static CobbaRfSampleResult cobba_rf_sample_impl(
         }
         if (!diagnostic &&
             (rf->observer.fifo_trace_left || rf->observer.fifoprov_armed)) {
-            rf->handset.last_sample_prov_index = rf->observer.fifo_trace_index;
             rf->observer.fifo_trace_index++;
             /* The consumer-scoped mode-2 ledger is deliberately finite: one
              * SCH xCCH capture is 23 blocks (736 words).  Stop carrying
@@ -2892,10 +2734,8 @@ static CobbaRfSampleResult cobba_rf_sample_impl(
     if (rf->handset.fifo_clocked) {
         rf->handset.last_sample_empty = 1;
         rf->handset.fifo_underruns++;
-        if (rf->observer.fifo_trace_left || rf->observer.fifoprov_armed) {
-            rf->handset.last_sample_prov_index = rf->observer.fifo_trace_index;
+        if (rf->observer.fifo_trace_left || rf->observer.fifoprov_armed)
             rf->observer.fifo_trace_index++;
-        }
         if (rf->observer.fifo_trace_left) {
             rf_trace_fifotrace_underrun(rf->observer.fifo_trace_frame,
                                         (rf->observer.fifo_trace_total ? rf->observer.fifo_trace_total : 672u) -
@@ -2926,16 +2766,7 @@ static CobbaRfSampleResult cobba_rf_sample_impl(
         if (!rf->observer.transport_pattern)
             sample.source_arfcn = rf_resolve_sample_source_arfcn(
                 &rf->bts, &rf->handset, rf->lastch, cell_arfcn);
-        sample.value = rf_generate_sample(
-            &rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on,
-            &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch,
-            &rf->log_on, &rf->lcg, &rf->bts_locked, &rf->bts_emit_qs,
-            &rf->ctsi_sync_pending, rf->ctsi_release_resync,
-            rf->bts_lock_fn, rf->bts_lock_read,
-            &rf->rf_master_service_dirty, &rf->rf_master_service_qs,
-            &rf->rf_master_service_valid, &rf->transport_seq,
-            &rf->transport_last_seq, &rf->lastch, &rf->phase, &rf->parity,
-            &rf->nlog, cell_arfcn, &sample.lane, observer_context);
+        sample.value = rf_generate_sample(owner, cell_arfcn, &sample.lane, observer_context);
         sample.reason = COBBA_RF_SAMPLE_REASON_PRECLOCK_DIRECT;
         sample.source = COBBA_RF_SAMPLE_SOURCE_DIRECT;
         sample.status = COBBA_RF_SAMPLE_STATUS_DIRECT |
@@ -2972,70 +2803,35 @@ CobbaRfSampleResult cobba_rf_sample_result(
     CobbaRfOwner *o, uint16_t cell_arfcn,
     CobbaRfSampleObserverContext *context)
 {
-    return cobba_rf_sample_result_at(o, cell_arfcn, context, NULL);
-}
-
-CobbaRfSampleResult cobba_rf_sample_result_at(
-    CobbaRfOwner *o, uint16_t cell_arfcn,
-    CobbaRfSampleObserverContext *context,
-    const struct CobbaRfFcchTraceCoordinate *coordinate)
-{
-    (void)coordinate;
-    return cobba_rf_sample_impl(o->state, cell_arfcn, context);
+    return cobba_rf_sample_impl(o, cell_arfcn, context);
 }
 
 uint16_t cobba_rf_sample_with_observer(
     void *rf, uint16_t cell_arfcn,
     CobbaRfSampleObserverContext *context)
 {
-    return cobba_rf_sample_impl(rf, cell_arfcn, context).value;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
+    return cobba_rf_sample_impl(&owner, cell_arfcn, context).value;
 }
 
 int cobba_rf_last_sample_from_fifo(CobbaRfOwner *o)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     return handset->last_sample_from_fifo;
 }
 
 int cobba_rf_last_sample_empty(CobbaRfOwner *o)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     return handset->last_sample_empty;
 }
 
 int cobba_rf_last_sample_capture_source(CobbaRfOwner *o, uint32_t *capture_epoch, uint32_t *capture_index)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (capture_epoch)
         *capture_epoch = handset->last_sample_capture_epoch;
     if (capture_index)
@@ -3044,67 +2840,20 @@ int cobba_rf_last_sample_capture_source(CobbaRfOwner *o, uint32_t *capture_epoch
            handset->last_sample_from_capture;
 }
 
-int cobba_rf_fifo_prov_mode2_enabled(CobbaRfOwner *o)
+unsigned cobba_rf_fifo_prov_modes(CobbaRfOwner *o)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
-    return obs->fifoprov_mode2 || obs->fifoprov_xcch;
-}
-
-int cobba_rf_fifo_prov_sch_enabled(CobbaRfOwner *o)
-{
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
-    return obs->fifoprov_mode2;
-}
-
-int cobba_rf_fifo_prov_xcch_enabled(CobbaRfOwner *o)
-{
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
-    return obs->fifoprov_xcch;
+    rf_lazy(o);
+    return (obs->fifoprov_mode2 ? COBBA_FIFO_PROV_SCH : 0u) |
+           (obs->fifoprov_xcch ? COBBA_FIFO_PROV_XCCH : 0u);
 }
 
 void cobba_rf_fifo_prov_arm_mode2(CobbaRfOwner *o, uint16_t desc, uint16_t win, uint16_t b1)
 {
-    GsmBtsState *bts = o->bts;
     CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (!(obs->fifoprov_mode2 || obs->fifoprov_xcch))
         return;
     obs->fifo_trace_frame = 2u;
@@ -3120,17 +2869,8 @@ void cobba_rf_fifo_prov_arm_mode2(CobbaRfOwner *o, uint16_t desc, uint16_t win, 
 
 int cobba_rf_last_sample_source(CobbaRfOwner *o, uint64_t *src_qs, uint32_t *src_fn, uint32_t *src_pos, char *src_burst, char *src_lane, uint32_t *src_block)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
     CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     if (src_qs) *src_qs = handset->last_sample_src_qs;
     if (src_fn) *src_fn = handset->last_sample_src_fn;
     if (src_pos) *src_pos = handset->last_sample_src_pos;
@@ -3140,57 +2880,31 @@ int cobba_rf_last_sample_source(CobbaRfOwner *o, uint64_t *src_qs, uint32_t *src
     return handset->last_sample_prov_valid && handset->last_sample_from_fifo;
 }
 
-int cobba_rf_last_sample_provenance(CobbaRfOwner *o, uint64_t *src_qs, uint32_t *src_fn, uint32_t *src_pos, char *src_burst, char *src_lane, uint32_t *src_block, unsigned *index)
-{
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
-    CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    CobbaRfOwner cobba_owner = *o;
-    cobba_owner.bts = bts;
-    cobba_owner.radio = radio;
-    cobba_owner.handset = handset;
-    cobba_owner.observer = obs;
-    cobba_owner.bts_on = bts_on;
-    cobba_owner.bts_phase_qs = bts_phase_qs;
-    cobba_owner.ctsi_oracle = ctsi_oracle;
-    cobba_owner.ctsi_bcch_sch = ctsi_bcch_sch;
-    cobba_owner.log_on = log_on;
-    cobba_owner.lcg = lcg;
-    int valid = cobba_rf_last_sample_source(&cobba_owner,src_qs, src_fn, src_pos,
-                                            src_burst, src_lane, src_block);
-    if (index)
-        *index = handset->last_sample_prov_index;
-    /* The decoder checker consumes only a deliberately armed, finite vector.
-     * Setup-source observers use cobba_rf_last_sample_source(...) instead. */
-    return valid && handset->last_sample_prov_index != UINT_MAX;
-}
-
-/* Set-RX folded into cobba_config.c (Phase 9.8y). */
-
 int cobba_rf_bts_timeline(CobbaRfOwner *o)
 {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     return rf->bts_on;
 }
 
 unsigned cobba_rf_fifo_count(CobbaRfOwner *o) {
-    CobbaRfState *rf = o->state; rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg); return rf->handset.fifo_count; }
+    rf_lazy(o);
+    return o->handset->fifo_count;
+}
+
 uint32_t cobba_rf_fifo_dropped(CobbaRfOwner *o) {
-    CobbaRfState *rf = o->state; rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg); return rf->handset.fifo_dropped; }
+    rf_lazy(o);
+    return o->handset->fifo_dropped;
+}
+
 uint32_t cobba_rf_fifo_underruns(CobbaRfOwner *o) {
-    CobbaRfState *rf = o->state; rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg); return rf->handset.fifo_underruns; }
+    rf_lazy(o);
+    return o->handset->fifo_underruns;
+}
 
 void cobba_rf_fifo_flush_capture(CobbaRfOwner *o) {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     /* A mode-10 setup block may still occupy the bridge FIFO when the ROM
      * changes to mode 2 without dropping port-3 RX enable.  It is not part of
      * the newly armed SCH window.  Do not rewind the network time or clear
@@ -3220,6 +2934,6 @@ uint32_t cobba_rf_transport_last_seq(uint32_t last_seq)
 void cobba_rf_observer_env_refresh(CobbaRfOwner *o)
 {
     CobbaRfState *rf = o->state;
-    rf_lazy(&rf->bts, &rf->radio, &rf->handset, &rf->observer, &rf->bts_on, &rf->bts_phase_qs, &rf->ctsi_oracle, &rf->ctsi_bcch_sch, &rf->log_on, &rf->lcg);
+    rf_lazy(o);
     rf_observer_env_refresh(&rf->handset, &rf->observer, &rf->log_on);
 }

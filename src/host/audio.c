@@ -1,42 +1,14 @@
-// Unified audio mixer (refactor Phase 11, home src/host since 10.15) — buzzer +
-// DSP HLE tone -> the shared pcm_sink PCM stream.
-//
-// THE PROBLEM this solves: the audio voices used to be synthesized inside each frontend
-// by POLLING device/RAM state at frame cadence (SDL ~21 ms audio callback, web ~16.7 ms
-// rAF), and each frontend did it DIFFERENTLY — the SDL GUI had only the PWM buzzer (as a
-// device-clock square), the web page had the buzzer AND a pair of Web Audio sine
-// oscillators for the DSP tone (keypad beep / DTMF), read from the COBBA tone registers.
-// So the GUI had no keypad beep at all on non-cosim models, and a short buzzer chirp that
-// enabled+disabled inside one frame-burst was rendered late, softly, or missed entirely.
-//
-// THE FIX: render every voice into PCM at EMULATED-TIME resolution, in ONE shared place.
-// The buzzer onset is sample-accurate because emu_audio_render() is called at the TOP of
-// every buzzer register write (before the state mutates), flushing the stream up to that
-// exact rtc_mono at the old state; the DSP HLE tone is polled at the per-frame flush (a beep
-// spans many frames, so frame-granular onset is inaudible). Both voices are mixed and
-// delivered on the SAME pcm_sink channel the 5110 DSP codec uses — so every frontend plays
-// ONE PCM stream and never branches on DSP type or model.
-//
-// VOICE OWNERSHIP: the buzzer is a MAD2 ASIC peripheral (PWM, I/O 0x15) and is synthesized
-// HERE. The tone is a DSP function, so its HPI-register logic lives in the DSP layer, not
-// here: the active DSP backend's DspOps.hle_tone reports the commanded frequencies (the HLE
-// backends read the COBBA regs; the cosim backend leaves hle_tone NULL and plays the tone
-// itself through the codec DXR tap). The mixer only asks "what tone?" and renders+mixes it.
-// MIXING RULE once the real codec owns ch1 (pcm_codec_seen, latched by the DXR tap on the
-// first codec frame): the HLE *tone* stands down — the codec already plays it, so a cosim
-// run is never doubled — but the *buzzer* keeps mixing, at codec frame cadence,
-// saturating-added into each captured ch1 frame (emu_audio_buzz_codec_step, called from
-// pcm_capture_codec_frame). The two mix on real hardware too (ringer + earpiece). Optional
-// nearby-speaker RF pickup is rendered independently on host-only ch2, including
-// registration intervals with no codec PCM.
-//
-// Clocked off rtc_mono (the 13 MHz monotonic cycle accumulator) at EMU_AUDIO_HZ. No-op
-// when pcm_sink is NULL, so headless boots (make guard / make test) stay byte-identical.
-
+/* Host audio mixer. Render buzzer transitions in emulated time before
+ * the MCU changes the divider or enable bit. HLE supplies commanded
+ * tones until the codec takes over. A running codec supplies the tone
+ * waveform itself. The buzzer can still mix with it on each frame, or
+ * the frontend can take the buzzer control stream separately. Optional
+ * speaker interference is rendered independently on host channel 2. */
 #include "hw/mad2/mad2.h"
 #include "hw/mad2/mmio.h"
 #include "hw/cobba/cobba_audio.h"
 #include "host/audio.h"
+#include "machine/dsp_domain.h"
 #include "machine/machine.h"  // machine_from_mad2 + flipped (ctx,svc) dispatch (10C)
 
 #include <string.h>
@@ -298,6 +270,16 @@ int emu_audio_codec_sample_input(Mad2 *m, uint64_t sample_cycle,
     if (sample)
         *sample = input;
     return 1;
+}
+
+/* The selected playback path owns each sample exactly once. A recorder
+ * can observe the physical codec output independently of this choice. */
+void emu_audio_deliver_codec_frame(Mad2 *m, uint64_t cycle, int16_t sample)
+{
+    if (!m || !m->pcm_sink)
+        return;
+    if (!dsp_domain_publish_codec_frame(emu_audio_machine(m), cycle, DCT3_CODEC_HZ, sample))
+        emu_audio_mix_codec_frame(m, cycle, DCT3_CODEC_HZ, sample);
 }
 
 void emu_audio_mix_codec_frame(Mad2 *m, uint64_t cycle, uint32_t rate, int16_t sample)

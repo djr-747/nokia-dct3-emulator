@@ -13,6 +13,8 @@
 
 #include <stdint.h>
 
+#include "core/dct3_clock.h"
+
 #include "models/model.h"   // ModelProfile, FwAddrs, LCD_MAX_*
 #include "dsp/hle/rom6.h"   // Rom6Dsp (clean-room ref DSP state), mad2_dsp_rom6
 #include "dsp/hle/rom4.h"   // Rom4Dsp (ROM-4 network engine state), mad2_dsp_rom4
@@ -21,6 +23,8 @@
 #include "hw/eeprom/eeprom.h"       // SerialEeprom external 24Cxx
 #include "hw/flash/flash.h"         // FlashState CFI flash (owned instance, Phase 10)
 #include "hw/display/display.h"     // DisplayState PCD8544/SED1565 (owned instance, Phase 10)
+#include "hw/mad2/gensio.h"
+#include "hw/mad2/register_ports.h"
 #include "hw/ccont/ccont.h"         // CcontState/RtcState/WdtState (owned instances, Phase 10)
 #include "hw/sim/sim.h"             // SimState SIMI UART + T=0 (owned instance, Phase 10)
 #include "mad2/cobba.h"           // CobbaRfState RF/BTS runtime (owned instance, Phase 6)
@@ -53,20 +57,6 @@ typedef struct {
     uint8_t wait_low;          // acknowledged, needs a sampled mismatch
 } CtsiTimer0;
 
-/* MAD2 serial controller. Retain the reply independently of changes
- * at the selected CCONT register while the processor is busy. */
-typedef struct {
-    uint64_t deadline;
-    uint32_t command_pc;     // preserve the issuing instruction for CCLOG
-    uint8_t config, status, data, period;
-} GensioState;
-
-enum { GENSIO_IDLE = 0x03, GENSIO_READY = 0x07, GENSIO_TX = 0x11,
-       GENSIO_RX = 0x21, GENSIO_DRAIN = 0x31 };
-
-void gensio_advance(GensioState *port, CcontState *cc, const RtcState *rtc,
-                    uint8_t rx_ready, uint64_t now, int *verbose);
-
 /* Command readback and delivery have different timing at FIQ enable.
  * The ARM and both DSP schedulers must see the same effective gate. */
 static inline bool ctsi_fiq_blocked(uint8_t control, uint8_t enable_steps)
@@ -74,8 +64,10 @@ static inline bool ctsi_fiq_blocked(uint8_t control, uint8_t enable_steps)
     return (control & 2u) || enable_steps;
 }
 
+enum { MAD2_RESET_COLD = 1u, MAD2_RESET_WATCHDOG = 2u, MAD2_RESET_SOFTWARE = 4u };
+
 struct Mad2 {
-    int verbose;                // log decoded CCONT/LCD transactions
+    const CcontSerialOps *ccont_serial;
     Dsp54RfProtocol board_protocol;  // selected at construction, including warm reset
 
     // Active model profile (geometry, ASIC config, memory map, boot knobs) and the
@@ -124,47 +116,31 @@ struct Mad2 {
     uint32_t rtc_last_cyc;      // last raw cpu->cycles seen (for the delta)
     uint32_t battery_rise_remaining; // Charge still needed for one voltage step while current is off
 
-    // CCONT interrupt cascade -> MAD IRQ2 (regs 0x0E lines / 0x0F mask, in
-    // ccont above). The 3310 firmware unmasks ONLY CHARGER (mask 0xF0): it
-    // software-clocks the RTC rather than taking the per-second INT4. We pulse
-    // INT3 on a charger plug/unplug edge so the firmware re-reads the charger
-    // ADC and runs its charge UI.
+    // CCONT routes unmasked charger and RTC sources to MAD IRQ2.
+    // The clock and wake comparator live in RtcState above.
     uint64_t battery_deadline; // next voltage step or end of supply hold-up (0 = disarmed)
     uint32_t rtc_last_min;      // last RTC minute index seen, for the RTC-MIN (INT5) edge
     uint64_t rtc_sec_next;      // next-second target for the RTC-SEC (INT4) edge (bitplane fires per-second)
     uint64_t rtc_min_edges;     // count of RTC-MIN (INT5) interrupts raised (diagnostic)
-    uint32_t cur_io_pc;         // PC of the in-progress MMIO write (for attributing ccont writes)
+    uint32_t cur_io_pc;         // Issuing ARM PC when a DSP bus trace is attached
 
-    // --- RTC load pair and alarm / wakeup (CCONT regs 0x0B / 0x0C) -----------
-    // State lives in rtc above (hw/ccont/ccont.h). SAFETY: asserting INT7 -> IRQ2
-    // is DISABLED by default (rtc.alr_enabled, RTCALARM env) — with our incomplete
-    // OS bring-up no task ACKs bit7, so a level-driven INT7 re-asserts IRQ2 forever.
-    // We only PULSE INT7 when explicitly enabled, with an un-ack auto-release
-    // window (rtc.alr_assert_cyc). See the alarm block in mad2_timers_tick.
-
-    // --- Sleep / clean power-off (CCONT WDT=0 / clock-gate reg 0x0D) ---------
-    // ccont_poweroff (MADos ccont.c:205) writes IO_CTSI_WDT(0x03)=0x00 + CCONT reg
-    // 0x05=0x00 to power the phone down cleanly (a long power-key press). CCONT reg
-    // 0x0D = clock gates (GENSIO 0x04, PROG 0x08); writing it gates peripheral
-    // clocks for sleep. We model the registers + a clean-shutdown latch (a clean
-    // power-off is the faithful NVRAM-flush trigger). We do NOT actually halt the
-    // CPU during normal boot — power-off is surfaced as state only (POWEROFF env
-    // can make a genuine WDT=0 power-off latch the flush + stop, off by default).
-    uint8_t  clk_gates;         // CCONT reg 0x0D clock-gate shadow (sleep/clock control)
+    // --- Clean power-off and alarm wake ------------------------------------
+    // The runner observes power_off at instruction boundaries. An armed
+    // RTC can start a new boot on battery with the power key released.
+    uint8_t  reserved_power;    // Old MCORE copy of the CCONT calibration byte
     uint8_t  power_off;         // WDT/reg05 shutdown or loss of the battery supply
-    uint8_t  power_off_commit;  // NVRAM flush committed on the clean power-off (diagnostic)
-    uint8_t  power_off_armed;   // POWEROFF env: let a clean WDT=0 actually stop (default 0)
+    uint8_t  power_off_commit;  // diagnostic power cut marker
+    uint8_t  power_off_armed;   // POWEROFF enables the marker only
 
     // DSP stub: boot code-block upload handshake (two ping-pong mailbox slots).
     // (F-A: the ack slots/count moved into the backend-owned DspDriverState;
     // exactly one backend is active per boot, so no shared copy remains.)
     uint32_t dsp_boot_irq_ctr;  // per-model DSP ops scratch (e.g. 8850 IRQ4 pacing)
 
-    // MCU reset control (0x20001): bit0 powerup, bit1 watchdog, bit2 SW reset.
-    // The power-on-reset latch (bit0) must read set at cold boot so the firmware
-    // derives a "powerup" power-on reason rather than a watchdog reset.
-    uint8_t  reset_ctrl;        // 0x01
-    uint8_t  reset_request;     // rising edge of MCU reset-control bit2; host lifecycle consumes it
+    // Bits 0..2 identify cold, watchdog and software starts. A pending
+    // request is consumed once. The previous cause remains readable.
+    uint8_t  reset_ctrl;        // 0x20001
+    uint8_t  reset_request;     // next MAD2_RESET_* cause, zero when idle
 
     // Reset reason and fault-site context are diagnostic only. Firmware writes the reason
     // before requesting reset; host policy never resumes execution from saved PC/CPSR/LR.
@@ -180,13 +156,6 @@ struct Mad2 {
     uint8_t  irq_mask;          // 0x0B
     uint8_t  int_ctrl;          // 0x0C  (global enable)
     uint64_t fiq3_deadline_cyc; // rtc_mono deadline for MBUS timer kickoff FIQ3 (0 = inactive)
-
-    // --- Watchdog (CCONT WDT) ------------------------------------------------
-    // State lives in wdt above (hw/ccont/ccont.h): the firmware kicks on its main
-    // loop (ccont_reset_wdt writes CTSI shadow 0x20003 + CCONT reg 0x05); 0x00 on
-    // both = power-off. A REAL time-out reset stays gated OFF by default
-    // (WDTRESET=1 to arm). Service-mode inhibit (WDTSERVICE) logs WDT=0 instead
-    // of latching power_off. Toggle via dct3_web_set_wdt_service.
 
     CtsiTimer0 t0;
     uint64_t sleep_next;        // first count after the 15-bit wrap
@@ -223,16 +192,11 @@ struct Mad2 {
                                 // WATCH/SENDLOG/RAMDUMPAT lines. (rtc_mono is ARM cycles,
                                 // dsp_steps is DSP ticks: neither joins onto MCU steps.)
 
-    // Reserved slots for the retired boot-indication injector in MCORE.
-    uint8_t  reserved_dsp_msg_config[35];
+    /* Reclaim eight reserved MCORE bytes next to the MCU stamp.
+     * The derived wake time is cleared on save and on restore. */
+    PeripheralClock peripherals;
+    uint8_t  reserved_dsp_msg_config[27];
     uint32_t reserved_dsp_msg_delay;
-
-    // per-offset access counters for the 256-byte MMIO window. Set
-    // env MMIOAUDIT=1 to enable. mad2_mmio_audit_dump() prints the table at end of
-    // a run — shows fall-through (unhandled) MMIO addresses touched during boot, so
-    // we can identify hardware signals we're not modeling.
-    // counters live at Dct3Machine.diag (10A-1); dumped by
-    // mad2_mmio_audit_dump().
 
     // DSP self-test responder (faithful organic boot, no verdict spike). The firmware
     // streams the DSP self-test request (records 19/20/21/22 + IMEI, then a [13,0]
@@ -279,16 +243,8 @@ struct Mad2 {
 
     // LCD framebuffer (DDRAM) + controller state — hw/display/display.h carries
     // the decode/render contract (held by value; geometry seeded by display_init).
-    // The harness-armed write-stream log below stays machine-side (diagnostic).
     DisplayState display;
-    // LCD write-stream log (diagnostic; armed by a harness, default OFF -> zero effect).
-    // Ring of raw port writes as seen by the bus: bits [7:0] = byte, bit 8 = data port
-    // (vs command port), bits [10:9] = bus write size (0=byte 1=half 2=word) so a
-    // firmware that writes wider than the port models is visible in the stream.
-#define LCDLOG_N 65536
-    uint8_t  lcdlog_on;
-    uint32_t lcdlog_w;          // total writes; ring index = w % LCDLOG_N
-    uint16_t lcdlog[LCDLOG_N];
+    RegisterPorts ports;
 
     // Backlight LEDs (GenIO outputs). LCD LEDs = McuGenIO 0x20020 bit3; keypad LEDs
     // = CTRL-I/O-3 0x20033 bit1. Observed (RAM still backs the registers for readback)
@@ -315,16 +271,10 @@ struct Mad2 {
     uint8_t  buzz_edges;
     uint16_t buzz_div_at_edge;
 
-    // --- Host PCM sink (HAL output channel) -----------------
-    // When set, every DSP codec DAC sample is delivered here as it is emitted:
-    // ch1 = earpiece DAC (McBSP/DXR 0x21), ch0 = the secondary channel
-    // (0x20). Source today = the C54x cosim fixed-rate held-DXR frame tap
-    // (src/dsp/c54x, the same stream DSP54_PCMCAP files); legacy PA20/PA21
-    // control writes are not samples. An HLE tone synth is a
-    // planned second producer. pcm_rate = the producer's sample rate estimate
-    // (Hz; cosim default 8000, DSP54_PCMRATE override). Bindings: boot_trace
-    // PCMSINK=1 demo counter; web/SDL audio = open. NULL = channel off (the
-    // producer-side taps stay zero-cost).
+    // Host PCM output. COBBA supplies one held earpiece sample at 8 kHz.
+    // The host routes channel 1 to the selected mixer or playback timeline.
+    // PA20/PA21 control writes never enter this stream. Optional capture
+    // records the routed sample before host buzzer mixing.
     void   (*pcm_sink)(struct Mad2* m, int ch, int16_t sample);
     double   pcm_rate;
     // Unified audio mixer (emu_audio.c): synthesizes the PWM buzzer into the SAME
@@ -384,18 +334,6 @@ struct Mad2 {
     // via pcm_rate; the codec DXR tap overrides pcm_rate when a real codec takes the sink.
     #define EMU_AUDIO_HZ 48000
 
-    // DSP COBBA tone-player registers (RAM shadow of the HPI mailbox window). The MCU
-    // writes the oscillator frequencies + amplitude here for the DSP to play; when there is
-    // no cosim DSP, the HLE DSP backend (dsp_hle_tone in dsp/dsp_tone.c) reads them and
-    // reports the tone for emu_audio to synthesize into the PCM stream.
-    // MODEL-INVARIANT: the HPI window base is fixed across DCT3 (`.cobba` = 0x100E0 on
-    // every profile), so these offsets are constants, not per-model. Freq regs are in
-    // QUARTER-Hz units (freq_Hz = reg >> 2); the tone is silent when amplitude (0x100B6)
-    // is 0. osc1 = DTMF column / plain beep, osc2 = DTMF row.
-    #define DCT3_TONE_OSC1 0x000100AEu   // reg 0x21 — osc1 freq (1/4 Hz)
-    #define DCT3_TONE_OSC2 0x000100B0u   // reg 0x22 — osc2 freq (1/4 Hz)
-    #define DCT3_TONE_AMP  0x000100B6u   // reg 0x25 — amplitude gate
-
     // --- dbgcon: EMULATOR-ONLY developer console -----------
     // A fake MMIO port block for diagnostic patches (NokiX overlays, injected test
     // code): bytes written here render on the HOST console at run time. Lives inside
@@ -436,8 +374,6 @@ struct Mad2 {
     // SIM detect/ATR/EF reads succeed and the SIM gate clears with no pokes.
     SimState sim;
 
-    // Stats (CCONT transaction + write-tracker counters live in ccont above).
-
     // --- Host PCM source (HAL input channel) --------------------------------
     #define DCT3_PCM_SOURCE_ABSENT (-1)
     // The native COBBA frame clock calls this once per codec sample.
@@ -477,7 +413,7 @@ static inline const struct DspOps* mad2_active_dsp(const Mad2* m) {
     return m->dsp_override ? m->dsp_override : (m->model ? m->model->dsp : 0);
 }
 
-// Matches dct3_io_read_fn / dct3_io_write_fn (ctx = Mad2*).
+// Matches dct3_io_read_fn / dct3_io_write_fn (ctx = Dct3Machine*).
 uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram_value);
 void     mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value);
 
@@ -489,47 +425,6 @@ void     mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t va
 int  dsp_mailbox_read (Mad2* m, uint32_t addr, int size, uint32_t ram_value, uint32_t* out, struct DspDriverState* drv);
 int  dsp_mailbox_write(Mad2* m, uint32_t addr, int size, uint32_t value, struct DspDriverState* drv);
 void dsp_mailbox_tick (Mad2* m, struct DspDriverState* drv);
-
-// DSP local-security 0x74/0x34 MSID reply override (src/dsp/hle/hle_compat.c).
-//
-// The MCU builds the m2d {70 13} MSID setup from a 4-byte seed (3310 v5.79: the word at
-// 0x3CFFFC, read via 0x2EA372 — the last word before the NVRAM partition) and the DSP
-// answers {74 34} with THIRTEEN bytes, which the MCU stores at [0x10EB38] and later
-// reports over MBUS as service command 0xB5 "Get MSID". Our HLE responder cannot derive
-// the real 13 bytes (that lives in the undumped SIML crypto ROM), so it echoes the 4-byte
-// seed zero-padded — and real service tools reject the result, because a genuine MSID
-// begins 0x81/0x82/0x83.
-//
-// So the reply is substituted, from two sources (DSPMSID=<hex> wins; otherwise the model
-// profile's pinned IdentitySpec.msid — see models/model.h). Every model now carries a pinned
-// MSID, so the seed echo is the fallback for a profile that omits one rather than the common
-// case; DSPMSID=echo forces it back on for an A/B. The gated 3310 boot DOES exercise this: the
-// firmware issues {70 13} ~1.46M steps in and rom6 answers {74 34} with the pinned bytes. It
-// is drift-free rather than unexercised — pinned and DSPMSID=echo both hash 395a267e… on
-// firmware/Factory Reset 3310 NR1 v5.79.fls. Fills `out[13]`; returns 1 when it supplied a
-// value, 0 to mean "echo the seed".
-int dsp_msid_override(const Mad2* m, uint8_t out[13]);
-
-// DSP ROM version digit for the local-security {74 C8} reply. OPT-IN via DSPROMVER —
-// see dsp_rom_version() for why answering this query is not safe to default on.
-// `dsp` is the resolved backend (10C-1): no device needed (env + identity only).
-int dsp_rom_version(const struct DspOps *dsp, uint8_t* out);
-
-// Live {74 34} MSID mint shared by the rom4/rom6 engines (hle_compat.c):
-// out = encode(seed, cobba, A8A9AA60), byte-identical to the 6110 + 5110
-// cosim responders. `cobba` is profile data (svc->sim.cobba_serial, resolved
-// per boot). Returns 1 on success, 0 when the codec TU is not linked
-// (callers keep their legacy path) or on bad args.
-int dsp_mint_34_msid(const uint8_t seed[4], const uint8_t cobba[4], uint8_t out[13]);
-
-// Shared {74 34} precedence for the rom4/rom6 engines (hle_compat.c):
-// DSPMSID=<hex> -> live mint (unless DSPMSID=echo/off/0) -> pinned override
-// -> legacy captured bytes. `sim` is the engine's DspSimPort, `captured` the
-// legacy fallback (may be NULL). Returns 1 with out[13] filled.
-struct DspSimPort;
-int dsp_resolve_34_msid(const struct DspSimPort* sim, const uint8_t seed[4],
-                        int seed_valid, const uint8_t captured[13],
-                        uint8_t out[13]);
 
 // GSM bridge remainder (src/dsp/mdi/mdi_gsm.c): owned state/reset plus the
 // DSP-radio responder, called from the live dsp_mailbox_tick path and
@@ -569,11 +464,7 @@ void ext_eeprom_save(Mad2* m, const char* path);
 
 static inline void mad2_advance_clock(Mad2 *m, uint32_t cycles)
 {
-    /* The core rebases its signed instruction clock at DCT3_EVENT_SLICE. */
-    uint32_t delta = cycles - m->rtc_last_cyc;
-    if (cycles < m->rtc_last_cyc)
-        delta += 0x20000000u;
-    m->rtc_mono += delta;
+    m->rtc_mono += dct3_elapsed_cycles(m->rtc_last_cyc, cycles);
     m->rtc_last_cyc = cycles;
 }
 
@@ -634,9 +525,5 @@ void mad2_record_heap_fail(Dct3Machine* mach, uint32_t lr);
 void mad2_render_postmortem(Dct3Machine* mach, uint32_t reason, uint32_t resume_pc,
                             uint32_t resume_cpsr, uint32_t lr_diag,
                             const char* source);
-
-// dump per-offset fall-through MMIO access counts.
-// Takes the owning machine (Phase 10A): diag lives in MachineDiag, not Mad2.
-void mad2_mmio_audit_dump(const Dct3Machine* mach);
 
 #endif // MAD2_H

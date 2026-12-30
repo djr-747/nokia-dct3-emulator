@@ -1,11 +1,11 @@
-/* dsp54_bridge_hpi: pure HPI window mapping predicates (dsp54 refactor
- * Unit 5, slice 1).  Extracted verbatim from mad2_dsp_c54x.c; the handler
- * bodies that consume them migrate in later slices. */
+/* Host port window, payload ownership and interrupt lines. */
 #ifndef DSP54_BRIDGE_HPI_H
 #define DSP54_BRIDGE_HPI_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "dsp/host/dsp_hpi.h"
+#include "dsp/host/dsp_mdi_trace.h"
 #include "dsp/mdi/mdi.h"
 
 struct Mad2;
@@ -18,13 +18,25 @@ struct Mad2;
 uint32_t dsp54_hpi_norm(struct Mad2* m, uint32_t addr);
 
 struct Dsp54BridgeCtx;
+struct DspIrq;
+void dsp54_hpi_after_grant(struct Dsp54BridgeCtx *bridge);
+const MdiCursorSnapshot *dsp54_ring_snapshot_current(const struct Dsp54BridgeCtx *bridge);
+void dsp54_hpi_trace(struct Dsp54BridgeCtx *bridge);
+bool dsp54_hpi_sample_rings(struct Dsp54BridgeCtx *bridge, bool required);
+void dsp54_hpi_service_hint(struct Dsp54BridgeCtx *bridge, const struct DspIrq *irq,
+                            uint64_t dsp_steps);
+
 /* DSPIF control-space decode ([0x30000] APIMODE/DSPINT doorbell).  Always a
  * side-effect-only consumer: the ordinary MAD2 MMIO write still proceeds
  * afterwards. The DSP must be running to accept HPINT. */
 void dsp54_hpi_dspif_doorbell(struct Dsp54BridgeCtx* c,
                               uint32_t addr, int size, uint32_t value);
 
+/* HPI backing for PA1/PA2 on devices without independent request
+ * registers. On ROM4/5/6 these words remain ordinary API memory. */
 enum {
+    DSP54_HPI_PA1 = 0x100a8u,
+    DSP54_HPI_PA2 = 0x100aau,
     COLD_UPLOAD_HEADER_FIRST = 0x100f6u,
     COLD_UPLOAD_BANK0_MAILBOX = 0x100feu,
     COLD_UPLOAD_BANK1_MAILBOX = 0x10100u,

@@ -1,8 +1,10 @@
 #include "harness/scenarios/gsm_mo_call_adapter.h"
 #include "harness/scenarios/gsm_mo_call_lifecycle.h"
+#include "harness/scenarios/gsm_p1_assignment.h"
 #include "mad2/cobba.h"
 
 #include "gsm/l2/gsm_ua.h"
+#include "gsm/radio/clocks.h"
 #include "gsm/l1/gsm_ul.h"
 
 #include <stddef.h>
@@ -114,25 +116,13 @@ enum {
     TX_PROV_SACCH = 0x46u,
 };
 
-static int tuple_valid(const CobbaRfP1Event *e)
-{
-    return e && e->assignment_valid && e->config_valid &&
-           e->assignment_generation && e->config_epoch && e->arfcn_valid &&
-           e->bsic_valid && e->channel_type_valid && e->tn_valid &&
-           e->subslot_valid && e->tsc_valid && e->arfcn && e->arfcn <= 1023u &&
-           e->bsic < 64u && e->channel_type < 16u && e->tn < 8u &&
-           e->subslot < 8u && e->tsc < 8u;
-}
-
 static int assignment_match(const GsmMoCallP1Adapter *a,
                             const CobbaRfP1Event *e)
 {
-    return a && e && a->assigned && tuple_valid(e) &&
-           e->assignment_generation == a->assignment_generation &&
-           e->config_epoch == a->config_epoch &&
-           e->arfcn == a->arfcn && e->bsic == a->bsic &&
-           e->channel_type == a->channel_type && e->tn == a->tn &&
-           e->subslot == a->subslot && e->tsc == a->tsc;
+    return a && a->assigned && gsm_p1_assignment_valid(e) &&
+           gsm_p1_assignment_matches(e, (GsmP1AssignmentId){
+               a->assignment_generation, a->config_epoch, a->arfcn, a->bsic,
+               a->channel_type, a->tn, a->subslot, a->tsc});
 }
 
 static int ul_valid(const GsmMoCallP1Adapter *a, const CobbaRfP1Event *e)
@@ -573,15 +563,13 @@ static int retry_ciphering(GsmMoCallP1Adapter *a)
 static int live_retry_fn(const GsmMoCallP1Adapter *a, uint32_t *fn)
 {
     uint64_t qs;
-    uint32_t ahead;
     if (!a->rf || a->retry_uplink_fn >= GSM_UA_FN_MODULUS ||
         a->rf->radio.acquisition.rpf <= 0)
         return 0;
     qs = a->rf->bts.clock.qs + a->rf->bts_phase_qs;
     *fn = (uint32_t)((qs / (unsigned)a->rf->radio.acquisition.rpf) %
                      GSM_UA_FN_MODULUS);
-    ahead = (*fn + GSM_UA_FN_MODULUS - a->retry_uplink_fn) % GSM_UA_FN_MODULUS;
-    return ahead && ahead < GSM_UA_FN_MODULUS / 2u;
+    return gsm_fn_strictly_after(*fn, a->retry_uplink_fn);
 }
 
 static int retry_response(GsmMoCallP1Adapter *a)
@@ -1106,7 +1094,7 @@ int gsm_mo_call_p1_service_event(GsmMoCallP1Adapter *a,
         if (!a->rach_seen || a->agch_seen) return 0;
         a->agch_seen = 1u; return 1;
     case COBBA_RF_P1_ASSIGNMENT:
-        if (!tuple_valid(e)) return 0;
+        if (!gsm_p1_assignment_valid(e)) return 0;
         if (!a->assigned && a->agch_seen && a->call.state == GSM_MO_CALL_READY &&
             e->assignment_generation > a->retired_assignment_generation) {
             a->assignment_generation=e->assignment_generation; a->config_epoch=e->config_epoch;

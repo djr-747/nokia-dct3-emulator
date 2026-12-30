@@ -30,28 +30,6 @@ struct FbusBridge {
     DspFbus wire;
 };
 
-static bool configure(FbusBridge *bridge)
-{
-    struct termios t;
-    if (tcgetattr(bridge->fd, &t))
-        return false;
-    bridge->saved = t;
-    cfmakeraw(&t);
-    t.c_iflag &= ~(IXON | IXOFF | IXANY);
-    t.c_cflag &= ~(CSIZE | PARENB | CSTOPB);
-#ifdef CRTSCTS
-    t.c_cflag &= ~CRTSCTS;
-#endif
-    t.c_cflag |= CLOCAL | CREAD | CS8;
-    t.c_cc[VMIN] = 0;
-    t.c_cc[VTIME] = 0;
-    if (cfsetispeed(&t, B115200) || cfsetospeed(&t, B115200) ||
-        tcsetattr(bridge->fd, TCSANOW, &t))
-        return false;
-    bridge->restore = true;
-    return true;
-}
-
 static bool open_bridge(FbusBridge *bridge, const char *port, bool pty)
 {
     char device[32], peer[32];
@@ -72,19 +50,13 @@ static bool open_bridge(FbusBridge *bridge, const char *port, bool pty)
         }
     }
     if (bridge->fd < 0) {
-        bridge->fd = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
-        if (bridge->fd < 0 || grantpt(bridge->fd) || unlockpt(bridge->fd))
-            return false;
-        name = ptsname(bridge->fd);
+        name = serial_port_pty(&bridge->fd, &bridge->slave);
         if (!name)
             return false;
-        /* Keep early TX available until a tool opens the slave. */
-        bridge->slave = open(name, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
-        if (bridge->slave < 0)
-            return false;
     }
-    if (!configure(bridge))
+    if (!serial_port_raw(bridge->fd, B115200, &bridge->saved))
         return false;
+    bridge->restore = true;
     fprintf(stderr, "[fbus-bridge] %s=%s 115200 8N1\n", port ? "port" : "peer", name);
     return true;
 }

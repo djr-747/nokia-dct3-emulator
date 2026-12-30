@@ -7,6 +7,7 @@
 #ifndef DCT3_HARNESS_PROVENANCE_H
 #define DCT3_HARNESS_PROVENANCE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "core/dct3_core.h"
@@ -28,6 +29,7 @@ typedef struct {
     uint64_t offset;
     uint64_t hold;
     int row, col, matrix;
+    int roller;
     int relative;
     int activated;
     GsmMixedLeg leg;
@@ -110,6 +112,7 @@ typedef struct {
 // stop-reason string (the caller assigns it to reason and breaks).
 const char *provenance_timeline_step(ProvenanceTimeline *tl,
                                      Dct3Machine *mach,
+                                     uint8_t *roller_phase,
                                      long steps,
                                      GsmMixedChain *chain,
                                      int chain_enabled,
@@ -120,9 +123,9 @@ const char *provenance_timeline_step(ProvenanceTimeline *tl,
                                      int (*lcd_envelope)(const Mad2 *mad2),
                                      int (*lcd_home_menu)(const Mad2 *mad2));
 
-// Reset the timeline cursors for a GUI warm reboot (parsed events kept;
-// relative deadlines re-anchor to the new coordinator leg).
-void provenance_timeline_warm_reset(ProvenanceTimeline *tl);
+// A new GUI machine releases held keys. Explicit retries and a fresh
+// mixed chain also start the input timeline again at its first event.
+void provenance_timeline_warm_reset(ProvenanceTimeline *tl, bool rewind);
 
 // REPLAY=1 fork-checkpoint configuration (REPLAY_AT/AFTER/RUNS/OUTDIR).
 typedef struct {
@@ -281,18 +284,12 @@ typedef struct {
 
 void provenance_verdict_report(const ProvenanceVerdictEvent *ev);
 
-// Byte-transparent console emitters (Phase-2 M): every ad-hoc console
-// print in the frontend and harness runners flows through these instead
-// of calling printf/fprintf/putchar/perror/fputs directly.  Each one
-// forwards to the same libc call on the same stream — no prefix,
-// timestamp, buffering, or stream change — so routed output is
-// byte-identical to the direct call it replaces.
+// Forward formatted frontend and runner output to stdout and stderr
+// without changing the prefix, timestamp or buffering.
 void provenance_out(const char *fmt, ...)
     __attribute__((format(printf, 1, 2)));
 void provenance_err(const char *fmt, ...)
     __attribute__((format(printf, 1, 2)));
-void provenance_err_write(const char *s);
-void provenance_perror(const char *s);
 
 #ifdef __cplusplus
 }

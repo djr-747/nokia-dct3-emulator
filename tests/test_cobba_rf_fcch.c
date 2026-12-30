@@ -3,43 +3,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-
-/* TMPDIR-aware tmpfile replacement: same repo idiom as dsp54_test_tmpfile
- * in tests/dsp54_bridge_test_common.h. Bare tmpfile() pins /tmp, where
- * quota (EDQUOT) silently shortens captures into content-mismatch failures.
- * Try $TMPDIR, then worktree-local tmp/, then /tmp. */
-static FILE *fcch_tmpfile(void)
-{
-    static const char *const fixed_dirs[] = { "tmp", "/tmp" };
-    const char *tmpdir = getenv("TMPDIR");
-    char path[1024];
-    unsigned i;
-    int fd = -1;
-
-    if (tmpdir && *tmpdir &&
-        snprintf(path, sizeof path, "%s/fcch-XXXXXX",
-                 tmpdir) < (int)sizeof path)
-        fd = mkstemp(path);
-    for (i = 0u; fd < 0 && i < sizeof fixed_dirs / sizeof fixed_dirs[0]; ++i) {
-        if (snprintf(path, sizeof path, "%s/fcch-XXXXXX",
-                     fixed_dirs[i]) < (int)sizeof path)
-            fd = mkstemp(path);
-    }
-    if (fd < 0)
-        return NULL;
-    if (unlink(path) != 0) {
-        close(fd);
-        return NULL;
-    }
-    {
-        FILE *f = fdopen(fd, "w+");
-        if (!f)
-            close(fd);
-        return f;
-    }
-}
-
 #include "hw/cobba/cobba.h"
 #include "hw/cobba/cobba_rf_fcch.h"
 
@@ -66,67 +29,50 @@ static CobbaRfSampleResult sample_make(uint64_t qs, char lane,
     return sample;
 }
 
-static void test_eligibility_first_failure_reasons(void)
+static void test_physical_sample_eligibility(void)
 {
-    CobbaRfSampleResult sample = sample_make(100u, 'I', 1000, 1u, 3u, 4u);
-
-    assert(cobba_rf_fcch_sample_eligibility_reason(&sample) ==
-           COBBA_RF_FCCH_ELIGIBILITY_NONE);
-    assert(strcmp(cobba_rf_fcch_eligibility_reason_name(
-                      COBBA_RF_FCCH_ELIGIBILITY_NONE), "none") == 0);
-
-    sample.status = COBBA_RF_SAMPLE_STATUS_FIFO;
-    sample.status |= COBBA_RF_SAMPLE_STATUS_RX_CLOSED;
-    assert(cobba_rf_fcch_sample_eligibility_reason(&sample) ==
-           COBBA_RF_FCCH_ELIGIBILITY_PROVENANCE);
-    sample.status = COBBA_RF_SAMPLE_STATUS_PROVENANCE |
-                    COBBA_RF_SAMPLE_STATUS_RX_CLOSED;
-    assert(cobba_rf_fcch_sample_eligibility_reason(&sample) ==
-           COBBA_RF_FCCH_ELIGIBILITY_RX_CLOSED);
-
-    sample.status = COBBA_RF_SAMPLE_STATUS_PROVENANCE |
-                    COBBA_RF_SAMPLE_STATUS_UNDERRUN;
-    assert(cobba_rf_fcch_sample_eligibility_reason(&sample) ==
-           COBBA_RF_FCCH_ELIGIBILITY_UNDERRUN);
-
-    sample.status = COBBA_RF_SAMPLE_STATUS_PROVENANCE |
-                    COBBA_RF_SAMPLE_STATUS_DIAGNOSTIC;
+    const CobbaRfSampleResult good = sample_make(100u, 'I', 1000, 1u, 3u, 4u);
+    const unsigned bad[] = {
+        COBBA_RF_SAMPLE_STATUS_RX_CLOSED, COBBA_RF_SAMPLE_STATUS_UNDERRUN,
+        COBBA_RF_SAMPLE_STATUS_DIAGNOSTIC, COBBA_RF_SAMPLE_STATUS_FIFO_DROP,
+        COBBA_RF_SAMPLE_STATUS_SOURCE_GAP
+    };
+    assert(!cobba_rf_fcch_sample_eligible(NULL));
+    assert(cobba_rf_fcch_sample_eligible(&good));
+    CobbaRfSampleResult sample = good;
+    sample.status &= ~COBBA_RF_SAMPLE_STATUS_PROVENANCE;
+    assert(!cobba_rf_fcch_sample_eligible(&sample));
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        sample = good;
+        sample.status |= bad[i];
+        assert(!cobba_rf_fcch_sample_eligible(&sample));
+    }
+    sample = good;
     sample.source = COBBA_RF_SAMPLE_SOURCE_DIAGNOSTIC;
-    assert(cobba_rf_fcch_sample_eligibility_reason(&sample) ==
-           COBBA_RF_FCCH_ELIGIBILITY_DIAGNOSTIC_OR_DIRECT);
-    sample.status = COBBA_RF_SAMPLE_STATUS_PROVENANCE |
-                    COBBA_RF_SAMPLE_STATUS_DIRECT;
+    assert(!cobba_rf_fcch_sample_eligible(&sample));
     sample.source = COBBA_RF_SAMPLE_SOURCE_DIRECT;
-    assert(cobba_rf_fcch_sample_eligibility_reason(&sample) ==
-           COBBA_RF_FCCH_ELIGIBILITY_DIAGNOSTIC_OR_DIRECT);
-
-    sample = sample_make(100u, 'I', 1000, 1u, 3u, 4u);
-    sample.status |= COBBA_RF_SAMPLE_STATUS_FIFO_DROP;
-    assert(cobba_rf_fcch_sample_eligibility_reason(&sample) ==
-           COBBA_RF_FCCH_ELIGIBILITY_DROP_OR_GAP);
-
-    sample = sample_make(UINT64_MAX, 'I', 1000, 1u, 3u, 4u);
-    assert(cobba_rf_fcch_sample_eligibility_reason(&sample) ==
-           COBBA_RF_FCCH_ELIGIBILITY_MISSING_QS);
-    sample = sample_make(0u, 'I', 1000, 1u, 3u, 4u);
+    assert(!cobba_rf_fcch_sample_eligible(&sample));
+    sample.source = COBBA_RF_SAMPLE_SOURCE_UNKNOWN;
+    assert(!cobba_rf_fcch_sample_eligible(&sample));
+    sample.source = COBBA_RF_SAMPLE_SOURCE_CAPTURE;
+    sample.status = COBBA_RF_SAMPLE_STATUS_CAPTURE | COBBA_RF_SAMPLE_STATUS_PROVENANCE;
+    sample.lane = 'Q';
+    assert(cobba_rf_fcch_sample_eligible(&sample));
+    sample.source_qs = UINT64_MAX;
+    assert(!cobba_rf_fcch_sample_eligible(&sample));
+    sample.source_qs = 0;
+    assert(cobba_rf_fcch_sample_eligible(&sample));
     sample.burst = 'P';
-    assert(cobba_rf_fcch_sample_eligibility_reason(&sample) ==
-           COBBA_RF_FCCH_ELIGIBILITY_MISSING_QS);
-
-    sample = sample_make(100u, 'I', 1000, 1u, 3u, 4u);
-    sample.source_arfcn = 1024u;
-    assert(cobba_rf_fcch_sample_eligibility_reason(&sample) ==
-           COBBA_RF_FCCH_ELIGIBILITY_INVALID_ARFCN);
+    assert(!cobba_rf_fcch_sample_eligible(&sample));
+    sample = good;
     sample.source_arfcn = 2u;
-    assert(cobba_rf_fcch_sample_eligibility_reason(&sample) ==
-           COBBA_RF_FCCH_ELIGIBILITY_INVALID_ARFCN);
-
-    sample.source_arfcn = 1u;
+    assert(!cobba_rf_fcch_sample_eligible(&sample));
+    sample.source_arfcn = sample.arfcn = 1024u;
+    assert(!cobba_rf_fcch_sample_eligible(&sample));
+    sample.source_arfcn = sample.arfcn = 1023u;
+    assert(cobba_rf_fcch_sample_eligible(&sample));
     sample.lane = 'X';
-    assert(cobba_rf_fcch_sample_eligibility_reason(&sample) ==
-           COBBA_RF_FCCH_ELIGIBILITY_NON_IQ);
-    assert(strcmp(cobba_rf_fcch_eligibility_reason_name(
-                      COBBA_RF_FCCH_ELIGIBILITY_NON_IQ), "non-iq") == 0);
+    assert(!cobba_rf_fcch_sample_eligible(&sample));
 }
 
 static int physical_span_covers(const CobbaRadioAcquisition *acquisition,
@@ -203,11 +149,10 @@ static void test_physical_consumption_contiguous_coverage(void)
                                  13u, 42u));
 }
 
-static void feed_fcch_continuous_at(
+static void feed_fcch_continuous(
     CobbaRadioAcquisition *acquisition, uint64_t start_qs, uint16_t arfcn,
     uint32_t block, uint32_t epoch, uint32_t dropped,
-    unsigned pair_count, unsigned phase_base,
-    const CobbaRfFcchTraceCoordinate *coordinate)
+    unsigned pair_count, unsigned phase_base)
 {
     static const int16_t cosine[16] = {
         1000, 923, 707, 383, 0, -383, -707, -923,
@@ -228,121 +173,34 @@ static void feed_fcch_continuous_at(
             block + (2u * k + 1u) / 32u, epoch);
         i.fifo_dropped = dropped;
         q.fifo_dropped = dropped;
-        if (coordinate) {
-            CobbaRfFcchTraceCoordinate i_coordinate = *coordinate;
-            CobbaRfFcchTraceCoordinate q_coordinate = *coordinate;
-            i_coordinate.air_qs = i.source_qs;
-            q_coordinate.air_qs = q.source_qs;
-            cobba_rf_fcch_feed_at(acquisition, &i, epoch, block,
-                                  &i_coordinate);
-            cobba_rf_fcch_feed_at(acquisition, &q, epoch, block,
-                                  &q_coordinate);
-        } else {
-            cobba_rf_fcch_feed(acquisition, &i, epoch, block);
-            cobba_rf_fcch_feed(acquisition, &q, epoch, block);
-        }
+        cobba_rf_fcch_feed(acquisition, &i, epoch, block);
+        cobba_rf_fcch_feed(acquisition, &q, epoch, block);
     }
-}
-
-static void feed_fcch_at(
-    CobbaRadioAcquisition *acquisition, uint64_t start_qs, uint16_t arfcn,
-    uint32_t block, uint32_t epoch, uint32_t dropped,
-    const CobbaRfFcchTraceCoordinate *coordinate)
-{
-    feed_fcch_continuous_at(acquisition, start_qs, arfcn, block, epoch,
-                            dropped, 65u, 0u, coordinate);
 }
 
 static void feed_fcch(CobbaRadioAcquisition *acquisition,
                       uint64_t start_qs, uint16_t arfcn,
                       uint32_t block, uint32_t epoch, uint32_t dropped)
 {
-    feed_fcch_at(acquisition, start_qs, arfcn, block, epoch, dropped, NULL);
+    feed_fcch_continuous(acquisition, start_qs, arfcn, block, epoch, dropped, 65u, 0u);
 }
 
-static void test_acquisition_reset_trace_coordinate(void)
+static void test_acquisition_reset_retires_candidate(void)
 {
-    CobbaRadioAcquisition acquisition;
-    CobbaRfFcchTraceCoordinate initial = {
-        .host_cycle = 100u,
-        .mono_cycles = 99u,
-        .dsp_steps = 12u,
-        .air_qs = 900u,
-    };
-    CobbaRfFcchTraceCoordinate reset = {
-        .host_cycle = 950u,
-        .mono_cycles = 949u,
-        .dsp_steps = 123u,
-        .air_qs = 5000u,
-    };
-    FILE *capture;
-    int saved_stderr;
-    char line[2048];
-    int saw_reset = 0;
-    int saw_candidate = 0;
-    CobbaRfFcchTraceCoordinate candidate = {
-        .host_cycle = 960u,
-        .mono_cycles = 959u,
-        .dsp_steps = 124u,
-        .air_qs = 0u,
-    };
-
-    memset(&acquisition, 0, sizeof acquisition);
-    acquisition.rpf = 5000;
-    assert(setenv("DSP54_PRIVATE_OBS", "1", 1) == 0);
-    assert(setenv("DSP54_FCCH_PHASE_TRACE", "1", 1) == 0);
-    assert(setenv("DSP54_FCCH_PHASE_TRACE_AFTER", "900", 1) == 0);
-    assert(setenv("DSP54_FCCH_PHASE_TRACE_UNTIL", "1000", 1) == 0);
-    assert(setenv("DSP54_FCCH_PHASE_TRACE_MAX", "32", 1) == 0);
-
-    capture = fcch_tmpfile();
-    saved_stderr = capture ? dup(fileno(stderr)) : -1;
-    assert(capture != NULL);
-    assert(saved_stderr >= 0);
-    assert(dup2(fileno(capture), fileno(stderr)) >= 0);
-
-    /* The first reset is outside the late host window and must not emit. */
-    cobba_rf_fcch_reset_at(&acquisition, &initial);
-    assert(acquisition.fcch_reset_generation == 1u);
+    CobbaRadioAcquisition acquisition = { .rpf = 5000 };
+    cobba_rf_fcch_reset(&acquisition);
     feed_fcch(&acquisition, 1000u, 1u, 7u, 2u, 0u);
-    assert(acquisition.fcch_signal.candidate_valid);
     assert(acquisition.fcch_reset_generation == 1u);
+    assert(acquisition.fcch_signal.candidate_valid);
 
-    /* The trace carries the live reset coordinate and the candidate identity
-     * before the state is cleared; reset semantics remain a full retirement. */
-    cobba_rf_fcch_reset_at(&acquisition, &reset);
+    cobba_rf_fcch_reset(&acquisition);
     assert(acquisition.fcch_reset_generation == 2u);
     assert(!acquisition.fcch_signal.candidate_valid);
     assert(!acquisition.fcch_signal.anchor_valid);
     assert(cobba_rf_fcch_stream_epoch(&acquisition) == 2u);
-    feed_fcch_at(&acquisition, 2000u, 1u, 7u, 2u, 0u, &candidate);
-    assert(acquisition.fcch_reset_generation == 2u);
-    fflush(stderr);
-    assert(dup2(saved_stderr, fileno(stderr)) >= 0);
-    close(saved_stderr);
-    rewind(capture);
-    while (fgets(line, sizeof line, capture) != NULL) {
-        if (strstr(line, "event=detector-reset host=950") &&
-            strstr(line, "mono=949 dsp=123 qs=1000 window=5000") &&
-            strstr(line, "owner=1 counter=1 stream=1 arfcn=0001") &&
-            strstr(line, "valid=1 physical=1 disposition=none failure=none reason=acquisition-reset"))
-            saw_reset = 1;
-        if (strstr(line, "event=candidate host=960") &&
-            strstr(line, "mono=959 dsp=124 qs=2000 window=2129") &&
-            strstr(line, "owner=2 counter=2 stream=2 arfcn=0001") &&
-            strstr(line, "valid=1 physical=1 disposition=none failure=none reason=detector-candidate"))
-            saw_candidate = 1;
-    }
-    fclose(capture);
-    unsetenv("DSP54_PRIVATE_OBS");
-    unsetenv("DSP54_FCCH_PHASE_TRACE");
-    unsetenv("DSP54_FCCH_PHASE_TRACE_AFTER");
-    unsetenv("DSP54_FCCH_PHASE_TRACE_UNTIL");
-    unsetenv("DSP54_FCCH_PHASE_TRACE_MAX");
-
-    assert(saw_reset);
-    assert(saw_candidate);
+    feed_fcch(&acquisition, 2000u, 1u, 7u, 2u, 0u);
     assert(acquisition.fcch_signal.candidate_valid);
+    assert(acquisition.fcch_signal.candidate_qs == 2000u);
     assert(!acquisition.fcch_signal.anchor_valid);
     assert(cobba_rf_fcch_stream_epoch(&acquisition) == 2u);
 }
@@ -357,7 +215,7 @@ static void test_hidden_physical_block_feeds_once(void)
         samples[i] = sample_make(1000u + i, (i & 1u) ? 'Q' : 'I',
                                  (int16_t)(i * 17u), 23u, 4u, 8u);
     assert(cobba_rf_fcch_feed_hidden_block(
-        &acquisition, samples, 32u, 8u, 4u, NULL));
+        &acquisition, samples, 32u, 8u, 4u));
     assert(acquisition.fcch_signal.last_sample_valid);
     assert(acquisition.fcch_signal.last_sample_qs == 1031u);
     assert(acquisition.fcch_signal.hidden_feed_mask == UINT32_MAX);
@@ -372,7 +230,7 @@ static void test_hidden_physical_block_feeds_once(void)
     cobba_rf_fcch_feed(&acquisition, &samples[31], 8u, 4u);
     assert(acquisition.fcch_signal.hidden_feed_mask == 0u);
     assert(!cobba_rf_fcch_feed_hidden_block(
-        &acquisition, samples, 32u, 8u, 4u, NULL));
+        &acquisition, samples, 32u, 8u, 4u));
 }
 
 static void test_hidden_discard_requires_exact_identity(void)
@@ -385,7 +243,7 @@ static void test_hidden_discard_requires_exact_identity(void)
         samples[i] = sample_make(2000u + i, (i & 1u) ? 'Q' : 'I',
                                  (int16_t)(i * 13u), 7u, 20u, 9u);
     assert(cobba_rf_fcch_feed_hidden_block(
-        &acquisition, samples, 32u, 9u, 20u, NULL));
+        &acquisition, samples, 32u, 9u, 20u));
     assert(!cobba_rf_fcch_retire_hidden_block(
         &acquisition, 2000u, 32u, 9u, 21u, signal->owner_epoch,
         signal->counter_epoch, 7u, COBBA_RF_FCCH_PHYSICAL_SOURCE_FIFO));
@@ -399,7 +257,7 @@ static void test_hidden_discard_requires_exact_identity(void)
         samples[i] = sample_make(2032u + i, (i & 1u) ? 'Q' : 'I',
                                  (int16_t)(i * 11u), 7u, 21u, 9u);
     assert(cobba_rf_fcch_feed_hidden_block(
-        &acquisition, samples, 32u, 9u, 21u, NULL));
+        &acquisition, samples, 32u, 9u, 21u));
     assert(signal->hidden_feed_first_qs == 2032u);
     assert(signal->hidden_feed_mask == UINT32_MAX);
 }
@@ -412,7 +270,7 @@ static void test_fcch_reset_generation_wraps_nonzero(void)
     acquisition.fcch_reset_generation = UINT64_MAX;
     cobba_rf_fcch_reset(&acquisition);
     assert(acquisition.fcch_reset_generation == 1u);
-    cobba_rf_fcch_tune_reset_at(&acquisition, NULL);
+    gsm_radio_fcch_tune_reset(&acquisition);
     assert(acquisition.fcch_reset_generation == 2u);
 }
 
@@ -543,8 +401,8 @@ static void test_one_observation_per_tone_episode(void)
     for (unsigned window = 0u; window < 4u; ++window) {
         uint64_t start_qs = 7445000u + 130u * window;
         uint32_t block = 52088u + 4u * window;
-        feed_fcch_continuous_at(&acquisition, start_qs, 1u, block, 2u, 0u,
-                                65u, 65u * window, NULL);
+        feed_fcch_continuous(&acquisition, start_qs, 1u, block, 2u, 0u,
+                                65u, 65u * window);
         assert(acquisition.fcch_signal.candidate_valid);
         assert(!acquisition.fcch_signal.anchor_valid);
         assert(acquisition.fcch_signal.candidate_qs == 7445000u);
@@ -843,7 +701,6 @@ static void test_tune_holdover_and_multi_period_projection(void)
     CobbaRfPhaseProjection projection;
     CobbaRfFcchPhaseQueryFailure failure;
     CobbaRfSampleResult sample;
-    CobbaRfFcchTraceCoordinate coordinate = { 0 };
     uint64_t emit_qs = 0u;
     uint32_t phase_qs = 0u;
     int bts_on = 1;
@@ -854,7 +711,7 @@ static void test_tune_holdover_and_multi_period_projection(void)
     reset_generation = acquisition.fcch_reset_generation;
     assert(reset_generation != 0u);
     old_stream = cobba_rf_fcch_stream_epoch(&acquisition);
-    cobba_rf_fcch_tune_reset_at(&acquisition, &coordinate);
+    gsm_radio_fcch_tune_reset(&acquisition);
     assert(acquisition.fcch_reset_generation == reset_generation + 1u);
     assert(!acquisition.fcch_signal.anchor_valid);
     assert(!acquisition.fcch_signal.candidate_valid);
@@ -907,7 +764,7 @@ static void test_tune_holdover_and_multi_period_projection(void)
 
     /* Retuning the active acquisition again does not destroy the same
      * physical lattice; rolling multiple measured periods remains valid. */
-    cobba_rf_fcch_tune_reset_at(&radio.acquisition, &coordinate);
+    gsm_radio_fcch_tune_reset(&radio.acquisition);
     assert(radio.acquisition.fcch_reset_generation == reset_generation + 2u);
     owner.radio = &radio;
     assert(!cobba_rf_fcch_phase_query(&owner, 204706u, 1u, &anchor,
@@ -930,10 +787,9 @@ static void test_holdover_source_type_switch(void)
 {
     CobbaRadioAcquisition acquisition;
     CobbaRfSampleResult sample;
-    CobbaRfFcchTraceCoordinate coordinate = { 0 };
 
     establish_anchor_at(&acquisition, 4706u, 1u, 16u);
-    cobba_rf_fcch_tune_reset_at(&acquisition, &coordinate);
+    gsm_radio_fcch_tune_reset(&acquisition);
     sample = sample_make(60000u, 'I', 1000, 1u, 2000u, 16u);
     sample.source = COBBA_RF_SAMPLE_SOURCE_CAPTURE;
     sample.status = COBBA_RF_SAMPLE_STATUS_PROVENANCE |
@@ -947,10 +803,9 @@ static void test_holdover_source_type_switch(void)
 static void test_holdover_survives_isolated_conflict(void)
 {
     CobbaRadioAcquisition acquisition;
-    CobbaRfFcchTraceCoordinate coordinate = { 0 };
 
     establish_anchor_at(&acquisition, 4706u, 1u, 17u);
-    cobba_rf_fcch_tune_reset_at(&acquisition, &coordinate);
+    gsm_radio_fcch_tune_reset(&acquisition);
     feed_fcch(&acquisition, 100000u, 1u, 4000u, 17u, 0u);
     assert(!acquisition.fcch_signal.anchor_valid);
     assert(acquisition.fcch_signal.holdover_valid);
@@ -974,11 +829,10 @@ static void test_holdover_invalidation_boundaries(void)
 {
     CobbaRadioAcquisition acquisition;
     CobbaRfSampleResult sample;
-    CobbaRfFcchTraceCoordinate coordinate = { 0 };
 
     /* A physical source rebind retires holdover immediately. */
     establish_anchor_at(&acquisition, 4706u, 1u, 10u);
-    cobba_rf_fcch_tune_reset_at(&acquisition, &coordinate);
+    gsm_radio_fcch_tune_reset(&acquisition);
     sample = sample_make(60000u, 'I', 1000, 2u, 2000u, 10u);
     cobba_rf_fcch_feed(&acquisition, &sample, 10u, 2000u);
     assert(!acquisition.fcch_signal.holdover_valid);
@@ -986,7 +840,7 @@ static void test_holdover_invalidation_boundaries(void)
     /* A source-coordinate rollback is equally authoritative, even when the
      * ARFCN and FIFO source type still match. */
     establish_anchor_at(&acquisition, 4706u, 1u, 11u);
-    cobba_rf_fcch_tune_reset_at(&acquisition, &coordinate);
+    gsm_radio_fcch_tune_reset(&acquisition);
     sample = sample_make(50000u, 'I', 1000, 1u, 2000u, 11u);
     cobba_rf_fcch_feed(&acquisition, &sample, 11u, 2000u);
     assert(!acquisition.fcch_signal.holdover_valid);
@@ -994,7 +848,7 @@ static void test_holdover_invalidation_boundaries(void)
     /* A single conflicting interval is insufficient to replace the cached
      * lattice.  The second matching edge below confirms the new period. */
     establish_anchor_at(&acquisition, 4706u, 1u, 12u);
-    cobba_rf_fcch_tune_reset_at(&acquisition, &coordinate);
+    gsm_radio_fcch_tune_reset(&acquisition);
     feed_fcch(&acquisition, 109706u, 1u, 4303u, 12u, 0u);
     assert(!acquisition.fcch_signal.anchor_valid);
     assert(acquisition.fcch_signal.holdover_valid);
@@ -1011,7 +865,7 @@ static void test_holdover_invalidation_boundaries(void)
     /* Only the explicit global/source reset retires the held record without
      * needing a new physical sample. */
     establish_anchor_at(&acquisition, 4706u, 1u, 13u);
-    cobba_rf_fcch_tune_reset_at(&acquisition, &coordinate);
+    gsm_radio_fcch_tune_reset(&acquisition);
     assert(acquisition.fcch_signal.holdover_valid);
     cobba_rf_fcch_reset(&acquisition);
     assert(!acquisition.fcch_signal.holdover_valid);
@@ -1019,11 +873,11 @@ static void test_holdover_invalidation_boundaries(void)
     /* Epoch wrap cannot preserve evidence under a reused identity. */
     establish_anchor_at(&acquisition, 4706u, 1u, 14u);
     acquisition.fcch_signal.owner_epoch = UINT64_MAX;
-    cobba_rf_fcch_tune_reset_at(&acquisition, &coordinate);
+    gsm_radio_fcch_tune_reset(&acquisition);
     assert(!acquisition.fcch_signal.holdover_valid);
     establish_anchor_at(&acquisition, 4706u, 1u, 15u);
     acquisition.fcch_signal.counter_epoch = UINT32_MAX;
-    cobba_rf_fcch_tune_reset_at(&acquisition, &coordinate);
+    gsm_radio_fcch_tune_reset(&acquisition);
     assert(!acquisition.fcch_signal.holdover_valid);
 }
 
@@ -1047,7 +901,7 @@ static void test_holdover_producer_validation(void)
     uint64_t clock_before;
 
     establish_anchor(&acquisition);
-    cobba_rf_fcch_tune_reset_at(&acquisition, NULL);
+    gsm_radio_fcch_tune_reset(&acquisition);
     owner_epoch = acquisition.fcch_signal.owner_epoch;
     counter_epoch = acquisition.fcch_signal.counter_epoch;
 
@@ -1090,7 +944,7 @@ static void test_holdover_producer_validation(void)
             COBBA_RF_FCCH_PHYSICAL_SOURCE_FIFO;
 
         establish_anchor(&wrong);
-        cobba_rf_fcch_tune_reset_at(&wrong, NULL);
+        gsm_radio_fcch_tune_reset(&wrong);
         wrong_owner = wrong.fcch_signal.owner_epoch;
         wrong_counter = wrong.fcch_signal.counter_epoch;
         source_qs = wrong.fcch_signal.holdover_last_source_qs + 32u;
@@ -1315,14 +1169,14 @@ static void test_phase_query_failure_reason_table(void)
             cobba_rf_fcch_reset(&radio.acquisition);
             break;
         case CASE_EPOCH:
-            cobba_rf_fcch_tune_reset_at(&radio.acquisition, NULL);
+            gsm_radio_fcch_tune_reset(&radio.acquisition);
             break;
         case CASE_ARFCN:
             request_arfcn = 2u;
             break;
         case CASE_SOURCE_FLOOR:
         case CASE_PERIOD:
-            cobba_rf_fcch_tune_reset_at(&radio.acquisition, NULL);
+            gsm_radio_fcch_tune_reset(&radio.acquisition);
             {
                 CobbaRfSampleResult sample =
                     sample_make(60000u, 'I', 1000, 1u, 9u, 2000u);
@@ -1364,11 +1218,11 @@ static void test_phase_query_failure_reason_table(void)
 
 int main(void)
 {
-    test_acquisition_reset_trace_coordinate();
+    test_acquisition_reset_retires_candidate();
     test_hidden_physical_block_feeds_once();
     test_hidden_discard_requires_exact_identity();
     test_fcch_reset_generation_wraps_nonzero();
-    test_eligibility_first_failure_reasons();
+    test_physical_sample_eligibility();
     test_physical_consumption_contiguous_coverage();
     test_production_anchor_and_lattice();
     test_one_observation_per_tone_episode();

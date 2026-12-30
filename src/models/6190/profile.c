@@ -41,7 +41,7 @@ const ModelProfile model_6190 = {
         .io_data = 0x2B, .io_cmd = 0x2C,
     },
     .keypad = {
-        .power_special_cols = 0x02,
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,   // Family-A layout on the serial-bus scan HW (== 6110)
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
@@ -64,7 +64,7 @@ const ModelProfile model_6190 = {
         .charger_circuit = DCT3_CHARGER_CHAPS_GENOUT,
         .pack = DCT3_BATTERY_PACK_BLS2_900,
     },
-    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX,
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
     .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,

@@ -47,10 +47,6 @@ static FILE *upload_trace_tmpfile(void)
 int main(void)
 {
     static const char expected[] =
-        "[dsp54] HPI write FIRST-TOUCH word 0x123 (mcu 0x10000) = 0xABCD @dsp_steps=12k\n"
-        "[dsp54] CMDLOG #3 MDISND_TAIL word 0x52 (mcu 0x100A4) = 0x0042 @dsp_steps=45k\n"
-        "[dsp54] HDRLOG #4 reply=0xAAAA @7k hdr[7B..7F]=0001 0002 0003 0004 0005 | low: 100=0010 126=0011 500=0012 580=0013 700=0014 | run: 926=0020 D00=0021 D80=0022 F00=0023\n"
-        "[dsp54] HOMELOG: MCU->home k=0x500 (DSP 0x0D00) = 0x1111 @dsp_steps=8k\n"
         "[dsp54] CELLWATCH-MCU [0x0812] <- 0x3333 mcu_pc=0x123456 @10k\n";
     Dsp54UploadTraceEvent event = {0};
     FILE *capture = upload_trace_tmpfile();
@@ -64,45 +60,15 @@ int main(void)
     assert(fflush(stderr) == 0);
     assert(dup2(fileno(capture), STDERR_FILENO) >= 0);
 
-    event.kind = DSP54_UPLOAD_TRACE_FIRST_TOUCH;
-    event.dsp_steps = 12000u;
-    event.word_index = 0x123u;
-    event.addr = 0x10000u;
-    event.value = 0xABCDu;
-    dsp54_upload_trace_emit(&event);
+    assert(setenv("DSP54_CELLWATCH", "0812:0x813", 1) == 0);
+    assert(dsp54_upload_trace_requested());
+    assert(!dsp54_upload_trace_take(0x811u));
+    assert(!dsp54_upload_trace_take(0x814u));
+    assert(dsp54_upload_trace_take(0x812u));
+    for (unsigned i = 1; i < 200000u; ++i)
+        assert(dsp54_upload_trace_take(0x813u));
+    assert(!dsp54_upload_trace_take(0x812u));
 
-    memset(&event, 0, sizeof event);
-    event.kind = DSP54_UPLOAD_TRACE_CMDLOG;
-    event.dsp_steps = 45000u;
-    event.ordinal = 3u;
-    event.word_index = 0x52u;
-    event.addr = 0x100A4u;
-    event.value = 0x0042u;
-    dsp54_upload_trace_emit(&event);
-
-    memset(&event, 0, sizeof event);
-    event.kind = DSP54_UPLOAD_TRACE_HDRLOG;
-    event.dsp_steps = 7000u;
-    event.ordinal = 4u;
-    event.value = 0xAAAAu;
-    event.trigger_reply = 1u;
-    for (unsigned i = 0; i < DSP54_UPLOAD_TRACE_HEADER_WORDS; ++i)
-        event.header[i] = (uint16_t)(i + 1u);
-    for (unsigned i = 0; i < DSP54_UPLOAD_TRACE_LOW_WORDS; ++i)
-        event.low[i] = (uint16_t)(0x10u + i);
-    for (unsigned i = 0; i < DSP54_UPLOAD_TRACE_RUN_WORDS; ++i)
-        event.run[i] = (uint16_t)(0x20u + i);
-    dsp54_upload_trace_emit(&event);
-
-    memset(&event, 0, sizeof event);
-    event.kind = DSP54_UPLOAD_TRACE_HOMELOG;
-    event.dsp_steps = 8000u;
-    event.word_index = 0x500u;
-    event.value = 0x1111u;
-    dsp54_upload_trace_emit(&event);
-
-    memset(&event, 0, sizeof event);
-    event.kind = DSP54_UPLOAD_TRACE_CELLWATCH;
     event.dsp_steps = 10000u;
     event.word_index = 0x812u;
     event.value = 0x3333u;
@@ -114,11 +80,11 @@ int main(void)
     close(saved_stderr);
 
     assert(fseek(capture, 0, SEEK_SET) == 0);
-    length = fread(actual, 1u, sizeof actual - 1u, capture);
+    length = fread(actual, 1u, sizeof actual, capture);
+    assert(length == sizeof expected - 1u);
     actual[length] = '\0';
     assert(ferror(capture) == 0);
     fclose(capture);
-    assert(length == sizeof expected - 1u);
     assert(memcmp(actual, expected, sizeof expected - 1u) == 0);
 
     puts("test_dsp54_upload_trace: OK");

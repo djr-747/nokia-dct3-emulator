@@ -159,6 +159,7 @@ void ext_eeprom_write(Mad2 *m, uint8_t off, uint8_t v)
     case EE_PROTECTED: i2c_log("[i2c] NACK data WC\n"); break;
     case EE_DISCARD: i2c_log("[i2c] STOP page discarded\n"); break;
     case EE_PROGRAM:
+        peripheral_schedule(&m->peripherals, s->program.deadline);
         i2c_log("[i2c] STOP\n[i2c] program page=%04X mask=%016llX cycle=%llu\n",
                 s->program.base, (unsigned long long)s->program.valid, (unsigned long long)m->rtc_mono);
         break;

@@ -403,12 +403,7 @@ static void gui_draw_diagnostics(const GuiHandsetFrame *frame, long long step,
     }
 
     if (halt_reason && *halt_reason) {
-        // Task 3: show boot_trace's ACTUAL reason string (no heuristic), and
-        // colour-code by severity. A clean power-off (CCONT WDT=0) is a normal
-        // run-end, NOT a fault — render it neutral; everything else (wild-PC,
-        // CCONT-reset, spin, harness fault) is a red fault. We classify purely
-        // from the reason text the harness produced (see src/harness/fault.c),
-        // never re-deriving it from emulator state.
+        // A deliberate power-off is neutral. Colour harness faults red.
         int clean = (strstr(halt_reason, "POWER-OFF") != NULL) ||
                     (strstr(halt_reason, "powered off") != NULL) ||
                     (strstr(halt_reason, "budget") != NULL) ||

@@ -25,7 +25,7 @@
 #include "hw/mad2/mmio.h"         // DCT3 clocks/counters, MMIO window + offsets
 #include "hw/sim/sim.h"             // sim_* declarations and IO_SIM_* definitions
 #include "hw/eeprom/eeprom.h"       // ext_eeprom_* decls
-#include "hw/ccont/ccont.h"       // ccont_byte/read, wdt_kick, CcontPorts
+#include "hw/ccont/ccont.h"       // ccont_byte/read, CcontPorts
 #include "hw/cobba/cobba_audio.h"
 #include "hw/display/display.h"     // lcd_command/data (opaque DisplayState)
 #include "hw/flash/flash.h"           // flash_read/write (opaque FlashState)
@@ -87,18 +87,7 @@ static const ModelProfile* fixture(void) {
     return prof;
 }
 
-// CCONT is a two-byte transaction: an address byte (reg# in bits 7:3) then a value.
-static CcontPorts test_ports(void) {
-    CcontPorts p = { &g_m.irq_pending, &g_m.power_off, &g_m.clk_gates, &g_m.verbose,
-                     g_m.cur_io_pc, g_m.dsp_steps, g_m.model->adc_route };
-    return p;
-}
-static void ccont_sel(uint8_t reg) {
-    CcontPorts p = test_ports();
-    ccont_byte(&g_m.ccont, &g_m.rtc, &g_m.wdt, g_m.rtc_mono, &p, (uint8_t)(reg << 3));
-}
-static void ccont_write_reg(uint8_t reg, uint8_t v) { ccont_sel(reg); CcontPorts p = test_ports(); ccont_byte(&g_m.ccont, &g_m.rtc, &g_m.wdt, g_m.rtc_mono, &p, v); }
-static uint8_t ccont_read_reg(uint8_t reg)    { ccont_sel(reg); return ccont_read(&g_m.ccont, &g_m.rtc, g_m.rtc_mono, g_m.cur_io_pc, &g_m.verbose); }
+#include "test_mad2_ccont.h"
 
 static void test_reset_request_is_fail_closed(void) {
     printf("[reset] firmware request cannot be host-recovered\n");
@@ -133,6 +122,12 @@ static void test_reset_request_is_fail_closed(void) {
     mad2_write(&g_tm, 0, MMIO_BASE + 0x01, 1, 0x04);
     CHECK_EQ("later rising reset edge is counted", g_tm.diag.reset_total, 2);
     CHECK("later rising reset edge remains latched", g_m.reset_request);
+
+    // Once consumed, a cause bit left high on read is no pending command.
+    g_m.reset_request = 0;
+    mad2_write(&g_tm, 0, MMIO_BASE + 1, 1, mad2_read(&g_tm, 0, MMIO_BASE + 1, 1, 0) | 4u);
+    CHECK("same command requests the next reset", g_m.reset_request);
+    CHECK_EQ("next reset counted once", g_tm.diag.reset_total, 3);
 }
 
 // --- Flash: Intel/Sharp CFI command FSM -------------------------------------
@@ -286,10 +281,12 @@ static void test_flash(void) {
 
     // Drive the ordinary bus/scheduler entry points without a status read.
     fixture();
+    mad2_timers_tick(&g_m, NULL, 0);
     g_m.mem[ee & g_m.mem_mask] = 0xff;
     mad2_write(&g_tm, 0, ee, 1, 0x40);
     mad2_write(&g_tm, 0, ee, 1, 0x5a);
     uint32_t due = (uint32_t)g_m.flash.deadline;
+    CHECK_EQ("NOR starts after a quiet tick", g_m.peripherals.next, due);
     CHECK("pending WSM participates in idle deadline", mad2_next_event_cycle(&g_m, NULL) <= due);
     mad2_timers_tick(&g_m, NULL, due - 1u);
     CHECK_EQ("scheduler before completion", g_m.mem[ee & g_m.mem_mask], 0xff);
@@ -316,93 +313,6 @@ static void test_flash_board_pins(void) {
     mad2_write(&g_tm, 0, MMIO_BASE + 0x33, 1, 0x02);
     CHECK_EQ("deadline completion precedes same-time voltage fall", g_mem[addr], 0x12u);
     CHECK("voltage fall leaves completed program ready", !g_m.flash.busy && !g_m.flash.vpp);
-}
-
-// --- CCONT: power/RTC/ADC controller ----------------------------------------
-static void test_ccont(void) {
-    printf("[ccont] power/RTC/ADC + watchdog\n");
-    unsetenv("RTC_SYSTEM_TIME");
-    unsetenv("RTC_SYSTEM_TIME_SECONDS");
-    fixture();
-    CHECK_EQ("RTC host-time init defaults off", g_m.rtc.base_sec, 0);
-
-    setenv("RTC_SYSTEM_TIME", "1", 1);
-    setenv("RTC_SYSTEM_TIME_SECONDS", "45296", 1); // 12:34:56, deterministic host-time fixture
-    fixture();
-    CHECK_EQ("RTC host-time opt-in sets local time", g_m.rtc.base_sec, 45296);
-    CHECK_EQ("host RTC phases next minute carry", g_m.rtc.min_next, 4ull * DCT3_ARM_HZ);
-    unsetenv("RTC_SYSTEM_TIME");
-    unsetenv("RTC_SYSTEM_TIME_SECONDS");
-    fixture();
-
-    CHECK_EQ("open accessory input", g_m.ccont.adc[0], 0x3ff);
-    CHECK_EQ("cold CCONT chip ID and ADC high bits", ccont_read_reg(3), 0xb0);
-    CHECK_EQ("cold ADC result low byte", ccont_read_reg(2), 0);
-
-    ccont_write_reg(0, 0x28);
-    CHECK_EQ("ADC ch2 low byte matches the pack voltage",
-             ccont_read_reg(2), g_m.model->battery.vbatt & 0xffu);
-    ccont_write_reg(0, 0x08);
-    CHECK_EQ("ADC ch0 sampled the open input", ccont_read_reg(2), 0xff);
-    mad2_set_headset(&g_m, 1);
-    CHECK_EQ("headset connected pulls accessory ADC low", g_m.ccont.adc[0], 0);
-    CHECK_EQ("high bits belong to the same conversion", ccont_read_reg(3), 0xb3);
-    ccont_write_reg(0, 0x10);
-    CHECK_EQ("no new sample without start", ccont_read_reg(2), 0xff);
-    ccont_write_reg(0, 0x08);
-    mad2_set_headset(&g_m, 0);
-    CHECK_EQ("headset disconnect restores open-circuit ADC", g_m.ccont.adc[0], 0x3ff);
-    CHECK_EQ("new conversion held high byte", ccont_read_reg(3), 0xb0);
-    CHECK_EQ("new conversion held low byte", ccont_read_reg(2), 0);
-
-    // RTC per-counter write: writing the DAY counter must NOT zero the minute (the
-    // clock-freeze bug — independent free-running counters + sub-second phase).
-    ccont_write_reg(0x08, 45);                     // minute = 45
-    ccont_write_reg(0x0A, 0);                      // day reset = 0
-    CHECK_EQ("minute survives day-reset", ccont_read_reg(0x08), 45);
-
-    // The counters must actually free-run, and RTC-MIN must be phased to the
-    // programmed seconds rollover rather than to emulator power-on time.
-    ccont_write_reg(0x07, 30);                     // next minute carry in 30 seconds
-    CHECK_EQ("RTC-MIN aligns to seconds rollover", g_m.rtc.min_next,
-             30ull * DCT3_ARM_HZ);
-    mad2_timers_tick(&g_m, mad2_active_dsp(&g_m), DCT3_ARM_HZ);            // one second elapsed
-    CHECK_EQ("RTC seconds advance", ccont_read_reg(0x07) & 0x3F, 31);
-    mad2_timers_tick(&g_m, mad2_active_dsp(&g_m), 30u * DCT3_ARM_HZ - 1u);
-    CHECK("RTC-MIN not early", (g_m.ccont.int_lines & 0x20u) == 0);
-    mad2_timers_tick(&g_m, mad2_active_dsp(&g_m), 30u * DCT3_ARM_HZ);
-    CHECK("RTC-MIN fires on seconds rollover", (g_m.ccont.int_lines & 0x20u) != 0);
-    ccont_write_reg(0x0E, 0x20);                   // acknowledge the first carry
-    mad2_timers_tick(&g_m, mad2_active_dsp(&g_m), 90u * DCT3_ARM_HZ - 1u);
-    CHECK("next RTC-MIN retains phase", (g_m.ccont.int_lines & 0x20u) == 0);
-    mad2_timers_tick(&g_m, mad2_active_dsp(&g_m), 90u * DCT3_ARM_HZ);
-    CHECK("next RTC-MIN fires one minute later", (g_m.ccont.int_lines & 0x20u) != 0);
-
-    // A seconds write reloads the counter divider as well as the visible value.
-    mad2_timers_tick(&g_m, mad2_active_dsp(&g_m), 90u * DCT3_ARM_HZ + DCT3_ARM_HZ / 2u);
-    ccont_write_reg(0x07, 17);
-    mad2_timers_tick(&g_m, mad2_active_dsp(&g_m), 91u * DCT3_ARM_HZ + DCT3_ARM_HZ / 2u - 1u);
-    CHECK_EQ("seconds load restarts divider", ccont_read_reg(0x07) & 0x3F, 17);
-    mad2_timers_tick(&g_m, mad2_active_dsp(&g_m), 91u * DCT3_ARM_HZ + DCT3_ARM_HZ / 2u);
-    CHECK_EQ("loaded seconds advance after full second", ccont_read_reg(0x07) & 0x3F, 18);
-
-    // RTC-ready is a read status bit; the wall-clock setter refuses to program
-    // minute/hour unless it is present. Hour bit7 is the self-clearing load strobe.
-    CHECK("RTC seconds reports ready", (ccont_read_reg(0x07) & 0x80u) != 0);
-    ccont_write_reg(0x0B, 0);
-    ccont_write_reg(0x0C, 0x80u | 22u);
-    CHECK_EQ("RTC load pair sets hour", ccont_read_reg(0x09), 22);
-    CHECK_EQ("RTC load pair sets minute", ccont_read_reg(0x08), 0);
-    CHECK_EQ("RTC hour load strobe self-clears", ccont_read_reg(0x0C), 22);
-
-    // reg5 = 0x00 is ccont_poweroff (clean shutdown), not a kick.
-    ccont_write_reg(0x05, 0x00);
-    CHECK("reg5=0 -> power_off", g_m.power_off == 1);
-
-    // watchdog kick table: 0x3F disables (pauses starvation), 0x31 re-arms.
-    wdt_kick(&g_m.wdt, g_m.rtc_mono, 0x3F, 0); CHECK("wdt 0x3F disables", g_m.wdt.disabled == 1);
-    wdt_kick(&g_m.wdt, g_m.rtc_mono, 0x31, 0); CHECK("wdt 0x31 re-arms",  g_m.wdt.disabled == 0);
-    CHECK_EQ("wdt window = value * ARM_HZ", g_m.wdt.window_cyc, 0x31ull * DCT3_ARM_HZ);
 }
 
 // --- PCD8544 LCD controller -------------------------------------------------
@@ -786,6 +696,17 @@ static void test_interrupt_commands(void)
     mad2_write(&g_tm, 0, ctrl, 1, 0x06);
     CHECK_EQ("restore both master gates", timer_byte(IO_INT_CTRL), 6);
     CHECK_EQ("IRQ enabled independently", mad2_irq_poll(&g_m), 4);
+}
+
+static void test_rebased_clock(void) {
+    fixture();
+    g_m.rtc_mono = UINT64_C(1) << 33;
+    g_m.rtc_last_cyc = DCT3_EVENT_SLICE - 2;
+    mad2_advance_clock(&g_m, 3);
+    CHECK("clock advances across rebase", g_m.rtc_mono == (UINT64_C(1) << 33) + 5);
+    mad2_advance_clock(&g_m, 3);
+    mad2_advance_clock(&g_m, 8);
+    CHECK("repeated sample costs nothing", g_m.rtc_mono == (UINT64_C(1) << 33) + 10);
 }
 
 static void test_activity_clock(void) {
@@ -1356,7 +1277,7 @@ static void drive_rf_traffic(CobbaRfState *st) {
     CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(st);
     cobba_rf_sync_advance(&cobba_owner2, 500u);
     CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(st);
-    cobba_rf_master_cycle(&cobba_owner3, 2000u, NULL);
+    cobba_rf_master_cycle(&cobba_owner3, 2000u);
     CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(st);
     (void)cobba_rf_sample(&cobba_owner4, 1u);
     (void)cobba_rf_bts_queue_page(&st->bts, &st->radio, &st->handset, st->bts_on, st->bts_locked, st->bts_phase_qs, "123456789");
@@ -1402,6 +1323,7 @@ static void test_machine_wrapper(void) {
 }
 
 #include "test_mad2_charger.h"
+#include "test_mad2_deadlines.h"
 int main(void) {
     printf("=== mad2 device-model unit tests ===\n");
     test_reset_request_is_fail_closed();
@@ -1409,6 +1331,10 @@ int main(void) {
     test_flash();
     test_flash_board_pins();
     test_ccont();
+    test_watchdogs();
+    test_deadlines();
+    test_rtc_alarm();
+    test_rtc_off();
     test_gensio();
     test_nhm5_charger();
     test_battery_connectors();
@@ -1431,6 +1357,7 @@ int main(void) {
     test_mbus_service_peer();
     test_profile_hal();
     test_5110_donor_network_record();
+    test_rebased_clock();
     test_activity_clock();
     test_t0_reprogram_preserves_irq4();
     test_mad2_timer0();

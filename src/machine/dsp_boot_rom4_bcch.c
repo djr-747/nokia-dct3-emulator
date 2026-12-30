@@ -84,8 +84,8 @@ DspBootRadioAction dsp_boot_rom4_neighbour_bcch_advance(DspBootRadio *radio, uin
         bcch->phase = BCCH_RECEIVE;
         bcch->deadline = block->frame_rtc - FIRST_BLOCK_LEAD;
         action.op = DSP_BOOT_RADIO_OPEN;
-        action.effect = (Dsp54Rom6RxEffect){
-            .kind = DSP54_ROM6_RX_EFFECT_TUNE,
+        action.effect = (DspRadioRxEffect){
+            .kind = DSP_RADIO_RX_TUNE,
             .channel = bcch->arfcn,
         };
         break;
@@ -101,8 +101,8 @@ DspBootRadioAction dsp_boot_rom4_neighbour_bcch_advance(DspBootRadio *radio, uin
     case BCCH_CLOSE:
         radio->open = 0;
         action.op = DSP_BOOT_RADIO_CLOSE;
-        action.effect = (Dsp54Rom6RxEffect){
-            .kind = DSP54_ROM6_RX_EFFECT_TUNE,
+        action.effect = (DspRadioRxEffect){
+            .kind = DSP_RADIO_RX_TUNE,
             .channel = radio->rom4_fcch.channel,
         };
         if (++block->lane < GSM_UL_LANES) {

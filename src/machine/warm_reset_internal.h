@@ -17,4 +17,7 @@ typedef struct MachineWarmResetCapsule {
 void machine_warm_reset_rebuild(Dct3Machine *machine, void *backend,
                                 const MachineWarmResetCapsule *capsule);
 
+#if DCT3_HAS_C54X
+void machine_bind_cobba_serial(Dct3Machine *mach);
+#endif
 #endif

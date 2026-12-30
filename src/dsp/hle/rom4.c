@@ -37,12 +37,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "hw/mad2/mad2.h"
-#include "machine/machine.h"
-#include "models/model.h"
+#include "dsp/hle/hle_internal.h"
+#include "dsp/hle/tone.h"
 #include "dsp/hle/rom4.h"
 #include "dsp/host/dsp_services.h"   // DspHostServices: every hook's second parameter
-#include "mad2/cobba.h"
 #include "dsp/mdi/mdi.h"
 #include "dsp/mdi/mdi_queue.h"
 #include "gsm/bts/gsm_bts.h"
@@ -152,27 +150,22 @@ static unsigned rom4_serving_cycle_reports(const Rom4Dsp* r)
 
 static void rom4_rp_defer(Rom4Dsp* r, uint64_t rtc_mono, uint64_t frames);
 
-int rom4_queue_incoming_page(struct Mad2* m, const DspOps *dsp)
+int rom4_queue_page(Rom4Dsp *r, const char *imsi, uint64_t rtc_mono, uint64_t dsp_steps)
 {
-    if (!m || dsp != &mad2_dsp_rom4)
-        return 0;
-    Rom4Dsp* r = &m->rom4;
     // A page is a network event delivered to an already-serving receiver. Do
     // not arm it during acquisition/reselection: doing so would turn an
     // external event into an unsolicited serving-state transition.
-    char sim_imsi[16];
-    mad2_sim_current_imsi(m, sim_imsi);
     if (r->radioPhase != ROM4_RP_SERVING_BCCH || !r->registered ||
         r->incomingPagePending || r->incomingPageTransmitted ||
-        !rom4_refresh_paging_identity(r, sim_imsi))
+        !rom4_refresh_paging_identity(r, imsi))
         return 0;
     r->incomingPagePending = 1;
     r->pagePchActive = 1;
     r->reportsRemaining = (uint8_t)rom4_serving_cycle_reports(r);
-    rom4_rp_defer(r, m->rtc_mono, 1);
+    rom4_rp_defer(r, rtc_mono, 1);
     if (rom4_log_enabled())
         fprintf(stderr, "[rom4] incoming page armed @step=%llu\n",
-                (unsigned long long)m->dsp_steps);
+                (unsigned long long)dsp_steps);
     return 1;
 }
 
@@ -208,25 +201,12 @@ static uint16_t rom4_serving_arfcn(const Rom4Dsp* r) {
     return r->servingArfcn ? r->servingArfcn : ROM4_ARFCN;
 }
 
-/* SI payload bytes now come from the centralized Phase-7 builders fed by
- * rom4_cell_config() below (same laboratory values, LAI PLMN from the
- * active SIM). The per-TC schedule lives in gsm_bts_si_bcch_tc(). */
-
 // A real receiver never returns an identical RSSI forever: the ROM retains the previous sample
 // and requires a strict improvement before promoting a background measurement to a usable
 // candidate. Deterministic measured-signal variation around -60 dBm.
 static int8_t rom4_serving_rssi(unsigned sample) {
     static const int8_t pattern[4] = { -60, -61, -59, -60 };
     return pattern[sample & 3u];
-}
-
-// ROM4 serving-cell identity as data (refactor Phase 7.4): the laboratory
-// values that were baked into ROM4_SI, with the LAI PLMN following the
-// INSTALLED cell config — not the live SIM (refactor Phase 7.7).
-static void rom4_cell_config(const CobbaRfState *rf, GsmBtsConfig *cfg) {
-    /* Same BTS the physical path uses (refactor Phase 8.3): snapshot the
-     * installed cell instead of rebuilding lab values + SIM PLMN. */
-    cobba_rf_bts_config_snapshot(&rf->bts, cfg);
 }
 
 // ===========================================================================================
@@ -597,24 +577,14 @@ static void rom4_emit_report(Rom4Dsp* r, const DspHostServices* svc) {
             (r->incomingPagePending ? rom4_page_frame(r, rom4_now(r)) :
                                       rom4_paging_frame(r, rom4_now(r))) :
             r->radioPhase == ROM4_RP_RANDOM_ACCESS ? r->accessFrame : rom4_fn_now(svc->clock.rtc_mono);
-        if (!pch_report && payload[0] == 0x50 &&
-            r->radioPhase == ROM4_RP_SERVING_BCCH && r->pagePchActive)
-        {
-            // Once the bounded page fixture opens the serving common-control
-            // schedule, SI blocks use the radio's multiframe sequence rather
-            // than resampling the host poll instant. This mirrors the proven
-            // HLE contract and prevents an advance-delivered PCH report from
-            // making the next BCCH label regress or skip a multiframe.
-            if (!r->bcchFrameValid)
-            {
-                r->bcchFrameNumber = (fn / 51u) * 51u;
-                r->bcchFrameValid = 1;
-            }
-            else
-                r->bcchFrameNumber =
-                    (r->bcchFrameNumber + 51u) % ROM4_HYPERFRAME;
-            fn = r->bcchFrameNumber;
-        }
+        // During paging the radio follows successive multiframes, even
+        // when the previous PCH report was delivered ahead of its slot.
+        const int scheduled_bcch = payload[0] == 0x50 &&
+            r->radioPhase == ROM4_RP_SERVING_BCCH && r->pagePchActive;
+        if (scheduled_bcch)
+            fn = r->bcchFrameValid ?
+                (r->bcchFrameNumber + 51u) % ROM4_HYPERFRAME :
+                (fn / 51u) * 51u;
         payload[3] = (uint8_t)(fn >> 16);
         payload[4] = (uint8_t)(fn >> 8);
         payload[5] = (uint8_t)fn;
@@ -622,8 +592,6 @@ static void rom4_emit_report(Rom4Dsp* r, const DspHostServices* svc) {
         payload[7] = (uint8_t)rom4_serving_arfcn(r);
 
         uint8_t* block = payload + 10;
-        GsmBtsConfig cell;   // installed lab cell, shared by the SI/SCH fillers below
-        rom4_cell_config(svc->radio.rf, &cell);
         if (pch_report) {
             // Retain the actual advertised frame (fill or page) so a queued
             // page cannot be assigned the same future PCH opportunity as its
@@ -704,17 +672,19 @@ static void rom4_emit_report(Rom4Dsp* r, const DspHostServices* svc) {
                 0x2b, 0x2b, 0x2b, 0x2b, 0x2b, 0x2b
             };
             memcpy(block, ia, 24);
-        } else if (payload[0] == 0x50) {
-            unsigned si = gsm_bts_si_bcch_tc((unsigned)((fn / 51u) & 7u));
-            if (si == 0u) gsm_bts_si1_l2(&cell, block);
-            else if (si == 1u) gsm_bts_si2_l2(&cell, block);
-            else if (si == 2u) gsm_bts_si3_l2(&cell, block);
-            else gsm_bts_si4_l2(&cell, block);
-            block[23] = (si <= 1u) ? 0x00u : 0x2Bu;
         } else {
-            // SCH-phase filler block, as the reference
-            gsm_bts_si3_l2(&cell, block);
-            block[23] = 0x2Bu;
+            // SCH uses the SI3 block (TC 2) as filler. ROM4 appends
+            // one byte to the 23-byte block delivered by the cell.
+            unsigned tc = payload[0] == 0x50 ? (fn / 51u) & 7u : 2u;
+            if (!dsp_radio_read_bcch(&svc->radio, tc, block)) {
+                rom4_rp_defer(r, svc->clock.rtc_mono, 1);
+                return;
+            }
+            block[23] = gsm_bts_si_bcch_tc(tc) <= 1u ? 0x00u : 0x2Bu;
+            if (scheduled_bcch) {
+                r->bcchFrameNumber = fn;
+                r->bcchFrameValid = 1;
+            }
         }
     }
 

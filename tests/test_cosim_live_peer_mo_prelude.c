@@ -684,6 +684,49 @@ static void test_coherent_mo_sms_prelude(void)
     assert(peer.mo_sms.sapi0_sabm_seen);
 }
 
+static void test_sms_recipient_and_loopback(void)
+{
+    GsmLivePeer peer;
+    GsmLivePeerStatus status;
+    const uint8_t raw[] = { 0x91u, 0x21u, 0x43u, 0xf5u };
+    make_peer(&peer);
+    peer.state = GSM_LIVE_PEER_MO_SMS;
+    peer.mo_owner = GSM_LIVE_PEER_MO_SMS_OWNER;
+    peer.mo_sms.armed = 1u;
+    peer.mo_sms.state = GSM_MO_SMS_ADAPTER_COMPLETE;
+    peer.mo_sms.sms.state = GSM_MO_SMS_COMPLETE;
+    peer.mo_sms.sms.payload_kind = GSM_MO_SMS_SUBMIT;
+    peer.mo_sms.sms.payload_valid = 1u;
+    peer.mo_sms.sms.outcome = GSM_MO_SMS_OUTCOME_SUCCESS;
+    GsmSmsSubmit *submit = &peer.mo_sms.sms.submit;
+    submit->da_digits = 5u;
+    submit->da_len = 3u;
+    submit->da_toa = raw[0];
+    submit->da[0] = 0xf1; /* A malformed address must not display a prefix. */
+    gsm_live_peer_status(&peer, &status);
+    assert(!status.mo_sms_recipient[0]);
+    memcpy(submit->da, raw + 1, submit->da_len);
+    submit->ud_len = 1u;
+    submit->ud[0] = 'A';
+    gsm_live_peer_status(&peer, &status);
+    assert(!strcmp(status.mo_sms_recipient, "+12345"));
+
+    peer.mo_sms.protocol_complete = peer.mo_sms.physical_complete = 1u;
+    peer.mo_sms.assignment_generation = 7u;
+    peer.mo_sms.config_epoch = 11u;
+    g_bts_on = 1;
+    g_bts.assignment_generation = 8u;
+    g_bts.epoch = g_bts.lu_accept.cfg_epoch = 11u;
+    g_bts.lu_accept.delivered = g_bts.lu_accept.history_valid = 1u;
+    g_bts.lu_accept.seq = g_bts.lu_accept.source_seq = 1u;
+    assert(gsm_live_peer_poll(&peer, 1u) > 0);
+    assert(peer.state == GSM_LIVE_PEER_MO_SMS_LOOPBACK);
+    gsm_live_peer_status(&peer, &status);
+    assert(!strcmp(status.sms_sender, "+12345"));
+    assert(peer.mt_sms_originator_raw_len == sizeof raw);
+    assert(!memcmp(peer.mt_sms_originator_raw, raw, sizeof raw));
+}
+
 static void test_local_nonplain_submissions_release_for_next_mo(void)
 {
     static const struct {
@@ -1250,6 +1293,7 @@ int main(void)
     test_raw_mt_sms_request();
     test_second_mo_call_after_finish();
     test_coherent_mo_sms_prelude();
+    test_sms_recipient_and_loopback();
     test_local_nonplain_submissions_release_for_next_mo();
     test_fresh_mo_sms_after_stale_prelude();
     test_same_tuple_sabm_before_assignment_delivery();

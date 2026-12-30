@@ -3,8 +3,6 @@
 
 #include <string.h>
 
-/* UNFAITHFULL E2 hypothesis: a consumed complete 0100 tuple posts this source. */
-#define DSP54_REQUEST_OUTPUT_COMPLETE_BIT 0x1000u
 #define DSP54_REQUEST_OWNED_MASK (DSP54_REQUEST_MESSAGES | DSP54_REQUEST_BIT10 | \
                                   DSP54_REQUEST_TIMERS | \
                                   DSP54_REQUEST_OUTPUT_COMPLETE_BIT | \

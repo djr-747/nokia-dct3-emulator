@@ -1,7 +1,7 @@
 #include "dsp/host/dsp54_rf_schedule_trace.h"
 #include "dsp/host/dsp54_irq_contract_trace.h"
+#include "dsp54_rf_trace_config.h"
 
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,23 +68,6 @@ static uint32_t g_last_rf_block_generation;
 static uint32_t g_last_fifo_generation;
 
 static void trace_process_exit(void);
-static int parse_u64(const char *text, uint64_t *out);
-
-static int parse_u64(const char *text, uint64_t *out)
-{
-    char *end;
-    unsigned long long value;
-
-    if (!text || !*text || !out || *text == '-' || *text == '+' ||
-        *text == ' ' || (*text >= '\t' && *text <= '\r'))
-        return 0;
-    errno = 0;
-    value = strtoull(text, &end, 0);
-    if (errno == ERANGE || end == text || *end != '\0')
-        return 0;
-    *out = (uint64_t)value;
-    return 1;
-}
 
 static void configure_once(void)
 {
@@ -103,17 +86,17 @@ static void configure_once(void)
     max = getenv("DSP54_RF_SCHEDULE_TRACE_MAX");
     g_site_filter = getenv("DSP54_RF_SCHEDULE_TRACE_SITE");
     g_trigger_filter = getenv("DSP54_RF_SCHEDULE_TRACE_TRIGGER");
-    g_enabled = parse_u64(enabled, &value) && value != 0u;
+    g_enabled = rf_trace_parse_u64(enabled, &value) && value != 0u;
 
-    if (after && *after && !parse_u64(after, &g_range_after))
+    if (after && *after && !rf_trace_parse_u64(after, &g_range_after))
         g_enabled = 0;
-    if (until && *until && !parse_u64(until, &g_range_until))
+    if (until && *until && !rf_trace_parse_u64(until, &g_range_until))
         g_enabled = 0;
     if (g_range_after > g_range_until)
         g_enabled = 0;
 
     if (max && *max) {
-        if (!parse_u64(max, &value)) {
+        if (!rf_trace_parse_u64(max, &value)) {
             g_enabled = 0;
         } else if (value > DSP54_RF_SCHEDULE_TRACE_MAX_LIMIT) {
             g_quota = DSP54_RF_SCHEDULE_TRACE_MAX_LIMIT;
@@ -673,47 +656,13 @@ static void trace_process_exit(void)
 }
 
 /* Invalid observer filters are configuration errors, not RF scheduling policy. */
-void dsp54_diag_pa09_probe_configuration_fault(const char *reason)
+static void pa09_configuration_fault(const char *reason)
 {
     fprintf(stderr, "[dsp54] PA09-COMPARE-TRACE error=%s\n",
             reason ? reason : "invalid-configuration");
     fflush(stderr);
     exit(EXIT_FAILURE);
 }
-
-Dsp54Pa09ProbeMode dsp54_diag_pa09_probe_mode(void)
-{
-    /* Kept for snapshot compatibility only. Scheduling mode belongs to the
-     * topology-bound bridge state, never to a diagnostic environment knob. */
-    return DSP54_PA09_PROBE_DISABLED;
-}
-
-int dsp54_diag_pa09_probe_context_enabled(void)
-{
-    static int initialized;
-    static int enabled;
-    if (!initialized) {
-        const char *all = getenv("DSP54_PA09_TRACE_ALL");
-        const char *target = getenv("DSP54_PA09_TRACE_TARGET");
-        initialized = 1;
-        enabled = (all && *all && atoi(all) != 0) ||
-                  (target && *target) ? 1 : 0;
-    }
-    return enabled;
-}
-
-/* This selector is passive observer state only. A raw trace target cannot
- * arm, cancel, select samples, or change the functional probe mode. */
-typedef struct Dsp54Pa09TraceSelection {
-    uint64_t generation, omitted_events, omitted_misses;
-    uint64_t after_host, until_host;
-    uint64_t max_events;
-    uint16_t target;
-    unsigned emitted, successes;
-    uint8_t configured, target_set, selected, retired, all_events;
-    uint8_t until_host_set;
-    uint8_t due_seen, failure_seen, reprogram_seen;
-} Dsp54Pa09TraceSelection;
 
 static int pa09_probe_trace_select(Dsp54Pa09TraceSelection *selection,
                                    const Dsp54Pa09ProbeEvent *event)
@@ -729,24 +678,24 @@ static int pa09_probe_trace_select(Dsp54Pa09TraceSelection *selection,
         selection->configured = 1u;
         selection->all_events = all && *all && atoi(all) != 0;
         selection->max_events = 100000u;
-        if (after && *after && !parse_u64(after, &selection->after_host))
-            dsp54_diag_pa09_probe_configuration_fault("trace-after-host-invalid");
+        if (after && *after && !rf_trace_parse_u64(after, &selection->after_host))
+            pa09_configuration_fault("trace-after-host-invalid");
         if (until && *until) {
-            if (!parse_u64(until, &selection->until_host))
-                dsp54_diag_pa09_probe_configuration_fault("trace-until-host-invalid");
+            if (!rf_trace_parse_u64(until, &selection->until_host))
+                pa09_configuration_fault("trace-until-host-invalid");
             selection->until_host_set = 1u;
         }
         if (maximum && *maximum) {
-            if (!parse_u64(maximum, &selection->max_events) ||
+            if (!rf_trace_parse_u64(maximum, &selection->max_events) ||
                 selection->max_events == 0u || selection->max_events > 1000000u)
-                dsp54_diag_pa09_probe_configuration_fault("trace-max-invalid");
+                pa09_configuration_fault("trace-max-invalid");
         }
         if (selection->until_host_set &&
             selection->after_host > selection->until_host)
-            dsp54_diag_pa09_probe_configuration_fault("trace-host-range-invalid");
+            pa09_configuration_fault("trace-host-range-invalid");
         if (target) {
-            if (!parse_u64(target, &value) || value > UINT16_MAX)
-                dsp54_diag_pa09_probe_configuration_fault("trace-target-must-be-uint16");
+            if (!rf_trace_parse_u64(target, &value) || value > UINT16_MAX)
+                pa09_configuration_fault("trace-target-must-be-uint16");
             selection->target = (uint16_t)value;
             selection->target_set = 1u;
         }
@@ -754,13 +703,14 @@ static int pa09_probe_trace_select(Dsp54Pa09TraceSelection *selection,
     if (selection->all_events) {
         if (event->host_cycle < selection->after_host ||
             (selection->until_host_set &&
-             event->host_cycle > selection->until_host) ||
-            selection->emitted >= selection->max_events)
+             event->host_cycle > selection->until_host))
             return 0;
         return 1;
     }
-    if (!selection->target_set)
+    if (!selection->target_set) {
+        selection->retired = 1u;
         return 0;
+    }
     if (!selection->selected) {
         if (event->kind != DSP54_PA09_PROBE_ARM || event->target != selection->target)
             return 0;
@@ -768,7 +718,7 @@ static int pa09_probe_trace_select(Dsp54Pa09TraceSelection *selection,
         selection->selected = 1u;
         return 1;
     }
-    if (selection->retired || event->generation != selection->generation)
+    if (event->generation != selection->generation)
         return 0;
     switch (event->kind) {
     case DSP54_PA09_PROBE_DUE:
@@ -812,9 +762,22 @@ static int pa09_probe_trace_select(Dsp54Pa09TraceSelection *selection,
     return emit && selection->emitted < 8u;
 }
 
-void dsp54_diag_pa09_probe_observe(const Dsp54Pa09ProbeEvent *event)
+int dsp54_diag_pa09_probe_admit(Dsp54Pa09TraceSelection *selection,
+                                const Dsp54Pa09ProbeEvent *event)
 {
-    static Dsp54Pa09TraceSelection selection;
+    if (!selection || selection->retired || !event ||
+        (unsigned)event->kind > DSP54_PA09_PROBE_REJECT ||
+        !pa09_probe_trace_select(selection, event))
+        return 0;
+    ++selection->emitted;
+    if (selection->all_events && selection->emitted >= selection->max_events)
+        selection->retired = 1u;
+    return 1;
+}
+
+void dsp54_diag_pa09_probe_emit(const Dsp54Pa09TraceSelection *selection,
+                                const Dsp54Pa09ProbeEvent *event)
+{
     static const char *const names[] = {
         "arm", "replace", "reprogram", "due", "cancel", "result", "reject"
     };
@@ -827,11 +790,9 @@ void dsp54_diag_pa09_probe_observe(const Dsp54Pa09ProbeEvent *event)
         "none", "explicit", "rx-closed", "reset", "destroy",
         "counter-invalid", "time-overflow"
     };
-    if (!event ||
-        (unsigned)event->kind >= sizeof names / sizeof names[0] ||
-        !pa09_probe_trace_select(&selection, event))
+    if (!selection || !event ||
+        (unsigned)event->kind >= sizeof names / sizeof names[0])
         return;
-    ++selection.emitted;
     fprintf(stderr, "[dsp54] PA09-COMPARE-TRACE event=%s "
             "target=%04x period=%u phase=%u phase_valid=%u counter_status=%u "
             "generation=%llu due=%llu actual=%llu host=%llu dsp=%llu "
@@ -853,8 +814,8 @@ void dsp54_diag_pa09_probe_observe(const Dsp54Pa09ProbeEvent *event)
             (unsigned long long)event->skipped_opportunities,
             (unsigned)event->cancel_reason < sizeof cancels / sizeof cancels[0]
                 ? cancels[event->cancel_reason] : "invalid-cancel",
-            (unsigned long long)selection.omitted_events,
-            (unsigned long long)selection.omitted_misses,
+            (unsigned long long)selection->omitted_events,
+            (unsigned long long)selection->omitted_misses,
             (unsigned)event->result_status < sizeof results / sizeof results[0]
                 ? results[event->result_status] : "invalid-result",
             event->produced_words,

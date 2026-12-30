@@ -2,9 +2,12 @@
 #include <emscripten.h>
 
 #include <stddef.h>
+#include <stdlib.h>
 #include <stdint.h>
 
 #include "web/diagnostics.h"
+#include "harness/bus_observe.h"
+#include "machine/machine.h"
 
 #define SNAP_WATCH_N 6
 #define SNAP_RANGE_N 4
@@ -13,6 +16,7 @@
 #define SNAP_RING_N 32
 #define WRRANGE_MAX 64u
 #define WRRING_N 4096u
+#define LCDLOG_N 65536u
 
 typedef struct {
     uint32_t pc, regs[16], cpsr, string_addr;
@@ -37,32 +41,83 @@ typedef struct {
     WebWatchSnapshot snap_ring[SNAP_RING_N];
     uint32_t snap_w;
     WebWriteEvent wr_events[WRRING_N];
-    uint32_t wr_addr, wr_len, wr_head, wr_count, wr_dropped, step;
-    int wr_attach_pending;
+    uint32_t wr_addr, wr_len, wr_head, wr_count, wr_dropped;
+    const int64_t *step;
+    Dct3Machine *machine;
+    uint16_t *lcd_words;
+    uint32_t lcd_writes;
 } WebDiagnostics;
 
 static WebDiagnostics g_diag;
 
+/* The LCD controller still sees the low byte. Record the original bus
+ * width and the selected data or command port for nav --lcdlog. */
+static void capture_display(DisplayState *display, bool data, int size, uint32_t value)
+{
+    const unsigned width = size == 4 ? 2u : size == 2 ? 1u : 0u;
+    g_diag.lcd_words[g_diag.lcd_writes++ % LCDLOG_N] =
+        (uint16_t)((value & 0xffu) | (data ? 0x100u : 0) | (width << 9));
+    mad2_display_write(display, data, size, value);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void dct3_web_lcdlog_on(int enabled)
+{
+    if (!g_diag.machine) return;
+    if (enabled) {
+        if (!g_diag.lcd_words)
+            g_diag.lcd_words = calloc(LCDLOG_N, sizeof *g_diag.lcd_words);
+        if (!g_diag.lcd_words) return;
+        g_diag.lcd_writes = 0;
+    }
+    g_diag.machine->mad2.ports.display = enabled ? capture_display : mad2_display_write;
+}
+
+EMSCRIPTEN_KEEPALIVE
+double dct3_web_lcdlog_w(void) { return g_diag.lcd_writes; }
+
+EMSCRIPTEN_KEEPALIVE
+int dct3_web_lcdlog_at(double i)
+{
+    if (!(i >= 0 && i < g_diag.lcd_writes)) return 0;
+    return g_diag.lcd_words[(uint32_t)i % LCDLOG_N];
+}
+
 static void web_write_range_trace(void* ctx, uint32_t pc, uint32_t addr, int size,
                                   uint32_t oldv, uint32_t newv, int is_write) {
     WebDiagnostics* diag = (WebDiagnostics*)ctx;
-    if (!is_write || size <= 0 || !diag->wr_len) return;
+    (void)is_write;  // Registered for stores only.
     uint64_t lo = addr, hi = lo + (uint32_t)size;
     uint64_t watch_lo = diag->wr_addr, watch_hi = watch_lo + diag->wr_len;
     if (lo >= watch_hi || hi <= watch_lo) return;
 
     WebWriteEvent* e = &diag->wr_events[diag->wr_head];
     e->addr = addr; e->size = (uint8_t)size; e->pc = pc;
-    e->step = diag->step; e->oldv = oldv; e->newv = newv;
+    e->step = (uint32_t)*diag->step; e->oldv = oldv; e->newv = newv;
     diag->wr_head = (diag->wr_head + 1u) % WRRING_N;
     if (diag->wr_count < WRRING_N) diag->wr_count++;
     else diag->wr_dropped++;
 }
 
-static void web_diag_attach(DCT3Core* core) {
-    if (!core) return;
+static void bind_write_range(void)
+{
+    if (g_diag.core)
+        dct3_set_mem_trace(g_diag.core, &g_diag, g_diag.wr_len ? web_write_range_trace : NULL, 0);
+}
+
+void web_diag_bind_machine(Dct3Machine *machine, DCT3Core *core, const int64_t *step)
+{
+    ObservationRequest probes;
+    observation_request_init(&probes);
+    observation_request_resolve(&probes);
+    harness_bind_bus(machine, &probes);
+    g_diag.machine = machine;
     g_diag.core = core;
-    dct3_set_mem_trace(core, &g_diag, g_diag.wr_len ? web_write_range_trace : NULL, 0);
+    g_diag.step = step;
+    free(g_diag.lcd_words);
+    g_diag.lcd_words = NULL;
+    g_diag.lcd_writes = 0;
+    bind_write_range();
 }
 
 static void web_diag_wrrange_on(uint32_t addr, uint32_t len) {
@@ -70,16 +125,10 @@ static void web_diag_wrrange_on(uint32_t addr, uint32_t len) {
     if (len > 0 && len <= WRRANGE_MAX && addr < DCT3_RAM_SIZE &&
         (uint64_t)addr + len <= DCT3_RAM_SIZE) g_diag.wr_len = len;
     g_diag.wr_head = g_diag.wr_count = g_diag.wr_dropped = 0;
-    g_diag.wr_attach_pending = 1;
+    bind_write_range();
 }
 
-void web_diag_step(DCT3Core* core, struct ARMCore* cpu, uint8_t* mem,
-                   uint32_t mem_mask, double step) {
-    if (g_diag.core != core || g_diag.wr_attach_pending) {
-        web_diag_attach(core);
-        g_diag.wr_attach_pending = 0;
-    }
-    g_diag.step = (uint32_t)step;
+void web_diag_step(struct ARMCore* cpu, uint8_t* mem, uint32_t mem_mask) {
     if (!g_diag.snap_any) return;
 
     uint32_t pc = (uint32_t)cpu->gprs[15] - (cpu->cpsr.t ? 4u : 8u);
@@ -90,7 +139,7 @@ void web_diag_step(DCT3Core* core, struct ARMCore* cpu, uint8_t* mem,
     if (!matched || g_diag.snap_w >= SNAP_RING_N) return;
 
     WebWatchSnapshot* s = &g_diag.snap_ring[g_diag.snap_w++];
-    s->pc = pc; s->step = step;
+    s->pc = pc; s->step = (double)*g_diag.step;
     for (int k = 0; k < 16; ++k) s->regs[k] = (uint32_t)cpu->gprs[k];
     s->cpsr = cpu->cpsr.packed; s->string_addr = (uint32_t)cpu->gprs[0];
     for (int k = 0; k < SNAP_STRING_MAX - 1; ++k) {

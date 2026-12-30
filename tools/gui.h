@@ -321,15 +321,10 @@ typedef struct GuiHostStatus {
     char internet_extension[33]; /* authenticated relay assignment */
 } GuiHostStatus;
 
-// Per-frame input/control returned to the run loop. All fields are edge/level
-// signals the loop acts on minimally (see boot_trace.c, DCT3_SDL-guarded block):
-//   quit   — window closed / Esc: break the loop, then shut down.
-//   paused — Space toggles; the loop spins on gui_frame() while paused.
-//   reboot — R key, or a 30-second HOLD of the on-screen PWR button (our own hard
-//            reset, distinct from the firmware's own power-off): the loop performs an
-//            in-process warm reboot (reset core+mad2, re-run boot, keep flash) via
-//            gui_reset(). Also honoured from the post-halt wait, so a 30s hold can
-//            hard-reset a powered-off / frozen phone.
+// Each frame returns controls to the host, including frames drawn while
+// paused. F8 toggles pause and F12 requests a warm reboot. On phones
+// without a QWERTY keyboard, Space and R do the same. A long Power hold
+// can also restart a halted phone. The host keeps the flash on reboot.
 typedef struct {
     int quit;
     int paused;

@@ -5,5 +5,7 @@
 /mk/architecture.json @djr-747
 /mk/architecture-debt.json @djr-747
 /tools/check_architecture.py @djr-747
+/tools/architecture_dsp.py @djr-747
+/tools/architecture_includes.py @djr-747
 /tests/architecture/ @djr-747
 /docs/architecture/ @djr-747

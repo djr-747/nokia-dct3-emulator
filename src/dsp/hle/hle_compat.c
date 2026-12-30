@@ -1,17 +1,62 @@
-// DSP HLE compat hooks (refactor Phase 11: src/dsp/hle/hle_compat.c): the MSID
-// override + ROM-version digit served to the local-security handshake, split
-// verbatim from src/mad2/dsp/dsp_mailbox.c. One-shot override confirmations
-// kept (user feedback); per-event trace logs retired. Called by the rom4/rom6
-// engines, so this TU stays web-visible.
-
+// The handset selects the active engine and supplies a snapshot of the
+// current SIM identity. The engines own paging policy and all queue state.
+#include "dsp/hle/handset.h"
+#include "dsp/hle/hle_internal.h"
 #include "hw/mad2/mad2.h"
 #include "dsp/host/dsp_services.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
-// The MSID the DSP reports in its {74 34} reply. See mad2.h (IdentitySpec + the
-// dsp_msid_override declaration) for the full rationale. Precedence:
+int rom4_queue_incoming_page(struct Mad2 *m, const DspOps *dsp)
+{
+    if (!m || dsp != &mad2_dsp_rom4) return 0;
+    char imsi[16];
+    mad2_sim_current_imsi(m, imsi);
+    return rom4_queue_page(&m->rom4, imsi, m->rtc_mono, m->dsp_steps);
+}
+
+void rom6_reset(struct Mad2 *m)
+{
+    rom6_state_init(&m->rom6);
+}
+
+static Rom6Dsp *rom6_incoming_target(struct Mad2 *m, const DspOps *dsp, char imsi[16])
+{
+    if (!m || dsp != &mad2_dsp_rom6) return NULL;
+    mad2_sim_current_imsi(m, imsi);
+    return &m->rom6;
+}
+
+int rom6_queue_incoming_call(struct Mad2 *m, const DspOps *dsp, const char *calling_number)
+{
+    char imsi[16];
+    Rom6Dsp *r = rom6_incoming_target(m, dsp, imsi);
+    if (!r) return 0;
+    return rom6_queue_incoming(r, ROM6_INCOMING_CALL, calling_number, NULL, imsi);
+}
+
+int rom6_queue_incoming_sms(struct Mad2 *m, const DspOps *dsp, const char *originator,
+                            const char *text)
+{
+    char imsi[16];
+    Rom6Dsp *r = rom6_incoming_target(m, dsp, imsi);
+    if (!r) return 0;
+    return rom6_queue_incoming(r, ROM6_INCOMING_SMS, originator, text, imsi);
+}
+
+int rom6_queue_incoming_sms_bin(struct Mad2 *m, const DspOps *dsp, const char *originator,
+                                const uint8_t *data, unsigned len, uint16_t destPort,
+                                uint16_t srcPort)
+{
+    char imsi[16];
+    Rom6Dsp *r = rom6_incoming_target(m, dsp, imsi);
+    if (!r) return 0;
+    return rom6_queue_binary_sms(r, imsi, originator, data, len, destPort, srcPort);
+}
+
+// The MSID the DSP reports in its {74 34} reply. See handset.h and the
+// model IdentitySpec for the sources of the override. Precedence:
 //
 //   1. DSPMSID=<hex>            explicit, wins over everything (up to 13 bytes, zero-padded
 //                               the same way the echo pads the MCU's 4-byte seed).
@@ -25,10 +70,9 @@
 // caller is asking about. Every model in the tree now pins one, so case 4 is the fallback for
 // a profile that omits the field rather than the common case.
 //
-// The guard boots DO reach this — but via the per-engine callers (dsp_rom6.c / dsp_rom4.c),
-// NOT the legacy SIML capture further up this file, which rom6 bypasses entirely. Watch
-// ROM6_LOG=1 to see the exchange, not DSPSIML_LOG. Pinning every model left all four guard
-// hashes unchanged; pinned vs DSPMSID=echo is byte-identical on the 3310 gate.
+// Both engines use this during the guard boots. ROM6_LOG=1 traces the exchange.
+// Pinning the profiles left all four guard hashes unchanged. The 3310 gate
+// was byte-identical with the pinned identity and DSPMSID=echo.
 enum { MSID_ENV_NONE = 0, MSID_ENV_VALUE = 1, MSID_ENV_ECHO = 2 };
 static uint8_t msid_env_val[13];
 static int msid_env_parse(void) {

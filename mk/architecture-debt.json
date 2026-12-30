@@ -1,43 +1,6 @@
 {
   "debts": [
     {
-      "id": "DEBT-DSP-001",
-      "name": "Raw RF escape hatch",
-      "class": "capability-leak",
-      "status": "active",
-      "owner": "dsp-radio-boundary",
-      "scope": [
-        "src/dsp/host/dsp_services.h"
-      ],
-      "rule": "raw-cobba-rf-reference",
-      "baseline": 2,
-      "risk": "A DSP backend can reach mutable COBBA/BTS/radio internals",
-      "containment": "Zero references and zero radio-field access under src/dsp/hle",
-      "exit": "DspRadioPort contains operations plus opaque context only",
-      "target_milestone": "oracle-driven-dsp-radio-media"
-    },
-    {
-      "id": "DEBT-DSP-001-HLE",
-      "name": "HLE consumers of the raw RF escape hatch",
-      "class": "capability-leak",
-      "status": "active",
-      "owner": "dsp-radio-boundary",
-      "scope": [
-        "src/dsp/hle/hle_compat.c",
-        "src/dsp/hle/rom4.c",
-        "src/dsp/hle/rom4.h",
-        "src/dsp/hle/rom6.c",
-        "src/dsp/hle/rom6.h",
-        "src/dsp/hle/tone.c"
-      ],
-      "rule": "hle-raw-rf-quarantine",
-      "baseline": 8,
-      "risk": "HLE engines consume the transitional raw-radio port instead of normalized events",
-      "containment": "No new HLE consumers; PIVOT BLOCKED until HLE references reach zero",
-      "exit": "HLE consumes normalized DspRadioEvents; raw port removed from HLE dispatch",
-      "target_milestone": "oracle-driven-dsp-radio-media"
-    },
-    {
       "id": "DEBT-DSP-002",
       "name": "C54x owner backreferences",
       "class": "ownership",
@@ -48,9 +11,9 @@
         "src/dsp/c54x/*.h"
       ],
       "rule": "c54x-owner-backreference",
-      "baseline": 55,
+      "baseline": 26,
       "risk": "Bridge/HPI/diagnostic interiors can recover whole-machine owners",
-      "containment": "No new occurrences; production bridge eventually receives only context/services +1 (2026-11-16, T6): dsp54_bridge_diag.c recovers its machine once to publish threaded codec PCM via the public dsp_domain API (same seam as the transitional-api +1). +1 (2026-11-16, T5d-1): same DSPIF deferral recovery line in mad2_dsp_c54x.c. +1 (2026-11-16, F3): c54x_crossing reads the owner link once to classify bus accesses from lifecycle-stable profile fields (pure; same recovery pattern as the read/write handlers it gates).",
+      "containment": "No new occurrences; production bridge eventually receives only context/services. Codec routing now uses the host audio entry point. +1 (2026-11-16, T5d-1): same DSPIF deferral recovery line in mad2_dsp_c54x.c. +1 (2026-11-16, F3): c54x_crossing reads the owner link once to classify bus accesses from lifecycle-stable profile fields (pure; same recovery pattern as the read/write handlers it gates).",
       "exit": "Bridge receives narrow ports plus opaque context; no Mad2/Dct3Machine recovery",
       "target_milestone": "c54x-boundary"
     },
@@ -62,22 +25,20 @@
       "owner": "dsp-media",
       "scope": [
         "src/hw/mad2/mad2.h",
-        "src/dsp/c54x/mad2_dsp_c54x.c",
-        "src/dsp/c54x/dsp54_bridge_diag.c",
         "src/host/audio.c",
         "src/host/audio.h",
         "src/web/main.c",
         "src/harness/snapshot.c",
         "tools/gui.h",
-        "tools/boot_trace.c",
+        "tools/boot_trace_pcm.c",
         "tools/gui_sdl.c",
         "tools/gui_mic.c",
         "src/dsp/hle/tone.c"
       ],
       "rule": "split-brain-pcm-callback",
-      "baseline": 43,
+      "baseline": 40,
       "risk": "HLE tone synthesis and C54x PCM use different Mad2-rooted callbacks",
-      "containment": "No new pcm_source/pcm_sink consumers outside the listed seam files. 2026-11-24: existing GUI capture seam moved to gui_mic.c; count conserved.",
+      "containment": "No new pcm_source/pcm_sink consumers outside the listed seam files. Cold and warm starts share the native GUI sink binding in boot_trace_pcm.c.",
       "exit": "One backend-neutral PCM RX/TX port used by all DSPs",
       "target_milestone": "oracle-driven-dsp-radio-media"
     },
@@ -129,7 +90,7 @@
         "src/machine/*.h"
       ],
       "rule": "rf-aggregate-reachability",
-      "baseline": 93,
+      "baseline": 27,
       "risk": "Cross-component consumers can retain distributed RF aggregate reachability",
       "containment": "Cross-component CobbaRfState consumers are ratcheted; the three typed references in gsm/radio/radio_owner.h are the explicit owner seam; owner-internal access remains in hw-cobba",
       "exit": "Sealed owners communicating through ports/events",
@@ -146,7 +107,7 @@
         "src/dsp/c54x/*.h"
       ],
       "rule": "bridge-interior-coupling",
-      "baseline": 9,
+      "baseline": 3,
       "risk": "CTSI, ports, scheduling, transport and diagnostics share one internal header",
       "containment": "The P0F helper split is the one reviewed additional interior consumer; no other new translation unit may include the shared header",
       "exit": "Separate owners; production path free of diagnostic policy",
@@ -163,7 +124,7 @@
         "src/dsp/hle/rom6.h"
       ],
       "rule": "rom6-policy-reference",
-      "baseline": 134,
+      "baseline": 122,
       "risk": "DSP-local boot/MDI logic mixes with BTS/service/session/logging policy",
       "containment": "No new BTS/service/session/logging references in the ROM6 engine",
       "exit": "DSP-local engine separated from shared services",
@@ -205,7 +166,7 @@
         "src/models/*.h"
       ],
       "rule": "whole-machine-reachability",
-      "baseline": 110,
+      "baseline": 109,
       "risk": "Hardware/model/composition surfaces expose foreign state via Mad2",
       "containment": "No new Mad2 references in hardware, model, or machine packages",
       "exit": "Hardware-only Mad2; access through machine/package APIs",
@@ -274,9 +235,9 @@
         "src/services/*.h"
       ],
       "rule": "diagnostic-policy-in-production",
-      "baseline": 617,
+      "baseline": 383,
       "risk": "Environment parsing and logging policy live inside production packages",
-      "containment": "No new env-parsing, host-I/O, or logging-policy calls in production packages (now including dsp-hle). 2026-11-16 reviewed +3: T3 dsp_domain.c reads DSP54_EXEC once (cached; T0-frozen execution knob, validated again at the shell edge) and reports worker-creation/grant failure on stderr \u2014 composition policy, not a diagnostic collector. +2: T4 delay-injection test hook (DSP54_THREAD_DELAY_US/TICKS, cached reads in the worker tick; test-only, unset in normal runs). +3: T5 window probe (DSP54_WINDOW_PROBE cached read + atexit summary print; diagnostic only, off by default). +1: T5b IRQ edge-queue overflow halt report. +1: T5c DSP54_THREAD_SCHED cached read (T0-frozen knob). +2 (2026-11-16, T6): dsp_domain.c failure reporting for codec PCM queue allocation failure + overflow halt; defined-error reporting on the domain seam, no new env parsing. +1 (2026-11-16, T5d-1): deferred-input queue overflow halt report in dsp_domain.c. +2 (2026-11-16, T5d-2): DSP54_THREAD_WINDOW cached read + window-wait failure halt report in dsp_domain.c. +1 (2026-11-16, F1): grant stamp ring (DSP_DOMAIN_GRANT_CAP) allocation-failure report in dsp_domain.c; defined-error reporting on the domain seam, no new env parsing. 2026-12-04: moved the MMIO audit report to the diagnostics package.",
+      "containment": "No new env-parsing, host-I/O, or logging-policy calls in production packages (now including dsp-hle). 2026-11-16 reviewed +3: T3 dsp_domain.c reads DSP54_EXEC once (cached; T0-frozen execution knob, validated again at the shell edge) and reports worker-creation/grant failure on stderr \u2014 composition policy, not a diagnostic collector. +2: T4 delay-injection test hook (DSP54_THREAD_DELAY_US/TICKS, cached reads in the worker tick; test-only, unset in normal runs). +1: T5b IRQ edge-queue overflow halt report. +1: T5c DSP54_THREAD_SCHED cached read (T0-frozen knob). +2 (2026-11-16, T6): dsp_domain.c failure reporting for codec PCM queue allocation failure + overflow halt; defined-error reporting on the domain seam, no new env parsing. +1 (2026-11-16, T5d-1): deferred-input queue overflow halt report in dsp_domain.c. +2 (2026-11-16, T5d-2): DSP54_THREAD_WINDOW cached read + window-wait failure halt report in dsp_domain.c. +1 (2026-11-16, F1): grant stamp ring (DSP_DOMAIN_GRANT_CAP) allocation-failure report in dsp_domain.c; defined-error reporting on the domain seam, no new env parsing. 2026-12-04: moved the MMIO audit report to the diagnostics package.",
       "exit": "Immutable config and observer ports supplied at application edge",
       "target_milestone": "opportunistic"
     },
@@ -307,9 +268,9 @@
         "src/models/*/*.h"
       ],
       "rule": "transitional-api-reference",
-      "baseline": 77,
+      "baseline": 69,
       "risk": "Owner-recovery helpers and compatibility engine names remain in production use",
-      "containment": "No new consumers of owner-recovery or transitional engine names +1 (2026-11-16, T6): dsp54_bridge_diag.c recovers its machine once to publish threaded codec PCM through the public dsp_domain API; the bridge already depends on machine/machine.h transitively. +1 (2026-11-16, T5d-1): mad2_dsp_c54x.c recovers its machine once per DSPIF doorbell write to reach the public dsp_domain deferral API (same TU already uses the recovery pattern).",
+      "containment": "No new consumers of owner-recovery or transitional engine names. Codec routing now uses the host audio entry point. +1 (2026-11-16, T5d-1): mad2_dsp_c54x.c recovers its machine once per DSPIF doorbell write to reach the public dsp_domain deferral API (same TU already uses the recovery pattern).",
       "exit": "Final public package APIs with zero transitional consumers",
       "target_milestone": "phase-13-follow-on"
     },
@@ -377,6 +338,1387 @@
       "containment": "No new weak seams; the 45 known sites (harness scenario adapters and heap shadow) are documented here",
       "exit": "Explicit context/port injection replaces link-time seams",
       "target_milestone": "phase-13-follow-on"
+    },
+    {
+      "id": "DEBT-INCLUDE-001",
+      "name": "Undeclared direct includes in dsp-c54x",
+      "class": "dependency",
+      "status": "quarantined",
+      "owner": "dsp-c54x",
+      "scope": [
+        [
+          "src/dsp/c54x/dsp54_bridge_accif.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_cobba.c",
+          "src/hw/cobba/cobba_audio.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_cobba.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_cobba_registers.c",
+          "src/services/cobba_serial.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_rx_sequence.c",
+          "src/gsm/l1/gsm_dl.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_ctsi.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_ctsi.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_ctsi.c",
+          "src/mad2/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_diag.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_diag.c",
+          "src/mad2/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_diag.h",
+          "src/models/dsp54_model_contract.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_hpi.c",
+          "src/dsp/mdi/mdi_trace.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_hpi.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_hpi.h",
+          "src/dsp/mdi/mdi.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_image.c",
+          "src/models/sha1.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_internal.h",
+          "src/machine/machine.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_lifecycle.c",
+          "src/gsm/l1/gsm_dl.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_lifecycle.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_lifecycle.c",
+          "src/machine/machine.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_lifecycle.c",
+          "src/mad2/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_pa09_acquisition.c",
+          "src/hw/cobba/cobba_rf_fcch.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_pa09_phase.c",
+          "src/hw/cobba/cobba_rf_phase_contract.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_pa09_schedule.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_port_trace.c",
+          "src/gsm/l1/gsm_dl.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_port_trace.c",
+          "src/gsm/radio/radio_api.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_port_trace.c",
+          "src/gsm/radio/radio_contract.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_port_trace.c",
+          "src/mad2/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_ports.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_ports.c",
+          "src/hw/cobba/cobba_rf_fcch.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_rx.h",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_rx_trace.c",
+          "src/gsm/bts/gsm_bts_ports.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_rf_counter.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_rf_counter.h",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_rf_counter.h",
+          "src/models/dsp54_model_contract.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_rf_edge.c",
+          "src/gsm/bts/gsm_bts_ports.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_rf_edge.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_rf_edge.c",
+          "src/hw/cobba/cobba_rf_fcch.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_rf_edge.c",
+          "src/hw/cobba/cobba_rf_phase_contract.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_rf_edge.c",
+          "src/mad2/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_rf_edge.h",
+          "src/models/dsp54_model_contract.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_startup_diag.c",
+          "src/models/dsp_image_catalog.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_synth.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_synth.c",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick.c",
+          "src/gsm/l1/gsm_dl.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick.c",
+          "src/gsm/radio/radio_acquisition.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick.c",
+          "src/hw/cobba/cobba_rf_fcch.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick.c",
+          "src/mad2/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_empty_rf.h",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_capture.c",
+          "src/gsm/radio/radio_acquisition.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_capture.c",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_capture.c",
+          "src/hw/cobba/cobba_rf_fcch.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_live_edge.c",
+          "src/gsm/radio/radio_acquisition.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_live_edge.c",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_live_edge.c",
+          "src/hw/cobba/cobba_rf_fcch.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_private.h",
+          "src/hw/cobba/cobba_rf_fcch.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_recover.c",
+          "src/gsm/radio/radio_acquisition.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_recover.c",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_recover.c",
+          "src/hw/cobba/cobba_rf_fcch.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_service.c",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_service.c",
+          "src/hw/cobba/cobba_rf_fcch.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_queue.c",
+          "src/gsm/radio/radio_acquisition.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_queue.c",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_queue.c",
+          "src/hw/cobba/cobba_rf_fcch.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_window.c",
+          "src/gsm/radio/radio_acquisition.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_window.c",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_pa09_window.c",
+          "src/hw/cobba/cobba_rf_fcch.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_quiet.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_quiet.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_rf_producer.c",
+          "src/gsm/bts/gsm_bts_clock.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_rf_producer.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_rf_producer.c",
+          "src/gsm/radio/radio_acquisition.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_rf_producer.c",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_rf_producer.c",
+          "src/hw/cobba/cobba_rf_fcch.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tick_rf_producer.c",
+          "src/mad2/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_timed_output.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tx_monitor.c",
+          "src/gsm/radio/gsm_radio_tx.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tx_monitor.c",
+          "src/gsm/radio/radio_api.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_tx_monitor.c",
+          "src/mad2/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_txlanes.c",
+          "src/gsm/l1/gsm_dl.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_txlanes.c",
+          "src/mad2/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_capture_trace_format.h",
+          "src/gsm/bts/gsm_bts_rx_assignment.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_capture_trace_format.h",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_capture_trace_format.h",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_descriptor_oracle.h",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_device.c",
+          "src/models/sha1.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_device.h",
+          "src/models/dsp_image_catalog.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_device_internal.h",
+          "src/gsm/radio/radio_owner.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_diag_rx_conjugation.h",
+          "src/models/dsp_image_catalog.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_diag_tx_ram_oracle.h",
+          "src/models/dsp_image_catalog.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_drom_loader.c",
+          "src/models/sha1.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_image_loader.h",
+          "src/machine/machine.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_image_loader.h",
+          "src/models/dsp_image_catalog.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_ports_trace.h",
+          "src/gsm/bts/gsm_bts_rx_assignment.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_ports_trace.h",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_ports_trace.h",
+          "src/gsm/radio/radio_contract.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_ports_trace.h",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_rf_edge_contract.h",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_rf_edge_contract.h",
+          "src/models/dsp54_model_contract.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_rf_monitor_binding.h",
+          "src/gsm/radio/gsm_radio_tx_wave.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_rf_monitor_binding.h",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_rf_monitor_bridge.h",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_rf_synth.h",
+          "src/models/model.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_rssi_sweep_trace.c",
+          "src/gsm/radio/radio_contract.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_stores.c",
+          "src/dsp/mdi/mdi_trace.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_xcch.c",
+          "src/gsm/radio/radio_api.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_xcch.c",
+          "src/gsm/radio/radio_owner.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_codec.c",
+          "src/host/audio.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_codec.c",
+          "src/hw/cobba/cobba_audio.h"
+        ],
+        [
+          "src/dsp/c54x/mad2_dsp_c54x.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/dsp/c54x/dsp54_bridge_hpi.c",
+          "src/machine/dsp_domain.h"
+        ],
+        [
+          "src/dsp/c54x/mad2_dsp_c54x.c",
+          "src/machine/machine.h"
+        ],
+        [
+          "src/dsp/c54x/mad2_dsp_c54x.c",
+          "src/mad2/cobba.h"
+        ],
+        [
+          "src/dsp/c54x/tick_pump.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/dsp/c54x/tick_pump.c",
+          "src/machine/machine.h"
+        ]
+      ],
+      "rule": "include-direction",
+      "baseline": 116,
+      "risk": "Consumers can bypass the component interface and depend on implementation details.",
+      "containment": "Only the named source and header pairs are accepted. Export rules still apply.",
+      "exit": "Pass clock grants, HPI and radio operations through the host interface.",
+      "target_milestone": "component-boundaries"
+    },
+    {
+      "id": "DEBT-INCLUDE-002",
+      "name": "Undeclared direct includes in hw-cobba",
+      "class": "dependency",
+      "status": "quarantined",
+      "owner": "hw-cobba",
+      "scope": [
+        [
+          "src/hw/cobba/cobba.c",
+          "src/dsp/mdi/mdi.h"
+        ],
+        [
+          "src/hw/cobba/cobba.c",
+          "src/gsm/bts/gsm_bts.h"
+        ],
+        [
+          "src/hw/cobba/cobba.c",
+          "src/gsm/bts/gsm_bts_ports.h"
+        ],
+        [
+          "src/hw/cobba/cobba.c",
+          "src/gsm/bts/gsm_bts_si.h"
+        ],
+        [
+          "src/hw/cobba/cobba.c",
+          "src/gsm/l1/gsm_dl.h"
+        ],
+        [
+          "src/hw/cobba/cobba.c",
+          "src/gsm/l1/gsm_gmsk.h"
+        ],
+        [
+          "src/hw/cobba/cobba.c",
+          "src/gsm/l1/gsm_pch.h"
+        ],
+        [
+          "src/hw/cobba/cobba.c",
+          "src/gsm/radio/gsm_radio_tch_audio.h"
+        ],
+        [
+          "src/hw/cobba/cobba.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/hw/cobba/cobba.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/hw/cobba/cobba.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/hw/cobba/cobba.h",
+          "src/gsm/bts/gsm_bts.h"
+        ],
+        [
+          "src/hw/cobba/cobba.h",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/hw/cobba/cobba.h",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/hw/cobba/cobba.h",
+          "src/gsm/radio/radio_owner.h"
+        ],
+        [
+          "src/hw/cobba/cobba_capture.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/hw/cobba/cobba_capture.c",
+          "src/harness/diagnostics/dsp54_diag_edge_io.h"
+        ],
+        [
+          "src/hw/cobba/cobba_capture_image.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/hw/cobba/cobba_latch.c",
+          "src/gsm/l1/gsm_dl.h"
+        ],
+        [
+          "src/hw/cobba/cobba_latch.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/hw/cobba/cobba_rf_fcch.h",
+          "src/gsm/radio/radio_acquisition.h"
+        ],
+        [
+          "src/hw/cobba/cobba_rf_owner.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/hw/cobba/cobba_rf_sch.c",
+          "src/gsm/l1/gsm_dl.h"
+        ],
+        [
+          "src/hw/cobba/cobba_rf_sch.c",
+          "src/gsm/l1/gsm_gmsk.h"
+        ],
+        [
+          "src/hw/cobba/cobba_rf_sch.h",
+          "src/gsm/radio/radio_acquisition.h"
+        ],
+        [
+          "src/hw/cobba/cobba_sync.c",
+          "src/gsm/l1/gsm_dl.h"
+        ],
+        [
+          "src/hw/cobba/cobba_sync.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/hw/cobba/cobba_sync.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/hw/cobba/cobba_sync.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/hw/cobba/cobba_synth.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/hw/cobba/cobba_tx_service.c",
+          "src/gsm/bts/gsm_bts_ports.h"
+        ],
+        [
+          "src/hw/cobba/cobba_tx_service.c",
+          "src/gsm/radio/gsm_radio_tx.h"
+        ],
+        [
+          "src/hw/cobba/cobba_tx_service.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/hw/cobba/cobba_tx_service.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/bts/gsm_bts.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/bts/gsm_bts_clock.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/bts/gsm_bts_codec_frame.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/bts/gsm_bts_facch_dl.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/bts/gsm_bts_ports.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/bts/gsm_bts_rx_assignment.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/bts/gsm_bts_sdcch_dl.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/bts/gsm_bts_tch_fs_ul.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/bts/gsm_bts_traffic_assignment.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/l1/gsm_agch.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/l1/gsm_dl.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/l1/gsm_rach.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/l1/gsm_ul.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/l2/gsm_ua.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/radio/radio_api.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/harness/diagnostics/contract.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/harness/p1_stream.h"
+        ],
+        [
+          "src/mad2/cobba.h",
+          "src/machine/cobba_snapshot.h"
+        ]
+      ],
+      "rule": "include-direction",
+      "baseline": 54,
+      "risk": "Consumers can bypass the component interface and depend on implementation details.",
+      "containment": "Only the named source and header pairs are accepted. Export rules still apply.",
+      "exit": "Split electrical events from BTS decisions and observers.",
+      "target_milestone": "component-boundaries"
+    },
+    {
+      "id": "DEBT-INCLUDE-003",
+      "name": "Undeclared direct includes in gsm-bts",
+      "class": "dependency",
+      "status": "quarantined",
+      "owner": "gsm-bts",
+      "scope": [
+        [
+          "src/gsm/bts/gsm_bts.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_config.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_config.c",
+          "src/gsm/radio/radio_owner.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_config.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_config.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_ded.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_ded.c",
+          "src/gsm/radio/radio_api.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_ded.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_ded.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_disc_teardown.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_disc_teardown.h",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_facch_dl.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_facch_dl.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_facch_dl.c",
+          "src/gsm/radio/radio_api.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_facch_dl.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_facch_dl.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_ledger.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_ledger.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_page.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_page.c",
+          "src/gsm/radio/radio_api.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_page.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_page.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_ports.h",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_rach.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_rach.c",
+          "src/gsm/radio/gsm_radio_tx.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_rach.c",
+          "src/gsm/radio/gsm_radio_tx_wave.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_rach.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_rach.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_rach.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_sacch_dl.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_sacch_dl.c",
+          "src/gsm/radio/radio_api.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_sacch_dl.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_sacch_dl.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_sch.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_sch.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_sch.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_sdcch_dl.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_sdcch_dl.c",
+          "src/gsm/radio/radio_api.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_sdcch_dl.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_sdcch_dl.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_svc.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_svc.c",
+          "src/gsm/radio/radio_api.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_svc.c",
+          "src/gsm/radio/radio_owner.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_svc.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_svc.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_traffic.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_ua.c",
+          "src/gsm/radio/radio.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_ua.c",
+          "src/gsm/radio/radio_api.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_ua.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_ua.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/bts/gsm_bts_withdraw.c",
+          "src/gsm/radio/radio_owner.h"
+        ]
+      ],
+      "rule": "include-direction",
+      "baseline": 51,
+      "risk": "Consumers can bypass the component interface and depend on implementation details.",
+      "containment": "Only the named source and header pairs are accepted. Export rules still apply.",
+      "exit": "Accept air events and emit protocol decisions. Keep tracing at the observer.",
+      "target_milestone": "component-boundaries"
+    },
+    {
+      "id": "DEBT-INCLUDE-004",
+      "name": "Undeclared direct includes in frontends",
+      "class": "dependency",
+      "status": "quarantined",
+      "owner": "frontends",
+      "scope": [
+        [
+          "android/app/src/main/cpp/dct3_engine.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/web/cosim.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/web/cosim.c",
+          "src/gsm/radio/gsm_radio_tch_audio.h"
+        ],
+        [
+          "src/web/cosim.c",
+          "src/hw/sim/sim.h"
+        ],
+        [
+          "src/web/main.c",
+          "src/hw/extui/extui.h"
+        ],
+        [
+          "src/web/main.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/web/main.c",
+          "src/hw/mad2/mmio.h"
+        ],
+        [
+          "src/web/music.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/web/scope.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/web/scope.c",
+          "src/gsm/radio/gsm_radio_tx_wave.h"
+        ],
+        [
+          "src/web/scope.c",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "tools/boot_trace_run.h",
+          "src/gsm/l3/gsm_sms_loopback.h"
+        ],
+        [
+          "tools/boot_trace_pcm.c",
+          "src/gsm/radio/gsm_radio_tch_audio.h"
+        ],
+        [
+          "tools/boot_trace_scenarios.c",
+          "src/gsm/radio/radio_api.h"
+        ],
+        [
+          "tools/boot_trace_calls.c",
+          "src/gsm/radio/radio_ports.h"
+        ],
+        [
+          "tools/boot_trace_report.c",
+          "src/hw/mad2/mmio.h"
+        ],
+        [
+          "tools/boot_trace_run.h",
+          "src/net/gsm_link_worker.h"
+        ],
+        [
+          "tools/boot_trace_image.c",
+          "tools/fiasco.h"
+        ],
+        [
+          "tools/boot_trace_run.h",
+          "tools/gsm_live_peer_script.h"
+        ],
+        [
+          "tools/boot_trace_frontend.c",
+          "tools/mbus_bridge.h"
+        ],
+        [
+          "tools/cosim_console_report.c",
+          "src/hw/cobba/cobba_audio.h"
+        ],
+        [
+          "tools/fbus_bridge.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "tools/gsm_link_bootstrap.h",
+          "src/net/gsm_link_owner.h"
+        ],
+        [
+          "tools/gsm_live_peer_pcm.h",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "tools/gsm_live_peer_snapshot.c",
+          "src/gsm/radio/gsm_radio_tch_audio.h"
+        ],
+        [
+          "tools/gsm_live_peer_snapshot.c",
+          "src/gsm/radio/radio_owner.h"
+        ],
+        [
+          "tools/gsm_live_peer_snapshot.h",
+          "tools/gsm_live_peer_script.h"
+        ],
+        [
+          "tools/gui_controls.h",
+          "src/hw/cobba/cobba.h"
+        ],
+        [
+          "tools/gui_dsp_render.c",
+          "src/net/gsm_link_status.h"
+        ],
+        [
+          "tools/gui_sdl.c",
+          "src/hw/extui/extui.h"
+        ],
+        [
+          "tools/gui_sdl.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "tools/mu4_native.c",
+          "src/gsm/radio/clocks.h"
+        ]
+      ],
+      "rule": "include-direction",
+      "baseline": 32,
+      "risk": "Consumers can bypass the component interface and depend on implementation details.",
+      "containment": "Only the named source and header pairs are accepted. Export rules still apply.",
+      "exit": "Move device and network coordination to machine and host adapters.",
+      "target_milestone": "component-boundaries"
+    },
+    {
+      "id": "DEBT-INCLUDE-005",
+      "name": "Undeclared direct includes in dsp-hle",
+      "class": "dependency",
+      "status": "quarantined",
+      "owner": "dsp-hle",
+      "scope": [
+        [
+          "src/dsp/hle/hle_compat.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/dsp/hle/rom4.c",
+          "src/gsm/l1/gsm_pch.h"
+        ],
+        [
+          "src/dsp/hle/rom6.c",
+          "src/gsm/l1/gsm_pch.h"
+        ],
+        [
+          "src/dsp/hle/rom6.c",
+          "src/gsm/l2/gsm_ua.h"
+        ],
+        [
+          "src/dsp/hle/rom6.c",
+          "src/gsm/l3/gsm_mm.h"
+        ],
+        [
+          "src/dsp/hle/rom6.c",
+          "src/gsm/l3/gsm_mo_call.h"
+        ],
+        [
+          "src/dsp/hle/rom6.c",
+          "src/gsm/l3/gsm_mt_call.h"
+        ],
+        [
+          "src/dsp/hle/rom6.c",
+          "src/gsm/l3/gsm_sms.h"
+        ],
+        [
+          "src/dsp/hle/rom6.h",
+          "src/host/ppp.h"
+        ],
+        [
+          "src/dsp/hle/rom6.h",
+          "src/host/rlp.h"
+        ]
+      ],
+      "rule": "include-direction",
+      "baseline": 10,
+      "risk": "Consumers can bypass the component interface and depend on implementation details.",
+      "containment": "Only the named source and header pairs are accepted. Export rules still apply.",
+      "exit": "Give the responder an MDI and air-event contract.",
+      "target_milestone": "component-boundaries"
+    },
+    {
+      "id": "DEBT-INCLUDE-006",
+      "name": "Undeclared direct includes in hw-mad2-peripherals",
+      "class": "dependency",
+      "status": "quarantined",
+      "owner": "hw-mad2-peripherals",
+      "scope": [
+        [
+          "src/hw/eeprom/eeprom.c",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/hw/eeprom/ext_eeprom.c",
+          "src/services/eeprom_provision.h"
+        ],
+        [
+          "src/hw/mad2/bus.c",
+          "src/host/audio.h"
+        ],
+        [
+          "src/hw/mad2/bus.c",
+          "src/machine/dsp_domain.h"
+        ],
+        [
+          "src/hw/mad2/bus.c",
+          "src/machine/machine.h"
+        ],
+        [
+          "src/hw/mad2/mad2.h",
+          "src/dsp/hle/rom4.h"
+        ],
+        [
+          "src/hw/mad2/mad2.h",
+          "src/dsp/hle/rom6.h"
+        ],
+        [
+          "src/hw/mad2/mad2.h",
+          "src/host/rf_interference.h"
+        ],
+        [
+          "src/hw/mad2/mad2.h",
+          "src/mad2/cobba.h"
+        ],
+        [
+          "src/hw/mad2/clocks.h",
+          "src/gsm/radio/clocks.h"
+        ],
+        [
+          "src/hw/sim/sim.c",
+          "tools/sim_bridge.h"
+        ]
+      ],
+      "rule": "include-direction",
+      "baseline": 11,
+      "risk": "Consumers can bypass the component interface and depend on implementation details.",
+      "containment": "Only the named source and header pairs are accepted. Export rules still apply.",
+      "exit": "Bind peripherals through machine-owned ports.",
+      "target_milestone": "component-boundaries"
+    },
+    {
+      "id": "DEBT-INCLUDE-007",
+      "name": "Undeclared direct includes in gsm-radio",
+      "class": "dependency",
+      "status": "quarantined",
+      "owner": "gsm-radio",
+      "scope": [
+        [
+          "src/gsm/radio/gsm_radio_sync.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/radio/gsm_radio_tch_fill.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/radio/gsm_radio_tch_fill.c",
+          "src/host/tchfill_playlist.h"
+        ],
+        [
+          "src/gsm/radio/gsm_radio_tx_coded.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/radio/gsm_radio_tx_monitor.c",
+          "src/harness/diagnostics/tx_event_monitor.h"
+        ],
+        [
+          "src/gsm/radio/gsm_radio_tx_receive.c",
+          "src/harness/p1_stream.h"
+        ],
+        [
+          "src/gsm/radio/gsm_radio_tx_receive.c",
+          "src/harness/rf_trace.h"
+        ],
+        [
+          "src/gsm/radio/gsm_radio_tx_target.c",
+          "src/harness/p1_stream.h"
+        ],
+        [
+          "src/gsm/radio/gsm_radio_tx_target.c",
+          "src/harness/rf_trace.h"
+        ]
+      ],
+      "rule": "include-direction",
+      "baseline": 9,
+      "risk": "Consumers can bypass the component interface and depend on implementation details.",
+      "containment": "Only the named source and header pairs are accepted. Export rules still apply.",
+      "exit": "Inject observers and audio sources.",
+      "target_milestone": "component-boundaries"
+    },
+    {
+      "id": "DEBT-INCLUDE-008",
+      "name": "Undeclared direct includes in harness",
+      "class": "dependency",
+      "status": "quarantined",
+      "owner": "harness",
+      "scope": [
+        [
+          "src/harness/diagnostics/dsp54_diag_edge_io.c",
+          "src/dsp/c54x/dct3_dsp54.h"
+        ],
+        [
+          "src/harness/diagnostics/dsp54_diag_edge_io.c",
+          "src/dsp/c54x/dsp54_bridge_diag.h"
+        ],
+        [
+          "src/harness/diagnostics/dsp54_fcch_signal_observer.c",
+          "src/dsp/c54x/dsp54_bridge_diag.h"
+        ],
+        [
+          "src/harness/diagnostics/dsp54_fcch_signal_observer.c",
+          "src/dsp/c54x/dsp54_bridge_internal.h"
+        ],
+        [
+          "src/harness/diagnostics/dsp54_rx_conjugation_control.c",
+          "src/dsp/c54x/dsp54_diag_rx_conjugation.h"
+        ],
+        [
+          "src/harness/scenarios/gsm_live_peer_machine.c",
+          "src/host/tch_audio_fixture.h"
+        ],
+        [
+          "src/harness/seccode.c",
+          "third_party/mgba-arm/include/mgba/internal/arm/isa-inlines.h"
+        ],
+        [
+          "src/harness/snapshot.c",
+          "src/dsp/c54x/mad2_dsp_c54x.h"
+        ]
+      ],
+      "rule": "include-direction",
+      "baseline": 8,
+      "risk": "Consumers can bypass the component interface and depend on implementation details.",
+      "containment": "Only the named source and header pairs are accepted. Export rules still apply.",
+      "exit": "Consume diagnostics and replay data through supported interfaces.",
+      "target_milestone": "component-boundaries"
+    },
+    {
+      "id": "DEBT-INCLUDE-009",
+      "name": "Undeclared direct includes in dsp-mdi",
+      "class": "dependency",
+      "status": "quarantined",
+      "owner": "dsp-mdi",
+      "scope": [
+        [
+          "src/dsp/mdi/mdi_gsm.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/dsp/mdi/mdi_gsm.c",
+          "src/machine/machine.h"
+        ],
+        [
+          "src/dsp/mdi/mdi_queue.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/dsp/mdi/mdi_trace.c",
+          "src/hw/mad2/mad2.h"
+        ],
+        [
+          "src/dsp/mdi/mdi_transport.c",
+          "src/hw/mad2/mad2.h"
+        ]
+      ],
+      "rule": "include-direction",
+      "baseline": 5,
+      "risk": "Consumers can bypass the component interface and depend on implementation details.",
+      "containment": "Only the named source and header pairs are accepted. Export rules still apply.",
+      "exit": "Publish events through the existing DSP contract.",
+      "target_milestone": "component-boundaries"
+    },
+    {
+      "id": "DEBT-INCLUDE-010",
+      "name": "Undeclared direct includes in machine",
+      "class": "dependency",
+      "status": "quarantined",
+      "owner": "machine",
+      "scope": [
+        [
+          "src/machine/dsp_boot_csd.h",
+          "src/host/rlp.h"
+        ],
+        [
+          "src/machine/dsp_cold_runtime.c",
+          "src/host/audio.h"
+        ],
+        [
+          "src/machine/machine.h",
+          "src/harness/d2m_observe.h"
+        ],
+        [
+          "src/machine/scheduler.c",
+          "src/harness/d2m_observe.h"
+        ],
+        [
+          "src/machine/warm_reset.c",
+          "src/harness/d2m_observe.h"
+        ]
+      ],
+      "rule": "include-direction",
+      "baseline": 5,
+      "risk": "Consumers can bypass the component interface and depend on implementation details.",
+      "containment": "Only the named source and header pairs are accepted. Export rules still apply.",
+      "exit": "Let composition supply observation, audio and data adapters.",
+      "target_milestone": "component-boundaries"
+    },
+    {
+      "id": "DEBT-INCLUDE-011",
+      "name": "Undeclared direct includes in models",
+      "class": "dependency",
+      "status": "quarantined",
+      "owner": "models",
+      "scope": [
+        [
+          "src/models/5510/keymap.c",
+          "src/hw/extui/extui.h"
+        ],
+        [
+          "src/models/5510/profile.c",
+          "src/hw/extui/extui.h"
+        ],
+        [
+          "src/models/model.h",
+          "src/dsp/host/dsp_services.h"
+        ]
+      ],
+      "rule": "include-direction",
+      "baseline": 3,
+      "risk": "Consumers can bypass the component interface and depend on implementation details.",
+      "containment": "Only the named source and header pairs are accepted. Export rules still apply.",
+      "exit": "Keep capability IDs in profiles and bind callbacks during composition.",
+      "target_milestone": "component-boundaries"
     }
   ]
 }

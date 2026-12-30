@@ -38,7 +38,7 @@ const ModelProfile model_6130 = {
         .io_data = 0x2B, .io_cmd = 0x2C,
     },
     .keypad = {
-        .power_special_cols = 0x02,
+        .power_special_cols = NSM_A_POWER_MASK,
         .family  = KP_FAMILY_8210,   // Family-A layout on the serial-bus scan HW (== 6110)
         .lines   = keylines_nsm_a,
         .n_lines = (int)(sizeof(keylines_nsm_a) / sizeof(keylines_nsm_a[0])),
@@ -61,11 +61,12 @@ const ModelProfile model_6130 = {
         .charger_circuit = DCT3_CHARGER_CHAPS_GENOUT,
         .pack = DCT3_BATTERY_PACK_BLS2_900,
     },
-    .ccont_poweron_int = 0x02, // Power key on CCONT PWRONX.
+    .ccont_poweron_int = CCONT_BOOT_READY | CCONT_BOOT_PWRONX,
     .audio_connector = DCT3_AUDIO_CONNECTOR_NSE1_SYSTEM,
     .gensio = GENSIO_EARLY,
     .bus = &mad2_bus_serial,
     .asic = {
+        .has_irda = 1,
         .hookdet_mask = 0x02,
         .irq_sources = 8,
     },
@@ -113,6 +114,7 @@ const ModelProfile model_6130 = {
     },
     .dsp = &mad2_dsp_rom4,            // ROM-4 HLE on native + web
     .dsp_image_default = DSP54_IMAGE_ROM4_PROGRAM,
+    .dsp_irda_mcu_framing = 1,
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
     .rf_topology = DSP54_RF_TOPOLOGY_UNKNOWN,
     // NSK-3 is single-band (GSM1800): fast initial scan like its 6110 cousin.

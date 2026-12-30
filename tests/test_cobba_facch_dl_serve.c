@@ -39,7 +39,7 @@ static int16_t facch_serial_ref(int16_t wave[336][2], uint64_t start_qs,
 static void master_cycle_qs(uint64_t qs)
 {
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_rf));
-    cobba_rf_master_cycle(&cobba_owner, qs * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner, qs * 12u);
 }
 
 static CobbaRfBtsConfig canonical_bts(void)

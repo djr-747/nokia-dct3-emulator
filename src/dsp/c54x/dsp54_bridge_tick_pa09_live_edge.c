@@ -1,40 +1,19 @@
-#include "dsp54_descriptor_oracle.h"
-/* dsp54_bridge_tick: canonical tick orchestrator (Unit 11 item 2).
- * Extracted verbatim from the bridge body; owns the documented tick order
- * (cobba master cycle -> CTSI deadline/RX fill -> C54x slice -> TX-lane
- * service -> PCM output).  Diagnostics reached through the diag module;
- * GATELOG/SPLEAK step-seam lands with the facade pass. */
-#include "dsp54_rf_edge_contract.h"
-#include "dsp54_bridge_rf_edge.h"
-#include "dsp/mdi/mdi_trace.h"
-#include "mad2/cobba.h"
-#include "hw/cobba/cobba_rf_fcch.h"
-#include "gsm/radio/clocks.h"
-#include "gsm/radio/radio_ports.h"
-#include "gsm/radio/radio_acquisition.h"
-#include "dsp/host/dsp54_rf_edge_trace.h"
-#include "gsm/l1/gsm_dl.h"
-#include "dct3_dsp54.h"
-#include "dsp54_bridge_hpi.h"
-#include "dsp54_bridge_diag.h"
-#include "harness/diagnostics/dsp54_sync_probe.h"
-#include "harness/diagnostics/dsp54_rf_signal_join.h"
-#include "dsp54_rf_signal_join_bridge.h"
-#include "dsp54_bridge_tx_monitor.h"
-#include "dsp54_rf_monitor_bridge.h"
-#include <stdlib.h>
-#include <stdio.h>
-#include <limits.h>
-#include <string.h>
-
-
-Dsp54BridgeCtx *dsp54_bridge_active_ctx(void);
-#include "dsp54_bridge_prelude.h"
-
 #include "dsp54_bridge_tick_pa09_private.h"
 
+#include "dsp54_bridge_prelude.h"
+#include "dsp54_descriptor_oracle.h"
+#include "gsm/radio/radio_acquisition.h"
+#include "hw/cobba/cobba.h"
+#include "hw/cobba/cobba_rf_fcch.h"
+
+#include <stdint.h>
+
+/* Live-edge requests own each PA09 due block from the first valid origin
+ * until one exact FCCH-edge-plus-residual source window is committed.  Every
+ * intermediate physical block advances the production detector once while
+ * its FIFO words remain invisible to P27. */
 int pa09_phase_live_edge_attempt(
-    Dsp54BridgeCtx *bridge, Dsp54MachineStamp now, uint64_t host_cycle,
+    Dsp54BridgeCtx *bridge, Dsp54MachineStamp now,
     CobbaRfOwner *owner, uint16_t channel, Dsp54RfProducerResult *result)
 {
     Dsp54Pa09CompareState *state;
@@ -101,12 +80,8 @@ int pa09_phase_live_edge_attempt(
 
     *result = dsp54_bridge_rf_probe_produce(bridge, owner, now);
     if (bridge->pa09_compare.acquisition_replay_active &&
-        result->status == DSP54_RF_PROBE_PRODUCED &&
-        result->produced_words == DSP54_PA09_PRODUCER_CADENCE_QS &&
-        result->irq_requested) {
-        ctsi_int0_deliver(now, "UNFAITHFULL-pa09-rf-compare", 1u);
+        result->irq_requested && pa09_notify_block(now, result))
         return 1;
-    }
     generation_after = owner->handset->fifo_block_generation;
     fifo_clocked_after = owner->handset->fifo_clocked;
     if (result->status != DSP54_RF_PROBE_PRODUCED ||
@@ -152,16 +127,9 @@ int pa09_phase_live_edge_attempt(
         };
     }
     {
-        CobbaRfFcchTraceCoordinate coordinate = {
-            .host_cycle = host_cycle,
-            .mono_cycles = now.mono_cycles,
-            .dsp_steps = now.dsp_steps,
-            .air_qs = window_qs,
-        };
         if (!cobba_rf_fcch_feed_hidden_block(
                 acquisition, samples, DSP54_PA09_PRODUCER_CADENCE_QS,
-                owner->radio->capture_epoch, result->fifo_generation,
-                &coordinate)) {
+                owner->radio->capture_epoch, result->fifo_generation)) {
             invalid = 1;
             goto live_edge_restore_discard;
         }
@@ -231,16 +199,11 @@ int pa09_phase_live_edge_attempt(
                 goto live_edge_hidden_discard;
             }
             if (target_qs > window_qs) {
-                uint8_t old_state = state->live_edge_state;
-                uint64_t old_target_qs = state->phase_target_qs;
                 state->live_edge_state = DSP54_PA09_LIVE_EDGE_ARMED;
                 state->phase_projected_qs = signal->anchor_qs;
                 state->phase_target_qs = target_qs;
                 state->phase_period_qs = period_qs;
                 state->phase_valid_until_qs = valid_until_qs;
-                dsp54_bridge_pa09_live_edge_transition_trace(
-                    bridge, host_cycle, window_qs, old_state,
-                    state->live_edge_state, old_target_qs, target_qs, "arm");
             } else
                 release = 1;
         }
@@ -256,29 +219,15 @@ int pa09_phase_live_edge_attempt(
                     state->phase_period_qs, window_qs,
                     state->phase_valid_until_qs, &next_target_qs)) {
                 invalid = 1;
-                state->live_edge_trace_reason =
-                    DSP54_PA09_LIVE_EDGE_TRACE_OVERRUN;
-                state->live_edge_trace_staged_first_qs = window_qs;
                 goto live_edge_hidden_discard;
             }
-            {
-                uint64_t old_target_qs = state->phase_target_qs;
-                state->phase_target_qs = next_target_qs;
-                dsp54_bridge_pa09_live_edge_transition_trace(
-                    bridge, host_cycle, window_qs, state->live_edge_state,
-                    state->live_edge_state, old_target_qs, next_target_qs,
-                    "roll");
-            }
+            state->phase_target_qs = next_target_qs;
             if (next_target_qs == window_qs)
                 release = 1;
         }
     }
 
     if (release) {
-        dsp54_bridge_pa09_live_edge_transition_trace(
-            bridge, host_cycle, window_qs, state->live_edge_state,
-            DSP54_PA09_LIVE_EDGE_NONE, state->phase_target_qs, 0u,
-            "exact-release");
         /* Exactly this staged block is now consumer-visible. Retire the
          * just-fed hidden block first so the mask gate re-arms. */
         if (!cobba_rf_fcch_retire_hidden_block(
@@ -307,9 +256,8 @@ int pa09_phase_live_edge_attempt(
             .status = DSP54_RF_PROBE_PRODUCED,
             .produced_words = DSP54_PA09_PRODUCER_CADENCE_QS,
             .fifo_generation = generation_after,
-            .irq_requested = 1u,
         };
-        ctsi_int0_deliver(now, "UNFAITHFULL-pa09-rf-compare", 1u);
+        pa09_notify_block(now, result);
         state->live_edge_state = DSP54_PA09_LIVE_EDGE_NONE;
         dsp54_bridge_pa09_probe_phase_invalidate(bridge);
         return 1;
@@ -347,8 +295,7 @@ live_edge_discard_without_produce:
     if (invalid) {
         if (bridge->pa09_compare.acquisition_invalid !=
                 DSP54_PA09_ACQUISITION_INVALID)
-            dsp54_bridge_pa09_probe_acquisition_invalidate(
-                bridge, DSP54_PA09_ORIGIN_LIFECYCLE_LIVE_EDGE_ADMISSION);
+            dsp54_bridge_pa09_probe_acquisition_invalidate(bridge);
         dsp54_bridge_pa09_probe_phase_invalidate(bridge);
         result->status = DSP54_RF_PROBE_NO_PRODUCTION;
         result->produced_words = 0u;
@@ -374,8 +321,7 @@ live_edge_hidden_discard:
     if (invalid) {
         if (bridge->pa09_compare.acquisition_invalid !=
                 DSP54_PA09_ACQUISITION_INVALID)
-            dsp54_bridge_pa09_probe_acquisition_invalidate(
-                bridge, DSP54_PA09_ORIGIN_LIFECYCLE_HIDDEN_FEED_FAILURE);
+            dsp54_bridge_pa09_probe_acquisition_invalidate(bridge);
         dsp54_bridge_pa09_probe_phase_invalidate(bridge);
     }
     return 1;

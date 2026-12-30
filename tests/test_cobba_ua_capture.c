@@ -39,7 +39,7 @@ static void test_stale_assignment_idle_image_arms(void)
                         (uint64_t)g_test_rf_state.bts_phase_qs) / 5000u) + 2u;
     capture_qs = (uint64_t)frame * 5000u + 3u * 625u + 32u;
     CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner4, test_cycle_for_s(capture_qs), NULL);
+    cobba_rf_master_cycle(&cobba_owner4, test_cycle_for_s(capture_qs));
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner5, 1u, legacy_capture_geometry);
     assert(g_test_rf_state.radio.capture_assigned_slot_carried == 0u);
@@ -78,45 +78,32 @@ static void capture_producer_observer_check(
 static void test_capture_setup_discriminator(void)
 {
     CobbaRfBtsConfig cfg = canonical_bts();
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_test_rf_state);
 
     for (unsigned tn = 0; tn < 8u; ++tn) {
         uint32_t frame = 9200u + tn;
         uint64_t capture_qs;
 
-        CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_tx_bridge_reset(&cobba_owner);
-        CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_install_bts_config(&cobba_owner2, &cfg);
-        CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_align_sch(&cobba_owner3);
+        cobba_rf_tx_bridge_reset(&owner);
+        cobba_rf_install_bts_config(&owner, &cfg);
+        cobba_rf_align_sch(&owner);
         install_direct_assignment_for_tn(tn);
-        CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_arm_xcch(&cobba_owner4);
+        cobba_rf_arm_xcch(&owner);
         capture_qs = (uint64_t)frame * 5000u +
                      (uint64_t)tn * 625u + 625u + 32u;
-        CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        cobba_rf_master_cycle(&cobba_owner5, test_cycle_for_s(capture_qs), NULL);
-        CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&g_test_rf_state);
-        cobba_rf_latch_frame_capture(&cobba_owner6, 1u, legacy_capture_geometry);
+        cobba_rf_master_cycle(&owner, test_cycle_for_s(capture_qs));
+        cobba_rf_latch_frame_capture(&owner, 1u, legacy_capture_geometry);
 
-        CobbaRfOwner cobba_owner7 = cobba_rf_owner_from_state(&g_test_rf_state);
-        assert(!cobba_rf_latched_capture_setup_pending(&cobba_owner7));
-        CobbaRfOwner cobba_owner8 = cobba_rf_owner_from_state(&g_test_rf_state);
-        assert(cobba_rf_latched_capture_setup_arm(&cobba_owner8) == 1);
-        CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(&g_test_rf_state);
-        assert(cobba_rf_latched_capture_setup_pending(&cobba_owner9));
-        CobbaRfOwner cobba_owner10 = cobba_rf_owner_from_state(&g_test_rf_state);
-        cobba_rf_fifo_flush_capture(&cobba_owner10);
-        CobbaRfOwner cobba_owner11 = cobba_rf_owner_from_state(&g_test_rf_state);
-        assert(cobba_rf_activate_latched_capture_offset(&cobba_owner11, 32u) == 1);
+        assert(!cobba_rf_latched_capture_setup_pending(&owner));
+        assert(cobba_rf_latched_capture_setup_arm(&owner) == 1);
+        assert(cobba_rf_latched_capture_setup_pending(&owner));
+        cobba_rf_fifo_flush_capture(&owner);
+        assert(cobba_rf_activate_latched_capture_offset(&owner, 32u) == 1);
         /* Activation leaves the marker live until the setup block has been
          * consumed; this is the exact P27 one-shot contract. */
-        CobbaRfOwner cobba_owner12 = cobba_rf_owner_from_state(&g_test_rf_state);
-        assert(cobba_rf_latched_capture_setup_pending(&cobba_owner12));
-        CobbaRfOwner cobba_owner13 = cobba_rf_owner_from_state(&g_test_rf_state);
-        assert(cobba_rf_latched_capture_setup_discard(&cobba_owner13, 32u) == 1);
-        CobbaRfOwner cobba_owner14 = cobba_rf_owner_from_state(&g_test_rf_state);
-        assert(!cobba_rf_latched_capture_setup_pending(&cobba_owner14));
+        assert(cobba_rf_latched_capture_setup_pending(&owner));
+        assert(cobba_rf_latched_capture_setup_discard(&owner, 32u) == 1);
+        assert(!cobba_rf_latched_capture_setup_pending(&owner));
         for (unsigned i = 0; i < 608u; ++i) {
             uint64_t src_qs;
             uint32_t src_fn, src_pos, src_block;
@@ -126,12 +113,9 @@ static void test_capture_setup_discriminator(void)
             uint32_t expected_fn = (uint32_t)(expected_qs / 5000u);
             uint32_t expected_pos = (uint32_t)(expected_qs % 5000u);
 
-            CobbaRfOwner cobba_owner15 = cobba_rf_owner_from_state(&g_test_rf_state);
-            cobba_rf_clock_block(&cobba_owner15, 1u, 1u);
-            CobbaRfOwner cobba_owner16 = cobba_rf_owner_from_state(&g_test_rf_state);
-            (void)cobba_rf_sample(&cobba_owner16, 1u);
-            CobbaRfOwner cobba_owner17 = cobba_rf_owner_from_state(&(g_test_rf_state));
-            assert(cobba_rf_last_sample_source(&cobba_owner17, &src_qs, &src_fn, &src_pos,
+            cobba_rf_clock_block(&owner, 1u, 1u);
+            (void)cobba_rf_sample(&owner, 1u);
+            assert(cobba_rf_last_sample_source(&owner, &src_qs, &src_fn, &src_pos,
                                                &src_burst, &src_lane,
                                                &src_block));
             assert(src_qs == expected_qs);
@@ -142,125 +126,78 @@ static void test_capture_setup_discriminator(void)
 
     /* Intermediate producer edges do not invalidate the P04 ownership token;
      * the exact capture remains admissible at the later native P03 edge. */
-    CobbaRfOwner cobba_owner18 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_tx_bridge_reset(&cobba_owner18);
-    CobbaRfOwner cobba_owner19 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_install_bts_config(&cobba_owner19, &cfg);
-    CobbaRfOwner cobba_owner20 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_align_sch(&cobba_owner20);
+    cobba_rf_tx_bridge_reset(&owner);
+    cobba_rf_install_bts_config(&owner, &cfg);
+    cobba_rf_align_sch(&owner);
     install_direct_assignment_for_tn(1u);
-    CobbaRfOwner cobba_owner21 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_arm_xcch(&cobba_owner21);
-    CobbaRfOwner cobba_owner22 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner22, test_cycle_for_s(9300u * 5000u + 625u + 32u), NULL);
-    CobbaRfOwner cobba_owner23 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_latch_frame_capture(&cobba_owner23, 1u, legacy_capture_geometry);
-    CobbaRfOwner cobba_owner24 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_clock_block(&cobba_owner24, 1u, 32u);
-    CobbaRfOwner cobba_owner25 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(cobba_rf_latched_capture_setup_arm(&cobba_owner25) == 1);
-    CobbaRfOwner cobba_owner26 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_fifo_flush_capture(&cobba_owner26);
+    cobba_rf_arm_xcch(&owner);
+    cobba_rf_master_cycle(&owner, test_cycle_for_s(9300u * 5000u + 625u + 32u));
+    cobba_rf_latch_frame_capture(&owner, 1u, legacy_capture_geometry);
+    cobba_rf_clock_block(&owner, 1u, 32u);
+    assert(cobba_rf_latched_capture_setup_arm(&owner) == 1);
+    cobba_rf_fifo_flush_capture(&owner);
 
     /* A prior activation is a readout, not a fresh setup candidate. */
-    CobbaRfOwner cobba_owner27 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_tx_bridge_reset(&cobba_owner27);
-    CobbaRfOwner cobba_owner28 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_install_bts_config(&cobba_owner28, &cfg);
-    CobbaRfOwner cobba_owner29 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_align_sch(&cobba_owner29);
+    cobba_rf_tx_bridge_reset(&owner);
+    cobba_rf_install_bts_config(&owner, &cfg);
+    cobba_rf_align_sch(&owner);
     install_direct_assignment_for_tn(1u);
-    CobbaRfOwner cobba_owner30 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_arm_xcch(&cobba_owner30);
-    CobbaRfOwner cobba_owner31 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner31, test_cycle_for_s(9301u * 5000u + 625u + 32u), NULL);
-    CobbaRfOwner cobba_owner32 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_latch_frame_capture(&cobba_owner32, 1u, legacy_capture_geometry);
-    CobbaRfOwner cobba_owner33 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(!cobba_rf_latched_capture_setup_pending(&cobba_owner33));
-    CobbaRfOwner cobba_owner34 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(cobba_rf_activate_latched_capture_offset(&cobba_owner34, 32u) == 1);
-    CobbaRfOwner cobba_owner35 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(cobba_rf_latched_capture_setup_arm(&cobba_owner35) == 0);
+    cobba_rf_arm_xcch(&owner);
+    cobba_rf_master_cycle(&owner, test_cycle_for_s(9301u * 5000u + 625u + 32u));
+    cobba_rf_latch_frame_capture(&owner, 1u, legacy_capture_geometry);
+    assert(!cobba_rf_latched_capture_setup_pending(&owner));
+    assert(cobba_rf_activate_latched_capture_offset(&owner, 32u) == 1);
+    assert(cobba_rf_latched_capture_setup_arm(&owner) == 0);
 
     /* Explicit invalidation is the mode-change/reset/stream-fall contract. */
-    CobbaRfOwner cobba_owner36 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_tx_bridge_reset(&cobba_owner36);
-    CobbaRfOwner cobba_owner37 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_install_bts_config(&cobba_owner37, &cfg);
-    CobbaRfOwner cobba_owner38 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_align_sch(&cobba_owner38);
+    cobba_rf_tx_bridge_reset(&owner);
+    cobba_rf_install_bts_config(&owner, &cfg);
+    cobba_rf_align_sch(&owner);
     install_direct_assignment_for_tn(1u);
-    CobbaRfOwner cobba_owner39 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_arm_xcch(&cobba_owner39);
-    CobbaRfOwner cobba_owner40 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner40, test_cycle_for_s(9302u * 5000u + 625u + 32u), NULL);
-    CobbaRfOwner cobba_owner41 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_latch_frame_capture(&cobba_owner41, 1u, legacy_capture_geometry);
-    CobbaRfOwner cobba_owner42 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(!cobba_rf_latched_capture_setup_pending(&cobba_owner42));
-    CobbaRfOwner cobba_owner43 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(cobba_rf_latched_capture_setup_arm(&cobba_owner43) == 1);
-    CobbaRfOwner cobba_owner44 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(cobba_rf_latched_capture_setup_pending(&cobba_owner44));
-    cobba_rf_latched_capture_setup_invalidate(&g_test_rf_state);
-    CobbaRfOwner cobba_owner45 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(!cobba_rf_latched_capture_setup_pending(&cobba_owner45));
-    CobbaRfOwner cobba_owner46 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(cobba_rf_activate_latched_capture_offset(&cobba_owner46, 32u) == 1);
-    CobbaRfOwner cobba_owner47 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(cobba_rf_latched_capture_setup_discard(&cobba_owner47, 32u) == 0);
+    cobba_rf_arm_xcch(&owner);
+    cobba_rf_master_cycle(&owner, test_cycle_for_s(9302u * 5000u + 625u + 32u));
+    cobba_rf_latch_frame_capture(&owner, 1u, legacy_capture_geometry);
+    assert(!cobba_rf_latched_capture_setup_pending(&owner));
+    assert(cobba_rf_latched_capture_setup_arm(&owner) == 1);
+    assert(cobba_rf_latched_capture_setup_pending(&owner));
+    cobba_rf_latched_capture_setup_invalidate(&owner);
+    assert(!cobba_rf_latched_capture_setup_pending(&owner));
+    assert(cobba_rf_activate_latched_capture_offset(&owner, 32u) == 1);
+    assert(cobba_rf_latched_capture_setup_discard(&owner, 32u) == 0);
 
     /* Once the receiver-owned assignment has been cleared, a new TS0 image
      * is an ordinary pre-registration capture even if DSP descriptor RAM
      * still carries the old assigned-channel value.  P03 may expose it, but
      * it must retain offset 32 rather than consume the assigned setup block. */
-    CobbaRfOwner cobba_owner48 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_tx_bridge_reset(&cobba_owner48);
-    CobbaRfOwner cobba_owner49 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_install_bts_config(&cobba_owner49, &cfg);
-    CobbaRfOwner cobba_owner50 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_align_sch(&cobba_owner50);
+    cobba_rf_tx_bridge_reset(&owner);
+    cobba_rf_install_bts_config(&owner, &cfg);
+    cobba_rf_align_sch(&owner);
     install_direct_assignment_for_tn(1u);
-    CobbaRfOwner cobba_owner51 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_arm_xcch(&cobba_owner51);
-    CobbaRfOwner cobba_owner52 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_bts_rx_assignment_clear(&cobba_owner52);
-    CobbaRfOwner cobba_owner53 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner53, test_cycle_for_s(9303u * 5000u + 625u + 32u), NULL);
-    CobbaRfOwner cobba_owner54 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_latch_frame_capture(&cobba_owner54, 1u, legacy_capture_geometry);
-    CobbaRfOwner cobba_owner55 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(!cobba_rf_latched_capture_setup_pending(&cobba_owner55));
-    CobbaRfOwner cobba_owner56 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(cobba_rf_latched_capture_setup_arm(&cobba_owner56) == 1);
-    CobbaRfOwner cobba_owner57 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(cobba_rf_latched_capture_setup_pending(&cobba_owner57));
-    CobbaRfOwner cobba_owner58 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_fifo_flush_capture(&cobba_owner58);
-    CobbaRfOwner cobba_owner59 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(cobba_rf_activate_latched_capture_offset(&cobba_owner59, 32u) == 1);
-    CobbaRfOwner cobba_owner60 = cobba_rf_owner_from_state(&g_test_rf_state);
-    assert(cobba_rf_latched_capture_setup_discard(&cobba_owner60, 32u) == 0);
+    cobba_rf_arm_xcch(&owner);
+    cobba_rf_bts_rx_assignment_clear(&owner);
+    cobba_rf_master_cycle(&owner, test_cycle_for_s(9303u * 5000u + 625u + 32u));
+    cobba_rf_latch_frame_capture(&owner, 1u, legacy_capture_geometry);
+    assert(!cobba_rf_latched_capture_setup_pending(&owner));
+    assert(cobba_rf_latched_capture_setup_arm(&owner) == 1);
+    assert(cobba_rf_latched_capture_setup_pending(&owner));
+    cobba_rf_fifo_flush_capture(&owner);
+    assert(cobba_rf_activate_latched_capture_offset(&owner, 32u) == 1);
+    assert(cobba_rf_latched_capture_setup_discard(&owner, 32u) == 0);
     {
         uint64_t src_qs;
         uint32_t src_fn, src_pos, src_block;
         char src_burst, src_lane;
 
-        CobbaRfOwner cobba_owner61 = cobba_rf_owner_from_state(&g_test_rf_state);
-        cobba_rf_clock_block(&cobba_owner61, 1u, 1u);
-        CobbaRfOwner cobba_owner62 = cobba_rf_owner_from_state(&g_test_rf_state);
-        (void)cobba_rf_sample(&cobba_owner62, 1u);
-        CobbaRfOwner cobba_owner63 = cobba_rf_owner_from_state(&(g_test_rf_state));
-        assert(cobba_rf_last_sample_source(&cobba_owner63, &src_qs, &src_fn, &src_pos,
+        cobba_rf_clock_block(&owner, 1u, 1u);
+        (void)cobba_rf_sample(&owner, 1u);
+        assert(cobba_rf_last_sample_source(&owner, &src_qs, &src_fn, &src_pos,
                                            &src_burst, &src_lane,
                                            &src_block));
         /* At TS0 position 657 the normal burst has not completed yet, so
          * P04 correctly exposes the preceding frame's offset-32 word. */
         assert(src_fn == 9302u && src_pos == 24u);
     }
-    CobbaRfOwner cobba_owner64 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_tx_bridge_reset(&cobba_owner64);
+    cobba_rf_tx_bridge_reset(&owner);
 }
 
 /* Exercise an explicitly caller-supplied 64/8 capture geometry: 32 ordinary
@@ -296,7 +233,7 @@ static void test_explicit_ordinary_capture_geometry_starts_at_source_zero(void)
     frame_start_qs = (uint64_t)source_fn * 5000u;
     capture_qs = (uint64_t)(source_fn + 1u) * 5000u + 625u + 32u;
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_master_cycle(&cobba_owner5, test_cycle_for_s(capture_qs), NULL);
+    cobba_rf_master_cycle(&cobba_owner5, test_cycle_for_s(capture_qs));
     bts_clock_qs = g_test_rf_state.bts.clock.qs;
     without_observer = g_test_rf_state;
     CobbaRfOwner plain_owner = cobba_rf_owner_from_state(&without_observer);
@@ -415,7 +352,7 @@ static void capture_assigned_ua_payload_words(
     *slot_start_qs_out = slot_start_qs;
     capture_qs = slot_start_qs + 625u + 32u;
     CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&g_test_rf_state);
-    cobba_rf_master_cycle(&cobba_owner2, test_cycle_for_s(capture_qs), NULL);
+    cobba_rf_master_cycle(&cobba_owner2, test_cycle_for_s(capture_qs));
     bts_clock_qs = g_test_rf_state.bts.clock.qs;
 
     CobbaRfOwner cobba_owner3 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -594,7 +531,7 @@ static void prepare_idle_capture_image(CobbaRfState *state, uint32_t frame)
     CobbaRfOwner cobba_owner4 = cobba_rf_owner_from_state(state);
     cobba_rf_arm_xcch(&cobba_owner4);
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(state);
-    cobba_rf_master_cycle(&cobba_owner5, test_cycle_for_s(capture_qs), NULL);
+    cobba_rf_master_cycle(&cobba_owner5, test_cycle_for_s(capture_qs));
     CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(state);
     assert(cobba_rf_latch_frame_capture(&cobba_owner6, cfg.arfcn, geometry) ==
            COBBA_RF_LATCH_PUBLISHED);
@@ -612,21 +549,17 @@ static void test_capture_armed_identity_lifetime(void)
     assert(cobba_rf_latched_capture_setup_arm(&cobba_owner) == 1);
     /* Cancel the consumed setup token so the next P04 publishes a fresh
      * capture epoch for the identical air image. */
-    cobba_rf_latched_capture_setup_invalidate(&reinitialized_owner);
-    CobbaRfOwner cobba_owner2 =
-        cobba_rf_owner_from_state(&reinitialized_owner);
+    cobba_rf_latched_capture_setup_invalidate(&cobba_owner);
     assert(cobba_rf_latch_frame_capture(
-               &cobba_owner2, 1u,
+               &cobba_owner, 1u,
                (GsmRadioCaptureGeometry){ 8u, 8u, 0u }) ==
            COBBA_RF_LATCH_PUBLISHED);
-    CobbaRfOwner cobba_owner3 =
-        cobba_rf_owner_from_state(&reinitialized_owner);
     const char *duplicate_reason =
-        cobba_rf_latched_capture_setup_arm_reason(&cobba_owner3);
+        cobba_rf_latched_capture_setup_arm_reason(&cobba_owner);
     if (strcmp(duplicate_reason, "already-armed") != 0)
         fprintf(stderr, "capture duplicate reason=%s\n", duplicate_reason);
     assert(strcmp(duplicate_reason, "already-armed") == 0);
-    assert(cobba_rf_latched_capture_setup_arm(&cobba_owner3) == 0);
+    assert(cobba_rf_latched_capture_setup_arm(&cobba_owner) == 0);
 
     /* A second owner may independently arm the same air identity. */
     prepare_idle_capture_image(&independent_owner, frame);
@@ -664,7 +597,7 @@ static void test_capture_setup_p04_rearm(void)
 
     first_qs = 9400u * 5000u + 625u + 32u;
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner5, test_cycle_for_s(first_qs), NULL);
+    cobba_rf_master_cycle(&cobba_owner5, test_cycle_for_s(first_qs));
     CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner6, 1u, legacy_capture_geometry);
     CobbaRfOwner cobba_owner7 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -678,7 +611,7 @@ static void test_capture_setup_p04_rearm(void)
     /* The next P04 publish clears the old pending marker first, then gets a
      * distinct successful-capture epoch and can arm that new image. */
     CobbaRfOwner cobba_owner9 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner9, test_cycle_for_s(first_qs + 5000u), NULL);
+    cobba_rf_master_cycle(&cobba_owner9, test_cycle_for_s(first_qs + 5000u));
     CobbaRfOwner cobba_owner10 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner10, 1u, legacy_capture_geometry);
     CobbaRfOwner cobba_owner11 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -762,7 +695,7 @@ static void test_capture_setup_duplicate_frame_rearm_refused(void)
                         (uint64_t)g_test_rf_state.bts_phase_qs) / 5000u) + 2u;
     frame_qs = (uint64_t)frame * 5000u + 625u + 32u;
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner5, test_cycle_for_s(frame_qs), NULL);
+    cobba_rf_master_cycle(&cobba_owner5, test_cycle_for_s(frame_qs));
     CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner6, 1u, legacy_capture_geometry);
     CobbaRfOwner cobba_owner7 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -903,7 +836,7 @@ static void test_capture_setup_duplicate_frame_rearm_refused(void)
 
     /* A fresh frame arms normally after the refused duplicate. */
     CobbaRfOwner cobba_owner23 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner23, test_cycle_for_s(frame_qs + 5000u), NULL);
+    cobba_rf_master_cycle(&cobba_owner23, test_cycle_for_s(frame_qs + 5000u));
     CobbaRfOwner cobba_owner24 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner24, 1u, legacy_capture_geometry);
     CobbaRfOwner cobba_owner25 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -922,7 +855,7 @@ static void test_capture_setup_duplicate_frame_rearm_refused(void)
     /* An image no transaction has claimed yet still re-publishes: same air,
      * fresh epoch and token, and the republished image arms normally. */
     CobbaRfOwner cobba_owner29 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner29, test_cycle_for_s(frame_qs + 2u * 5000u), NULL);
+    cobba_rf_master_cycle(&cobba_owner29, test_cycle_for_s(frame_qs + 2u * 5000u));
     CobbaRfOwner cobba_owner30 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner30, 1u, legacy_capture_geometry);
     CobbaRfOwner cobba_owner31 = cobba_rf_owner_from_state(&g_test_rf_state);
@@ -1144,7 +1077,7 @@ static void latch_assigned_frame(uint32_t fn)
     uint64_t p04_qs = (uint64_t)fn * 5000u + 625u + 625u + 32u;
 
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner, test_cycle_for_s(p04_qs), NULL);
+    cobba_rf_master_cycle(&cobba_owner, test_cycle_for_s(p04_qs));
     CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner2, 1u, legacy_capture_geometry);
 }
@@ -1460,7 +1393,7 @@ static void test_late_return_keeps_lock_cleared_until_handoff(void)
 
     first_qs = 9400u * 5000u + 625u + 32u;
     CobbaRfOwner cobba_owner5 = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner5, test_cycle_for_s(first_qs), NULL);
+    cobba_rf_master_cycle(&cobba_owner5, test_cycle_for_s(first_qs));
     CobbaRfOwner cobba_owner6 = cobba_rf_owner_from_state(&g_test_rf_state);
     cobba_rf_latch_frame_capture(&cobba_owner6, 1u, legacy_capture_geometry);
     CobbaRfOwner cobba_owner7 = cobba_rf_owner_from_state(&g_test_rf_state);

@@ -14,7 +14,7 @@ static uint32_t capture_assigned_window(uint32_t fn,
     *first = 304u;
     *last = 0u;
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(g_test_rf_state));
-    cobba_rf_master_cycle(&cobba_owner, capture_qs * 12u, NULL);
+    cobba_rf_master_cycle(&cobba_owner, capture_qs * 12u);
     CobbaRfOwner cobba_owner2 = cobba_rf_owner_from_state(&g_test_rf_state);
     CobbaRfLatchResult latch_result =
         cobba_rf_latch_frame_capture(&cobba_owner2, 1u, geometry);
@@ -88,7 +88,7 @@ static void test_streaming_capture_waits_for_air(int assigned)
     const uint64_t slot = ((uint64_t)clock.frame + 1u) * GSM_QS_PER_FRAME +
         (assigned ? RF_SLOT_QS : 0u);
     const uint64_t slot_cycle = (slot - clock.bts_phase_qs) * GSM_QS_PER_MCU_CYCLE;
-    cobba_rf_master_cycle(&owner, slot_cycle - 96u * GSM_QS_PER_MCU_CYCLE, NULL);
+    cobba_rf_master_cycle(&owner, slot_cycle - 96u * GSM_QS_PER_MCU_CYCLE);
     if (!assigned)
         assert(cobba_rf_latch_frame_capture(&owner, 1u, geometry) ==
                COBBA_RF_LATCH_PUBLISHED);
@@ -104,7 +104,7 @@ static void test_streaming_capture_waits_for_air(int assigned)
     assert(begin == slot_cycle - 64u * GSM_QS_PER_MCU_CYCLE);
     assert(ready == slot_cycle && streaming_slot == slot);
 
-    cobba_rf_master_cycle(&owner, ready, NULL);
+    cobba_rf_master_cycle(&owner, ready);
     assert(cobba_rf_latch_streaming_capture(&owner, 1u, geometry, streaming_slot) ==
            COBBA_RF_LATCH_PUBLISHED);
     assert(cobba_rf_activate_latched_capture_offset(&owner, 64u));
@@ -113,7 +113,7 @@ static void test_streaming_capture_waits_for_air(int assigned)
     assert(g_test_rf_state.handset.fifo_count == fifo_before);
     assert(g_test_rf_state.radio.capture_cursor == 64u);
 
-    cobba_rf_master_cycle(&owner, ready + 32u * GSM_QS_PER_MCU_CYCLE, NULL);
+    cobba_rf_master_cycle(&owner, ready + 32u * GSM_QS_PER_MCU_CYCLE);
     cobba_rf_clock_block(&owner, 1u, 32u);
     unsigned count = g_test_rf_state.handset.fifo_count;
     assert(count >= 32u);

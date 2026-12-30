@@ -806,37 +806,17 @@ void rf_sacch_dl_invalidate(GsmBtsState *bts, unsigned count)
 
 void cobba_rf_ua_vectortrace_ingest(CobbaRfOwner *o, uint16_t value, unsigned mode, unsigned desc, int empty)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
     uint64_t qs = 0;
     uint32_t fn = 0, pos = 0, block = 0;
     char burst = '-', lane = '-';
     int valid;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     /* The arm edge is descriptor-gated (0x0080); once armed, retain every
      * mode-2 p27 word across subsequent descriptor changes. */
     if (!obs->ua_vectortrace_on || !obs->ua_vector_armed || (mode != 2u))
         return;
-    CobbaRfOwner cobba_owner = *o;
-    cobba_owner.bts = bts;
-    cobba_owner.radio = radio;
-    cobba_owner.handset = handset;
-    cobba_owner.observer = obs;
-    cobba_owner.bts_on = bts_on;
-    cobba_owner.bts_phase_qs = bts_phase_qs;
-    cobba_owner.ctsi_oracle = ctsi_oracle;
-    cobba_owner.ctsi_bcch_sch = ctsi_bcch_sch;
-    cobba_owner.log_on = log_on;
-    cobba_owner.lcg = lcg;
-    valid = cobba_rf_last_sample_source(&cobba_owner,&qs, &fn, &pos, &burst, &lane, &block);
+    valid = cobba_rf_last_sample_source(o, &qs, &fn, &pos, &burst, &lane, &block);
     /* The edge that activates the retained image may itself perform one
      * transport/setup read before the first image word is exposed. */
     if (obs->ua_vector_words == 0u && empty && !valid)
@@ -922,17 +902,8 @@ void cobba_rf_ua_vectortrace_ingest(CobbaRfOwner *o, uint16_t value, unsigned mo
 
 int cobba_rf_ua_vectortrace_enabled(CobbaRfOwner *o)
 {
-    GsmBtsState *bts = o->bts;
-    CobbaRadio *radio = o->radio;
-    CobbaHandset *handset = o->handset;
     CobbaObserverState *obs = o->observer;
-    int *bts_on = o->bts_on;
-    uint32_t *bts_phase_qs = o->bts_phase_qs;
-    int *ctsi_oracle = o->ctsi_oracle;
-    int *ctsi_bcch_sch = o->ctsi_bcch_sch;
-    int *log_on = o->log_on;
-    uint32_t *lcg = o->lcg;
-    rf_lazy(bts, radio, handset, obs, bts_on, bts_phase_qs, ctsi_oracle, ctsi_bcch_sch, log_on, lcg);
+    rf_lazy(o);
     return obs->ua_vectortrace_on;
 }
 

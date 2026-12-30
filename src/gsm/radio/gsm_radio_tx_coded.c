@@ -6,22 +6,21 @@
 #include "gsm/bts/gsm_bts.h"
 #include "gsm/radio/radio.h"
 #include "gsm/radio/radio_ports.h"
+#include "gsm/radio/radio_api.h"
 #include "gsm/radio/gsm_radio_tx.h"
 #include "gsm/radio/clocks.h"
 #include "harness/rf_trace.h"
 
-static void rf_tx_coded_drop_base(CobbaRfOwner *owner,
-                                  CobbaRfTxCodedDrop *drop,
-                                  unsigned kind, unsigned reason,
-                                  uint64_t generation,
-                                  uint32_t assignment_generation,
-                                  uint32_t assignment_config_epoch,
-                                  uint32_t native_config_epoch,
-                                  const CobbaRfTxCandidateStamp *stamp)
+static void describe_drop(CobbaRfOwner *owner,
+                          CobbaRfTxCodedDrop *drop,
+                          const GsmBtsRxAssignment *a,
+                          unsigned kind, unsigned reason,
+                          uint64_t generation,
+                          uint32_t assignment_generation,
+                          uint32_t assignment_config_epoch,
+                          uint32_t native_config_epoch,
+                          const CobbaRfTxCandidateStamp *stamp)
 {
-    const GsmBtsRxAssignment *a = owner && owner->radio
-                                      ? &owner->radio->rx_assignment : NULL;
-
     memset(drop, 0, sizeof *drop);
     drop->kind = kind;
     drop->reason = reason;
@@ -47,15 +46,37 @@ static void rf_tx_coded_drop_base(CobbaRfOwner *owner,
                                 ? owner->radio->lanes.published_count : 0u;
 }
 
-static unsigned rf_tx_coded_assignment_reason(const GsmBtsState *bts,
-                                              const GsmBtsRxAssignment *a,
-                                              uint32_t requested_generation,
-                                              uint32_t requested_config_epoch,
-                                              uint32_t requested_native_epoch,
-                                              int traffic,
-                                              unsigned queue_full)
+static void rf_tx_coded_drop_base(CobbaRfOwner *owner,
+                                  CobbaRfTxCodedDrop *drop,
+                                  unsigned kind, unsigned reason,
+                                  uint64_t generation,
+                                  uint32_t assignment_generation,
+                                  uint32_t assignment_config_epoch,
+                                  uint32_t native_config_epoch,
+                                  const CobbaRfTxCandidateStamp *stamp)
 {
-    if (!bts || !bts->frozen) return COBBA_RF_TX_CODED_DROP_BTS_UNFROZEN;
+    const GsmBtsRxAssignment *a = owner && owner->radio
+                                      ? &owner->radio->rx_assignment : NULL;
+    describe_drop(owner, drop, a, kind, reason, generation,
+                  assignment_generation, assignment_config_epoch,
+                  native_config_epoch, stamp);
+}
+
+/* A producer can reject a block before queue admission. Report the
+ * assignment it sampled, even if the radio has since advanced. */
+void cobba_rf_reject_coded_block(CobbaRfOwner *owner, const GsmBtsRxAssignment *a,
+                                 const CobbaRfTxCandidateStamp *stamp, uint32_t generation,
+                                 unsigned kind, unsigned reason, unsigned peek_status)
+{
+    CobbaRfTxCodedDrop drop;
+    describe_drop(owner, &drop, a, kind, reason, generation, a->generation,
+                  a->config_epoch, a->native_config_epoch, stamp);
+    drop.peek_status = peek_status;
+    rf_tx_trace_coded_drop(owner->radio, owner->observer, &drop);
+}
+
+unsigned cobba_rf_coded_assignment_issue(const GsmBtsRxAssignment *a)
+{
     if (!a) return COBBA_RF_TX_CODED_DROP_ASSIGNMENT_MISSING;
     if (!a->valid) return COBBA_RF_TX_CODED_DROP_ASSIGNMENT_INVALID;
     if (!a->locked) return COBBA_RF_TX_CODED_DROP_ASSIGNMENT_UNLOCKED;
@@ -65,6 +86,20 @@ static unsigned rf_tx_coded_assignment_reason(const GsmBtsState *bts,
         return COBBA_RF_TX_CODED_DROP_ASSIGNMENT_GENERATION_ZERO;
     if (!a->config_epoch)
         return COBBA_RF_TX_CODED_DROP_ASSIGNMENT_CONFIG_ZERO;
+    return 0;
+}
+
+static unsigned rf_tx_coded_assignment_reason(const GsmBtsState *bts,
+                                              const GsmBtsRxAssignment *a,
+                                              uint32_t requested_generation,
+                                              uint32_t requested_config_epoch,
+                                              uint32_t requested_native_epoch,
+                                              int traffic,
+                                              unsigned queue_full)
+{
+    if (!bts || !bts->frozen) return COBBA_RF_TX_CODED_DROP_BTS_UNFROZEN;
+    const unsigned issue = cobba_rf_coded_assignment_issue(a);
+    if (issue) return issue;
     if (a->config_epoch != bts->epoch ||
         a->generation != bts->assignment_generation ||
         a->generation != requested_generation ||

@@ -10,11 +10,8 @@
 // Profiles (one translation unit each, under src/models/<model>/).
 extern const ModelProfile model_3310;
 extern const ModelProfile model_3315;   // NHM-5 3310 variant (programmed EEPROM)
-// DCT3_MODEL_3310_ONLY (release/beta build): compile the registry down to just the
-// 3310. This drops the link dependency on every other profile — and, transitively,
-// on the C54x co-sim (only the serial-bus profiles 5110/6110/3210 reference it, under
-// #ifndef __EMSCRIPTEN__). The 3310 uses the HLE DSP (src/mad2/dsp/dsp_rom6.c),
-// so a 3310-only link needs no c54x at all. See Makefile `gui-release` +.
+// The offline SDL build exposes only the 3310. Board support and DSP
+// backend selection are separate from registration.
 #ifndef DCT3_MODEL_3310_ONLY
 extern const ModelProfile model_3390;   // NPB-1 (single-band PCS1900)
 extern const ModelProfile model_3395;   // NPB-1BB (single-band PCS1900)
@@ -269,4 +266,15 @@ const KeyLine* emu_keyline(const ModelProfile* prof, int id) {
 // Capability query: boolean form of emu_keyline (does this model map the key?).
 int model_key_present(const ModelProfile* prof, int id) {
     return emu_keyline(prof, id) != NULL;
+}
+
+int model_roller_direction(const ModelProfile *prof, int id)
+{
+    if (!prof || prof->keypad.family != KP_FAMILY_7110)
+        return 0;
+    if (id == KK_UP || id == KK_WHEEL_UP)
+        return 1;
+    if (id == KK_DOWN || id == KK_WHEEL_DOWN)
+        return -1;
+    return 0;
 }

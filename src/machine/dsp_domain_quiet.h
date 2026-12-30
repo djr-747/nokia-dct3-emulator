@@ -41,7 +41,7 @@ static uint64_t domain_worker_quiet_prefix(DspDomainRun *run, uint64_t count)
     if (count < 9u || !run->services_valid || !run->quiet_ready ||
         !*run->quiet_ready || run->after_tick_service || run->sync_observer ||
         run->codec_playback_publish || run->codec_playback_commit ||
-        run->mach->native_d2m.poll_enabled || wprobe_on() ||
+        run->mach->native_d2m.poll_enabled ||
         run->input_overflow || dsp_transport_count(&run->to_worker) ||
         dsp_transport_count(run->upload_writes))
         return 0;
@@ -99,7 +99,7 @@ static bool domain_defer_quiet(DspDomainRun *run)
         if (!*run->quiet_ready || now < run->quiet_retry_at ||
             run->after_tick_service || run->sync_observer ||
             run->codec_playback_publish || run->codec_playback_commit ||
-            run->mach->native_d2m.poll_enabled || wprobe_on() ||
+            run->mach->native_d2m.poll_enabled ||
             run->input_overflow || dsp_transport_count(&run->to_worker) ||
             dsp_transport_count(run->upload_writes) || now > UINT64_MAX - 192u)
             return false;
@@ -237,7 +237,7 @@ static unsigned domain_inline_wait_span(Dct3Machine *mach, DspDomainRun *run,
         now < run->quiet_retry_at || now > UINT64_MAX - 192u ||
         run->ctx != mach->mad2.dsp_backend || run->after_tick_service ||
         run->sync_observer || run->codec_playback_publish || run->codec_playback_commit ||
-        mach->native_d2m.poll_enabled || wprobe_on() || domain_wait_has_output(run) ||
+        mach->native_d2m.poll_enabled || domain_wait_has_output(run) ||
         run->input_overflow || dsp_transport_count(&run->to_worker) ||
         (run->upload_writes && dsp_transport_count(run->upload_writes)))
         return 0;

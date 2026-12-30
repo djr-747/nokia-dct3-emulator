@@ -9,6 +9,52 @@ extern int pa09_acquisition_window_collect(
     const Dsp54Pa09AcquisitionWord *words,
     Dsp54Pa09AcquisitionBlockResult result, uint16_t previous_words);
 
+/* Only the last complete block may be published at close. Exercise the
+ * entire saved offset field with a real classified window and a wrapped FIFO. */
+static void test_pa09_replay_close(Dsp54BridgeCtx *ctx, CobbaRfOwner *owner)
+{
+    enum {
+        WORDS = DSP54_PA09_ACQUISITION_WINDOW_WORDS,
+        BLOCK = DSP54_PA09_PRODUCER_CADENCE_QS,
+        LAST = WORDS - BLOCK
+    };
+    Dsp54Pa09CompareState *state = &ctx->pa09_compare;
+    CobbaHandset *handset = owner->handset;
+
+    handset->fifo_head = RF_FIFO_WORDS - 3u;
+    handset->fifo_count = 1u;
+    handset->fifo[handset->fifo_head] = 0x5a5au;
+    for (unsigned offset = 0; offset <= UINT16_MAX; ++offset) {
+        if (offset == LAST)
+            continue;
+        state->acquisition_replay_offset = (uint16_t)offset;
+        CHECK(!dsp54_bridge_pa09_probe_acquisition_replay_close_complete(
+            ctx, owner));
+        CHECK(state->acquisition_replay_offset == offset);
+        CHECK(state->acquisition_replay_active);
+        CHECK(handset->fifo_count == 1u);
+    }
+
+    state->acquisition_replay_offset = LAST;
+    state->acquisition_window[WORDS - 1u].from_capture = 1u;
+    CHECK(!dsp54_bridge_pa09_probe_acquisition_replay_close_complete(ctx, owner));
+    CHECK(handset->fifo_count == 1u);
+    CHECK(!handset->fifo_fcch_already_observed[handset->fifo_head + 1u]);
+    state->acquisition_window[WORDS - 1u].from_capture = 0u;
+    CHECK(dsp54_bridge_pa09_probe_acquisition_replay_close_complete(ctx, owner));
+    CHECK(!state->acquisition_replay_active);
+    CHECK(state->acquisition_replay_offset == WORDS);
+    CHECK(handset->fifo_count == BLOCK + 1u);
+    CHECK(handset->fifo_head == RF_FIFO_WORDS - 3u);
+    CHECK(handset->fifo[handset->fifo_head] == 0x5a5au);
+    for (unsigned i = 0; i < BLOCK; ++i) {
+        unsigned slot = (handset->fifo_head + 1u + i) % RF_FIFO_WORDS;
+        CHECK(handset->fifo[slot] == state->acquisition_window[LAST + i].word);
+        CHECK(handset->fifo_src_qs[slot] == state->acquisition_origin_qs + LAST + i);
+        CHECK(handset->fifo_fcch_already_observed[slot]);
+    }
+}
+
 static int pa09_consumption_replay_case(int complete_coverage,
                                         int stale_identity)
 {
@@ -97,6 +143,8 @@ static int pa09_consumption_replay_case(int complete_coverage,
     result_active = ctx.pa09_compare.acquisition_replay_active;
     CHECK(ctx.pa09_compare.acquisition_window_count ==
           DSP54_PA09_ACQUISITION_WINDOW_WORDS);
+    if (!complete_coverage)
+        test_pa09_replay_close(&ctx, &owner);
     dsp54_bridge_pa09_test_clear_sch_window();
     free(rf);
     return result_active;
@@ -143,7 +191,7 @@ static void pa09_frame_int0_owner_child(int block_owner)
         searchdwell_attach_rf(c, 600u);
         CHECK(test_deliver_rom6_receiver(c));
     }
-    rf = c->tick_svc.radio.rf;
+    rf = bridge_test_radio(c);
     c->dsp_run = 1;
     c->sem.host_cycle = 0u;
     c->sem.dsp_advanced_cycle = 0u;
@@ -194,7 +242,7 @@ static void pa09_frame_int0_owner_child(int block_owner)
     c54x_tick(c, &tick); /* Arm the real frame executor, without CPU time. */
     frame_deadline = c->frame_tick_next;
     CHECK(frame_deadline == 1200u);
-    CHECK(compare_deadline == 12000u);
+    CHECK(compare_deadline == 1113u * GSM_QS_PER_MCU_CYCLE);
     fifo_generation = rf->handset.fifo_block_generation;
 
     /* No sample opportunity is due. Frame time still rolls forward, but
@@ -747,12 +795,39 @@ static void test_pa09_acquisition_origin_contract(void)
     rf->handset.synth_arfcn = 1u;
     owner = cobba_rf_owner_from_state(rf);
 
+    /* An empty radio view and an absent owner both lack a physical
+     * source. A guest arm cannot create one while the port is detached. */
+    CobbaRfOwner detached = cobba_rf_owner_from_radio(NULL);
+    dsp54_bridge_pa09_probe_acquisition_open(&ctx, &detached);
+    CHECK(!ctx.pa09_compare.acquisition_origin_pending);
+    CHECK(ctx.pa09_compare.acquisition_invalid == DSP54_PA09_ACQUISITION_INVALID);
+    CHECK(ctx.pa09_compare.acquisition_arfcn == UINT16_MAX);
+    uint64_t detached_generation = ctx.pa09_compare.acquisition_generation;
+    dsp54_bridge_pa09_probe_guest_arm(&ctx, &detached, 1);
+    CHECK(ctx.pa09_compare.acquisition_generation == detached_generation);
+    CHECK(!ctx.pa09_compare.acquisition_origin_pending);
+
     dsp54_bridge_pa09_probe_acquisition_open(&ctx, &owner);
     CHECK(ctx.pa09_compare.acquisition_origin_pending);
     CHECK(!ctx.pa09_compare.acquisition_origin_valid);
     CHECK(!dsp54_bridge_pa09_probe_acquisition_origin(
         &ctx, &origin, &owner_epoch, &counter_epoch, &stream_epoch,
         &arfcn));
+
+    CHECK(!dsp54_bridge_pa09_probe_acquisition_identity_sync(&ctx, &detached));
+    CHECK(ctx.pa09_compare.acquisition_generation == detached_generation + 1u);
+    CHECK(ctx.pa09_compare.acquisition_origin_pending);
+    {
+        Dsp54Pa09AcquisitionBlock block =
+            pa09_acquisition_block(4999u, 1u, 1u);
+        CHECK(dsp54_bridge_pa09_probe_acquisition_block(
+            &ctx, &detached, &block) ==
+            DSP54_PA09_ACQUISITION_BLOCK_REJECT_OWNER_EPOCH);
+        CHECK(!ctx.pa09_compare.acquisition_origin_pending);
+        CHECK(!ctx.pa09_compare.acquisition_origin_valid);
+        CHECK(ctx.pa09_compare.acquisition_words == 0u);
+    }
+    dsp54_bridge_pa09_probe_acquisition_open(&ctx, &owner);
 
     /* The first ordinary block is authoritative even when it crosses the
      * frame boundary 4999->5000.  Its residual must not be recomputed from a
@@ -976,8 +1051,14 @@ static void test_pa09_acquisition_origin_contract(void)
         dsp54_bridge_pa09_probe_acquisition_block(&ctx, &owner, &block);
         ctx.pa09_compare.phase_queued = 1u;
         ctx.pa09_compare.phase_capture_pending = 1u;
-        dsp54_bridge_pa09_probe_acquisition_invalidate(
-            &ctx, DSP54_PA09_ORIGIN_LIFECYCLE_EXPLICIT_INVALIDATE);
+        ctx.pa09_compare.acquisition_window_count =
+            DSP54_PA09_ACQUISITION_WINDOW_WORDS;
+        ctx.pa09_compare.acquisition_replay_active = 1u;
+        ctx.pa09_compare.acquisition_replay_offset = 32u;
+        dsp54_bridge_pa09_probe_acquisition_invalidate(&ctx);
+        CHECK(!ctx.pa09_compare.acquisition_replay_active);
+        CHECK(!ctx.pa09_compare.acquisition_window_count);
+        CHECK(!ctx.pa09_compare.acquisition_replay_offset);
         CHECK(!ctx.pa09_compare.phase_capture_pending);
         CHECK(!ctx.pa09_compare.phase_queued);
 
@@ -1019,331 +1100,8 @@ static void test_pa09_acquisition_origin_contract(void)
         &ctx, &origin, &owner_epoch, &counter_epoch, &stream_epoch, &arfcn));
 
     free(rf);
-    run_fresh_contract_child("--pa09-origin-lifecycle-child");
 #if defined(DSP54_TEST_HOOKS)
     test_pa09_consumed_window_replay_admission();
-#endif
-}
-
-enum Pa09OriginLifecycleFixture {
-    PA09_ORIGIN_FIXTURE_REOPEN,
-    PA09_ORIGIN_FIXTURE_CLOSE,
-    PA09_ORIGIN_FIXTURE_INVALIDATE,
-    PA09_ORIGIN_FIXTURE_DRAIN_COMPLETE,
-    PA09_ORIGIN_FIXTURE_DRAIN_WRAP
-};
-
-static Dsp54Pa09CompareState pa09_origin_lifecycle_fixture(
-    enum Pa09OriginLifecycleFixture fixture)
-{
-    Dsp54BridgeCtx ctx = { 0 };
-    CobbaRfState *rf = calloc(1u, sizeof *rf);
-    CobbaRfOwner owner;
-
-    CHECK(rf != NULL);
-    if (!rf)
-        return ctx.pa09_compare;
-    ctx.tick_svc.radio.rf_topology = DSP54_RF_TOPOLOGY_HAGAR;
-    ctx.pa09_compare.mode = DSP54_PA09_PROBE_CADENCE;
-    ctx.rf_frame_counter.counter.valid = 1u;
-    rf->radio.init = 1;
-    rf->radio.acquisition.fcch_signal.detector_ready = 1u;
-    rf->radio.acquisition.fcch_signal.owner_epoch = 7u;
-    rf->radio.acquisition.fcch_signal.counter_epoch = 11u;
-    rf->handset.synth_arfcn = 42u;
-    owner = cobba_rf_owner_from_state(rf);
-    dsp54_bridge_pa09_probe_acquisition_open(&ctx, &owner);
-    ctx.pa09_compare.acquisition_origin_qs = 123456u;
-    ctx.pa09_compare.acquisition_origin_pending = 0u;
-    ctx.pa09_compare.acquisition_origin_valid = 1u;
-    ctx.pa09_compare.acquisition_complete =
-        fixture == PA09_ORIGIN_FIXTURE_DRAIN_COMPLETE;
-    ctx.pa09_compare.acquisition_words = 31u * 32u;
-    ctx.pa09_compare.acquisition_last_source_qs = 123487u;
-    ctx.pa09_compare.acquisition_last_block_generation = 17u;
-    if (fixture == PA09_ORIGIN_FIXTURE_DRAIN_COMPLETE) {
-        rf->handset.fifo_block_generation = 18u;
-        rf->handset.fifo_count = 0u;
-    } else if (fixture == PA09_ORIGIN_FIXTURE_DRAIN_WRAP) {
-        ctx.pa09_compare.acquisition_last_block_generation = UINT32_MAX;
-        rf->handset.fifo_block_generation = 0u;
-        rf->handset.fifo_count = 0u;
-    }
-    dsp54_bridge_pa09_origin_lifecycle_trace_test_reset();
-    switch (fixture) {
-    case PA09_ORIGIN_FIXTURE_REOPEN:
-        dsp54_bridge_pa09_probe_acquisition_open(&ctx, &owner);
-        break;
-    case PA09_ORIGIN_FIXTURE_CLOSE:
-        dsp54_bridge_pa09_probe_acquisition_close(&ctx);
-        break;
-    case PA09_ORIGIN_FIXTURE_INVALIDATE:
-        dsp54_bridge_pa09_probe_acquisition_invalidate(
-            &ctx, DSP54_PA09_ORIGIN_LIFECYCLE_EXPLICIT_INVALIDATE);
-        break;
-    case PA09_ORIGIN_FIXTURE_DRAIN_COMPLETE:
-    case PA09_ORIGIN_FIXTURE_DRAIN_WRAP:
-        dsp54_bridge_pa09_probe_acquisition_drain(&ctx, &owner);
-        break;
-    }
-    free(rf);
-    return ctx.pa09_compare;
-}
-
-static void pa09_origin_lifecycle_child(void)
-{
-#if defined(DSP54_TEST_HOOKS)
-    const char *names[] = { "DSP54_PRIVATE_OBS",
-                            "DSP54_PA09_ORIGIN_LIFECYCLE_TRACE",
-                            "DSP54_PA09_ORIGIN_LIFECYCLE_TRACE_MAX" };
-    Dsp54Pa09CompareState quiet[5], traced;
-    FILE *capture = dsp54_test_tmpfile("pa09-lifecycle");
-    int saved_stderr = capture ? dup(fileno(stderr)) : -1;
-    char output[8192] = { 0 };
-    size_t used = 0u;
-
-    CHECK(capture != NULL && saved_stderr >= 0);
-    if (!capture || saved_stderr < 0) {
-        if (capture) fclose(capture);
-        if (saved_stderr >= 0) close(saved_stderr);
-        return;
-    }
-    for (int reason = DSP54_PA09_ORIGIN_LIFECYCLE_REOPEN;
-         reason <= DSP54_PA09_ORIGIN_LIFECYCLE_HIDDEN_FEED_FAILURE;
-         ++reason) {
-        const char *name = dsp54_bridge_pa09_origin_lifecycle_reason_name_test(
-            (Dsp54Pa09OriginLifecycleReason)reason);
-        CHECK(name != NULL && strcmp(name, "unknown") != 0);
-    }
-    setenv(names[0], "1", 1);
-    unsetenv(names[1]);
-    setenv(names[2], "16", 1);
-    for (unsigned i = 0u; i < 5u; ++i)
-        quiet[i] = pa09_origin_lifecycle_fixture(
-            (enum Pa09OriginLifecycleFixture)i);
-    setenv(names[1], "1", 1);
-    CHECK(dup2(fileno(capture), fileno(stderr)) >= 0);
-    for (unsigned i = 0u; i < 5u; ++i) {
-        traced = pa09_origin_lifecycle_fixture(
-            (enum Pa09OriginLifecycleFixture)i);
-        CHECK(memcmp(&quiet[i], &traced, sizeof traced) == 0);
-    }
-    fflush(stderr);
-    CHECK(dup2(saved_stderr, fileno(stderr)) >= 0);
-    close(saved_stderr);
-    rewind(capture);
-    while (used + 1u < sizeof output) {
-        size_t n = fread(output + used, 1u, sizeof output - used - 1u,
-                         capture);
-        used += n;
-        if (!n) break;
-    }
-    CHECK(strstr(output, "reason=reopen") != NULL);
-    CHECK(strstr(output, "reason=p03-close") != NULL);
-    CHECK(strstr(output, "reason=explicit-invalidate") != NULL);
-    CHECK(strstr(output, "reason=drain-complete") != NULL);
-    CHECK(strstr(output, "reason=drain-wrap") != NULL);
-    CHECK(strstr(output,
-        "origin=123456 pending=0 valid=1 complete=0 invalid=0 words=992")
-        != NULL);
-    CHECK(strstr(output,
-        "acq_gen=1 last_qs=123487 last_block_gen=17 live_edge=0 owner=7 "
-        "counter=11 stream=11 detector=0 arfcn=002a") != NULL);
-    fclose(capture);
-
-    {
-        Dsp54BridgeCtx ctx = { 0 };
-        CobbaRfState *rf = calloc(1u, sizeof *rf);
-        CobbaRfOwner owner;
-        FILE *churn = dsp54_test_tmpfile("pa09-churn");
-        int churn_stderr = churn ? dup(fileno(stderr)) : -1;
-        char churn_output[1024] = { 0 };
-
-        CHECK(rf != NULL && churn != NULL && churn_stderr >= 0);
-        if (rf && churn && churn_stderr >= 0) {
-            ctx.tick_svc.radio.rf_topology = DSP54_RF_TOPOLOGY_HAGAR;
-            ctx.pa09_compare.mode = DSP54_PA09_PROBE_CADENCE;
-            ctx.rf_frame_counter.counter.valid = 1u;
-            rf->radio.init = 1;
-            rf->radio.acquisition.fcch_signal.detector_ready = 1u;
-            rf->radio.acquisition.fcch_signal.owner_epoch = 7u;
-            rf->radio.acquisition.fcch_signal.counter_epoch = 11u;
-            rf->handset.synth_arfcn = 42u;
-            owner = cobba_rf_owner_from_state(rf);
-            unsetenv(names[1]);
-            setenv(names[1], "1", 1);
-            setenv(names[2], "128", 1);
-            dsp54_bridge_pa09_origin_lifecycle_trace_test_reset();
-            CHECK(dup2(fileno(churn), fileno(stderr)) >= 0);
-            for (unsigned i = 0u; i < 200u; ++i) {
-                dsp54_bridge_pa09_probe_acquisition_open(&ctx, &owner);
-                dsp54_bridge_pa09_probe_acquisition_close(&ctx);
-            }
-            dsp54_bridge_pa09_probe_acquisition_open(&ctx, &owner);
-            ctx.pa09_compare.acquisition_origin_pending = 0u;
-            ctx.pa09_compare.acquisition_origin_valid = 1u;
-            ctx.pa09_compare.acquisition_origin_qs = 987654u;
-            dsp54_bridge_pa09_probe_acquisition_close(&ctx);
-            fflush(stderr);
-            CHECK(dup2(churn_stderr, fileno(stderr)) >= 0);
-            close(churn_stderr);
-            rewind(churn);
-            size_t churn_bytes = fread(churn_output, 1u,
-                sizeof churn_output - 1u, churn);
-            CHECK(churn_bytes > 0u);
-            CHECK(strstr(churn_output,
-                "PA09-ORIGIN-LIFECYCLE #1 reason=p03-close origin=987654")
-                != NULL);
-            CHECK(strstr(churn_output, "PA09-ORIGIN-LIFECYCLE #2") == NULL);
-            CHECK(!ctx.pa09_compare.acquisition_origin_pending &&
-                  !ctx.pa09_compare.acquisition_origin_valid);
-        }
-        if (churn) fclose(churn);
-        free(rf);
-    }
-    {
-        Dsp54Pa09CompareState state = { 0 }, before;
-        FILE *trace = dsp54_test_tmpfile("pa09-acquisition");
-        int trace_stderr = trace ? dup(fileno(stderr)) : -1;
-        char trace_output[1024] = { 0 };
-
-        CHECK(trace != NULL && trace_stderr >= 0);
-        if (trace && trace_stderr >= 0) {
-            state.acquisition_origin_qs = 6989732u;
-            state.acquisition_owner_epoch = 4u;
-            state.acquisition_counter_epoch = 5u;
-            state.acquisition_stream_epoch = 6u;
-            state.acquisition_detector_generation = 7u;
-            state.acquisition_arfcn = 42u;
-            state.acquisition_replay_active = 1u;
-            before = state;
-            unsetenv(names[1]);
-            dsp54_bridge_pa09_origin_lifecycle_trace_test_reset();
-            CHECK(dup2(fileno(trace), fileno(stderr)) >= 0);
-            dsp54_bridge_pa09_acquisition_trace(
-                &state, "classifier-verdict", 992u, 6989732u, 6990723u,
-                1, 17u, 31000u, 1200u, 1u, 0u, 0u, 32u, 32u);
-            fflush(stderr);
-            CHECK(dup2(trace_stderr, fileno(stderr)) >= 0);
-            rewind(trace);
-            CHECK(fread(trace_output, 1u, sizeof trace_output - 1u, trace) ==
-                  0u);
-            CHECK(memcmp(&before, &state, sizeof state) == 0);
-
-            setenv(names[1], "1", 1);
-            dsp54_bridge_pa09_origin_lifecycle_trace_test_reset();
-            CHECK(dup2(fileno(trace), fileno(stderr)) >= 0);
-            dsp54_bridge_pa09_acquisition_trace(
-                &state, "classifier-verdict", 992u, 6989732u, 6990723u,
-                1, 17u, 31000u, 1200u, 1u, 0u, 0u, 32u, 32u);
-            fflush(stderr);
-            CHECK(dup2(trace_stderr, fileno(stderr)) >= 0);
-            close(trace_stderr);
-            rewind(trace);
-            CHECK(fread(trace_output, 1u, sizeof trace_output - 1u, trace) >
-                  0u);
-            CHECK(strstr(trace_output,
-                "PA09-ACQUISITION #1 event=classifier-verdict origin=6989732")
-                != NULL);
-            CHECK(strstr(trace_output,
-                "window=6989732..6990723 count=992 classifier=1 offset=17")
-                != NULL);
-            CHECK(strstr(trace_output,
-                "confidence=31000 margin=1200 orientation=1 phase=0 replay=1")
-                != NULL);
-            CHECK(memcmp(&before, &state, sizeof state) == 0);
-            fclose(trace);
-        } else {
-            if (trace) fclose(trace);
-            if (trace_stderr >= 0) close(trace_stderr);
-        }
-    }
-    dsp54_bridge_pa09_origin_lifecycle_trace_test_reset();
-#endif
-}
-
-static void test_pa09_queued_trace_without_origin(void)
-{
-#if defined(DSP54_TEST_HOOKS)
-    const char *names[] = { "DSP54_PRIVATE_OBS", "DSP54_FCCH_PHASE_TRACE",
-                            "DSP54_FCCH_PHASE_TRACE_MAX" };
-    char *saved[3] = { 0 };
-    Dsp54BridgeCtx ctx = { 0 };
-    Dsp54RfProducerRequest request = {
-        .host_cycle = 5u, .rtc_mono = 6u, .dsp_steps = 7u,
-    };
-    Dsp54Pa09AcquisitionBlock block = {
-        .source_qs = 7000u, .source_arfcn = 42u,
-        .fifo_generation = 8u, .fifo_count_before = 0u,
-        .fifo_count_after = 32u, .physical = 1u,
-        .source_type = COBBA_RF_FCCH_PHYSICAL_SOURCE_FIFO,
-    };
-    FILE *capture = dsp54_test_tmpfile("pa09-queued");
-    int saved_stderr = capture ? dup(fileno(stderr)) : -1;
-    char line[1024];
-
-    CHECK(capture != NULL && saved_stderr >= 0);
-    if (!capture || saved_stderr < 0) {
-        if (capture) fclose(capture);
-        if (saved_stderr >= 0) close(saved_stderr);
-        return;
-    }
-    for (unsigned i = 0u; i < 3u; ++i) {
-        const char *value = getenv(names[i]);
-        if (value) saved[i] = strdup(value);
-        unsetenv(names[i]);
-    }
-    setenv("DSP54_PRIVATE_OBS", "1", 1);
-    setenv("DSP54_FCCH_PHASE_TRACE", "1", 1);
-    setenv("DSP54_FCCH_PHASE_TRACE_MAX", "2", 1);
-    dsp54_rf_signal_join_fcch_phase_trace_test_reset();
-    dsp54_rf_signal_join_fcch_phase_trace_prepare();
-    ctx.pa09_compare.phase_queued = 1u;
-    ctx.pa09_compare.phase_request_qs = 123456u;
-    ctx.pa09_compare.phase_target_qs = 124000u;
-    ctx.pa09_compare.phase_owner_epoch = 7u;
-    ctx.pa09_compare.phase_counter_epoch = 11u;
-    ctx.pa09_compare.phase_stream_epoch = 11u;
-    ctx.pa09_compare.phase_arfcn = 42u;
-    ctx.pa09_compare.acquisition_origin_qs = 998877u;
-    ctx.pa09_compare.acquisition_origin_valid = 0u;
-    CHECK(dup2(fileno(capture), fileno(stderr)) >= 0);
-    dsp54_bridge_test_pa09_defer_trace(&ctx.pa09_compare);
-    ctx.pa09_compare.acquisition_origin_qs = 7000u;
-    ctx.pa09_compare.acquisition_residual_qs = 2000u;
-    ctx.pa09_compare.acquisition_generation = 3u;
-    ctx.pa09_compare.acquisition_detector_generation = 4u;
-    ctx.pa09_compare.acquisition_origin_valid = 1u;
-    ctx.pa09_compare.acquisition_owner_epoch = 7u;
-    ctx.pa09_compare.acquisition_counter_epoch = 11u;
-    ctx.pa09_compare.acquisition_stream_epoch = 11u;
-    ctx.pa09_compare.acquisition_arfcn = 42u;
-    dsp54_bridge_test_pa09_origin_latch_trace(
-        &request, &ctx, &block,
-        DSP54_PA09_ACQUISITION_BLOCK_ORIGIN_LATCHED,
-        0u, 1u, 0u, 0u,
-        6000u, 100u, 6700u, 6800u, 6100u, 1);
-    fflush(stderr);
-    CHECK(dup2(saved_stderr, fileno(stderr)) >= 0);
-    close(saved_stderr);
-    rewind(capture);
-    CHECK(fgets(line, sizeof line, capture) != NULL);
-    CHECK(strstr(line, "request=123456 origin=0 source_window=800") != NULL);
-    CHECK(strstr(line, "origin_valid=0") != NULL);
-    CHECK(strstr(line, "request_id_valid=1") != NULL);
-    CHECK(fgets(line, sizeof line, capture) != NULL);
-    CHECK(strstr(line, "event=origin-latch host=5 mono=6 dsp=7") != NULL);
-    CHECK(strstr(line, "origin=7000 source_window=6800") != NULL);
-    CHECK(strstr(line, "fifo_qs=7000..7031 fifo_gen=8") != NULL);
-    CHECK(strstr(line, "bts_clock=6000 bts_phase=100 bts_emit=6700 source_current=6100") != NULL);
-    CHECK(strstr(line, "acq_gen=3 detector_gen=4 block=1/0/0/1 window_ok=1") != NULL);
-    CHECK(strstr(line, "status=1") != NULL);
-    fclose(capture);
-    for (unsigned i = 0u; i < 3u; ++i) {
-        unsetenv(names[i]);
-        if (saved[i]) { setenv(names[i], saved[i], 1); free(saved[i]); }
-    }
-    dsp54_rf_signal_join_fcch_phase_trace_test_reset();
 #endif
 }
 
@@ -1392,6 +1150,42 @@ static void test_pa09_compare_probe(void)
     dsp54_bridge_pa09_probe_configure(&ctx, DSP54_RF_TOPOLOGY_HAGAR);
     CHECK(ctx.pa09_compare.mode == DSP54_PA09_PROBE_CADENCE);
     CHECK(dsp54_bridge_pa09_scheduler_owned(&ctx));
+    /* Two 8210s, 29 Dec 2026. Counter starts at zero. The eight
+     * completions were timestamped separately from the programmed P09,
+     * including the 4968 -> 81 case across the end of a frame. */
+    static const uint16_t targets[] = { 1000, 1064, 4968, 0, 1, 9 };
+    static const uint16_t first[] = { 1113, 1177, 5081, 113, 114, 122 };
+    for (size_t row = 0; row < sizeof(targets)/sizeof(targets[0]); ++row) {
+        CHECK(dsp54_bridge_pa09_probe_arm(&ctx, targets[row],
+              (Dsp54MachineStamp){0}, 0) == DSP54_RF_COUNTER_OK);
+        for (unsigned block = 0; block < 8; ++block) {
+            uint64_t cycles = (first[row] + block * 32u) * GSM_QS_PER_MCU_CYCLE;
+            Dsp54MachineStamp now = {cycles, cycles};
+            CHECK(ctx.pa09_compare.deadline_rtc_mono == cycles);
+            CHECK(!dsp54_pa09_due(&ctx.pa09_compare, cycles - 1));
+            CHECK(dsp54_bridge_pa09_probe_take_due(&ctx, now, cycles));
+            dsp54_bridge_pa09_probe_finish(&ctx, now, cycles,
+                (Dsp54RfProducerResult){.status = DSP54_RF_PROBE_PRODUCED});
+        }
+    }
+    /* The earlier SUMMA comparator has no such measurement. */
+    ctx.tick_svc.radio.rf_topology = DSP54_RF_TOPOLOGY_SUMMA_CRFU3;
+    dsp54_bridge_pa09_probe_configure(&ctx, DSP54_RF_TOPOLOGY_SUMMA_CRFU3);
+    CHECK(dsp54_bridge_pa09_probe_arm(&ctx, 1000, (Dsp54MachineStamp){0}, 0)
+          == DSP54_RF_COUNTER_OK);
+    CHECK(ctx.pa09_compare.deadline_rtc_mono == 12000u);
+    dsp54_bridge_pa09_probe_cancel(&ctx, (Dsp54MachineStamp){0}, 0,
+                                   DSP54_PA09_CANCEL_EXPLICIT);
+    /* An exact match can fit while the first HAGAR block cannot. */
+    ctx.tick_svc.radio.rf_topology = DSP54_RF_TOPOLOGY_HAGAR;
+    dsp54_bridge_pa09_probe_configure(&ctx, DSP54_RF_TOPOLOGY_HAGAR);
+    CHECK(dsp54_rf_counter_load(&ctx.rf_frame_counter.counter, 0u,
+              UINT64_MAX / GSM_QS_PER_MCU_CYCLE) == DSP54_RF_COUNTER_OK);
+    CHECK(dsp54_bridge_pa09_probe_arm(&ctx, 0u,
+              (Dsp54MachineStamp){UINT64_MAX, UINT64_MAX}, UINT64_MAX)
+          == DSP54_RF_COUNTER_TIME_OVERFLOW);
+    CHECK(!ctx.pa09_compare.pending);
+
     dsp54_bridge_pa09_probe_configure(&ctx, DSP54_RF_TOPOLOGY_PLUSSA_CRFU);
     CHECK(ctx.pa09_compare.mode == DSP54_PA09_PROBE_DISABLED);
     CHECK(!dsp54_bridge_pa09_scheduler_owned(&ctx));
@@ -1411,15 +1205,6 @@ static void test_pa09_compare_probe(void)
         CHECK(waitpid(pid, &status, 0) == pid);
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
     }
-    setenv("DSP54_PRIVATE_OBS", "1", 1);
-    setenv("DSP54_FCCH_REQUEST_JOIN", "1", 1);
-    setenv("DSP54_RF_SCHEDULE_TRACE", "1", 1);
-    setenv("DSP54_RF_SCHEDULE_TRACE_MAX", "4", 1);
-    run_fresh_contract_child("--pa09-join-child");
-    unsetenv("DSP54_PRIVATE_OBS");
-    unsetenv("DSP54_FCCH_REQUEST_JOIN");
-    unsetenv("DSP54_RF_SCHEDULE_TRACE");
-    unsetenv("DSP54_RF_SCHEDULE_TRACE_MAX");
     run_fresh_contract_child("--pa09-live-phase-child");
     run_fresh_contract_child("--p03-live-edge-scheduled-child");
     run_fresh_contract_child("--p03-sch-window-child");

@@ -14,7 +14,12 @@ int mad2_dsp_c54x_can_warm_reset(const void *ctx);
 void mad2_dsp_c54x_warm_reset(void *ctx,
                               const DspTickServices *tick_services,
                               Dsp54MachineStamp stamp, uint16_t pc);
+/* The board and its selected image stay connected across a supply cut. */
+void mad2_dsp_c54x_power_cycle(void *ctx, const DspTickServices *tick_services,
+                               Dsp54MachineStamp stamp);
 
+/* Apply the selected board at power-on, before any guest instruction. */
+void mad2_dsp_c54x_bind_cobba_serial(void *ctx, const uint8_t *serial);
 
 struct Mu4Board;
 /* The native machine owner retains the music board through this binding. */

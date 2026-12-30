@@ -5,9 +5,14 @@
 
 #include "core/dct3_core.h"
 
-/* Called before each instruction with current core, CPU, memory, and step state. */
-void web_diag_step(DCT3Core* core, struct ARMCore* cpu, uint8_t* mem,
-                   uint32_t mem_mask, double step);
+struct Dct3Machine;
+void web_diag_bind_machine(struct Dct3Machine *machine, DCT3Core *core, const int64_t *step);
+void dct3_web_lcdlog_on(int enabled);
+double dct3_web_lcdlog_w(void);
+int dct3_web_lcdlog_at(double i);
+
+/* Only instruction snapshots need pre-execution state. */
+void web_diag_step(struct ARMCore* cpu, uint8_t* mem, uint32_t mem_mask);
 
 void dct3_web_snap_clear(void);
 void dct3_web_snap_watch(int slot, uint32_t pc);

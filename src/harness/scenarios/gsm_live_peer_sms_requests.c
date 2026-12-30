@@ -23,40 +23,6 @@ static int copy_scts(uint8_t dst[7], const uint8_t src[7])
     return 1;
 }
 
-static int unpack_number(char *dst, size_t cap, const uint8_t *raw,
-                         size_t raw_len)
-{
-    size_t at = 0u;
-    int international;
-
-    if (!dst || cap < 2u || !raw || raw_len < 2u ||
-        raw_len > 1u + GSM_SMS_MAX_ADDRESS_BYTES)
-        return 0;
-    international = (raw[0] & 0x70u) == 0x10u;
-    if (international) {
-        if (at + 1u >= cap)
-            return 0;
-        dst[at++] = '+';
-    }
-    for (size_t i = 1u; i < raw_len; ++i) {
-        uint8_t low = raw[i] & 0x0Fu;
-        uint8_t high = raw[i] >> 4;
-
-        if (low > 9u || at + 1u >= cap)
-            return 0;
-        dst[at++] = (char)('0' + low);
-        if (high == 0x0Fu)
-            break;
-        if (high > 9u || at + 1u >= cap)
-            return 0;
-        dst[at++] = (char)('0' + high);
-    }
-    if (!at || (international && at == 1u))
-        return 0;
-    dst[at] = '\0';
-    return 1;
-}
-
 int gsm_live_peer_i_arm_mt_sms(GsmLivePeer *peer, int loopback)
 {
     peer->mt_sms.rf = peer->ports.opaque_owner;
@@ -127,9 +93,8 @@ int gsm_live_peer_i_snapshot_mo_sms_loopback(GsmLivePeer *peer)
            peer->loopback_originator_raw_len);
     peer->mt_sms_originator_raw_len = peer->loopback_originator_raw_len;
     peer->mt_sms_use_raw_originator = 1u;
-    if (!unpack_number(peer->mt_sms_sender, sizeof peer->mt_sms_sender,
-                       peer->loopback_originator_raw,
-                       peer->loopback_originator_raw_len))
+    if (gsm_sms_submit_destination(submit, peer->mt_sms_sender,
+                                   sizeof peer->mt_sms_sender) != GSM_SMS_OK)
         peer->mt_sms_sender[0] = '\0';
     memcpy(peer->mt_sms_text, peer->loopback_text, peer->loopback_text_len);
     peer->mt_sms_text_len = peer->loopback_text_len;
