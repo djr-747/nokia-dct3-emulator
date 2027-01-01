@@ -6,6 +6,10 @@
 typedef struct MachineWarmResetCapsule {
     MachineExternalEepromState eeprom;
     SimState sim;
+#ifdef DCT3_NME3
+    Rte2hjRetained handset;
+    bool retain_cell;
+#endif
     FlashState flash;
     MachineDiag diag;
     MachineRuntimeIdentity runtime_identity;

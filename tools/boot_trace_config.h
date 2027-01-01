@@ -92,6 +92,7 @@ typedef struct BootTraceConfig {
     const char *gsm_call_p1_after; /* GSM_CALL_P1_AFTER */
     const char *gsm_call_p1_count; /* GSM_CALL_P1_COUNT */
     const char *gsm_call_p1_rearm_idle_steps; /* GSM_CALL_P1_REARM_IDLE_STEPS */
+    const char *gsm_fax_out; /* GSM_FAX_OUT */
     const char *gsm_heartbeat_steps; /* GSM_HEARTBEAT_STEPS */
     const char *gsm_link; /* GSM_LINK */
     const char *gsm_link_ca; /* GSM_LINK_CA */
@@ -145,6 +146,10 @@ typedef struct BootTraceConfig {
     const char *fbusport; /* FBUSPORT */
     const char *fbuspty; /* FBUSPTY */
     const char *fbusbridge; /* FBUSBRIDGE */
+#ifdef DCT3_NME3
+    const char *modem_port; /* MODEMPORT */
+    const char *modem_pty; /* MODEMPTY */
+#endif
     const char *irdaport; /* IRDAPORT */
     const char *irdapty; /* IRDAPTY */
     const char *mbusat; /* MBUSAT */
@@ -194,6 +199,14 @@ typedef struct BootTraceConfig {
     const char *sendlog_bytes; /* SENDLOG_BYTES */
     const char *sendlog_max; /* SENDLOG_MAX */
     const char *sendlog_pc; /* SENDLOG_PC */
+#ifdef DCT3_NME3
+    const char *hs_sim_in; /* HS_SIM_IN */
+    const char *hs_sim_out; /* HS_SIM_OUT */
+    const char *hs_sim_profile; /* HS_SIM_PROFILE */
+    const char *hs_simpinon; /* HS_SIMPINON */
+    const char *hs_simpin; /* HS_SIMPIN */
+    const char *hs_simpuk; /* HS_SIMPUK */
+#endif
     const char *sim_events; /* SIM_EVENTS */
     const char *sim_in; /* SIM_IN */
     const char *sim_out; /* SIM_OUT */
@@ -237,7 +250,11 @@ typedef struct BootTraceConfigEntry {
     bool release; /* Also accepted by DCT3_RELEASE. */
 } BootTraceConfigEntry;
 
-#define BOOT_TRACE_CONFIG_KNOB_COUNT 216
+#ifdef DCT3_NME3
+#define BOOT_TRACE_CONFIG_KNOB_COUNT 225
+#else
+#define BOOT_TRACE_CONFIG_KNOB_COUNT 217
+#endif
 
 /* One-shot input deadlines are absolute rtc_mono cycles. UINT64_MAX
  * leaves an edge unscheduled. The hold also supplies the replay default. */
@@ -259,7 +276,14 @@ typedef enum {
     BOOT_KEY_PRESS,
     BOOT_KEY_RELEASE,
     BOOT_ROLL_UP,
-    BOOT_ROLL_DOWN
+    BOOT_ROLL_DOWN,
+#ifdef DCT3_NME3
+    BOOT_IGNITION_ON,
+    BOOT_IGNITION_OFF,
+    BOOT_DIMMER,
+    BOOT_CRADLE_LIFT,
+    BOOT_CRADLE_REPLACE,
+#endif
 } BootTraceKeyAction;
 
 typedef struct {
@@ -269,6 +293,9 @@ typedef struct {
     bool power;  // pwr@cycle[:hold] uses the active model’s PWR line.
     uint8_t row;
     uint8_t col;
+#ifdef DCT3_NME3
+    uint8_t duty;
+#endif
 } BootTraceKeyEvent;
 
 /* Read the first 64 valid entries in input order. Cycles use rtc_mono. */

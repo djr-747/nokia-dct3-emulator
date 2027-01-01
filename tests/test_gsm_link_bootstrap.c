@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "link_test_tmpdir.h"
 static unsigned attach_calls;
 static int attach_ok=1;
 int gsm_live_peer_sms_attach(GsmLivePeer *peer, GsmLivePeerSmsReadMonotonic clock, void *ctx)
@@ -33,7 +34,7 @@ int main(void)
     assert(!boot_link_configure(&in,&cfg,&error) && !cfg.enabled && !error);
     in.gsm_link="1";
     assert(boot_link_configure(&in,&cfg,&error)<0 && error && !cfg.enabled);
-    char dir[]="/tmp/dct3-link-bootstrap-XXXXXX"; assert(mkdtemp(dir));
+    char dir[LINK_TEST_DIR_SIZE]; assert(link_test_tmpdir(dir,"link-bootstrap"));
     char key[256],db[256]; snprintf(key,sizeof key,"%s/key.hex",dir);
     snprintf(db,sizeof db,"%s/sms.sqlite3",dir); secret_file(key,0);
     in.gsm_link_device_id="test-device"; in.gsm_link_cred_id="test-credential";

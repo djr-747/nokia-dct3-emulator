@@ -45,7 +45,7 @@ typedef struct {
     int down, down_row, down_col;
     uint64_t up_cycle;
     uint64_t dur;
-    int shot_enabled;
+    const char *shot_dir; // borrowed from replay config, NULL disables per-key LCD captures
     uint64_t anchor[GSM_MIXED_LEG_COUNT];
     int invalid;
 } ProvenanceTimeline;

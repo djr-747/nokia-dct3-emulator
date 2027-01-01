@@ -16,6 +16,7 @@ typedef enum {
     DCT3_AUDIO_CONNECTOR_RM7L_JANETTE,
     DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM,
     DCT3_AUDIO_CONNECTOR_RB9_JANETTE,
+    DCT3_AUDIO_CONNECTOR_GM8B,
 } Dct3AudioConnector;
 
 static inline bool dct3_audio_connector_has_button_ctrl_2(Dct3AudioConnector connector)

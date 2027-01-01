@@ -59,7 +59,7 @@ bool boot_trace_restart_scenarios(BootTraceRun *run, BootTraceRestart restart)
     /* A restored replay keeps the configured SIM observation floor.
      * A GUI power cycle starts after the most recent SIM update. */
     boot_trace_reset_observers(run, restored ? run->mixed.update_floor
-                                            : run->h.mach.mad2.sim.card.update.serial);
+                                            : machine_sim_update(&run->h.mach)->serial);
     gsm_call_p1_init(&run->gsm_p1, NULL, NULL);
     if (!restored || run->gsm_p1_enabled)
         mad2_sim_current_imsi(&run->h.mach.mad2, run->gsm_p1_imsi);

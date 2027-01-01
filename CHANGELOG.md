@@ -1,6 +1,65 @@
 # Emulator change log
 
-[30 December 2026](#2026-12-30) · [27 December 2026](#2026-12-27) · [Earlier releases](#earlier-releases) · [Upgrade guide](docs/upgrading-from-july-2026.md)
+[31 December 2026](#2026-12-31) · [30 December 2026](#2026-12-30) · [27 December 2026](#2026-12-27) · [Earlier releases](#earlier-releases) · [Upgrade guide](docs/upgrading-from-july-2026.md)
+
+## 2026-12-31
+
+### Nokia 6090 car phone
+
+The [6090](docs/6090.md) brings the native GUI and trace program to
+31 profiles. Build with `make gui` and run `./run 6090 gui` after
+preparing the radio firmware and EEPROM. The browser supports the
+30 handheld models.
+
+The GM8B radio runs NME-3 5.13 A firmware and sends
+display commands over MBUS. The RTE-2HJ handset draws the 84 × 48 display
+with fonts from the radio's language pack and sends key presses
+back over the same wire.
+
+- Use **F11** to lift or replace the handset and **Ctrl+F11** to
+  switch the ignition. Menu 4-2-5 controls the display and keypad
+  lights. The one-hour shutdown setting runs about a minute early.
+- Keep a [SIM in each reader](docs/6090.md#controls-and-saves).
+  Only one registers at a time. Changing the preferred reader in
+  Menu 4-2-7 starts a new registration. Each card keeps its own
+  contacts, messages and PIN.
+- The [serial modem](docs/6090.md#local-calls-and-modem) accepts AT
+  commands at 19,200 bit/s. On both ROM4 C54x and HLE v2, the 6090
+  made and received calls, sent and received SMS, and opened a PPP
+  connection at 9,600 bit/s in both transparent and RLP modes.
+  The local receiver reproduced a full A4 page from each outgoing
+  fax class tested (1, 2 and 2.0).
+
+The local network remembers call forwarding and waiting settings for
+each subscriber during a session. It cannot yet route a forwarded
+call, offer a second call, hold or swap calls, or place an incoming
+data or fax call.
+
+### SIM and radio
+
+- Run `make sim-card` and `build/sim_card new telstra --fdn card.d3sim`
+  to try [fixed dialling](docs/6090.md#pin-and-fixed-dialling).
+  The restriction starts off. When enabled, the 6090 checks outgoing
+  numbers against the saved prefixes, including after a cold start.
+- The transmitter now identifies the slow associated control channel
+  by its scheduled time slot. This keeps early control bursts from
+  interrupting speech decoding. The 5110 call replay delivered the
+  same 17 speech frames with the handset and the hands-free kit.
+
+### Native startup
+
+The `[arm-boot]` line identifies a supplied boot ROM, the synthetic boot
+ROM or direct flash entry. The trace shows the ARM reset vector and
+flash target separately. Resuming a snapshot shows the saved step.
+
+### Upgrading
+
+Keep your EEPROM and SIM saves. Start each native model from those
+saves and create fresh snapshots. Machine snapshots now use format 24,
+which includes the car phone's handset state. The local network state
+uses version 4. Keep `GSM_LIVE_PEER` the same when resuming.
+When the peer is enabled, also match the RF monitor setting
+(`GUICOSIM`) between the GUI and the tracer.
 
 ## 2026-12-30
 

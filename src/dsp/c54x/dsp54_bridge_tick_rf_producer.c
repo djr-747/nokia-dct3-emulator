@@ -155,7 +155,7 @@ Dsp54RfProducerOwnership dsp54_bridge_rf_emit_producer(
         cobba_rf_clock_scan_block(owner, request->channel, 32u);
     else if (request->plan.trigger == DSP54_RF_PRODUCER_TRIGGER_PA09_COMPARE &&
              request->consumed_valid)
-        cobba_rf_clock_block_at(owner, request->channel, 32u,
+        cobba_rf_clock_block_at(owner, request->channel, DSP54_PA09_PRODUCER_CADENCE_QS,
             gsm_bts_clock_qs_for_cycle(request->consumed_deadline));
     else
         cobba_rf_clock_block(owner, request->channel, 32u);

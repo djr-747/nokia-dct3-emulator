@@ -1,13 +1,28 @@
 # Nokia DCT3 Emulator
 
-This emulator runs original Nokia DCT3 firmware and has profiles for 30
-handsets. It emulates the ARM MCU, DSP, display, keypad, SIM and radio, so
-the phone's own firmware runs the menus and handles calls and texts. Run it
-in the native SDL app or in your browser.
+This emulator runs original Nokia DCT3 firmware. The native SDL app supports
+**31 phones**, including the [Nokia 6090 car phone](docs/6090.md). The
+browser supports the 30 handheld models. The emulator models the ARM MCU,
+DSP, display, keypad, SIM and radio, so the phone's own firmware runs the
+menus and handles calls and texts.
 
 Start in a Git checkout with `make gui`, supply your [handset firmware and saved data](#firmware-and-dsp-images), then run `./run 3310 gui`. HLE v2 runs the ROM4 and ROM6 profiles without a separate GSM DSP dump. With matching DSP images, `./run 3310 gui cosim=1` executes the original TMS320C54x code.
 
 ## Changelog
+
+### 2026-12-31
+
+- **Nokia 6090 car phone.** Build with `make gui`, [prepare the NME-3
+  5.13 A firmware and EEPROM](docs/6090.md), then run `./run 6090 gui`.
+  Lift the handset to answer, switch to hands-free audio or turn off
+  the ignition to start the shutdown timer. Fit a SIM in each reader
+  and use Menu 4-2-7 to choose which one registers on the network.
+- **Serial modem.** Add `MODEMPTY=1` to open the [RS-232 port](docs/6090.md#local-calls-and-modem).
+  Use a terminal to make a 9,600 bit/s data call or send a fax to
+  the local receiver.
+
+Keep your EEPROM and SIM saves. [Create fresh native snapshots](CHANGELOG.md#upgrading)
+after upgrading any model.
 
 ### 2026-12-30
 
@@ -81,7 +96,7 @@ session with your existing [handset and SIM save files](#save-handset-and-sim-st
 
 Ask a 5510 for its identity over FBUS and you can follow the whole exchange. HLE v2 checks the serial frame and delivers the request through the MDI receive ring. The phone’s own firmware reads its stored IMEI and queues the reply in the MDI transmit ring. HLE v2 clocks the bytes back out to your serial client.
 
-Run `./run 3310 gui` with your own handset firmware and persistent data. The standard profiles use HLE v2 by default, without a separate GSM DSP ROM dump. Add `cosim=1` and matching DSP images to execute the original C54x instructions. The 5510’s separate MU4 music DSP runs its own firmware in both modes.
+Run `./run 3310 gui` with your own handset firmware and persistent data. The handheld profiles use HLE v2 by default, without a separate GSM DSP ROM dump. Add `cosim=1` and matching DSP images to execute the original C54x instructions. The 5510’s separate MU4 music DSP runs its own firmware in both modes.
 
 #### A new C54x interpreter
 
@@ -146,6 +161,11 @@ Coming from the July 2026 version? See the [upgrade notes](docs/upgrading-from-j
 
 ## Screenshots
 
+![Nokia 6090 at standby in SDL with ignition on, the handset SIM in use and the radio SIM loaded](docs/screenshots/nokia-6090-sdl-standby.png)
+
+*6090 on the local network with ROM4 co-simulation. Both readers hold a SIM.
+Only the handset SIM is registered.*
+
 ![Nokia 3310 showing Telstra standby in native SDL, with the ROM6 co-sim console open and the realtime factor reading 1.00×](docs/screenshots/nokia-3310-sdl-standby.png)
 
 *3310 standby at 1.00× with the ROM6 co-sim console open.*
@@ -156,11 +176,14 @@ Coming from the July 2026 version? See the [upgrade notes](docs/upgrading-from-j
 
 ## Supported phones
 
-These groups show the default DSP ROM family for each handset profile.
+The native GUI and trace program include all 31 profiles, grouped below
+by default DSP ROM family. The [6090](docs/6090.md) runs in the native
+programs only. It defaults to ROM4 C54x co-simulation. Use
+`./run 6090 gui HLE_COLD_BOOT=1` for HLE v2.
 
 ### ROM4
 
-3210, 5110, 5110i, 5130, 5190, 6110, 6130, 6150, 6190, 7110, 8810.
+3210, 5110, 5110i, 5130, 5190, 6090, 6110, 6130, 6150, 6190, 7110, 8810.
 
 ### ROM6
 
@@ -237,12 +260,13 @@ applies to all profiles. See [Reset and execution](docs/architecture-3310.md#res
 
 Supply your own handset flash and keep it out of Git. Only co-simulation
 requires GSM DSP images. The 5510 also needs its separate MU4 files for music.
-The ten phones with I²C EEPROMs have built-in factory settings. For the
-other 20, the launcher can pair a local settings partition with its
-matching flash. See [Handset factory settings](docs/factory-eeprom.md)
-for the model list, image checks and how to keep a personal save.
+Ten handheld models have built-in I²C EEPROM settings. For the other 20,
+the launcher can pair a local settings partition with its matching flash.
+See [Handset factory settings](docs/factory-eeprom.md) for image checks
+and personal saves. The [6090 installer](docs/6090.md#start-the-radio)
+prepares a separate 8 KiB D601 EEPROM for the radio.
 
-The checkout has empty folders for all 30 models and three DSP ROM
+The checkout has empty folders for all 31 models and three DSP ROM
 families. Put handset images under
 `firmware/<model>/<product-code>/v<version>/`. Here are some of the
 launcher's default paths.
@@ -253,6 +277,7 @@ firmware/
 ├── 3395/NPB-1BB/v4.03/Nokia 3395 NPB-1BB v4.03 A.fls
 ├── 3410/NHM-2/v5.46/Nokia 3410 NHM-2 v5.46 (assembled).fls
 ├── 5110/NSE-1/v5.30/Nokia 5110 NSE-1 v5.30 A.fls
+├── 6090/NME-3/v5.13/Nokia 6090 NME-3 v5.13 A.fls
 ├── 6110/NSE-3/v5.48/Nokia 6110 NSE-3 v5.48 A.fls
 ├── bootrom/bootrom.bin  (optional)
 └── dsp/

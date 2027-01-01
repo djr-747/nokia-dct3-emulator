@@ -69,7 +69,8 @@ typedef struct {
 // Schema 21 replaces the CCONT print budget with host-bound serial handlers.
 // Schema 22 removes the host LCD capture ring from MAD2.
 // Schema 23 stores independent watchdog deadlines and the pending source.
-#define MACHSNAP_VERSION 23u
+// Schema 24 includes the MBUS handset, its card and LCD, and vehicle ignition.
+#define MACHSNAP_VERSION 24u
 #define MACHSNAP_SIM_VER 2u
 
 // data receives the validated payload only after a successful restore.
@@ -78,7 +79,8 @@ typedef struct MachSnapPeerRead {
     void* data;
     uint32_t size;
     unsigned audio_frame_count;
-    int (*validate)(const void* data, uint32_t size, void* context);
+    // A dual-reader image may have registered another card since power-on.
+    int (*validate)(const void* data, uint32_t size, void* context, const char* active_imsi);
     void* context;
     bool restored;
 } MachSnapPeerRead;
@@ -118,7 +120,7 @@ void mach_machine_rebind(Dct3Machine* m, const Dct3Machine* pod,
 // MAD2 component sections: owned structs plus selected image
 // travel as tagged components (tag[8] ver u32 len u32 payload, LE) plus MCORE
 // (the pod excluding the separately encoded card and host reader).
-#define MACHSNAP_MAD2_VER 16u
+#define MACHSNAP_MAD2_VER 17u
 #define MACHSNAP_MAD2_NCOMP 11u   // 10 owned structs + MCORE
 
 // Live-layout packed length of the payload (MCORE + components).

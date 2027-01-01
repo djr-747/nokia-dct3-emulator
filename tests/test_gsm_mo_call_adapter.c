@@ -878,9 +878,7 @@ int main(void)
     CobbaRfFacchDlRequest after_chrel1_facch = last_facch;
     test_mo_release_silence_timer(&after_chrel1);
 
-    g_test_rf_state.radio.rx_assignment.valid = 1u;
-    g_test_rf_state.radio.rx_assignment.generation = a.assignment_generation;
-    g_test_rf_state.radio.rx_assignment.config_epoch = a.config_epoch;
+    bind_release_receiver(&a);
     /* Optional RR poll is a pure supervisory no-op. */
     rr_ack(l2, 3);
     e = ul_event(seq++, 8, 11, 14, 1, 9220, GSM_UL_LAPDM_RR, l2);
@@ -924,9 +922,7 @@ int main(void)
            a.call.state == GSM_MO_CALL_WAIT_UA_DELIVERY &&
            a.pending.pending && !a.retry_valid &&
            last_facch.l2[1] == 0x73);
-    g_test_rf_state.radio.rx_assignment.valid = 1u;
-    g_test_rf_state.radio.rx_assignment.generation = a.assignment_generation;
-    g_test_rf_state.radio.rx_assignment.config_epoch = a.config_epoch;
+    bind_release_receiver(&a);
     e = facch_delivery(seq++, 8, 11, 14, last_facch.block_fn + 7u, 0);
     assert(gsm_mo_call_p1_service_event(&a, &e) == 1 &&
            a.call.state == GSM_MO_CALL_RELEASED && !a.active &&
@@ -1726,12 +1722,14 @@ static void test_pre_answer_network_clear(void)
            a.call.state == GSM_MO_CALL_WAIT_UA_DELIVERY &&
            !a.retry_valid && a.pending.pending);
     assert(queue_count == nq + 4u);
+    unsigned clears = bind_release_receiver(&a);
     deliver_sdcch(7);
     e = base(COBBA_RF_P1_PAGE, seq++); e.decoded = 1;
     assert(gsm_mo_call_p1_service_event(&a, &e) == 0 &&
            a.call.state == GSM_MO_CALL_RELEASED && !a.pending.pending &&
            !a.network_channel_release_result_pending &&
            !a.ua_result_pending && !a.traffic_assigned);
+    assert(rx_clear_calls == clears + 1u);
 
     /* Radio idle: the released endpoint rearms, and a subsequent
      * prelude with a strictly newer assignment is admitted as a
@@ -1860,6 +1858,7 @@ static void test_pre_answer_handset_clear(void)
 
     /* Handset DISC: UA on the SDCCH closes the leg. */
     test_mo_release_silence_timer(&a);
+    unsigned clears = bind_release_receiver(&a);
     traffic_sabm_l2(l2);
     l2[1] = 0x53u;
     e = ul_event(seq++, 7, 11, 13, 8, 8000, GSM_UL_LAPDM_DISC, l2);
@@ -1875,5 +1874,6 @@ static void test_pre_answer_handset_clear(void)
     assert(gsm_mo_call_p1_service_event(&a, &e) == 0 &&
            a.call.state == GSM_MO_CALL_RELEASED &&
            !a.pending.pending && !a.ua_result_pending);
+    assert(rx_clear_calls == clears + 1u);
     puts("mo-adapter: pre-answer handset clear (dwell DISCONNECT) PASS");
 }

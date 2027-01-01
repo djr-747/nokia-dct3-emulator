@@ -258,8 +258,7 @@ void cobba_rf_state_init(CobbaRfState *st) {
     st->radio.assigned_idle_tsc = UINT_MAX;
 }
 
-void cobba_rf_apply_model_profile(CobbaRfState *st,
-                                  const ModelProfile *profile)
+void cobba_rf_bind_board(CobbaRfState *st, const ModelProfile *profile)
 {
     if (!st)
         return;
@@ -269,7 +268,15 @@ void cobba_rf_apply_model_profile(CobbaRfState *st,
     /* All profiled receivers hear a floor on a vacant channel. Silent
      * I/Q can produce FF6Ch on NHM-5, read as +108 by the MCU. */
     st->radio.rf_offchannel_noise = profile != NULL;
-    st->observer.fs_dbm = profile ? profile->rf_adc_full_scale_dbm : 0;
+    st->radio.shared_burst_gain = profile && profile->rf_shared_burst_gain;
+}
+
+void cobba_rf_apply_model_profile(CobbaRfState *st,
+                                  const ModelProfile *profile)
+{
+    cobba_rf_bind_board(st, profile);
+    if (st)
+        st->observer.fs_dbm = profile ? profile->rf_adc_full_scale_dbm : 0;
 }
 
 void cobba_rf_use_independent_ccch(CobbaRfState *st)
@@ -1439,60 +1446,6 @@ int rf_bts_assigned_idle_sample(GsmBtsState *bts, CobbaRadio *radio, CobbaHandse
 // the constant really is a synthesizer divider and not a scratch value.
 /* Synth programming moved to cobba_synth.c (Phase 9.8x). */
 
-/* Same-cell return anchor: measurement-excursion suspend + post-TCH-release
- * re-lock repair.
- *
- * An unassigned departure from validated on-cell timing suspends instead of
- * resetting: bts_locked and the timing-map valid flag survive the dwell,
- * and the re-lock otherwise exists only via hunt→SCH→align_sch —
- * which never runs on a same-cell return.  After a TCH release the phone
- * scans off the serving cell and back, so every post-reset P04 latches
- * UNLOCKED with 0 published and follow-on AGCH assignments install but are
- * never heard (6110 MT answer-then-dead).  The DSP needs no re-kick: the
- * idle program runs throughout.
- *
- * The anchor snapshots a departure from validated on-cell timing: leaving
- * the serving carrier while locked with the timing map current (the
- * cobba_rf_timing_map_current validity check is the guard).  The suspend
- * drops nothing — fields and the BTS clock survive — so a return whose
- * recorded cell/epoch/phase still matches live timing only confirms the
- * retained state.  A blind restore previously drifted
- * 5110/6110 standby on stale mappings, so an absent or mismatched anchor
- * restores nothing: the return arm still rephases and the hunt + SCH
- * handoff own the re-lock as before.  Departures from untuned/off-cell
- * state record nothing.  An assigned return with an armed anchor means an
- * AGCH installed while away (unheard, so unconfirmed): the same intact
- * timing check then also releases the phone-side claim and restores the
- * lock, so idle TS0 captures resume for the next attempt. */
-static void rf_same_cell_anchor_record(const GsmBtsState *bts,
-                                       CobbaRadio *radio,
-                                       int bts_on, uint32_t bts_phase_qs,
-                                       uint16_t arfcn)
-{
-    radio->retune_anchor = (CobbaRfRetuneAnchor){
-        .armed = 1, .arfcn = arfcn, .bts_source = (uint8_t)(bts_on != 0),
-        .bts_epoch = bts->epoch, .phase_qs = bts_phase_qs,
-        .rpf = (uint32_t)(unsigned)radio->acquisition.rpf,
-    };
-}
-
-static int rf_same_cell_anchor_intact(const GsmBtsState *bts,
-                                      const CobbaRadio *radio,
-                                      int bts_on, uint32_t bts_phase_qs,
-                                      uint16_t arfcn)
-{
-    const CobbaRfRetuneAnchor *anchor = &radio->retune_anchor;
-    return anchor->armed &&
-           arfcn == bts->cfg.arfcn &&
-           anchor->arfcn == bts->cfg.arfcn &&
-           bts->frozen && bts->epoch != 0u &&
-           anchor->bts_source == (uint8_t)(bts_on != 0) &&
-           anchor->bts_epoch == bts->epoch &&
-           anchor->phase_qs == bts_phase_qs &&
-           anchor->rpf != 0u &&
-           anchor->rpf == (uint32_t)(unsigned)radio->acquisition.rpf;
-}
-
 /* In-flight BCCH dwell holdover.  The timed-output path flickers the
  * synthesizer constantly (serving-cell, measurement, and unmodeled-count
  * tunes several times per frame), so no continuity- or validation-gated
@@ -1528,6 +1481,8 @@ void cobba_rf_receiver_tune(CobbaRfOwner *o, uint16_t arfcn)
     if (!radio->on || handset->synth_arfcn == arfcn ||
         (arfcn > 1023u && arfcn != COBBA_RF_ARFCN_NO_MATCH))
         return;
+    if (radio->retune_anchor.measuring)
+        radio->retune_anchor = (CobbaRfRetuneAnchor){0};
     /* The synthesizer is handset-side RX state; the frozen assignment is
      * BTS-owned uplink receiver state.  Dedicated-mode neighbour measurements
      * may retune RX away from the serving carrier and back without releasing
@@ -1557,8 +1512,7 @@ void cobba_rf_receiver_tune(CobbaRfOwner *o, uint16_t arfcn)
             *bts_locked &&
             cobba_rf_timing_map_current(bts, radio, *bts_on, *bts_phase_qs);
         if (excursion_suspends)
-            rf_same_cell_anchor_record(bts, radio, *bts_on, *bts_phase_qs,
-                                       bts->cfg.arfcn);
+            cobba_rf_retune_begin(radio, bts->cfg.arfcn, false);
         if (!excursion_suspends) {
             CobbaRfOwner cobba_owner = *o;
             cobba_owner.bts_emit_qs = &(bts_emit_qs);
@@ -1583,7 +1537,7 @@ void cobba_rf_receiver_tune(CobbaRfOwner *o, uint16_t arfcn)
              * still describes the live cell/epoch/phase, so restore (or,
              * after a suspended excursion, confirm) the lock and the map
              * flag.  Otherwise keep the cleared state for the SCH handoff. */
-            if (rf_same_cell_anchor_intact(bts, radio, *bts_on, *bts_phase_qs,
+            if (cobba_rf_retune_matches(bts, radio, *bts_on, *bts_phase_qs,
                                            arfcn)) {
                 *bts_locked = 1;
                 radio->timing_map.valid = 1u;
@@ -1613,7 +1567,7 @@ void cobba_rf_receiver_tune(CobbaRfOwner *o, uint16_t arfcn)
          * through while it stands.  A return whose timing drifted keeps
          * its state for the handoff; dedicated-mode excursions never arm
          * the anchor, so established calls are untouched. */
-        if (rf_same_cell_anchor_intact(bts, radio, *bts_on, *bts_phase_qs,
+        if (cobba_rf_retune_matches(bts, radio, *bts_on, *bts_phase_qs,
                                        arfcn)) {
             radio->rx_assignment.locked = 0;
             *bts_locked = 1;
@@ -1946,6 +1900,9 @@ uint16_t rf_generate_sample(CobbaRfOwner *owner, uint16_t cell_arfcn,
         if (*log_on && *nlog < 4096) { (*nlog)++;
             rf_trace_tune(arfcn, dbm, amp); }
     }
+    if (radio->retune_anchor.measuring && radio->retune_anchor.arfcn == arfcn &&
+        handset->synth_arfcn == arfcn)
+        radio->retune_anchor = (CobbaRfRetuneAnchor){0};
     uint32_t scheduled_tone_pos = UINT32_MAX;
     int step = obs->tone_step;
     int direct = 0;
@@ -2435,9 +2392,9 @@ uint16_t rf_generate_sample(CobbaRfOwner *owner, uint16_t cell_arfcn,
          * real TS0 payloads take priority; the helper leaves guard intervals
          * empty. */
         else if (!handset->noise_force && *bts_on && bts->frozen &&
-                 (tune_arfcn == bts->cfg.arfcn ||
+                 (tune_arfcn == bcch_arfcn ||
                   (!radio->legacy_rf_rx_window && tune_arfcn == 0xFFFFu)) &&
-                 arfcn == bts->cfg.arfcn &&
+                 arfcn == bcch_arfcn &&
                  rf_bts_continuous_sample(bts, radio, handset, obs, *bts_on, radio->fn, pos, &direct_sample)) {
             /* The helper follows absolute FN/position, preserves special
              * TS0 frames, and leaves the GSM guard interval at zero. */
@@ -2540,8 +2497,12 @@ uint16_t rf_generate_sample(CobbaRfOwner *owner, uint16_t cell_arfcn,
     if (sample_lane) *sample_lane = tone.lane;
     if (*parity) *phase = (*phase + (unsigned)step) & 15u;
     *parity ^= 1u;
-    uint16_t scaled = (uint16_t)cobba_rf_adc_scale(
-        handset, ((int32_t)tone.value * (int32_t)amp) >> 15);
+    /* A neighbour FCCH follows the same gain change as the SCH and
+     * traffic bursts. Retaining hunt gain here delays the ROM4
+     * detector's time estimate on the stronger carrier. */
+    uint16_t scaled = scheduled_tone && radio->shared_burst_gain
+        ? (uint16_t)rf_burst_adc_sample(radio, handset, obs, tone.value, amp)
+        : (uint16_t)cobba_rf_adc_scale(handset, ((int32_t)tone.value * (int32_t)amp) >> 15);
     rf_producer_observe(producer_context, bts, radio, *bts_on,
                         *bts_locked, producer_fn, producer_pos,
                         producer_air_qs, arfcn, COBBA_RF_PRODUCER_TONE,

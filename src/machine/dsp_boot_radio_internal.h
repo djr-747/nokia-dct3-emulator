@@ -323,6 +323,8 @@ enum {
     ROM4_POST_SWEEP_LATE_CLOSE,
 };
 
+bool dsp_boot_rom4_serving_bcch_start(DspBootRadio *radio,
+                                      const DspBootChannelConfig *config, uint64_t rtc);
 bool dsp_boot_radio_rom4_manual_capture_active(const DspBootRadio *radio);
 DspBootRadioAction dsp_boot_radio_rom4_bcch_setup_advance(DspBootRadio *radio, uint64_t rtc);
 DspBootRadioAction dsp_boot_radio_rom4_post_sweep_advance(DspBootRadio *radio, uint64_t rtc);
@@ -353,6 +355,8 @@ DspBootRadioAction dsp_boot_radio_rom4_manual_advance(DspBootRadio *radio, uint6
 DspBootRadioAction dsp_boot_radio_rom4_scan_advance(DspBootRadio *radio, uint64_t rtc);
 unsigned dsp_boot_radio_rom4_scan_passes(const DspBootRadio *radio);
 unsigned dsp_boot_radio_rom4_scan_count(const DspBootRadio *radio);
+enum { ROM4_SERVING_ACTIVE, ROM4_SERVING_RETURN, ROM4_SERVING_IDLE };
+void dsp_boot_radio_rom4_clear_channel(DspBootRadio *radio);
 bool dsp_boot_radio_rom4_begin_sweep(DspBootRadio *radio, const DspBootSearch *search);
 void dsp_boot_radio_rom4_scan_measure(DspBootRadio *radio, int32_t level);
 uint16_t dsp_boot_radio_rom4_scan_best(const DspBootRadio *radio);
@@ -366,6 +370,25 @@ static inline int16_t signed_adc_word(uint16_t word)
 static inline int32_t floor_divide(int64_t n, int32_t divisor)
 {
     return (n - (n < 0 ? divisor - 1 : 0)) / divisor;
+}
+
+/* TS 45.002 basic CBCH on SDCCH/8 subchannel 2. Only the first four
+ * multiframes of the eight-multiframe cycle carry the basic channel.
+ * Derive the receive times from the handset clock, independently of
+ * the transmitter. A PCH block always wins if its four bursts overlap. */
+static inline bool cbch_before_page(const DspBootRadio *radio, uint16_t channel,
+                                     uint32_t frame, unsigned *shift)
+{
+    if (!radio->cbch_arfcn || radio->cbch_arfcn != channel)
+        return false;
+    const unsigned mf = 51u;
+    const unsigned current = frame % (8u * mf);
+    const unsigned block = (current + mf - 1u - 8u) / mf;
+    const unsigned cbch = (block < 4u ? block : 8u) * mf + 8u - current;
+    if (cbch + GSM_UL_LANES > *shift)
+        return false;
+    *shift = cbch;
+    return true;
 }
 
 static inline uint64_t frame_after(uint64_t origin, uint64_t now)

@@ -4,7 +4,7 @@
 tools/safe_run.sh --kind run -- env TMPDIR="$PWD/tmp" python3 tests/board_boot.py
 Use --register for three NSM-3 v5.31 A registration replays.
 Use --mad for the two reported MAD2 boards and the 3210 GD7 processor changes.
-Use --serial to boot and cold-reload the ten external EEPROM products.
+Use --serial to boot and cold-reload the eleven external EEPROM products.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -129,7 +129,8 @@ def serial_pages(log, name, kib, page_size, *, before=None, after=None):
 # Installed KiB, physical page size and active control line (0 if unassigned).
 SERIAL_CHIPS = {
     "5110": (2, 16, 0), "5130": (2, 16, 0), "5110i": (4, 32, 0),
-    "5190": (8, 32, 3), "6110": (8, 32, 3), "6130": (8, 32, 0),
+    "5190": (8, 32, 3), "6090": (8, 32, 3), "6110": (8, 32, 3),
+    "6130": (8, 32, 0),
     "6190": (8, 32, 0), "3210": (16, 64, 4), "6150": (16, 64, 3),
     "8810": (32, 64, 3),
 }
@@ -174,7 +175,7 @@ def serial_boards(root):
 def curated_models():
     roster = re.search(r'^PROFILED="([^"]+)"', (ROOT / "run").read_text(), re.M)[1].split()
     models = [m for m in roster if m != "3310v6"]
-    if len(set(models)) != 30 or len(models) != len(set(models)):
+    if len(set(models)) != 31 or len(models) != len(set(models)):
         raise RuntimeError("Review the curated handset list")
     return models
 

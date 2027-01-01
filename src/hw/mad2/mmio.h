@@ -6,12 +6,20 @@
 #include "hw/mad2/mad2.h"
 #include "hw/mad2/clocks.h"
 
-static inline uint16_t mad2_sleep_value(uint64_t now) {
-    return (uint16_t)((now / MAD2_SLEEP_STEP) & 0x7fffu);
+static inline uint16_t mad2_sleep_top(const ModelProfile *model) {
+    return model && model->asic.sleep_top ? model->asic.sleep_top : MAD2_SLEEP_RESET_TOP;
 }
 
-static inline uint64_t mad2_sleep_events(uint64_t now) {
-    return now < MAD2_SLEEP_STEP ? 0 : (now - MAD2_SLEEP_STEP) / MAD2_SLEEP_PERIOD;
+static inline uint64_t mad2_sleep_period(const ModelProfile *model) {
+    return (mad2_sleep_top(model) + 1u) * MAD2_SLEEP_STEP;
+}
+
+static inline uint16_t mad2_sleep_value(const ModelProfile *model, uint64_t now) {
+    return (uint16_t)((now / MAD2_SLEEP_STEP) % (mad2_sleep_top(model) + 1u));
+}
+
+static inline uint64_t mad2_sleep_events(const ModelProfile *model, uint64_t now) {
+    return now < MAD2_SLEEP_STEP ? 0 : (now - MAD2_SLEEP_STEP) / mad2_sleep_period(model);
 }
 
 static inline uint64_t ctsi_t0_deadline(const CtsiTimer0 *t) {

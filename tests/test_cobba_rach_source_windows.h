@@ -21,6 +21,7 @@ CobbaRfTxTiming test_cobba_rach_native_timing(uint64_t now_cycle,
                                               uint32_t frame);
 CobbaRfBtsConfig test_cobba_rach_canonical_bts(void);
 
+void test_cobba_rach_grant_lifetime(const CobbaRfState *source, int established);
 void test_cobba_rach_assert_agch_source_window(CobbaRfState *state,
                                                uint32_t first_fn,
                                                int history,

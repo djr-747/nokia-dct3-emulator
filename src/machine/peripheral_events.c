@@ -72,8 +72,9 @@ static void rtc_second(CyclePass *p)
 static void sleep_wrap(CyclePass *p)
 {
     /* FIQL.5 first reads high alongside count 1 after rollover. */
-    uint64_t due = 1u + (p->now - p->io->sleep_next) / MAD2_SLEEP_PERIOD;
-    p->io->sleep_next += due * MAD2_SLEEP_PERIOD;
+    const uint64_t period = mad2_sleep_period(p->io->model);
+    uint64_t due = 1u + (p->now - p->io->sleep_next) / period;
+    p->io->sleep_next += due * period;
     mad2_raise_fiq(p->io, 5);
 }
 
@@ -103,11 +104,36 @@ static void mbus_shift(CyclePass *p)
 {
     const bool hfu2 = p->io->model &&
         p->io->model->audio_connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM;
-    if (mbus_tick(&p->io->mbus, p->now, &p->io->fiq_pending, hfu2) && p->io->fiq3_deadline_cyc) {
+#ifdef DCT3_NME3
+    const bool shifted = p->io->mbus.tx_pending != 0;
+#endif
+    bool received = mbus_tick(&p->io->mbus, p->now, &p->io->fiq_pending, hfu2);
+#ifdef DCT3_NME3
+    if (model_has_rte2hj(p->io->model)) {
+        received = rte2hj_tick(&p->io->mbus, p->now, &p->io->fiq_pending, shifted);
+        const Rte2hjState *hs = &p->io->mbus.handset;
+        if (hs->display_len) {
+            uint32_t base = p->io->model->mem.flash_base;
+            uint32_t size = p->io->model->mem.flash_size;
+            bool mapped = p->io->mem && size && base <= p->io->mem_mask &&
+                          size - 1 <= p->io->mem_mask - base;
+            display_rte2hj(&p->io->display, hs->in + 6, hs->display_len,
+                           mapped ? p->io->mem + base : NULL, size, base);
+        }
+    }
+#endif
+    if (received && p->io->fiq3_deadline_cyc) {
         p->io->fiq3_deadline_cyc = p->now + MBUS_TIMER_RTC;
         peripheral_schedule(p->pending, p->io->fiq3_deadline_cyc);
     }
 }
+
+#ifdef DCT3_NME3
+static void insert_handset_card(CyclePass *p)
+{
+    rte2hj_card_present(&p->io->mbus, p->now, true);
+}
+#endif
 
 /* Registration order is also the order of delivery on a tie. Consecutive
  * serial transactions can change deadlines before the next CPU boundary.
@@ -117,6 +143,10 @@ static inline void serial_edges(CyclePass *p)
     on_cycle(p, &p->io->flash.deadline, finish_flash);
     on_cycle(p, &p->io->i2c.program.deadline, finish_eeprom);
     on_cycle(p, &p->io->gensio.deadline, advance_gensio);
+#ifdef DCT3_NME3
+    if (model_has_rte2hj(p->io->model))
+        on_cycle(p, &p->io->mbus.handset.reader.insert_cyc, insert_handset_card);
+#endif
 }
 
 static inline void timer_edges(CyclePass *p)

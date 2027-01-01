@@ -39,13 +39,13 @@ static unsigned io_interval(const Dct3BusTiming *timing, const uint8_t *mem, uin
 /* A halfword uses two successive byte reads. A carry between them
  * leaves the old high byte and the new low byte (M3.carry, M3.sleepedge).
  * Project the low byte without moving the scheduler or firing events. */
-static uint32_t counter_read(const CtsiTimer0 *t, uint64_t now, unsigned gap,
-                             uint32_t addr, int size)
+static uint32_t counter_read(const CtsiTimer0 *t, const ModelProfile *model,
+                             uint64_t now, unsigned gap, uint32_t addr, int size)
 {
     const bool sleep = (addr & ~1u) == MMIO_BASE + IO_SLEEP_CTR;
-    uint16_t word = sleep ? mad2_sleep_value(now) : ctsi_t0_value(t, now);
+    uint16_t word = sleep ? mad2_sleep_value(model, now) : ctsi_t0_value(t, now);
     if (gap && size == 2 && !(addr & 1u)) {
-        uint16_t second = sleep ? mad2_sleep_value(now + gap) : ctsi_t0_value(t, now + gap);
+        uint16_t second = sleep ? mad2_sleep_value(model, now + gap) : ctsi_t0_value(t, now + gap);
         word = (word & 0xff00u) | (second & 0xffu);
     }
     return timer_read(word, addr, size);

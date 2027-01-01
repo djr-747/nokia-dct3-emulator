@@ -7,6 +7,7 @@ typedef struct {
     const char *accessory_help;  // Static label from gui_accessory_help().
     const Dct3BatteryPack *battery_pack;
     GuiDeviceReadings inputs;
+    GuiVehicle vehicle;
     uint32_t glow, buzzer_div;
     GuiAudioOutput audio_output;
     GuiMu4Jacks jacks;
@@ -20,20 +21,23 @@ typedef struct {
 static void gui_capture_handset(GuiHandsetFrame *frame, struct Dct3Machine *mach)
 {
     struct Mad2 *m = &mach->mad2;
-    gui_sim_capture(m);
+    gui_sim_capture(mach);
     const int backlight = emu_led_bits(mach);
     const Dct3AudioAccessory accessory = machine_audio_accessory(mach);
     GuiMu4Jacks jacks;
     const char *accessory_help = gui_accessory_help(mach, &jacks);
+    const GuiVehicle vehicle = gui_vehicle_capture(mach);
     *frame = (GuiHandsetFrame){
         .display = m->display,
+        .vehicle = vehicle,
         .rtc_mono = m->rtc_mono,
         .fiqs_raised = m->fiqs_raised,
         .irqs_raised = m->irqs_raised,
         .heap_used = heap_shadow_used_d(m),
         .accessory_help = accessory_help,
         .jacks = jacks,
-        .audio_output = jacks.stereo ? GUI_AUDIO_STEREO :
+        .audio_output = vehicle.fitted ? GUI_AUDIO_VEHICLE :
+                        jacks.stereo ? GUI_AUDIO_STEREO :
                         accessory == DCT3_ACCESSORY_HEADSET ? GUI_AUDIO_HEADSET :
                         dct3_audio_accessory_is_handsfree(accessory) ? GUI_AUDIO_HANDSFREE :
                         GUI_AUDIO_HANDSET,
@@ -60,6 +64,7 @@ static void gui_draw_handset(const GuiHandsetFrame *frame)
     // Background (panel) charcoal.
     SDL_SetRenderDrawColor(g_ren, 18, 20, 24, 255);
     SDL_RenderClear(g_ren);
+    if (frame->vehicle.fitted) gui_draw_vehicle(&frame->vehicle);
 
     // LCD panel. ON = dark, OFF = light; when the backlight LED is on, the glow
     // colour comes from the EmuHost facade (period-correct per profile: 5210
@@ -74,9 +79,10 @@ static void gui_draw_handset(const GuiHandsetFrame *frame)
         glass_rgb = lit ? g_shell->lcd_lit : g_shell->lcd_unlit;
         ink_rgb = g_shell->lcd_ink;
     }
-    if (lit && g_controls.brightness != 100)
+    unsigned brightness = frame->vehicle.fitted ? frame->vehicle.lcd_light : g_controls.brightness;
+    if (lit && brightness < 100)
         glass_rgb = gui_light_colour(g_shell ? g_shell->lcd_unlit : 0x78826eu,
-                                     glass_rgb, g_controls.brightness);
+                                     glass_rgb, brightness);
     Uint8 off_r = glass_rgb >> 16, off_g = glass_rgb >> 8, off_b = glass_rgb;
     Uint8 on_r = ink_rgb >> 16, on_g = ink_rgb >> 8, on_b = ink_rgb;
     // Shell mode: the photo body first — the LCD + key highlights render on top of it.
@@ -149,7 +155,10 @@ static void gui_draw_handset(const GuiHandsetFrame *frame)
         int lw = (int)strlen(KEYPAD[i].label) * (8 * kfs + kfs) - kfs;
         int tx = rc->x + (rc->w - lw) / 2;
         int ty = rc->y + (rc->h - 8 * kfs) / 2;
-        SDL_SetRenderDrawColor(g_ren, 220, 228, 236, 255);
+        uint32_t ink = 0xdce4ec;
+        if (frame->vehicle.fitted && keypad_lit)
+            ink = gui_light_colour(ink, glow, frame->vehicle.key_light);
+        SDL_SetRenderDrawColor(g_ren, ink >> 16, ink >> 8, ink, 255);
         draw_text(g_ren, tx, ty, KEYPAD[i].label, kfs);
     }
 
@@ -274,7 +283,12 @@ static void gui_draw_diagnostics(const GuiHandsetFrame *frame, long long step,
       py += lh + 4;
     }
 
-    {
+    if (frame->vehicle.fitted) {
+        g_charger_btn = (SDL_Rect){0};
+        SDL_SetRenderDrawColor(g_ren, 163, 195, 211, 255);
+        draw_text(g_ren, px0, py, frame->vehicle.ignition ? "Ignition on" : "Ignition off", fs);
+        py += lh + 6;
+    } else {
         const char *label = frame->charger_present ? "UNPLUG CHARGER" : "PLUG CHARGER";
         if (frame->pph_attached)
             label = frame->charger_present ? "POWER OFF KIT" : "POWER ON KIT";
@@ -448,7 +462,7 @@ static void gui_draw_frame(const GuiHandsetFrame *frame, long long step,
         gui_control_box(gui_sim_button(), "SIM", g_tray.open);
     memset(g_jack_btn, 0, sizeof g_jack_btn);
     if (g_tray.open)
-        gui_draw_sim();
+        gui_draw_sim(frame->vehicle.fitted);
     else if (g_controls.open)
         gui_draw_controls(frame);
     else

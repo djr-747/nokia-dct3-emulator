@@ -30,6 +30,7 @@
 #include "net/gsm_link_owner.h"
 #include "net/gsm_link_wire.h"
 #include "net/gsm_link_worker.h"
+#include "link_test_tmpdir.h"
 
 /* Deterministic PRNG (xorshift64star) for fixture entropy. */
 static uint64_t wx_rand(uint64_t *s)
@@ -344,9 +345,9 @@ static void test_registration_prestart(void)
 static void test_sms_binding_and_lifecycle(void)
 {
     GsmLinkWorker w={0}; GsmLinkWorkerConfig cfg={0}; GsmLinkEndpoint ep; Wx wx={0};
-    char directory[]="/tmp/dct3-sms-worker-XXXXXX",database[256],path[512];
+    char directory[LINK_TEST_DIR_SIZE],database[256],path[512];
     uint8_t nonce[16]={0x63};
-    assert(mkdtemp(directory)); snprintf(database,sizeof database,"%s/client.sqlite",directory);
+    assert(link_test_tmpdir(directory,"sms-worker")); snprintf(database,sizeof database,"%s/client.sqlite",directory);
     gsm_link_endpoint_init(&ep); gsm_link_endpoint_set_enabled(&ep,1);
     wx.up=1; wx.session=7u; wx.rng=0x12345678u;
     wx_owner_cfg(&wx,&ep,&cfg.owner);

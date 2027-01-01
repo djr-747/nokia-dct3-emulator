@@ -7,6 +7,8 @@ void gsm_live_peer_i_sync_source_floor(GsmLivePeer *);
 void gsm_live_peer_i_clear_active_tuple(GsmLivePeer *);
 int gsm_live_peer_i_commit_adapter_tuple(GsmLivePeer *, uint32_t, uint32_t, uint32_t, uint64_t);
 int gsm_live_peer_i_reset_mo_detectors(GsmLivePeer *);
+int gsm_live_peer_i_ss_begin(GsmLivePeer *, const uint8_t *);
+void gsm_live_peer_i_ss_finish(GsmLivePeer *);
 void gsm_live_peer_i_peer_reason(GsmLivePeer *, GsmLivePeerReason);
 int gsm_live_peer_i_arm_mt_sms(GsmLivePeer *, int);
 int gsm_live_peer_i_start_mt_sms(GsmLivePeer *, int);

@@ -82,11 +82,53 @@ static void test_rf_temperature_sample(void)
 
 #include "test_dsp54_bridge_contracts_rom6_sweep.h"
 
+static void test_rom4_cbch_topics(void)
+{
+    /* Unused words after the counts can contain data from the MCU stack. */
+    DspBootCbchSetup setup = { .words = {
+        0x0282, 1, 0x0305, 0x0005, 0x7f00, 0x3636, 50, 99, 0, 0, 0, 51
+    } };
+    DspBootCbchPage rx = {0};
+    uint8_t b[BOOT_MDI_XCCH_SIZE] = {0x20, 0xc0, 0, 0, 51, 1, 0x11};
+    CHECK(dsp_boot_mdi_cbch_valid(&setup, 4) && !dsp_boot_mdi_cbch_valid(&setup, 6));
+    CHECK(!dsp_boot_rom4_cbch_block(&setup, &rx, b));
+    b[4] = 50;
+    CHECK(dsp_boot_rom4_cbch_block(&setup, &rx, b));
+    b[0] = 0x22;
+    CHECK(!dsp_boot_rom4_cbch_block(&setup, &rx, b));
+    b[0] = 0x21;
+    CHECK(dsp_boot_rom4_cbch_block(&setup, &rx, b));
+    CHECK(dsp_boot_cbch_page_valid(&setup, &rx, 4) && !dsp_boot_cbch_page_valid(&setup, &rx, 6));
+    b[0] = 0x22;
+    CHECK(dsp_boot_rom4_cbch_block(&setup, &rx, b));
+    b[0] = 0x33;
+    CHECK(dsp_boot_rom4_cbch_block(&setup, &rx, b));
+    b[0] = 0x20;
+    CHECK(dsp_boot_rom4_cbch_block(&setup, &rx, b) && rx.next == 1u);
+    CHECK(!dsp_boot_rom4_cbch_skip(&rx, 0x0141u) && rx.next == 1u);
+    CHECK(dsp_boot_rom4_cbch_skip(&rx, 0x0041u) && !rx.next);
+    CHECK(!dsp_boot_rom4_cbch_skip(&rx, 0x0041u));
+    b[0] = 0x21;
+    CHECK(!dsp_boot_rom4_cbch_block(&setup, &rx, b)); /* repeat body */
+    b[0] = 0x20;
+    ++b[2];
+    CHECK(dsp_boot_rom4_cbch_block(&setup, &rx, b)); /* new serial */
+    setup.words[3] = 0x0405;
+    setup.words[4] = 0x0a06;
+    setup.words[5] = 0x0705;
+    CHECK(!dsp_boot_cbch_page_valid(&setup, &rx, 4));
+    CHECK(!dsp_boot_rom4_cbch_block(&setup, &rx, b));
+    b[5] = 5;
+    CHECK(dsp_boot_rom4_cbch_block(&setup, &rx, b));
+    setup.words[3] = 0x0505;
+    CHECK(!dsp_boot_mdi_cbch_valid(&setup, 4));
+}
+
 static void test_rom6_noncombined_paging_and_aux_setup(void)
 {
     const unsigned head = BOOT_MDI_SEND_TAIL - 1u;
     uint16_t shared[BOOT_MDI_SEND_HEAD + 1u] = {0};
-    DspBootRom6PagingSetup paging = {0};
+    DspBootCbchSetup paging = {0};
     shared[BOOT_MDI_SEND_HEAD] = head;
     shared[head] = mdi_frame_word(0x04, 52);
     shared[0] = 0x0282u;
@@ -95,25 +137,35 @@ static void test_rom6_noncombined_paging_and_aux_setup(void)
     shared[3] = 0x0001u;
     shared[25] = 0x9944u;
     shared[BOOT_MDI_SEND_TAIL] = 25u;
-    CHECK(!dsp_boot_mdi_peek_rom6_paging(shared, &paging));
+    CHECK(!dsp_boot_mdi_peek_cbch(shared, &paging, 6));
     CHECK(!paging.words[0]);
     shared[BOOT_MDI_SEND_TAIL] = 26u;
-    CHECK(dsp_boot_mdi_peek_rom6_paging(shared, &paging) == 27u);
+    CHECK(dsp_boot_mdi_peek_cbch(shared, &paging, 6) == 27u);
     CHECK(shared[BOOT_MDI_SEND_HEAD] == head);
-    CHECK(paging.words[25] == 0x9944u && dsp_boot_mdi_rom6_paging_valid(&paging));
+    CHECK(paging.words[25] == 0x9944u && dsp_boot_mdi_cbch_valid(&paging, 6));
+    shared[3] = 0x0101u;
+    CHECK(!dsp_boot_mdi_peek_cbch(shared, &paging, 6));
+    CHECK(dsp_boot_mdi_peek_cbch(shared, &paging, 4) == 27u);
+    CHECK(paging.words[25] == 0x9944u && !dsp_boot_mdi_cbch_valid(&paging, 6));
+    shared[0] = 0x0082u;
+    CHECK(dsp_boot_mdi_peek_cbch(shared, &paging, 4) == 27u && paging.words[1] == 1u);
+    shared[0] = 0x0182u;
+    CHECK(!dsp_boot_mdi_peek_cbch(shared, &paging, 4));
+    shared[0] = 0x0282u;
     shared[3] = 0x0002u;
-    CHECK(!dsp_boot_mdi_peek_rom6_paging(shared, &paging));
+    CHECK(!dsp_boot_mdi_peek_cbch(shared, &paging, 6));
     shared[3] = 1u;
     shared[1] = 1024u;
-    CHECK(!dsp_boot_mdi_peek_rom6_paging(shared, &paging));
+    CHECK(!dsp_boot_mdi_peek_cbch(shared, &paging, 6));
     shared[1] = 512u;
-    CHECK(dsp_boot_mdi_peek_rom6_paging(shared, &paging) == 27u);
+    CHECK(dsp_boot_mdi_peek_cbch(shared, &paging, 6) == 27u);
     CHECK(paging.words[1] == 512u);
     memset(shared, 0, 25u * sizeof(*shared));
-    CHECK(!dsp_boot_mdi_peek_rom6_paging(shared, &paging));
+    CHECK(!dsp_boot_mdi_peek_cbch(shared, &paging, 6));
     shared[25] = 0;
-    CHECK(dsp_boot_mdi_peek_rom6_paging(shared, &paging) == 27u);
+    CHECK(dsp_boot_mdi_peek_cbch(shared, &paging, 6) == 27u);
     CHECK(!paging.words[0] && !paging.words[1] && !paging.words[25]);
+    CHECK(!dsp_boot_mdi_peek_cbch(shared, &paging, 4));
 
     DspBootRom6AuxSetup aux = {0};
     shared[head] = mdi_frame_word(0x05, 14);
@@ -189,6 +241,7 @@ static void test_rom6_radio_startup(void)
 {
     test_rom6_short_rf_calibration();
     test_rom6_pcs_sweep_and_serving();
+    test_rom4_cbch_topics();
     test_rom6_noncombined_paging_and_aux_setup();
     test_rom6_mu4_ack_retirement();
 }
@@ -218,7 +271,10 @@ static void test_rom4_search_retry(void)
     CHECK(dsp_boot_rom4_retry_contract_test(&mdi.search));
 }
 
+extern bool dsp_boot_rom4_candidate_timing_contract_test(void);
+extern bool dsp_boot_rom4_bcch_reread_contract_test(void);
 extern bool dsp_boot_rom4_empty_search_contract_test(void);
+extern bool dsp_boot_rom4_serving_stop_contract_test(void);
 extern bool dsp_boot_rom4_gsm_selection_contract_test(void);
 extern bool dsp_boot_rom4_pcs_selection_contract_test(void);
 
@@ -285,7 +341,10 @@ static void test_rom4_dual_band_setup(void)
     CHECK(dsp_boot_mdi_serving_request(&mdi, shared, 512u, 4, false));
     CHECK(mdi.msi_carrier == 1u && shared[BOOT_MDI_SEND_HEAD] == 5u);
 
+    CHECK(dsp_boot_rom4_candidate_timing_contract_test());
+    CHECK(dsp_boot_rom4_bcch_reread_contract_test());
     CHECK(dsp_boot_rom4_empty_search_contract_test());
+    CHECK(dsp_boot_rom4_serving_stop_contract_test());
     test_rom4_search_retry();
     test_rom4_saved_carrier();
     CHECK(dsp_boot_rom4_gsm_selection_contract_test());
@@ -472,15 +531,56 @@ static void test_rom6_voice_cancel(Dct3Machine *mach, const DspOps *ops,
 
 #include "test_dsp54_bridge_event_irda.h"
 
+static void test_event_x80(Dct3Machine *mach, const DspOps *ops, void *ctx, DspHostServices *svc)
+{
+    DspFbus wire = {0};
+    CHECK(!ops->fbus_attach(ctx, &wire));
+    wire.rs232 = true;
+    CHECK(ops->fbus_attach(ctx, &wire));
+    CHECK(!ops->snapshot_size(ctx) && !atomic_load(&wire.rx_enabled));
+    const uint16_t setup[] = {mdi_frame_word(0x4c, 4), 0x028c, 0x01ff};
+    event_irda_post(mach, setup, 3);
+    advance_boot_event(mach, ops, ctx, svc);
+    CHECK(atomic_load(&wire.rx_enabled));
+
+    /* A NUL inside the message is data. The final padding byte is not. */
+    const uint16_t message[] = {mdi_frame_word(0x4d, 3), 0x4100, 0x42ee};
+    event_irda_post(mach, message, 3);
+    advance_boot_event(mach, ops, ctx, svc);
+    const unsigned period = irda_char_clocks(GSM_MCU_HZ, RS232_BAUD);
+    CHECK(atomic_load(&wire.tx_in) == 3 && wire.tx[0].word == 0x41);
+    CHECK(wire.tx[1].word == 0 && wire.tx[2].word == 0x42);
+    CHECK(wire.tx[2].due == wire.tx[0].due + 2u * period);
+
+    const uint32_t hpi = DSP_HPI_HOST_BASE, tail = hpi + 2u * BOOT_MDI_RECV_TAIL;
+    const unsigned start = mad2_read(mach, 0, tail, 2, 0);
+    const uint64_t now = mach->mad2.rtc_mono;
+    wire.rx[0] = (FbusInput){.start = now, .size = 1, .bytes = {0x5a}};
+    atomic_store(&wire.rx_in, 1);
+    const uint64_t report = ops->next_wake(ctx, svc);
+    CHECK(report >= now + period && report <= now + period + GSM_MCU_CYCLES_PER_FRAME);
+    mach->mad2.rtc_mono = report - 1u;
+    ops->advance_to(ctx, svc, report - 1u);
+    CHECK(mad2_read(mach, 0, tail, 2, 0) == start);
+    advance_boot_event(mach, ops, ctx, svc);
+    CHECK(mad2_read(mach, 0, hpi + 2u * start, 2, 0) == mdi_frame_word(0x9a, 1));
+    CHECK(mad2_read(mach, 0, hpi + 2u * (start + 1u), 2, 0) == 0x5a00);
+    CHECK(atomic_load(&wire.rx_out) == 1);
+    CHECK(ops->fbus_attach(ctx, NULL) && ops->snapshot_size(ctx));
+}
+
 static void test_event_cold_boot(bool fault_case)
 {
+    ModelProfile x80 = model_5110;
+    x80.asic.has_rs232 = 1;
     const ModelProfile *profiles[] = {
+        &x80,
         &model_5110, &model_3310, model_by_name("8210"), model_by_name("6210"),
         model_by_name("6250"), model_by_name("6110"), model_by_name("7110")
     };
     const uint16_t trailer[2] = {0, 0};
     for (unsigned i = 0; i < sizeof profiles / sizeof profiles[0]; ++i) {
-        if (profiles[i]->asic.has_irda && fault_case)
+        if ((profiles[i]->asic.has_irda || profiles[i]->asic.has_rs232) && fault_case)
             continue;
         Dct3Machine mach = {0};
         const uint32_t control = 0x20002u;
@@ -586,9 +686,16 @@ static void test_event_cold_boot(bool fault_case)
         const size_t mu4_powerup_bytes = 8u;
         const size_t mu4_startup_phase_bytes = 8u;
         const size_t candidate_tone_bytes = 72u;
-        const size_t mu4_startup_end = snapshot_size - sizeof(Mu4FbusKeys);
+        const size_t mu4_keys_end = snapshot_size - 8u; /* aligned CBCH page */
+        const size_t mu4_startup_end = mu4_keys_end - sizeof(Mu4FbusKeys);
         const size_t mu4_powerup_end = mu4_startup_end - mu4_startup_phase_bytes;
         const size_t candidate_tone_end = mu4_powerup_end - mu4_powerup_bytes;
+        const uint32_t pre_cbch_page = 113u, fixed_paging = 112u;
+        CHECK(ops->snapshot_load(ctx, snapshot, mu4_keys_end, &svc) != 0);
+        memcpy(snapshot, &pre_cbch_page, sizeof pre_cbch_page);
+        CHECK(ops->snapshot_load(ctx, snapshot, mu4_keys_end, &svc) == 0);
+        memcpy(snapshot, &fixed_paging, sizeof fixed_paging);
+        CHECK(ops->snapshot_load(ctx, snapshot, mu4_keys_end, &svc) == 0);
         memcpy(snapshot, &pre_mu4_keys, sizeof pre_mu4_keys);
         CHECK(ops->snapshot_load(ctx, snapshot, mu4_startup_end, &svc) == 0);
         memcpy(snapshot, &pre_mu4_registration, sizeof pre_mu4_registration);
@@ -848,6 +955,11 @@ static void test_event_cold_boot(bool fault_case)
             continue;
         }
 
+        if (mach.mad2.model->asic.has_rs232) {
+            test_event_x80(&mach, ops, ctx, &svc);
+            mad2_dsp_backend_destroy(&mach.mad2, ops);
+            continue;
+        }
         if (mach.mad2.model->asic.has_irda) {
             test_event_irda(&mach, ops, ctx, &svc);
             mad2_dsp_backend_destroy(&mach.mad2, ops);
@@ -1058,6 +1170,25 @@ static void test_mdi_aux_control(void)
     CHECK(rtc == 104u && parallel.nwr_port == 5u);
     CHECK(control.pending == 0 && control.edge == 0 && control.pa0_strobe);
     CHECK(control.pa1_status == 0x0700u && control.pa2_control_enabled);
+
+    /* NME-3 serial setup, split at the end of the ring. */
+    shared[BOOT_MDI_SEND_HEAD] = BOOT_MDI_SEND_TAIL - 1u;
+    shared[0] = 0x028c;
+    shared[1] = 0x01ff;
+    shared[BOOT_MDI_SEND_TAIL] = 1;
+    CHECK(!dsp_boot_mdi_rom4_aux_active(&control, shared));
+    shared[BOOT_MDI_SEND_TAIL] = 2;
+    shared[1]--;
+    CHECK(!dsp_boot_mdi_rom4_aux_active(&control, shared));
+    shared[1]++;
+    CHECK(!dsp_boot_mdi_aux_control(&control, shared, false));
+    CHECK(dsp_boot_mdi_rom4_aux_active(&control, shared));
+    CHECK(shared[BOOT_MDI_SEND_HEAD] == 2u && control.edge == 0 &&
+          control.pending == 0x028cu && control.scale_fast == UINT16_MAX);
+    CHECK(dsp_boot_aux_control_valid(&control, 4, false));
+    CHECK(!dsp_boot_aux_control_valid(&control, 6, false));
+    CHECK(!dsp_boot_aux_control_valid(&control, 4, true));
+    CHECK(!dsp_boot_mdi_rom4_aux_active(&control, shared));
 }
 
 static void test_mdi_rom4_traffic_power(void)
@@ -1154,11 +1285,11 @@ static void test_csd_uplink_queue_follows_air_diagonal(void)
     DspBootCsdTx tx = {0};
     GsmTchF96Rx rx = {0};
 
-    CHECK(dsp_boot_csd_queue_uplink(&tx, 0xd9u, sabm, sizeof sabm));
-    CHECK(!dsp_boot_csd_queue_uplink(&tx, 0xd9u, sabm, sizeof sabm));
+    CHECK(dsp_boot_csd_queue_uplink(&tx, 0xd9u, false, sabm, sizeof sabm));
+    CHECK(!dsp_boot_csd_queue_uplink(&tx, 0xd9u, false, sabm, sizeof sabm));
     CHECK(dsp_boot_csd_uplink_burst(&tx, 11u, bits) && tx.queued);
     CHECK(!dsp_boot_csd_uplink_burst(&tx, 12u, bits) && tx.queued);
-    CHECK(dsp_boot_csd_encode_uplink(0xd9u, sabm, sizeof sabm, expected));
+    CHECK(dsp_boot_csd_encode_uplink(0xd9u, false, sabm, sizeof sabm, expected));
     bool decoded_sabm = false;
     for (uint64_t frame = 13u; frame <= 36u; ++frame) {
         if (!dsp_boot_csd_uplink_burst(&tx, frame, bits))
@@ -1169,6 +1300,13 @@ static void test_csd_uplink_queue_follows_air_diagonal(void)
             decoded_sabm = true;
     }
     CHECK(decoded_sabm);
+    /* A transparent frame uses all 30 octets, including the RLP FCS positions. */
+    uint8_t raw[DSP_BOOT_CSD_RECORD_BYTES] = {0u, 0xd9u, 0x01u, [29] = 0x37u, [31] = 0x80u};
+    uint8_t reply[sizeof raw];
+    CHECK(dsp_boot_csd_encode_uplink(0xd9u, true, raw, sizeof raw, expected));
+    CHECK(expected[0] == 1u && !expected[7] && !expected[232] && expected[239] == 1u);
+    dsp_boot_csd_decode_downlink(0xd9u, true, expected, reply);
+    CHECK(reply[0] == 0xd9u && !reply[1] && !memcmp(reply + 2, raw + 2, sizeof raw - 2));
     CHECK(!dsp_boot_csd_uplink_burst(&tx, 11u, bits));
 }
 
@@ -1185,7 +1323,7 @@ static void test_csd_downlink_waits_for_full_receive_diagonal(void)
         int8_t samples[GSM_TCH_F96_BURST_BITS];
         for (unsigned bit = 0; bit < GSM_TCH_F96_BURST_BITS; ++bit)
             samples[bit] = idle[(ordinal - 1u) % GSM_TCH_F96_GROUP_BURSTS][bit] ? -127 : 127;
-        if (dsp_boot_csd_receive(&rx, 0xd9u, frame, samples, 0u, 12u * (frame + 1u))) {
+        if (dsp_boot_csd_receive(&rx, 0xd9u, false, frame, samples, 0u, 12u * (frame + 1u))) {
             CHECK(ordinal == GSM_TCH_F96_BURSTS);
             ++published;
         }
@@ -1193,7 +1331,7 @@ static void test_csd_downlink_waits_for_full_receive_diagonal(void)
     CHECK(published == 1u && rx.record[0] == 0xd9u && rx.record[1] == 0u);
     CHECK(rx.record[2] == 0xf8u && rx.record[3] == 0x3du);
     CHECK(rx.captured_rtc != 0u);
-    CHECK(!dsp_boot_csd_receive(&rx, 0xdau, 42u, NULL, 0u, 600u));
+    CHECK(!dsp_boot_csd_receive(&rx, 0xdau, false, 42u, NULL, 0u, 600u));
     CHECK(rx.channel == 0xdau && !rx.captured_rtc);
 }
 

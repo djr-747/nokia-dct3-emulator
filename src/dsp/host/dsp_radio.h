@@ -21,9 +21,10 @@ typedef struct DspRadioPort {
     uint8_t dsp_image_error;
     uint8_t dsp_image_protocol;
     uint8_t rf_topology;
+    uint8_t rf_timed_divider;
     /* Name the tail padding so a native snapshot can clear it without
      * discarding any board facts or changing the v79 layout. */
-    uint8_t reserved[3];
+    uint8_t reserved[2];
 } DspRadioPort;
 
 static inline bool dsp_radio_bound(const DspRadioPort *port)
@@ -46,6 +47,8 @@ typedef enum DspRadioRxEffectKind {
     /* A packed PLL strobe completes a dwell even on the same carrier.
      * Replaying a timed configuration has no such side effect. */
     DSP_RADIO_RX_TUNE_STROBE,
+    DSP_RADIO_RX_MEASURE, /* Intra-frame receiver excursion. */
+    DSP_RADIO_RX_RETURN,
 } DspRadioRxEffectKind;
 
 typedef struct DspRadioRxEffect {

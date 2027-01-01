@@ -409,6 +409,17 @@ const SigResolve MAD2_SIGS_MMI_NSK[] = {
 };
 typedef char mad2_n_sigs_mmi_nsk_check[(sizeof(MAD2_SIGS_MMI_NSK) / sizeof(MAD2_SIGS_MMI_NSK[0]) == MAD2_N_SIGS_MMI_NSK) ? 1 : -1];
 
+#ifdef DCT3_NME3
+// NME-3 5.13 A has the same indexed comparison as NSK. Its
+// NME_MMI_SERVING_PUBLISH tail stores the serving byte at base + 26.
+const SigResolve MAD2_SIGS_MMI_NME[] = {
+    { "mmi_serving_state", offsetof(FwAddrs, mmi_serving_state),
+      { SIG_LITERAL, MMI_NSK_PAT, MMI_NSK_MSK, 16, 0, 26, 0, 0 } },
+};
+_Static_assert(sizeof MAD2_SIGS_MMI_NME / sizeof MAD2_SIGS_MMI_NME[0] ==
+               MAD2_N_SIGS_MMI_NME, "NME-3 MMI signature count");
+#endif
+
 // NSB-line MMI serving latch (6190 NSB-3 v6.13 @0x21B880, cell 0x10AE26).
 // The old base+28 lattice (0x1089E0 via the ORR-0x80 tail @0x210846) never
 // fires live headless (reads 0x40 camped and searching); the true register

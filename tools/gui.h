@@ -310,7 +310,7 @@ typedef enum GuiInternetStatus {
 } GuiInternetStatus;
 
 typedef enum GuiAudioOutput {
-    GUI_AUDIO_HANDSET, GUI_AUDIO_HEADSET, GUI_AUDIO_HANDSFREE, GUI_AUDIO_STEREO
+    GUI_AUDIO_HANDSET, GUI_AUDIO_HEADSET, GUI_AUDIO_HANDSFREE, GUI_AUDIO_STEREO, GUI_AUDIO_VEHICLE
 } GuiAudioOutput;
 
 typedef struct GuiHostStatus {

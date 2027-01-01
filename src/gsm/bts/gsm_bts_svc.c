@@ -18,7 +18,27 @@
 #include "gsm/radio/radio_ports.h"
 #include "harness/rf_trace.h"
 
-/* Cross-file helpers arrive via gsm/radio/radio_ports.h above. */
+/* TS 44.018, immediate assignment. The lab cell allows three seconds
+ * (650 TDMA frames) to establish the main signalling link. A native
+ * grant already records its original air block and assignment generation,
+ * including across snapshots. Never time a typed handset selection or a
+ * traffic channel from the preceding access grant. */
+void rf_agch_expire(CobbaRfOwner *o, uint64_t air_qs)
+{
+    const GsmBtsRxAssignment *a = &o->radio->rx_assignment;
+    GsmBtsState *bts = o->bts;
+    const uint64_t t3101_frames = 650u;
+    if (!a->valid || !a->air_delivered || !a->source_seq || !a->transaction_seq ||
+        a->native_config_epoch || a->channel_type < 4u || a->channel_type > 15u ||
+        a->config_epoch != bts->epoch || a->generation != bts->assignment_generation ||
+        air_qs < (a->block_fn + t3101_frames) * (unsigned)o->radio->acquisition.rpf ||
+        rf_dedicated_link_established(bts, o->radio))
+        return;
+    rf_bts_assignment_invalidate_state(bts, o->radio, o->handset, o->observer,
+        *o->bts_on, *o->bts_locked, *o->bts_emit_qs,
+        *o->ctsi_sync_pending, *o->ctsi_release_resync);
+}
+
 int rf_agch_enqueue(GsmBtsState *bts, CobbaRadio *radio, CobbaHandset *handset, CobbaObserverState *obs, int bts_on, int bts_locked,
                            uint32_t bts_phase_qs, uint32_t bts_lock_fn, uint64_t bts_lock_read, uint64_t source_seq, uint8_t ra,
                            uint32_t rach_fn, uint32_t request_ref_fn,
@@ -232,6 +252,8 @@ static void rf_agch_service_inner(GsmBtsState *bts, CobbaRadio *radio, CobbaHand
 
         bts->agch.delivery_fn = bts->agch.block_fn + 3u;
         assignment_activated = rf_agch_activate_pending_assignment(bts, radio, handset, obs);
+        if (assignment_activated)
+            radio->rx_assignment.air_delivered = 1u;
         bts->agch.air_pending = 0;
         bts->agch.delivered++;
         rf_p1_generation_bump(radio);

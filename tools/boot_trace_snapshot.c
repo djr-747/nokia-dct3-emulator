@@ -157,7 +157,6 @@ bool boot_trace_snapshot_save(BootTraceRun *run, BootTraceSnapshot *plan)
     plan->save_at = UINT64_MAX;
     if (!plan->keep_running)
         provenance_out("[mach] SNAPSHOT OUT complete — exiting at step %ld "
-                       "(budget was %ld; SNAPSHOT_CONT=1 to keep running)\n",
-                       completed, run->budget);
+                       "(set SNAPSHOT_CONT=1 to keep running)\n", completed);
     return true;
 }

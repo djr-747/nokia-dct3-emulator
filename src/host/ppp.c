@@ -1,6 +1,7 @@
 // Minimal PPP responder — see ppp.h. RFC 1661/1662 (LCP + HDLC-like framing),
 // RFC 1334 (PAP), RFC 1332 (IPCP), trimmed to what the 3410's client needs.
 #include "host/ppp.h"
+#include "host/hdlc.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,18 +29,6 @@
 // Our end of the point-to-point link and the address we hand the phone.
 static const uint8_t PPP_IP_OURS[4]   = { 10, 6, 6, 1 };
 static const uint8_t PPP_IP_THEIRS[4] = { 10, 6, 6, 2 };
-
-// FCS-16, RFC 1662 appendix: reflected 0x1021 (0x8408), init 0xFFFF, ones
-// complement, transmitted low byte first. Validated against a live capture
-// of the 3410's own LCP frame.
-static uint16_t ppp_fcs16(const uint8_t* p, unsigned n) {
-    uint16_t f = 0xFFFFu;
-    for (unsigned i = 0; i < n; i++) {
-        f ^= p[i];
-        for (int b = 0; b < 8; b++) f = (f & 1u) ? (uint16_t)((f >> 1) ^ 0x8408u) : (uint16_t)(f >> 1);
-    }
-    return (uint16_t)~f;
-}
 
 void ppp_reset(PppPeer* p) {
     // The host bridge is armed once, before the call; a per-call reset must not
@@ -74,7 +63,7 @@ static void ppp_send(PppPeer* p, uint16_t proto, const uint8_t* pay, unsigned n)
     raw[0] = 0xFF; raw[1] = 0x03;
     raw[2] = (uint8_t)(proto >> 8); raw[3] = (uint8_t)proto;
     memcpy(raw + 4, pay, n);
-    uint16_t fcs = ppp_fcs16(raw, n + 4u);
+    uint16_t fcs = hdlc_fcs16(raw, n + 4u);
     if (p->txLen < PPP_TXQ) p->tx[p->txLen++] = PPP_FLAG;
     for (unsigned i = 0; i < n + 4u; i++) ppp_tx_byte_escaped(p, raw[i]);
     ppp_tx_byte_escaped(p, (uint8_t)(fcs & 0xFFu));
@@ -191,7 +180,7 @@ static void ppp_handle_ipcp(PppPeer* p, const uint8_t* cp, unsigned n, int log) 
 
 static void ppp_handle_frame(PppPeer* p, const uint8_t* f, unsigned n, int log) {
     if (n < 4u) return;                           // shorter than proto+fcs
-    if (ppp_fcs16(f, n) != (uint16_t)~0xF0B8u) {  // RFC 1662 good-FCS residue (we return ~register)
+    if (hdlc_fcs16(f, n) != (uint16_t)~0xF0B8u) {  // RFC 1662 good-FCS residue (we return ~register)
         if (log) fprintf(stderr, "[rom6] PPP: bad FCS on %u-byte frame — dropped\n", n);
         return;
     }

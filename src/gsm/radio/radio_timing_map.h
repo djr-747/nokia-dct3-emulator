@@ -20,6 +20,10 @@ typedef struct CobbaRfTimingMap {
     uint8_t bts_source, valid;
 } CobbaRfTimingMap;
 
+void cobba_rf_retune_begin(struct CobbaRadio *radio, uint16_t arfcn, bool measuring);
+bool cobba_rf_retune_matches(const struct GsmBtsState *bts, const struct CobbaRadio *radio,
+                             int bts_on, uint32_t phase_qs, uint16_t arfcn);
+
 int cobba_rf_timing_map_current(const struct GsmBtsState *bts,
                                 const struct CobbaRadio *radio, int bts_on,
                                 uint32_t bts_phase_qs);

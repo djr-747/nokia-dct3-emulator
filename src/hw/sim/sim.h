@@ -88,6 +88,8 @@ typedef struct Mad2 Mad2;
 /* A validated replacement starts with a fresh protocol session. When live,
  * separate removal and insertion by guest time so firmware sees both edges. */
 int simi_mount(Mad2 *m, const SimCard *card, int live);
+/* Read EF_IMSI and return the MNC length from EF_AD. */
+uint8_t simi_card_identity(const SimCard *card, char out[16]);
 uint32_t sim_read(Mad2* m, uint8_t off);
 void     sim_write(Mad2* m, uint8_t off, uint8_t v);
 uint64_t sim_next_wake(Mad2* m);

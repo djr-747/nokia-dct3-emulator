@@ -10,13 +10,14 @@
 #include "net/gsm_link_sms_client.h"
 #include "net/gsm_link_agent.h"
 #include "gsm/bts/gsm_link_endpoint.h"
+#include "link_test_tmpdir.h"
 
 typedef struct Fixture {
     GsmLinkSmsClient client;
     GsmLinkAgent agent;
     GsmLinkEndpoint endpoint;
     GsmLinkWireMsg sent[32]; unsigned sent_count, control_count, random;
-    char directory[128], database[256];
+    char directory[LINK_TEST_DIR_SIZE], database[256];
     uint64_t now, epoch, session;
 } Fixture;
 
@@ -76,7 +77,7 @@ static void start(Fixture *f)
 static void fresh(Fixture *f)
 {
     memset(f,0,sizeof *f); f->epoch=7u; f->session=9u; f->now=1000u;
-    strcpy(f->directory,"/tmp/dct3-sms-client-XXXXXX"); assert(mkdtemp(f->directory));
+    assert(link_test_tmpdir(f->directory,"sms-client"));
     snprintf(f->database,sizeof f->database,"%s/client.sqlite",f->directory); start(f);
 }
 static void finish(Fixture *f)

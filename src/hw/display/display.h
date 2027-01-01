@@ -21,6 +21,7 @@ enum {
     DISPLAY_CTRL_PCD8544 = 0,
     DISPLAY_CTRL_CANDYBAR,
     DISPLAY_CTRL_NAVI,
+    DISPLAY_CTRL_RTE2HJ,
 };
 
 // Profile-fixed geometry, cached at init.
@@ -32,6 +33,14 @@ typedef struct DisplayGeometry {
     int col_offset;  // SED1565 DDRAM column of the leftmost visible pixel
     int x_mirror;    // panel segment order reversed vs the 3310's PCD8544
 } DisplayGeometry;
+
+#ifdef DCT3_NME3
+typedef struct {
+    uint32_t face[8], font_end, map, table;
+    uint32_t refreshes, rejected;
+    uint8_t light, last_bad; /* AH89 LCD PWM target, 0 to 100 percent. */
+} Rte2hjLcd;
+#endif
 
 typedef struct DisplayState {
     DisplayGeometry geo;
@@ -54,7 +63,15 @@ typedef struct DisplayState {
     uint8_t seg_remap;     // A1=reverse segment order (mirror X) / A0=normal
     uint64_t data_writes;  // producer generation (dirty hint for shells)
     uint64_t cmd_writes;
+#ifdef DCT3_NME3
+    Rte2hjLcd handset;
+#endif
 } DisplayState;
+
+#ifdef DCT3_NME3
+void display_rte2hj(DisplayState *st, const uint8_t *data, unsigned count,
+                    const uint8_t *flash, uint32_t size, uint32_t base);
+#endif
 
 void display_init(DisplayState *st, const DisplayGeometry *geo);
 void lcd_command(DisplayState *st, uint8_t b);

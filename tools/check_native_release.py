@@ -22,10 +22,13 @@ SOURCE_CHECKS = (
     'guards/check_private_observations.py', 'guards/check_tx_provenance.py',
     'check_source_size.py',
 )
-UNITS = ('dsp_domain_worker', 'gsm_link_wire', 'gsm_link_agent')
+UNITS = (
+    'dsp_domain_worker', 'gsm_link_wire', 'gsm_link_agent',
+    '6090_mbus', '6090_lcd', 'boot_trace_config', 'v110', 'fax_page', 'fax_bcs', 'gsm_ss',
+)
 PYTHON_CHECKS = (
     'test_link_acceptance_config.py', 'test_generated_audio.py',
-    'test_take_to_fr.py',
+    'test_take_to_fr.py', 'test_6090_prepare.py',
     'test_quic_address_format.py', 'test_gui_pgo_selection.py',
     'test_link_sms_acceptance.py', 'test_link_sms_voice_recovery.py',
 )

@@ -171,25 +171,28 @@ static int tchfill_data_advance(CobbaRadio *radio, CobbaHandset *handset,
 {
     const GsmBtsRxAssignment *assignment = &radio->rx_assignment;
     CobbaRfTchFill *fill = &radio->tchfill;
+    const uint32_t groups = (GSM_FN_MODULUS / 26u) * 6u;
     int fresh = fill->data_idle_generation != assignment->generation;
+    uint32_t elapsed = 0u;
 
     if (fresh) {
         fill->data_idle_generation = assignment->generation;
         fill->data_dynamic = fill->data_queued = 0u;
         gsm_tch_f96_idle_bursts(fill->data_bits);
-    } else if (fill->fr_group == group) {
-        return 0;
+    } else {
+        /* A receiver reading ahead can revisit the preceding group. The
+         * transmitter cannot rewind the 22-burst diagonal or spend a second
+         * queued frame on that read. Allow forward hyperframe wrap. */
+        elapsed = (group + groups - fill->fr_group) % groups;
+        if (!elapsed || elapsed > groups / 2u)
+            return 0;
     }
-
-    uint32_t previous = fill->fr_group;
     fill->fr_group = group;
     if (!fresh && !fill->data_dynamic && !fill->data_queued)
         return 0;
 
     if (fill->data_queued || fill->data_dynamic) {
-        const uint64_t elapsed = fill->data_dynamic && group >= previous
-                               ? group - previous : 0u;
-        gsm_tch_f96_tx_air_group(&fill->data_tx, elapsed,
+        gsm_tch_f96_tx_air_group(&fill->data_tx, fill->data_dynamic ? elapsed : 0u,
             fill->data_queued ? fill->data_pending : NULL, fill->data_bits);
         fill->data_dynamic = 1u;
         fill->data_queued = 0u;
@@ -235,13 +238,13 @@ int cobba_rf_tchfill_advance(CobbaRfOwner *o, uint32_t fn)
     if (assignment->valid && assignment->locked && assignment->config_frozen &&
         assignment->channel_type == 1u &&
         gsm_bts_traffic_is_csd(&bts->traffic_assignment.pub, assignment->generation)) {
-        const uint64_t ordinal = gsm_tch_f96_traffic_ordinal(fn);
+        const uint64_t ordinal = gsm_tch_f96_traffic_ordinal(fn % GSM_FN_MODULUS);
         if (!ordinal)
             return 0;
         const uint32_t index = (uint32_t)(ordinal - 1u);
-        const int advanced = tchfill_data_advance(radio, handset,
-                                                  index / GSM_TCH_F96_GROUP_BURSTS);
-        if (radio->tchfill.data_dynamic) {
+        group = index / GSM_TCH_F96_GROUP_BURSTS;
+        const int advanced = tchfill_data_advance(radio, handset, group);
+        if (radio->tchfill.data_dynamic && radio->tchfill.fr_group == group) {
             const unsigned phase = index % GSM_TCH_F96_GROUP_BURSTS;
             tchfill_data_mix_facch(bts, radio, handset, &bts->facch_dl, fn, phase);
             if (bts->facch_dl_staged.valid)
@@ -335,7 +338,9 @@ int rf_bts_tchfill_sample(GsmBtsState *bts, CobbaRadio *radio,
     const int data_mode = !reserved &&
         gsm_bts_traffic_is_csd(&bts->traffic_assignment.pub, generation);
     if (data_mode) {
-        if (radio->tchfill.data_idle_generation != a->generation)
+        if (radio->tchfill.data_idle_generation != a->generation ||
+            (radio->tchfill.data_dynamic &&
+             radio->tchfill.fr_group != gsm_tch_fs_group_for_fn(fn % GSM_FN_MODULUS)))
             return 0;
     } else if (radio->tchfill.data_idle_generation) {
         return 0;

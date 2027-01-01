@@ -21,6 +21,12 @@ static inline void gsm_mo_call_i_init_result(const GsmMoCall *call,
     result->source_sequence = gsm_mo_call_i_next_sequence(call);
 }
 
+GsmMoCallReason gsm_mo_call_i_prepare_setup(const GsmMoCall *call,
+    const uint8_t *uplink, GsmMoCallResult *result);
+GsmMoCallReason gsm_mo_call_i_prepare_ss_ack(const GsmMoCall *call,
+    const uint8_t *uplink, GsmMoCallResult *result);
+int gsm_mo_call_i_ss_valid(const GsmMoCall *call, const GsmMoCallResult *r);
+
 /* After SABM/UA, either bearer starts with N(S) and N(R) at zero.
  * The target path owns the separate radio promotion record. */
 GsmMoCallReason gsm_mo_call_i_assignment_complete(const GsmMoCall *call,

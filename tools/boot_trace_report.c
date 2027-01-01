@@ -23,6 +23,40 @@ static const char* hnum(double v, char* buf, size_t n) {
     return buf;
 }
 
+void boot_trace_report_header(const BootTraceRun *run)
+{
+    provenance_out("DCT3 boot trace\n");
+    if (!run->gui_on)
+        provenance_out("  budget : %ld insns\n", run->budget);
+    else if (run->gui_quit_at == UINT64_MAX)
+        provenance_out("  budget : until GUI closes\n");
+    else
+        provenance_out("  budget : GUI stop requested at step %llu\n", (unsigned long long)run->gui_quit_at);
+    provenance_out("  images :\n");
+    fflush(stdout);
+}
+
+/* Sample the reset mapping before the ARM can switch to SRAM. Even
+ * a direct diagnostic entry starts with a branch at the reset vector. */
+void boot_trace_report_arm_boot(const BootTraceRun *run, bool preview_flash)
+{
+    if (!run->c->boot_rom_mapped)
+        provenance_out("[arm-boot] direct flash entry (reset branch, no boot ROM)\n");
+    else if (run->arm_boot_file)
+        provenance_out("[arm-boot] supplied boot ROM (%s)\n", run->arm_boot_file);
+    else
+        provenance_out("[arm-boot] synthetic boot ROM (built-in MAD reset program)\n");
+    provenance_out("  reset vector : 0x%08X (ARM, BE)\n"
+                   "  flash target : 0x%08X (ARM, BE)\n",
+                   (unsigned)BASE_RESET, run->board.mem.boot_entry);
+    if (preview_flash) {
+        provenance_out("=== flash entry (disassembly) ===\n");
+        boot_trace_disassemble(run->c, run->board.mem.boot_entry, 8, 0);
+        provenance_out("\n=== execution ===\n");
+    }
+    fflush(stdout);
+}
+
 void boot_trace_disassemble(DCT3Core* c, uint32_t addr, int count, int thumb) {
     struct ARMInstructionInfo info;
     char buf[80];
@@ -193,6 +227,41 @@ static void report_registration(BootTraceRun *run, const BootTraceConfig *cfg)
 
 static void report_display(BootTraceRun *run, const BootTraceConfig *cfg)
 {
+#ifdef DCT3_NME3
+    const Mad2 *io = &run->h.mach.mad2;
+    if (io->model && io->model->lcd.controller == LCD_RTE2HJ) {
+        const Rte2hjState *hs = &io->mbus.handset;
+        provenance_out("[rte2hj] attached=%u configured=%u radio=%u handset=%u "
+                       "interrupted=%u displays=%u bad=%u duplicate=%u dropped=%u\n",
+                       hs->phase == RTE2HJ_ATTACHED, hs->configured, hs->received,
+                       hs->sent, hs->collisions, hs->displays, hs->bad, hs->duplicates, hs->dropped);
+        provenance_out("[rte2hj-sim] present=%u announced=%u apdus=%u errors=%u "
+                       "writes=%u radio_present=%u radio_apdus=%llu\n",
+                       hs->reader.present, hs->reader.announced, hs->reader.apdus,
+                       hs->reader.errors, hs->reader.card.writes, io->sim.present,
+                       (unsigned long long)io->sim.apdus);
+        uint8_t home[3];
+        mad2_sim_current_plmn(io, home);
+        const uint8_t *cell = run->h.mach.cobba_rf.bts.cfg.plmn;
+        const char *reader = hs->reader.present && hs->reader.selected ? "handset" :
+                             io->sim.present ? "radio" : "empty";
+        provenance_out("[rte2hj-cell] reader=%s home=%02X%02X%02X cell=%02X%02X%02X\n",
+                       reader, home[0], home[1], home[2], cell[0], cell[1], cell[2]);
+        provenance_out("[gm8b] ignition=%s\n", io->ignition_off ? "off" : "on");
+        const MachineVehicleOutputs car = machine_vehicle_outputs(&run->h.mach);
+        provenance_out("[gm8b-outputs] antenna=%s stereo_mute=%s\n",
+                       car.antenna ? "on" : "off", car.stereo_mute ? "on" : "off");
+        provenance_out("[rte2hj-input] reports=%u queued=%u held=%05X overflow=%u lifted=%u\n",
+                       hs->input.reports, hs->input.count, hs->input.held,
+                       hs->input.overflows, rte2hj_lifted(hs));
+        const Rte2hjLcd *lcd = &io->display.handset;
+        provenance_out("[rte2hj-light] dimmer=%u ead=%u lcd=%u keys=%u\n",
+                       machine_dimmer(&run->h.mach), io->ccont.adc[0],
+                       lcd->light, hs->key_light);
+        provenance_out("[rte2hj-lcd] refreshes=%u rejected=%u last_bad=%02X\n",
+                       lcd->refreshes, lcd->rejected, lcd->last_bad);
+    }
+#endif
     if (run->h.mach.mad2.display.data_writes) {
         provenance_out("\n=== LCD framebuffer (%llu data bytes) ===\n",
                (unsigned long long)run->h.mach.mad2.display.data_writes);
@@ -269,7 +338,7 @@ void boot_trace_report_run(BootTraceRun *run, const BootTraceConfig *cfg, uint64
            run->h.mach.mad2.irq_pending, run->h.mach.mad2.irq_mask, run->h.mach.mad2.fiq_mask,
            run->h.mach.mad2.t0.dest, ctsi_t0_value(&run->h.mach.mad2.t0, run->h.mach.mad2.rtc_mono), (unsigned long long)mach_dsp_acks(&run->h.mach));
     provenance_out("  FIQ5 sleep events: %llu   activity ticks (100 Hz): %llu\n",
-           (unsigned long long)mad2_sleep_events(run->h.mach.mad2.rtc_mono),
+           (unsigned long long)mad2_sleep_events(run->h.mach.mad2.model, run->h.mach.mad2.rtc_mono),
            (unsigned long long)run->h.mach.mad2.fiq8_ticks);
     provenance_out("  FLASH: %llu programs (%llu in EEPROM partition) / %llu erases   last=%06X sub-EEPROM write=%08X %s\n",
            (unsigned long long)run->h.mach.mad2.flash.programs, (unsigned long long)run->h.mach.mad2.flash.eeprom_programs,

@@ -31,7 +31,8 @@ void dsp54_bridge_requests_mcu_fiq_ack(struct Dsp54BridgeCtx *ctx,
 void dsp54_bridge_requests_timed_output_complete(struct Dsp54BridgeCtx *ctx,
                                                 Dsp54MachineStamp now)
 {
-    if (!dsp54_bridge_requests_selected(ctx))
+    if (!dsp54_bridge_requests_selected(ctx) &&
+        !dsp54_bridge_plussa_output_selected(ctx))
         return;
     /* Inferred from an observed complete output tuple. */
     const uint16_t bit = DSP54_REQUEST_OUTPUT_COMPLETE_BIT;

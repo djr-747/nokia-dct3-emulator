@@ -38,7 +38,7 @@ static int machine_lab_carrier(const ModelProfile *prof) {
     return carrier > 0 ? carrier : 1;
 }
 
-static void machine_cobba_install(Dct3Machine *m) {
+static void machine_cobba_install(Dct3Machine *m, const CobbaRfBtsConfig *running) {
     /* Native RF and ROM6 must advertise one network snapshot.  PLMN comes
      * from the shared active-SIM selector above (Telstra 505-01 by default);
      * the remaining values are the existing 5110 laboratory-cell contract.
@@ -76,6 +76,21 @@ static void machine_cobba_install(Dct3Machine *m) {
         }
     }
     Mad2 *d = &m->mad2;
+#ifdef DCT3_NME3
+    /* At power-on, seed the local cell from the first occupied reader
+     * in the saved order. The radio itself still selects and powers the
+     * card. Subsequent APDUs track that choice without moving the cell. */
+    if (model_has_rte2hj(d->model)) {
+        Rte2hjReader *r = &d->mbus.handset.reader;
+        if (sim_image_size(&r->card))
+            r->mnc_digits = simi_card_identity(&r->card, r->imsi);
+        if (r->present) {
+            unsigned order = d->model->sim_reader_order;
+            r->selected = !d->sim.present || (order && d->i2c_loaded &&
+                order < d->model->i2c_eeprom_size && d->i2c_eeprom[order] == 1);
+        }
+    }
+#endif
     mad2_sim_current_plmn(d, bts.plmn);
     /* Phase 7.7: the BTS cell identity is configured independently of
      * SIM subscriber identity. BTS_PLMN="MCC-MNC" overrides the PLMN the
@@ -85,6 +100,11 @@ static void machine_cobba_install(Dct3Machine *m) {
         if (bts_plmn && *bts_plmn)
             mad2_plmn_parse(bts_plmn, bts.plmn);
     }
+    /* A software restart can change the active SIM without changing
+     * the over-the-air network. Keep the original cell configuration,
+     * while discarding the old handset's channels and protocol state. */
+    if (running)
+        bts = *running;
     CobbaRfOwner cobba_owner = cobba_rf_owner_from_state(&(m->cobba_rf));
     /* A cold host selection can arrive after the default network was
      * installed. Use the explicit configuration boundary before the first
@@ -99,7 +119,11 @@ static void machine_cobba_install(Dct3Machine *m) {
      * legacy {1:-60} while the cell transmits on the profile carrier, and a
      * single-band 1800/1900 handset hears nothing. Seeded here because the
      * install entry runs its lazy init before the config copy lands. */
-    cobba_rf_seed_lab_cells(&m->cobba_rf.radio, m->cobba_rf.bts.cfg.arfcn);
+    /* Loading a card at cold start can update the primary PLMN after
+     * the second carrier has already been installed. The RF level table
+     * still describes the same two transmitters. */
+    if (!m->cobba_rf.bts.scan_cell.arfcn)
+        cobba_rf_seed_lab_cells(&m->cobba_rf.radio, m->cobba_rf.bts.cfg.arfcn);
 }
 
 int machine_mount_sim(Dct3Machine *m, const SimCard *card, int live)
@@ -110,9 +134,66 @@ int machine_mount_sim(Dct3Machine *m, const SimCard *card, int live)
     // Seed the laboratory cell on cold start. A live tray change must
     // leave the running cell and the radio protocol state alone.
     if (!live)
-        machine_cobba_install(m);
+        machine_cobba_install(m, NULL);
     return 1;
 }
+
+#ifdef DCT3_NME3
+bool machine_handset_sim_present(Dct3Machine *m, bool present)
+{
+    MbusState *bus = &m->mad2.mbus;
+    if (!m->mad2.model || !m->mad2.model->sim_reader_order ||
+        !rte2hj_card_present(bus, m->mad2.rtc_mono, present))
+        return false;
+    peripheral_schedule(&m->mad2.peripherals, mbus_next_wake(bus));
+    m->dsp_svc_valid = 0;
+    return true;
+}
+
+void machine_settle_parked_trays(Dct3Machine *m)
+{
+    if (!m->mad2.model || !m->mad2.model->sim_reader_order ||
+        (m->mad2.rtc_mono && !m->mad2.power_off))
+        return;
+    /* A card fitted with the supply off is in place at power-on.
+     * Only a running reader needs the open interval between cards. */
+    if (m->mad2.sim.insert_cyc)
+        mad2_sim_set_present(&m->mad2, 1);
+    if (m->mad2.mbus.handset.reader.insert_cyc)
+        machine_handset_sim_present(m, true);
+    /* GUIPWROFF parks an already built radio before the first step.
+     * Later power cycles rebuild it with the saved trays instead. */
+    if (!m->mad2.rtc_mono)
+        machine_cobba_install(m, NULL);
+}
+
+int machine_mount_handset_sim(Dct3Machine *m, const SimCard *card, int live)
+{
+    MbusState *bus = &m->mad2.mbus;
+    if (!m->mad2.model || !m->mad2.model->sim_reader_order || (!live && m->mad2.rtc_mono) ||
+        !sim_image_size(card))
+        return 0;
+    Rte2hjReader *r = &bus->handset.reader;
+    const bool swap = live && (r->present || r->insert_cyc);
+    if (live)
+        machine_handset_sim_present(m, false);
+    r->card = *card;
+    sim_reset(&r->card);
+    sim_begin_epoch(&r->card);
+    r->mnc_digits = simi_card_identity(&r->card, r->imsi);
+    if (swap) {
+        /* Same 300 ms open contact as the radio tray. Do not move the
+         * simulated cell or interrupt a pending byte on the shared bus. */
+        r->insert_cyc = m->mad2.rtc_mono + 3900000u;
+        peripheral_schedule(&m->mad2.peripherals, r->insert_cyc);
+    } else {
+        machine_handset_sim_present(m, true);
+    }
+    if (!live)
+        machine_cobba_install(m, NULL);
+    return 1;
+}
+#endif
 
 void machine_save_sim_tray(const Dct3Machine *m, SimState *tray)
 {
@@ -123,12 +204,26 @@ void machine_save_sim_tray(const Dct3Machine *m, SimState *tray)
     sim_warm_reset(tray);
 }
 
-void machine_restore_sim_tray(Dct3Machine *m, const SimState *tray)
+static void restore_tray_on_cell(Dct3Machine *m, const SimState *tray,
+                                 const CobbaRfBtsConfig *cell)
 {
     m->mad2.sim = *tray;
     m->mad2.peripherals.next = 0;
     m->dsp_svc_valid = 0;
-    machine_cobba_install(m);
+    machine_cobba_install(m, cell);
+}
+
+void machine_restore_sim_tray(Dct3Machine *m, const SimState *tray)
+{
+    restore_tray_on_cell(m, tray, NULL);
+}
+
+static CobbaRfBtsConfig machine_cell_config(const GsmBtsConfig *config)
+{
+    CobbaRfBtsConfig cell;
+    _Static_assert(sizeof cell == sizeof *config, "lab cell configuration layout");
+    memcpy(&cell, config, sizeof cell);
+    return cell;
 }
 
 int machine_install_scan_cell(Dct3Machine *m, const char *carrier,
@@ -138,8 +233,7 @@ int machine_install_scan_cell(Dct3Machine *m, const char *carrier,
     if (arfcn <= 0)
         return 0;
 
-    CobbaRfBtsConfig scan;
-    memcpy(&scan, &m->cobba_rf.bts.cfg, sizeof scan);
+    CobbaRfBtsConfig scan = machine_cell_config(&m->cobba_rf.bts.cfg);
     if (plmn && !mad2_plmn_parse(plmn, scan.plmn))
         return 0;
 
@@ -202,7 +296,7 @@ Dsp54ImageResolveError machine_init_with_image_request(
         ? DSP_COMPOSITION_C54X : DSP_COMPOSITION_HLE;
     machine_cobba_init(m, prof);
     mad2_init_body(&m->mad2, prof, m->dsp_selected, m->dsp_image.protocol, 0, NULL);
-    machine_cobba_install(m);
+    machine_cobba_install(m, NULL);
     (void)machine_dsp_services_ref(m);
     /* ... and mirror it into mad2.dsp_override TRANSITIONALLY. Mad2-field
      * readers in scheduler/bus/snapshot/mdi still read the mirror and migrate
@@ -322,6 +416,7 @@ void machine_restore_flash_after_reset(Dct3Machine *mach, const FlashState *save
  * lifecycle own image validation. Explicit co-simulation has priority
  * over the factory board's high-level engine. */
 const DspOps *machine_select_dsp(const ModelProfile *prof) {
+    bool select_rom4 = prof && !prof->dsp && prof->dsp_image_default == DSP54_IMAGE_ROM4_PROGRAM;
 #if DCT3_HAS_C54X
     if (getenv("DSP54_COSIM") != NULL) {
         fprintf(stderr, "[dspb] DSP backend = C54x; typed image binding "
@@ -336,9 +431,11 @@ const DspOps *machine_select_dsp(const ModelProfile *prof) {
     if (prof && prof->dsp_c54x_capable) {
         fprintf(stderr, "[dspb] DSP backend = ROM-4 network engine "
                         "(cosim off; set DSP54_COSIM=1 for the real C54x)\n");
-        return &mad2_dsp_rom4;
+        select_rom4 = true;
     }
 #endif
+    if (select_rom4)
+        return &mad2_dsp_rom4;
     if (model_defaults_to_rom6(prof) && !prof->dsp)
         return &mad2_dsp_rom6;
     return NULL;
@@ -429,7 +526,9 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
                prof->battery.temp, prof->battery.charger, prof->ccont_poweron_int);
     if (prof->battery.charger_circuit == DCT3_CHARGER_PSCC_NSE8)
         ccont_pscc_init(&m->ccont);
-    m->ccont.adc[0] = 0x03FF;                 // accessory detect: open circuit / no headset
+    // Open headset detector. The GM8B instead pulls BACKL high
+    // through R713, so V704 holds EAD low at full brightness.
+    m->ccont.adc[0] = prof->asic.ignition_mask ? 0 : 0x03FF;
     // Analog RSSI (CCONT ADC channel 1): jmacato (github.com/jmacato) §5.3 known-good boot value 0x220 — the CCONT-side
     // analog received-level sample the firmware radio task reads (separate from the DSP MDI RSSI).
     // We previously left ch1 = 0 (no phone reads 0 here); 0x220 is the faithful no-signal baseline.
@@ -445,7 +544,7 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
     }
     wdt_init(&m->wdt, m->rtc_mono, getenv("WDTSERVICE") != NULL);
     ctsi_t0_init(&m->t0);
-    m->sleep_next = MAD2_SLEEP_PERIOD + MAD2_SLEEP_STEP;
+    m->sleep_next = mad2_sleep_period(prof) + MAD2_SLEEP_STEP;
     m->fiq8_ctrl = 4u;
     // The diagnostic marker is optional. Runners always observe power_off.
     m->power_off_armed = getenv("POWEROFF") ? 1 : 0;
@@ -456,6 +555,7 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
         _Static_assert((int)KP_SCAN_PLAIN == (int)KEYPAD_SCAN_PLAIN, "keypad scan mirror");
         _Static_assert((int)KP_SCAN_DIR_AWARE == (int)KEYPAD_SCAN_DIR_AWARE, "keypad scan mirror");
         _Static_assert((int)KP_SCAN_SERIAL == (int)KEYPAD_SCAN_SERIAL, "keypad scan mirror");
+        _Static_assert((int)KP_SCAN_DIRECT_HIGH == (int)KEYPAD_SCAN_DIRECT_HIGH, "keypad scan mirror");
         _Static_assert((int)KP_SCAN_DIR_AWARE_ROW0 == (int)KEYPAD_SCAN_DIR_AWARE_ROW0, "keypad scan mirror");
         _Static_assert((int)KP_SLIDE_IRQ0 == (int)KEYPAD_SLIDE_IRQ0, "keypad slide mirror");
         _Static_assert((int)KP_SLIDE_IRQ7 == (int)KEYPAD_SLIDE_IRQ7, "keypad slide mirror");
@@ -507,6 +607,7 @@ static void mad2_init_body(Mad2* m, const ModelProfile* prof, const DspOps *dsp_
         _Static_assert((int)LCD_PCD8544 == (int)DISPLAY_CTRL_PCD8544, "display ctrl mirror");
         _Static_assert((int)LCD_CANDYBAR == (int)DISPLAY_CTRL_CANDYBAR, "display ctrl mirror");
         _Static_assert((int)LCD_NAVI == (int)DISPLAY_CTRL_NAVI, "display ctrl mirror");
+        _Static_assert((int)LCD_RTE2HJ == (int)DISPLAY_CTRL_RTE2HJ, "display ctrl mirror");
         _Static_assert(LCD_MAX_W == DISPLAY_FB_COLS, "display fb mirror");
         _Static_assert(LCD_MAX_BANKS == DISPLAY_FB_BANKS, "display fb mirror");
         DisplayGeometry dgeo;
@@ -678,8 +779,25 @@ void machine_warm_reset_rebuild(Dct3Machine *mach, void *backend,
     mach->mad2.fw = capsule->fw;
     mach->diag = capsule->diag;
     mach->runtime_identity = capsule->runtime_identity;
+    const CobbaRfBtsConfig *cell = NULL;
+#ifdef DCT3_NME3
+    CobbaRfBtsConfig saved;
+    if (profile && profile->sim_reader_order && capsule->retain_cell && mach->cobba_rf.bts.frozen) {
+        /* A successful RACH on the other carrier swaps the two BTS
+         * configurations. Rebuild in installation order so the host can
+         * add the second transmitter again after the MCU reset. */
+        const GsmBtsState *bts = &mach->cobba_rf.bts;
+        saved = machine_cell_config(bts->scan_cell.arfcn == machine_lab_carrier(profile)
+                                    ? &bts->scan_cell : &bts->cfg);
+        cell = &saved;
+    }
+#endif
     machine_cobba_init(mach, profile);
-    machine_restore_sim_tray(mach, &capsule->sim);
+#ifdef DCT3_NME3
+    if (model_has_rte2hj(profile))
+        rte2hj_restore(&mach->mad2.mbus, &capsule->handset);
+#endif
+    restore_tray_on_cell(mach, &capsule->sim, cell);
 }
 
 void machine_dsp_backend_reset(Dct3Machine *mach, const DspOps *dsp) {
@@ -753,6 +871,7 @@ static DspRadioPort machine_dsp_radio_port(Dct3Machine *mach)
     const ModelProfile *model = mach->mad2.model;
     DspRadioPort port = {
         .rf_synth_model = model ? model->rf_synth_model : 0u,
+        .rf_timed_divider = model ? model->rf_timed_divider : 0u,
         .dsp_image_id = (uint8_t)mach->dsp_image.id,
         .dsp_image_error = (uint8_t)mach->dsp_image.error,
         .dsp_image_protocol = (uint8_t)mach->dsp_image.protocol,
@@ -776,10 +895,11 @@ static DspRadioPort machine_dsp_radio_port(Dct3Machine *mach)
 DspHostServices *machine_dsp_services_ref(Dct3Machine *mach) {
     Mad2 *m = mach ? &mach->mad2 : NULL;
     if (!m) return NULL;
+    const SimSubscription sub = sim_subscription(&m->sim, &m->mbus);
     if (!(mach->dsp_svc_magic == DCT3_DSP_SVC_MAGIC && mach->dsp_svc_valid &&
           mach->dsp_svc_mem == m->mem && mach->dsp_svc_mem_mask == m->mem_mask &&
-          mach->dsp_svc_mnc == m->sim.mnc_digits &&
-          memcmp(mach->dsp_svc_imsi, m->sim.imsi, sizeof m->sim.imsi) == 0)) {
+          mach->dsp_svc_mnc == sub.mnc_digits &&
+          memcmp(mach->dsp_svc_imsi, sub.imsi, sizeof mach->dsp_svc_imsi) == 0)) {
         DspHostServices s;
         memset(&s, 0, sizeof s);
         s.mem.base = m->mem;
@@ -840,8 +960,8 @@ DspHostServices *machine_dsp_services_ref(Dct3Machine *mach) {
         mach->dsp_svc_cache = s;
         mach->dsp_svc_mem = m->mem;
         mach->dsp_svc_mem_mask = m->mem_mask;
-        memcpy(mach->dsp_svc_imsi, m->sim.imsi, sizeof m->sim.imsi);
-        mach->dsp_svc_mnc = m->sim.mnc_digits;
+        memcpy(mach->dsp_svc_imsi, sub.imsi, sizeof mach->dsp_svc_imsi);
+        mach->dsp_svc_mnc = sub.mnc_digits;
         mach->dsp_svc_valid = 1;
     }
     /* Refresh the clocks. A subscribed bus observer supplies the issuing PC. */

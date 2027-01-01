@@ -238,7 +238,7 @@ static bool configure_mo_sms(BootTraceRun *run, const BootTraceConfig *cfg)
         memset(&run->gsm_mo_sms, 0, sizeof run->gsm_mo_sms);
     }
 if (run->gsm_mixed_chain_enabled)
-        run->mixed.update_floor = run->mixed.update_seen = run->h.mach.mad2.sim.card.update.serial;
+        run->mixed.update_floor = run->mixed.update_seen = machine_sim_update(&run->h.mach)->serial;
     return true;
 }
 
@@ -488,6 +488,14 @@ bool boot_trace_scenarios_configure(BootTraceRun *run, const BootTraceConfig *cf
                         cfg->sim_out, cfg->sim_events, run->snapshot_in_path)) {
         return false;
     }
+#ifdef DCT3_NME3
+    const SimHandsetConfig handset = {
+        .profile = cfg->hs_sim_profile, .input = cfg->hs_sim_in, .output = cfg->hs_sim_out,
+        .pin_enabled = cfg->hs_simpinon, .pin = cfg->hs_simpin, .puk = cfg->hs_simpuk,
+    };
+    if (!sim_host_handset_start(&run->sim_host, &run->h.mach, &handset, run->snapshot_in_path))
+        return false;
+#endif
     const BootTraceCalls calls = boot_trace_config_calls(
         cfg, run->gsm_live_peer_enabled,
         gsm_live_peer_gui_enabled && run->prof == model_by_name("3310"));

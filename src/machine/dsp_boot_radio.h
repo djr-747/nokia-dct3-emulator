@@ -16,7 +16,7 @@
 #include "machine/dsp_boot_rom4_sch.h"
 
 enum {
-    ROM6_CBCH_LOGICAL = 0xa0u, ROM6_CBCH_TN = 3u,
+    DSP_BOOT_CBCH_LOGICAL = 0xa0u, DSP_BOOT_CBCH_TN = 3u, ROM4_CBCH = 2u,
     DSP_BOOT_RX_WORDS = 32,
     DSP_BOOT_SCH_CAPTURE_WORDS = 30 * DSP_BOOT_RX_WORDS,
     DSP_BOOT_ROM6_SCH_WORDS = 31 * DSP_BOOT_RX_WORDS,
@@ -159,7 +159,7 @@ typedef struct DspBootBcch {
     uint8_t lane;
     uint8_t lane_mask;
     uint8_t pending;
-    uint8_t broadcast;
+    uint8_t broadcast; /* 0 for logical, 1 for BCCH, ROM4_CBCH for the auxiliary slot */
 } DspBootBcch;
 
 typedef struct DspBootRom4NeighbourBcch {
@@ -340,7 +340,7 @@ typedef struct DspBootRadio {
     DspBootRach rom6_rach;
     CobbaRfNativeChannelConfig rom6_grant;
     uint8_t rom6_timing_advance;
-    uint16_t rom6_cbch_arfcn; /* auxiliary receive channel from MDI 04, zero when disabled */
+    uint16_t cbch_arfcn; /* auxiliary receive channel from MDI 04, zero when disabled */
     Dsp54Rom6RxProfile rom6_profile;
     uint64_t rom6_sdcch_request_rtc;
     DspBootSdcchTx rom6_sdcch_tx;
@@ -444,6 +444,8 @@ uint16_t dsp_boot_radio_rom4_probe_report(const DspBootRadio *radio);
 void dsp_boot_radio_rom4_probe_posted(DspBootRadio *radio, uint64_t rtc);
 bool dsp_boot_radio_rom4_probe_notify(const DspBootRadio *radio);
 void dsp_boot_radio_rom4_end_search(DspBootRadio *radio);
+bool dsp_boot_radio_rom4_stop(DspBootRadio *radio, const DspBootSearch *replacement,
+                              uint64_t now, DspBootRadioAction *action);
 bool dsp_boot_radio_rom4_probe_active(const DspBootRadio *radio);
 bool dsp_boot_radio_rom4_probe_busy(const DspBootRadio *radio);
 uint64_t dsp_boot_radio_next(const DspBootRadio *radio);
@@ -503,7 +505,8 @@ bool dsp_boot_radio_rom6_traffic_start(DspBootRadio *radio,
                                       const DspBootChannelConfig *config, uint64_t rtc);
 bool dsp_boot_radio_rom6_release(DspBootRadio *radio,
                                  const DspBootChannelConfig *config, uint64_t rtc);
-bool dsp_boot_radio_rom6_paging_refresh(DspBootRadio *radio, const DspBootRom6PagingSetup *setup);
+bool dsp_boot_radio_cbch_refresh(DspBootRadio *radio, const DspBootCbchSetup *setup,
+                                 unsigned version, uint64_t rtc);
 bool dsp_boot_radio_rom6_idle_prepare(DspBootRadio *radio,
                                      const DspBootChannelConfig *config, uint64_t rtc);
 void dsp_boot_radio_rom6_xcch_posted(DspBootRadio *radio);

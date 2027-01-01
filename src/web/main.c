@@ -1742,13 +1742,13 @@ EMSCRIPTEN_KEEPALIVE uint32_t dct3_web_pcring_cpsr(int i)   { return g_pcring_cp
 EMSCRIPTEN_KEEPALIVE
 double dct3_web_t0_ticks(void)  { return (double)g_mach.mad2.t0.matches; }
 EMSCRIPTEN_KEEPALIVE
-double dct3_web_t1_edges(void)  { return (double)mad2_sleep_events(g_mach.mad2.rtc_mono); }
+double dct3_web_t1_edges(void)  { return (double)mad2_sleep_events(g_mach.mad2.model, g_mach.mad2.rtc_mono); }
 EMSCRIPTEN_KEEPALIVE
 double dct3_web_fiq8_ticks(void){ return (double)g_mach.mad2.fiq8_ticks; }   // FIQ8 ct_timer (centisecond) ticks
 EMSCRIPTEN_KEEPALIVE
 int    dct3_web_t0_counter(void){ return ctsi_t0_value(&g_mach.mad2.t0, g_mach.mad2.rtc_mono); }
 EMSCRIPTEN_KEEPALIVE
-int    dct3_web_t1_counter(void){ return mad2_sleep_value(g_mach.mad2.rtc_mono); }
+int    dct3_web_t1_counter(void){ return mad2_sleep_value(g_mach.mad2.model, g_mach.mad2.rtc_mono); }
 EMSCRIPTEN_KEEPALIVE
 double dct3_web_fiqs(void)      { return (double)g_mach.mad2.fiqs_raised; }
 EMSCRIPTEN_KEEPALIVE

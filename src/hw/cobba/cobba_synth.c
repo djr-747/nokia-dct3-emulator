@@ -135,6 +135,36 @@ void cobba_rf_expire_scan_lock(CobbaRfOwner *o)
         *o->bts_locked = 0;
 }
 
+/* A timed neighbour measurement and its return change the physical
+ * synthesizer. Only a current, locked clock can span the interval.
+ * Normal tuning owns the fallback on an interrupted or mismatched pair. */
+static bool receiver_measurement(CobbaRfOwner *o, DspRadioRxEffect effect)
+{
+    CobbaRadio *radio = o->radio;
+    GsmBtsState *bts = o->bts;
+    uint16_t from = o->handset->synth_arfcn;
+    if (!radio->on || effect.channel > 1023u || radio->rx_assignment.valid ||
+        !*o->bts_locked || !cobba_rf_timing_map_current(bts, radio, *o->bts_on, *o->bts_phase_qs))
+        return false;
+
+    CobbaRfRetuneAnchor *a = &radio->retune_anchor;
+    if (effect.kind == DSP_RADIO_RX_MEASURE) {
+        if (from == bts->cfg.arfcn || (bts->scan_cell.arfcn && from == bts->scan_cell.arfcn))
+            cobba_rf_retune_begin(radio, from, true);
+        else if (cobba_rf_retune_matches(bts, radio, *o->bts_on, *o->bts_phase_qs, a->arfcn))
+            a->measuring = 1u;
+        else
+            return false;
+    } else {
+        if (!cobba_rf_retune_matches(bts, radio, *o->bts_on, *o->bts_phase_qs, effect.channel))
+            return false;
+        /* Keep the anchor through the first sample on the return carrier. */
+        a->measuring = 1u;
+    }
+    o->handset->synth_arfcn = effect.channel;
+    return true;
+}
+
 CobbaRfTune cobba_rf_receiver_apply(CobbaRfOwner *o, DspRadioRxEffect effect)
 {
     CobbaRfTune result = {0};
@@ -147,6 +177,8 @@ CobbaRfTune cobba_rf_receiver_apply(CobbaRfOwner *o, DspRadioRxEffect effect)
     case DSP_RADIO_RX_UNTUNE:
         cobba_rf_receiver_untune(o->handset);
         break;
+    case DSP_RADIO_RX_MEASURE:
+    case DSP_RADIO_RX_RETURN:
     case DSP_RADIO_RX_TUNE_STROBE:
     case DSP_RADIO_RX_TUNE:
     case DSP_RADIO_RX_NO_CARRIER: {
@@ -156,7 +188,9 @@ CobbaRfTune cobba_rf_receiver_apply(CobbaRfOwner *o, DspRadioRxEffect effect)
         if (before == channel && effect.kind != DSP_RADIO_RX_TUNE_STROBE)
             break;
         bool assigned = o->radio->rx_assignment.valid;
-        cobba_rf_receiver_tune(o, channel);
+        if ((effect.kind != DSP_RADIO_RX_MEASURE && effect.kind != DSP_RADIO_RX_RETURN) ||
+            !receiver_measurement(o, effect))
+            cobba_rf_receiver_tune(o, channel);
         result.delivered = true;
         result.channel = channel;
         result.changed_unassigned = !assigned && o->radio->on &&

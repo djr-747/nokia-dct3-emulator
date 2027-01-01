@@ -263,16 +263,93 @@ static void test_two_carriers_share_the_air_clock(void)
     void *snapshot = malloc(snapshot_size);
     assert(snapshot);
     assert(cobba_rf_snapshot_save(&state, snapshot, snapshot_size) == (int)snapshot_size);
-    assert(cobba_rf_snapshot_load(&state, snapshot, snapshot_size, false) == 0);
-    free(snapshot);
-    assert(state.bts.epoch == epoch && state.bts.scan_rach_arfcn == scan.arfcn);
+    /* A successful RACH switches the active network. The two cells
+     * share one clock. A short measurement can take RX off the chosen
+     * frequency between transmitting the burst and decoding it. */
+    enum { DIRECT, MEASURING, BAD_PHASE, OLD_EPOCH, WRONG_CARRIER, OLD_ANCHOR };
+    for (int test = DIRECT; test <= OLD_ANCHOR; ++test) {
+        assert(cobba_rf_snapshot_load(&state, snapshot, snapshot_size, false) == 0);
+        assert(state.bts.epoch == epoch && state.bts.scan_rach_arfcn == scan.arfcn);
+        state.bts_locked = 1;
+        state.radio.timing_map = (CobbaRfTimingMap){
+            .valid = 1, .bts_source = 1, .rpf = 5000, .bts_epoch = epoch - (test == OLD_EPOCH),
+            .phase_qs = state.bts_phase_qs + (test == BAD_PHASE),
+        };
+        state.radio.retune_anchor = (CobbaRfRetuneAnchor){
+            .armed = test == MEASURING || test == OLD_ANCHOR, .arfcn = scan.arfcn,
+            .bts_source = 1, .rpf = 5000, .bts_epoch = epoch - (test == OLD_ANCHOR),
+            .phase_qs = state.bts_phase_qs,
+        };
+        if (test == MEASURING || test >= WRONG_CARRIER)
+            state.handset.synth_arfcn = 0;
 
-    cobba_rf_master_cycle(&owner, retry + 626u * 12u);
-    cobba_rf_rach_service(&owner);
-    assert(state.bts.epoch == epoch + 1u && state.bts.cfg.arfcn == scan.arfcn);
-    assert(state.bts.scan_cell.arfcn == home.arfcn && !state.bts.rach.air_pending);
-    assert(state.bts.rach.decoded_bsic == scan.bsic && state.bts.rach.decoded_ra == 0x17u);
-    assert(state.bts.rach.decoded_fn == 121u);
+        cobba_rf_master_cycle(&owner, retry + 626u * 12u);
+        cobba_rf_rach_service(&owner);
+        assert(state.bts.epoch == epoch + 1u && state.bts.cfg.arfcn == scan.arfcn);
+        assert(state.bts.scan_cell.arfcn == home.arfcn && !state.bts.rach.air_pending);
+        assert(state.bts.rach.decoded_bsic == scan.bsic && state.bts.rach.decoded_ra == 0x17u);
+        assert(state.bts.rach.decoded_fn == 121u);
+        assert((state.radio.timing_map.bts_epoch == state.bts.epoch) ==
+               (test == DIRECT || test == MEASURING));
+        assert((state.radio.retune_anchor.bts_epoch == state.bts.epoch) == (test == MEASURING));
+    }
+    free(snapshot);
+}
+
+/* A brief visit to another carrier changes the actual samples. The
+ * clock can survive only a return to the same synchronized cell. */
+static void test_timed_measurement(void)
+{
+    static CobbaRfState state;
+    const CobbaRfBtsConfig home = cfg();
+    enum { HOME, NEIGHBOUR, LOST_PHASE, REPLACED, DIFFERENT, UNLOCKED, ORDINARY };
+    for (int test = HOME; test <= ORDINARY; ++test) {
+        const uint16_t serving = test == NEIGHBOUR ? 40u : home.arfcn;
+        cobba_rf_state_init(&state);
+        CobbaRfOwner owner = cobba_rf_owner_from_state(&state);
+        cobba_rf_install_bts_config(&owner, &home);
+        state.bts.scan_cell.arfcn = 40;
+        state.bts.scan_cell.bsic = 13;
+        state.bts_on = 1;
+        state.bts_locked = test != UNLOCKED;
+        state.radio.init = state.radio.on = state.handset.rx_enabled = 1;
+        state.radio.acquisition.rpf = 5000;
+        state.handset.synthtap = 1;
+        state.handset.synth_arfcn = serving;
+        state.lastch = serving;
+        state.radio.timing_map = (CobbaRfTimingMap){
+            .valid = state.bts_locked, .bts_source = 1, .rpf = 5000,
+            .bts_epoch = state.bts.epoch, .phase_qs = state.bts_phase_qs,
+        };
+
+        DspRadioRxEffect cmd = { .kind = DSP_RADIO_RX_MEASURE, .channel = 0 };
+        CobbaRfTune away = cobba_rf_receiver_apply(&owner, cmd);
+        assert(away.delivered && away.changed_unassigned && away.channel == 0);
+        assert(cobba_rf_sample_result(&owner, serving, NULL).source_arfcn == 0);
+        assert(state.bts_locked == (test != UNLOCKED));
+        assert(state.radio.retune_anchor.measuring == (test != UNLOCKED));
+
+        if (test == NEIGHBOUR) {
+            const size_t n = cobba_rf_snapshot_size();
+            void *snap = malloc(n);
+            assert(snap && cobba_rf_snapshot_save(&state, snap, n) == (int)n);
+            state.handset.synth_arfcn = 99;
+            assert(cobba_rf_snapshot_load(&state, snap, n, false) == 0);
+            free(snap);
+            assert(!state.handset.synth_arfcn && state.radio.retune_anchor.measuring);
+        }
+        if (test == LOST_PHASE)
+            ++state.bts_phase_qs;
+        if (test == REPLACED)
+            ++state.bts.epoch;
+        cmd.kind = test == ORDINARY ? DSP_RADIO_RX_TUNE : DSP_RADIO_RX_RETURN;
+        cmd.channel = test == DIFFERENT ? 6u : serving;
+        assert(cobba_rf_receiver_apply(&owner, cmd).delivered);
+        assert(cobba_rf_sample_result(&owner, 0, NULL).source_arfcn == cmd.channel);
+        assert(!state.radio.retune_anchor.armed && !state.radio.retune_anchor.measuring);
+        assert(state.bts_locked == (test == HOME || test == NEIGHBOUR));
+        assert(state.radio.timing_map.valid == state.bts_locked);
+    }
 }
 
 static void test_release_preserves_handset_config(void)
@@ -440,6 +517,7 @@ int main(void)
     test_scheduled_fcch_capture_phase(false);
     test_same_epoch_broadcasts();
     test_two_carriers_share_the_air_clock();
+    test_timed_measurement();
     puts("bts_config_ownership: PASS");
     return 0;
 }

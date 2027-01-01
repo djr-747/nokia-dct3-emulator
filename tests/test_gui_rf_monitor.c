@@ -279,6 +279,7 @@ static void test_host_audio_routing(void)
             {GUI_AUDIO_HEADSET, "SPEAKER SILENT", "HEADSET -18 dBFS"},
             {GUI_AUDIO_HANDSFREE, "SPEAKER SILENT", "HANDS FREE -18 dBFS"},
             {GUI_AUDIO_STEREO, "HEADSET L +0 dBFS CLIP", "HEADSET R -12 dBFS"},
+            {GUI_AUDIO_VEHICLE, "HANDSET SILENT", "CAR SPEAKER -18 dBFS"},
             {GUI_AUDIO_HANDSET, "SPEAKER SILENT", "HOST AUDIO / PEAK LEVELS"},
         };
         for (unsigned pass = 0; pass < sizeof cases / sizeof cases[0]; ++pass) {

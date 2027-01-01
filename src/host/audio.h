@@ -88,7 +88,7 @@ int emu_audio_codec_sample_input(Mad2 *m, uint64_t sample_cycle,
 bool emu_audio_cobba_mic_connected(Mad2 *m, uint16_t control, uint16_t gain, uint16_t pdata);
 bool emu_audio_cobba_speaker_connected(Mad2 *m, uint16_t control, uint16_t pdata);
 // Route one sample to the board outputs and return a single copy for playback.
-int16_t emu_audio_cobba_output(Mad2 *m, uint16_t control, uint16_t pdata, int16_t sample);
+int16_t emu_audio_cobba_output(Mad2 *m, uint16_t control, uint16_t gain, uint16_t pdata, int16_t sample);
 static inline double   emu_pcm_rate(const Mad2* m)   { return m->pcm_rate ? m->pcm_rate : (double)DCT3_CODEC_HZ; }
 // Unified audio mixer (emu_audio.c): render the PWM buzzer voice into the pcm_sink stream
 // up to the current rtc_mono, at DCT3_CODEC_HZ, so the buzzer and the DSP codec arrive on

@@ -493,7 +493,7 @@ long machsnap_load_with_peer(const char* path, DCT3Core* c, Dct3Machine* mach,
             memcpy(&replay, buf, sizeof replay); free(buf); have_replay = true;
         } else if (snap_tag_is(tag, "PEER")) {
             if (peer_data || !peer || !peer->data || !peer->validate ||
-                !len || len != peer->size || peer->validate(buf, len, peer->context) != 0) {
+                !len || len != peer->size) {
                 fprintf(stderr, "[mach] %s: invalid or unsupported live-peer state\n", path);
                 free(buf);
                 goto done;
@@ -553,6 +553,31 @@ dup:
         fprintf(stderr, "[mach] %s: invalid SIM or UART state\n", path);
         goto done;
     }
+#ifdef DCT3_NME3
+    // A valid remote card or pending MBUS transfer still cannot belong
+    // to a phone without the remote handset. Use the live board profile.
+    const Rte2hjState *handset = &pod.mad2.mbus.handset;
+    if (!rte2hj_snapshot_valid(handset) ||
+        (!model_has_rte2hj(m->model) &&
+         (handset->reader.card.media.count || handset->powered || handset->used || handset->count))) {
+        fprintf(stderr, "[mach] %s: invalid RTE-2HJ wire or card state\n", path);
+        goto done;
+    }
+#endif
+    if (have_peer) {
+        const char *active_imsi = NULL;
+#ifdef DCT3_NME3
+        char subscriber[16];
+        if (m->model && m->model->sim_reader_order) {
+            mad2_sim_current_imsi(&pod.mad2, subscriber);
+            active_imsi = subscriber;
+        }
+#endif
+        if (peer->validate(peer_data, peer->size, peer->context, active_imsi) != 0) {
+            fprintf(stderr, "[mach] %s: invalid or unsupported live-peer state\n", path);
+            goto done;
+        }
+    }
     const int replay_index = have_replay
         ? replay_resume_index(&replay, timeline, pod.mad2.rtc_mono) : 0;
     if (replay_index < 0) {
@@ -583,6 +608,8 @@ dup:
         mach_arm_unpack(&c->cpu, &arm);
         mach_machine_rebind(mach, &pod, &reb);
         mach->cobba_rf = pod.cobba_rf;
+        /* Older images have padding where newer board flags live. */
+        cobba_rf_bind_board(&mach->cobba_rf, mach->mad2.model);
         dct3_map_arm_boot_rom(c, (flags & MACHSNAP_ARM_BOOT_MAPPED) != 0);
         dct3_set_bus_timing(c, mach->mad2.model->board.timing);
         dct3_refresh_io2_fetch(c);

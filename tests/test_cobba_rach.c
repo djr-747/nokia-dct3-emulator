@@ -586,8 +586,8 @@ static void test_native_edge_schedule_and_decode(void)
     cobba_rf_agch_ledger(&cobba_owner74, &agch);
     assert(!agch.pending && !agch.air_pending && agch.delivered == 1u);
     assert(receiver_assignment.transaction_seq == 1u);
-    assert(test_cobba_rach_assert_sabm_link(&g_test_rf_state, &receiver_assignment)
-           == sabm_epoch);
+    assert(test_cobba_rach_assert_sabm_link(&g_test_rf_state, &receiver_assignment) == sabm_epoch);
+    test_cobba_rach_grant_lifetime(&g_test_rf_state, 1);
 
     /* The second RACH was already rejected because the dedicated link is
      * active.  Model the real physical release boundary here as an already
@@ -683,6 +683,8 @@ static void test_native_edge_schedule_and_decode(void)
     rf_sdcch_uplink_received(&g_test_rf_state.bts, &g_test_rf_state.radio, &tx_block);
     assert(g_test_rf_state.radio.rx_assignment.native_config_epoch == 0u);
     assert(!rf_dedicated_link_established(&g_test_rf_state.bts, &g_test_rf_state.radio));
+
+    test_cobba_rach_grant_lifetime(&g_test_rf_state, 0);
 
     /* Leave a fourth IA queued so the following BTS reconfiguration still
      * proves that pending physical assignment state is dropped atomically. */

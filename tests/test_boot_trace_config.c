@@ -136,6 +136,20 @@ static void test_key_sequence(void)
     assert(!events[1].power && events[1].cycle == 60);
     assert(events[2].power && events[2].release_cycle == 300100);
 
+#ifdef DCT3_NME3
+    assert(boot_trace_config_parse_keyseq(
+        "ignition-on@1;lift@2;replace@3;ignition-off@4;replace@0;lift@6:3", events) == 4);
+    assert(events[0].action == BOOT_IGNITION_ON && events[0].cycle == 1);
+    assert(events[1].action == BOOT_CRADLE_LIFT && events[1].cycle == 2);
+    assert(events[2].action == BOOT_CRADLE_REPLACE && events[2].cycle == 3);
+    assert(events[3].action == BOOT_IGNITION_OFF && events[3].cycle == 4);
+    assert(boot_trace_config_parse_keyseq(
+        "dimmer-0@1;dimmer-101@2;dimmer-50@3;dimmer-100@4;dimmer-@5;dimmer-2@6:3", events) == 3);
+    assert(events[0].action == BOOT_DIMMER && !events[0].duty);
+    assert(events[1].action == BOOT_DIMMER && events[1].duty == 50 && events[1].cycle == 3);
+    assert(events[2].action == BOOT_DIMMER && events[2].duty == 100 && events[2].cycle == 4);
+#endif
+
     /* Invalid entries cannot consume a slot or truncate the next entry. */
     assert(boot_trace_config_parse_keyseq(
         ";;-1,2@1;8,2@1;1,8@1;1,0@0;0,0@3:-1;roll-up@0;0,1@5:;"
@@ -519,7 +533,25 @@ int main(void)
     /* The config TU keeps exactly one read point (the filtered lookup). */
     assert(count_occurrences(BOOT_TRACE_CONFIG_C, "getenv(", 0) == 1);
 
-    assert(BOOT_TRACE_CONFIG_KNOB_COUNT == 216);
+#ifdef DCT3_NME3
+    assert(BOOT_TRACE_CONFIG_KNOB_COUNT == 225);
+    assert(boot_trace_config_find("MODEMPTY"));
+    assert(boot_trace_config_find("MODEMPORT"));
+    assert(boot_trace_config_find("HS_SIM_IN"));
+    assert(boot_trace_config_find("HS_SIM_OUT"));
+    assert(boot_trace_config_find("HS_SIM_PROFILE"));
+    assert(boot_trace_config_find("HS_SIMPINON"));
+    assert(boot_trace_config_find("HS_SIMPIN"));
+    assert(boot_trace_config_find("HS_SIMPUK"));
+#else
+    assert(BOOT_TRACE_CONFIG_KNOB_COUNT == 217);
+    assert(!boot_trace_config_find("MODEMPTY"));
+    assert(!boot_trace_config_find("MODEMPORT"));
+    assert(!boot_trace_config_find("HS_SIM_PROFILE"));
+    assert(!boot_trace_config_find("HS_SIMPINON"));
+    assert(!boot_trace_config_find("HS_SIMPIN"));
+    assert(!boot_trace_config_find("HS_SIMPUK"));
+#endif
     unsigned releases = 0;
     for (i = 0; i < BOOT_TRACE_CONFIG_KNOB_COUNT; i++) {
         const BootTraceConfigEntry *e = &table[i];

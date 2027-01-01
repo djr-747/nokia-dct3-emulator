@@ -55,11 +55,7 @@ class Store(unittest.TestCase):
         self.assertEqual(self.card("list").splitlines(), [c + ".d3sim" for c in "ABCD"])
         self.assertFalse(list(self.directory.glob("*.tmp.*")))
 
-    def test_rechecksummed_invalid_media(self):
-        # Exercise semantic validation independently of the integrity check.
-        src = self.directory / "card.d3sim"
-        self.card("new", "optus", src)
-        image = src.read_bytes()
+    def file_offsets(self, image):
         files = {}
         at = 73
         for _ in range(struct.unpack_from("<H", image, 71)[0]):
@@ -68,6 +64,42 @@ class Store(unittest.TestCase):
             at += 9 + length
         self.assertEqual(at, len(image))
         self.assertEqual(len(files), 95)
+        return files
+
+    def test_fdn_service_is_opt_in(self):
+        for profile in ("default", "telstra", "optus"):
+            with self.subTest(profile=profile):
+                base = self.directory / f"{profile}.d3sim"
+                offered = self.directory / f"{profile}-fdn.d3sim"
+                self.card("new", profile, base)
+                self.card("new", profile, "--fdn", offered)
+                expected = bytearray(base.read_bytes())
+                offsets = self.file_offsets(expected)
+                for df in (0x7F20, 0x7F21):
+                    first = offsets[df, 0x6F38] + 9
+                    self.assertEqual(expected[first] & 0x30, 0)
+                    expected[first] |= 0x30
+                struct.pack_into("<I", expected, 12, zlib.adler32(expected[16:]))
+                self.assertEqual(offered.read_bytes(), expected)
+                self.card("info", offered)
+                self.card("new", profile, "--fdn", base, ok=False)
+        self.card("new", "telstra", "--fdn", "--sms-records", "2", "first.d3sim")
+        self.card("new", "telstra", "--sms-records", "2", "--fdn", "last.d3sim")
+        self.assertEqual((self.directory / "first.d3sim").read_bytes(),
+                         (self.directory / "last.d3sim").read_bytes())
+        self.assertIn("sms_records=2", self.card("info", "first.d3sim"))
+        for args in [("--fdn",), ("--fdn", "--fdn", "x"), ("--sms-records", "2", "--fdn"),
+                     ("--sms-records", "1", "--sms-records", "2", "x"),
+                     ("--fdn", "--sms-records", "0", "x"), ("--unknown", "x")]:
+            self.card("new", "optus", *args, ok=False)
+            self.assertFalse((self.directory / args[-1]).exists())
+
+    def test_rechecksummed_invalid_media(self):
+        # Exercise semantic validation independently of the integrity check.
+        src = self.directory / "card.d3sim"
+        self.card("new", "optus", src)
+        image = src.read_bytes()
+        files = self.file_offsets(image)
         imsi = files[0x7F20, 0x6F07]
         phonebook = files[0x7F10, 0x6F3A]
         for index, value in [

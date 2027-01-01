@@ -257,6 +257,7 @@ typedef enum {
                         // differs (102x72 RAM, 96x65 visible; see LcdSpec.ctrl_*).
     LCD_CANDYBAR,       // 8850/8210-class: ~96x65 (controller TBD)
     LCD_NAVI,           // 7110-class: 96x65 Navi (controller TBD)
+    LCD_RTE2HJ,         // Remote 84x48 display controlled over handset MBUS.
 } LcdController;
 
 typedef struct {
@@ -363,6 +364,7 @@ typedef enum {
     KP_SCAN_DIR_AWARE,    // One output row at a time. Power is read with all matrix rows floating.
     KP_SCAN_SERIAL,       // Serial port. The five matrix rows float on the dedicated pass.
     KP_SCAN_DIR_AWARE_ROW0, // 0xE1 drives row zero low during the power scan
+    KP_SCAN_DIRECT_HIGH,  // Power input alone, active high on a dedicated column
 } KeypadScan;
 
 enum { KP_SLIDE_IRQ0 = 1, KP_SLIDE_IRQ7, KP_SLIDE_SERIAL_IRQ0 };
@@ -476,8 +478,7 @@ typedef struct {
                            // 3310 v5.79 = 0xA1 (real-HW confirmed). Firmware copies it to
                            // the DSP shared-mem ASIC-ID slot 0x101E2 (0x2BB6DE) + NetMonitor.
                            // 0 = unset -> read falls through to RAM (legacy behaviour).
-    uint8_t dsp_reset_running;  // I/O 0x20002 after firmware releases the DSP.
-                           // Clock, ready and API bits give 0x53 on a fresh 3310 boot.
+    uint8_t dsp_reset_running;  // I/O 0x20002 after DSP release, 0x53 on a fresh 3310 boot.
                            // Zero retains the legacy RAM-backed release bit alone.
     uint8_t dsp_reset_held;     // measured input bits during reset, valid even at zero with io2_sampled
     uint8_t dsp_release_mask;   // which [0x20002] bit the firmware sets to release the DSP,
@@ -485,9 +486,11 @@ typedef struct {
                            // bit0 (0x2BAE22); the 3410 releases via bit2 then polls bit4 for
                            // ready. 0 = default 0x01 (bit0) so existing models are unchanged.
     uint8_t hookdet_mask;  // HookDet bit in the CTSI trigger input register.
+    uint8_t ignition_mask; // Active-high IGNS pins on MCUGenIO, independent of the output latch.
     uint8_t headdet_mask;  // Active-low HeadDet bit for the legacy system connector.
     uint32_t dsp_accif_baud; // FBUS cadence for an on-board accessory controller.
-    uint8_t has_irda, irda_vr1_sw; // Optical module fitted, CCONT supply switch instead of DSP output.
+    uint8_t has_irda, irda_vr1_sw, has_rs232; // AccIF transceivers and optional IR supply switch.
+    uint16_t sleep_top;     // CTSI normal-operation terminal count, zero uses the 15-bit reset limit.
 } AsicConfig;
 
 // Reserved for boot options shared across firmware variants.
@@ -594,12 +597,12 @@ typedef struct ModelProfile {
     // The BTS and HLE use this carrier unless BTS_ARFCN overrides it.
     uint16_t     default_arfcn;   // Zero selects ARFCN 1. DCS and PCS boards specify an in-band channel.
     RfSynthModel rf_synth_model;  // P31/P32 divider decoding model
-    int8_t       rf_adc_full_scale_dbm; // input-referred ADC scale at unity gain
-                                      // (0 selects the shared lab default)
-    uint8_t      serve_defer;     // serving-cycle report pacing in frames (0 = legacy
-                                // 51): strict revalidators (8810/6130/6190) need
-                                // the COSIM-dense 5-frame stream or they drop
-                                // serving at the revalidation timer.
+    int8_t       rf_adc_full_scale_dbm; // unity gain input scale (0 = lab default)
+    uint8_t      rf_timed_divider; // PLUSSA clocks P31/P32 at P04 compare
+    uint8_t      rf_shared_burst_gain; // scheduled FCCH shares settled receive gain
+    uint8_t      serve_defer;     // serving-cycle report pacing in frames (0 = legacy 51).
+                                // Strict revalidators (8810/6130/6190) need a report every
+                                // five frames or they drop serving at the revalidation timer.
     const BusOps*  bus;           // per-model bus transport (NULL = memory-mapped MAD2)
     // External I2C-EEPROM (24Cxx) baked default for early-MAD2 serial-bus models (5110/6110/…):
     // the NokiX virgin blob, auto-selected per model from src/models/eeprom_blobs.h. NULL = the
@@ -633,14 +636,11 @@ typedef struct ModelProfile {
     // views of a scratch word while using the lower loader address.
     // Zero keeps the upper window separate on unconfirmed boards.
     uint32_t       dsp_hpi_alias_base;
-    // Early-MAD serial-bus external-EEPROM I2C bit-bang pin positions within I/O 0x20
-    // (PUP_GENIO). The early-MAD2 serial-bus default (5110/6110) is SDA=bit0, SCL=bit2. The 3210 (oddball)
-    // keeps SDA=bit0 but drives SCL on bit3 (RE'd: its bit-bang routine 0x2B0332 sets bit3
-    // as the clock; bit2 is held high there, so a fixed bit2-SCL reader sees a constant
-    // "clock high" and never advances the I2C FSM → the EEPROM never reads). 0 values =
-    // the early-MAD2 serial-bus default (sda_bit 0 = bit0; scl_bit 0 = bit2). ext_eeprom.c reads these.
-    uint8_t        i2c_sda_bit;   // SDA bit in I/O 0x20 (0 = bit0)
-    uint8_t        i2c_scl_bit;   // SCL bit in I/O 0x20 (0 = early-MAD2 serial-bus default bit2)
+    // PUP_GENIO (I/O 0x20) on the 5110 and 6110 uses the default I²C pins.
+    // The 3210 clocks SCL on bit 3 (0x2B0332) and holds bit 2 high.
+    uint8_t        i2c_sda_bit;   // zero selects bit 0
+    uint8_t        i2c_scl_bit;   // zero selects bit 2
+    uint16_t       sim_reader_order; // EEPROM offset of the two reader choices, zero for one slot
     uint8_t        i2c_two_byte_addr; // 1 = firmware drives a 2-byte word address even on a
                                   // 2K device (NSB-1/NSB-3 v6.x); 0 = infer from size (>2K).
     // NSB calibration-record checksum finalize (ext_eeprom.c). Distinct from the fixed-value
@@ -712,6 +712,11 @@ typedef struct ModelProfile {
 // a ROM5 co-simulation on a compatible ROM6-default handset.
 static inline int model_defaults_to_rom6(const ModelProfile *prof) {
     return prof && prof->dsp_image_default == DSP54_IMAGE_ROM6_PROGRAM;
+}
+
+// The remote display, keyboard and second SIM reader share one MBUS handset.
+static inline bool model_has_rte2hj(const ModelProfile *prof) {
+    return prof && prof->lcd.controller == LCD_RTE2HJ;
 }
 
 static inline bool model_supports_irda(const ModelProfile *prof, Dsp54RfProtocol protocol) {

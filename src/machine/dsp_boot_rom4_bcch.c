@@ -4,6 +4,7 @@
 #if DCT3_HAS_C54X
 #include <string.h>
 
+#include "machine/dsp_boot_radio_internal.h"
 #include "gsm/l1/gsm_ul.h"
 #include "gsm/radio/clocks.h"
 #include "gsm/radio/radio_acquisition.h"
@@ -14,8 +15,6 @@ enum {
 
 enum {
     MULTIFRAME = 51,
-    FRAME_RTC = GSM_QS_PER_FRAME * GSM_QS_PER_MCU_CYCLE,
-    BLOCK_RTC = DSP_BOOT_RX_WORDS * GSM_QS_PER_MCU_CYCLE,
     GUARD_QS = 3 * DSP_BOOT_RX_WORDS,
     OPEN_LEAD = (GUARD_QS + DSP_BOOT_RX_WORDS) * GSM_QS_PER_MCU_CYCLE,
     FIRST_BLOCK_LEAD = OPEN_LEAD - 2 * BLOCK_RTC,
@@ -29,6 +28,171 @@ enum {
 
 _Static_assert(MODE3_OFFSET + DSP_BOOT_ROM4_MODE3_LATCHED_WORDS <= DSP_BOOT_BCCH_CAPTURE_WORDS,
                "The mode-3 receive window must cover the latched BCCH samples");
+
+/* A fresh selection establishes the frame clock. A PLMN search can
+ * reread the serving cell or select a synchronised neighbour with the
+ * measured slot correction. Both keep the existing frame reference. */
+bool dsp_boot_rom4_serving_bcch_start(DspBootRadio *radio,
+                                      const DspBootChannelConfig *config, uint64_t rtc)
+{
+    DspBootBcch *bcch = &radio->rom4_bcch;
+    const DspBootSch *sch = &radio->rom4_sch;
+    const bool selecting = config->arfcn != radio->rom4_fcch.channel;
+    if (config->logical != 0x50u || config->selector != 0x50u ||
+        (!selecting && config->bsic != sch->bsic))
+        return false;
+    uint64_t ready = rtc + ROM4_BCCH_LEAD_QS * GSM_QS_PER_MCU_CYCLE + BLOCK_RTC;
+    uint64_t origin;
+    uint32_t target;
+    if (bcch->logical == 0x60u && dsp_boot_radio_rom4_idle(radio)) {
+        if (radio->open || bcch->pending || !radio->rom4_clock_rtc ||
+            config->slot_qs >= GSM_QS_PER_FRAME ||
+            config->frame_delta % GSM_FN_MODULUS)
+            return false;
+        origin = radio->rom4_clock_rtc + config->slot_qs * GSM_QS_PER_MCU_CYCLE;
+        if (rtc < origin)
+            return false;
+        target = radio->rom4_clock_frame;
+        if (selecting) {
+            const DspBootRom4NeighbourSch *n = &radio->rom4_neighbour_sch;
+            /* SCH information octet zero carries the six-bit BSIC above T1. */
+            if (!n->valid || !n->arfcn || n->arfcn != config->arfcn ||
+                (n->mdi_data[0] >> 2) != config->bsic || config->tsc != (config->bsic & 7u) ||
+                n->timing != config->slot_qs || n->frame_rtc < radio->rom4_clock_rtc ||
+                n->frame_rtc > rtc)
+                return false;
+            radio->rom4_fcch = (DspBootFcch){ .channel = n->arfcn };
+            radio->rom4_sch = (DspBootSch){
+                .valid = n->valid, .bsic = n->mdi_data[0] >> 2,
+                .frame = n->frame, .local_frame = n->frame,
+                .burst_qs = n->frame_rtc / GSM_QS_PER_MCU_CYCLE + n->timing,
+            };
+            radio->rom4_neighbour_sch = (DspBootRom4NeighbourSch){0};
+        } else if (config->tsc != bcch->tsc) {
+            return false;
+        }
+        radio->rom4_serving_mode = ROM4_SERVING_ACTIVE;
+        radio->rom4_bcch_setup.deadline = 0;
+        radio->rom4_rssi = (DspBootServingRssi){0};
+    } else {
+        target = (uint32_t)(((uint64_t)sch->local_frame + config->frame_delta) %
+                            GSM_FN_MODULUS);
+        if (selecting || radio->rom4_phase != ROM4_SEARCH_DONE ||
+            target != sch->frame || bcch->frame_rtc)
+            return false;
+        /* A refined FCCH anchors the next frame. On reentry the acquired SCH
+         * waveform can start inside the PLUSSA guard. Preserve the decoded
+         * frame number while anchoring the scheduler at the measured edge. */
+        const uint64_t fcch_qs = radio->rom4_fcch.refinement.first_air_qs;
+        const uint64_t guarded_fcch_qs = fcch_qs + ROM4_PLUSSA_RX_GUARD_QS;
+        const bool guarded_retry = radio->rom4_fcch.refined && sch->attempts > 1u &&
+            sch->burst_qs == guarded_fcch_qs + ROM4_RETRY_SCH_FRAMES * GSM_QS_PER_FRAME;
+        /* Checkpoints can contain an SCH burst already measured using the
+         * one-frame retry. Keep that capture's origin and serving schedule. */
+        const bool guarded_sch = guarded_retry || (radio->rom4_fcch.refined &&
+            sch->burst_qs == guarded_fcch_qs + GSM_QS_PER_FRAME);
+        const uint64_t origin_qs = sch->burst_qs -
+            (guarded_sch ? ROM4_PLUSSA_RX_GUARD_QS : 0u);
+        origin = origin_qs * GSM_QS_PER_MCU_CYCLE;
+        if (guarded_retry) {
+            /* The guarded reentry opens the serving window at the CTSI compare
+             * one multiframe after SCH. The BCCH phase still selects the burst. */
+            const uint64_t serving_compare = origin +
+                ROM4_FRAMES_PER_MULTIFRAME * (uint64_t)FRAME_RTC + BLOCK_RTC;
+            if (serving_compare > ready)
+                ready = serving_compare;
+        }
+    }
+    const unsigned elapsed = (unsigned)((ready - origin) / FRAME_RTC) + 1u;
+    const unsigned phase = (target + elapsed) % ROM4_FRAMES_PER_MULTIFRAME;
+    const unsigned shift = (ROM4_FRAMES_PER_MULTIFRAME + ROM4_BCCH_PHASE - phase) %
+                           ROM4_FRAMES_PER_MULTIFRAME;
+    *bcch = (DspBootBcch){
+        .frame_rtc = origin + (elapsed + shift) * (uint64_t)FRAME_RTC,
+        .frame = (target + elapsed + shift) % GSM_FN_MODULUS,
+        .bsic = config->bsic,
+        .tsc = config->tsc,
+        .logical = 0x50,
+    };
+    radio->rom4_clock_rtc = origin;
+    radio->rom4_clock_frame = target;
+    radio->rom4_phase = ROM4_BCCH_SETTLE;
+    radio->rx_deadline = rtc;
+    return true;
+}
+
+#ifdef DSP54_TEST_HOOKS
+static bool rom4_bcch_reread_test(bool neighbour)
+{
+    const uint64_t now = 3u * FRAME_RTC;
+    DspBootRadio r = {
+        .rom4_clock_rtc = FRAME_RTC, .rom4_clock_frame = 51,
+        .rom4_serving_mode = ROM4_SERVING_IDLE,
+        .rom4_fcch.channel = 1,
+        .rom4_sch = { .valid = 1, .bsic = 5 },
+        .rom4_bcch = { .logical = 0x60, .tsc = 5, .frame_rtc = 10u * FRAME_RTC },
+        .rom4_rssi.report_rtc = now + 123u,
+    };
+    DspBootChannelConfig config = {
+        .logical = 0x50, .selector = 0x50, .bsic = 5, .tsc = 5, .arfcn = 1,
+        .slot_qs = GSM_QS_PER_FRAME,
+    };
+    if (dsp_boot_radio_rom4_channel_start(&r, &config, now)) return false;
+    config.slot_qs = 1;
+    config.arfcn = 2;
+    if (dsp_boot_radio_rom4_channel_start(&r, &config, now)) return false;
+    if (neighbour) {
+        /* No frequency change on an unverified result, conflicting BSIC or
+         * different slot. A completed SCH report is still useful to the MCU. */
+        r.rom4_neighbour_sch = (DspBootRom4NeighbourSch){
+            .frame_rtc = 2u * FRAME_RTC, .frame = 52, .arfcn = 2,
+            .timing = 1, .mdi_data = { 13u << 2 },
+        };
+        config.bsic = 13;
+        if (dsp_boot_radio_rom4_channel_start(&r, &config, now)) return false;
+        r.rom4_neighbour_sch.valid = 1;
+        r.rom4_neighbour_sch.phase = ROM4_NEIGHBOUR_SCH_REPORT;
+        if (dsp_boot_radio_rom4_channel_start(&r, &config, now)) return false;
+        dsp_boot_rom4_neighbour_sch_posted(&r);
+        if (!dsp_boot_rom4_neighbour_sch_valid(&r, 4)) return false;
+        config.bsic = 5;
+        if (dsp_boot_radio_rom4_channel_start(&r, &config, now)) return false;
+        config.bsic = 13;
+        config.slot_qs = 0;
+        if (dsp_boot_radio_rom4_channel_start(&r, &config, now) ||
+            r.rom4_fcch.channel != 1 || r.rom4_sch.bsic != 5) return false;
+        config.slot_qs = 1;
+        if (!dsp_boot_radio_rom4_channel_start(&r, &config, now) ||
+            r.rom4_fcch.channel != 2 || r.rom4_sch.bsic != 13 ||
+            r.rom4_neighbour_sch.valid || r.rom4_clock_frame != 51 ||
+            r.rom4_clock_rtc != FRAME_RTC + GSM_QS_PER_MCU_CYCLE) return false;
+        const DspBootRfCalibration calibration = {0};
+        if (dsp_boot_radio_advance(&r, 4, now, &calibration, true).op != DSP_BOOT_RADIO_SETTLE_GAIN)
+            return false;
+        DspBootRadioAction a = dsp_boot_radio_advance(&r, 4, r.rx_deadline, &calibration, true);
+        return a.op == DSP_BOOT_RADIO_OPEN && a.effect.kind == DSP_RADIO_RX_TUNE &&
+               a.effect.channel == 2;
+    }
+    config.arfcn = 1;
+    config.frame_delta = 1;
+    if (dsp_boot_radio_rom4_channel_start(&r, &config, now)) return false;
+    config.frame_delta = 0;
+    r.rom4_bcch.pending = 1;
+    if (dsp_boot_radio_rom4_channel_start(&r, &config, now)) return false;
+    r.rom4_bcch.pending = 0;
+    return dsp_boot_radio_rom4_idle(&r) &&
+           dsp_boot_radio_rom4_channel_start(&r, &config, now) &&
+           !dsp_boot_radio_rom4_idle(&r) && r.rom4_phase == ROM4_BCCH_SETTLE &&
+           r.rom4_bcch.logical == 0x50 && !r.rom4_rssi.report_rtc &&
+           r.rom4_clock_rtc == FRAME_RTC + GSM_QS_PER_MCU_CYCLE &&
+           r.rom4_bcch.frame_rtc > now && r.rom4_bcch.frame % MULTIFRAME == ROM4_BCCH_PHASE;
+}
+
+bool dsp_boot_rom4_bcch_reread_contract_test(void)
+{
+    return rom4_bcch_reread_test(false) && rom4_bcch_reread_test(true);
+}
+#endif
 
 bool dsp_boot_rom4_neighbour_bcch_start(DspBootRadio *radio, uint64_t rtc,
                                        const DspBootRom4NeighbourRequest *request)

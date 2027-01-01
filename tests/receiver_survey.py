@@ -2,7 +2,7 @@
 """Cold single-cell power surveys on factory images with C54x.
 
 Run with an SSD TMPDIR under tools/safe_run.sh. Without arguments this
-covers the factory roster and the eight measured board fittings. The 3390
+covers the 30 handhelds, the 6090 and eight measured board fittings. The 3390
 case ends at the initial prompt and checks only the radio report.
 """
 import argparse
@@ -89,13 +89,22 @@ def check_power(log, name):
 
 def survey(root, name, rows):
     model = name.partition("-")[0]
-    image, eeprom = factory(model, rows[model])
     options = {"BOARD": name} if name != model else {}
-    if model == "5510":
-        options["MU4_DIR"] = ""
     steps = 30_000_000 if model == "3390" else 80_000_000
-    log = replay(root, name, [TRACE, image, str(steps)], timeout=360, MODEL=model,
-                 EEPROM=str(eeprom), DSP54_COSIM="1", **options)
+    if model == "6090":
+        # The car radio uses D601. Let the launcher validate the stock image
+        # and menu-reset chip against the native installer, outside the
+        # handheld manifest. Include the remote handset discovery interval.
+        steps = 110_000_000
+        chip = ROOT / "firmware/6090/NME-3/nvram/nme-3-v513-canonical.bin"
+        command = ["./run", model, "boot", str(steps), f"EE5110={chip}"]
+    else:
+        image, eeprom = factory(model, rows[model])
+        if model == "5510":
+            options["MU4_DIR"] = ""
+        options["EEPROM"] = str(eeprom)
+        command = [TRACE, image, str(steps)]
+    log = replay(root, name, command, timeout=360, MODEL=model, DSP54_COSIM="1", **options)
     require(log, "[dspb] DSP backend = C54x", name)
     if name != model:
         mask = name.split("-")[1].removeprefix("r")

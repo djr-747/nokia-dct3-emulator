@@ -59,6 +59,9 @@ bool boot_trace_gui_wait(BootTraceRun *run, const char *halt_reason)
     const CcontState *cc = &mach->mad2.ccont;
     const bool off = !halt_reason || mach->mad2.power_off;
     bool connected = halt_reason && cc->charger_present;
+#ifdef DCT3_NME3
+    bool ignition_off = mach->mad2.ignition_off;
+#endif
     uint64_t stamp = boot_power_stamp();
     events->charger_wake = false;
     while (!gui_stop_requested()) {
@@ -71,6 +74,14 @@ bool boot_trace_gui_wait(BootTraceRun *run, const char *halt_reason)
             if (boot_power_advance(events, mach, now - stamp) != POWER_START_NONE) return true;
             stamp = now;
         }
+#ifdef DCT3_NME3
+        // Only a new IGNS rising edge pulses PWRONX on the GM8B.
+        if (off && ignition_off && !mach->mad2.ignition_off && !cc->battery_removed) {
+            events->ignition_wake = true;
+            return true;
+        }
+        ignition_off = mach->mad2.ignition_off;
+#endif
         if (off && !connected && cc->charger_present && !cc->battery_removed) {
             events->charger_wake = true;
             return true;
@@ -111,7 +122,12 @@ bool boot_trace_gui_start(BootTraceRun *run, const BootTraceConfig *cfg)
 #endif
     /* Wait on the already constructed machine before its first boot. */
     if (cfg->guipwroff && !boot_power_charger_requested(cfg)) {
-        provenance_err("[gui] GUIPWROFF: phone is OFF — press P or plug in a charger\n");
+#ifdef DCT3_NME3
+        if (machine_set_ignition(&run->h.mach, false))
+            provenance_err("[gui] GUIPWROFF: 6090 parked — press P or turn on ignition\n");
+        else
+#endif
+            provenance_err("[gui] GUIPWROFF: phone is OFF — press P or plug in a charger\n");
         if (!boot_trace_gui_wait(run, NULL)) {
             gui_shutdown();
             return false;

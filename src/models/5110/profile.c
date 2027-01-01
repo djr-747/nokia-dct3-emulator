@@ -169,6 +169,7 @@ const ModelProfile model_5110 = {
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM3) |
                             DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
     .rf_topology = DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
+    .rf_timed_divider = 1,
     .dsp_c54x_capable = 1,
     // External 24C16 I2C EEPROM — the prepared NSE-1 chip.
     // ext_eeprom.c loads this into m->i2c_eeprom (or an EE5110= file override); the web build has

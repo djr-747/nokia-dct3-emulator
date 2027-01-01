@@ -218,10 +218,13 @@ static void cold_radio_service(ColdBoot *boot, const DspHostServices *svc,
         valid = false;
     DspTransportMsg reply = { .rtc_mono = stamp, .kind = kind,
                               .len = valid ? sizeof samples : 0 };
-    const uint16_t scan_carrier = owner.bts->scan_cell.arfcn;
-    const bool alternate = kind == COLD_RX_ROM4_CANDIDATE && scan_carrier &&
-                           cobba_rf_receiver_channel(&owner) == scan_carrier;
-    if (valid && alternate) {
+    /* A candidate can be the camped carrier during a PLMN search. Use
+     * the same timestamped receiver samples for both on-air carriers. */
+    const uint16_t channel = kind == COLD_RX_ROM4_CANDIDATE ?
+        cobba_rf_receiver_channel(&owner) : 0;
+    const bool on_air = channel && (channel == owner.bts->cfg.arfcn ||
+                                    channel == owner.bts->scan_cell.arfcn);
+    if (valid && on_air) {
         _Static_assert(sizeof(DspBootRom4CandidateBlock) <= sizeof reply.payload,
                        "ROM4 timed candidate block must fit worker message");
         const uint64_t phase = *owner.bts_phase_qs;
@@ -423,7 +426,7 @@ static void cold_codec_emit(ColdBoot *boot, uint64_t through, uint16_t pdata,
             const int16_t sample = cobba_audio_present_sample(word, gain, boot->version == 6);
             if (music && (control & COBBA_AUDIO_HF))
                 mu4_board_xear(music, frame, sample);
-            const int16_t routed = emu_audio_cobba_output(&mach->mad2, control, pdata, sample);
+            const int16_t routed = emu_audio_cobba_output(&mach->mad2, control, gain, pdata, sample);
             emu_audio_mix_codec_frame(&mach->mad2, frame, DCT3_CODEC_HZ, routed);
         }
     }
@@ -500,6 +503,14 @@ static void cold_speech_burst(ColdBoot *boot, DspBootRadioAction *action)
                                 action->xcch_timing.frame_next, bits);
 }
 
+/* NME-3 5.13 A uses D9 for both links. Before the assignment the
+ * MCU sends short command 014F for transparent data and fax, or
+ * 054F for RLP. The existing latch is part of the cold snapshot. */
+static bool csd_transparent(const ColdBoot *boot)
+{
+    return boot->version == 4 && boot->state.host_payload_status == 1u;
+}
+
 int dsp_cold_csd_mdi(ColdBoot *boot, uint8_t channel, uint64_t now)
 {
     ColdState *state = &boot->state;
@@ -508,7 +519,7 @@ int dsp_cold_csd_mdi(ColdBoot *boot, uint8_t channel, uint64_t now)
     const unsigned words = dsp_boot_mdi_peek_csd(state->shared, channel, record);
     if (!words)
         return 0;
-    if (!dsp_boot_csd_queue_uplink(tx, channel, record, sizeof record)) {
+    if (!dsp_boot_csd_queue_uplink(tx, channel, csd_transparent(boot), record, sizeof record)) {
         if (!tx->stage)
             return 0;
         state->deadline = tx->stage >= now ? tx->stage + 1u : now + 1u;
@@ -552,8 +563,9 @@ void dsp_cold_csd_capture(ColdBoot *boot, uint64_t now)
     const uint8_t logical = dsp_cold_traffic_channel(boot);
     if (boot->radio.csd_channel) {
         const DspBootRadioAction *action = &boot->radio;
-        dsp_boot_csd_receive(&boot->csd_rx, action->csd_channel, action->traffic_frame,
-            action->csd_missing ? NULL : action->csd_soft, action->csd_steal_mask, action->rtc);
+        dsp_boot_csd_receive(&boot->csd_rx, action->csd_channel, csd_transparent(boot),
+            action->traffic_frame, action->csd_missing ? NULL : action->csd_soft,
+            action->csd_steal_mask, action->rtc);
     } else if (boot->csd_rx.channel && !dsp_boot_csd_channel(logical)) {
         boot->csd_rx = (DspBootCsdRx){0};
     }
@@ -918,6 +930,7 @@ static int attach_selected_cold_boot(Dct3Machine *mach, bool model_drom)
         return machine_attach_dsp_cold_boot(mach, 6, NULL);
     if ((strcmp(name, "5110") && strcmp(name, "5110i") && strcmp(name, "6150") &&
          strcmp(name, "7110") && strcmp(name, "6110") && strcmp(name, "6130") &&
+         strcmp(name, "6090") &&
          strcmp(name, "5130") && strcmp(name, "8810") &&
          strcmp(name, "5190") && strcmp(name, "6190") && strcmp(name, "3210")) ||
         image->id != DSP54_IMAGE_ROM4_PROGRAM)

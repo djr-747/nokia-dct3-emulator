@@ -171,8 +171,12 @@ void dsp_boot_rom4_candidates_observe(DspBootRadio *radio,
             continue;
         const uint64_t origin_rtc = scan->first_batch_rtc - BATCH_PHASE_RTC - OPEN_PHASE_RTC;
         const uint64_t origin_qs = origin_rtc / GSM_QS_PER_MCU_CYCLE;
-        if (observation.first_air_qs >= origin_qs && observation.first_air_qs - origin_qs <= UINT16_MAX) {
-            scan->tone_correction = (uint16_t)(observation.first_air_qs - origin_qs);
+        /* The detector timestamps I. The serial receiver has the first
+         * complete pair on Q. Use that edge relative to the slot compare
+         * or a tone starting at the boundary lands in the prior frame. */
+        const uint64_t pair_qs = observation.first_air_qs + 1u;
+        if (pair_qs >= origin_qs && pair_qs - origin_qs <= UINT16_MAX) {
+            scan->tone_correction = (uint16_t)(pair_qs - origin_qs);
             scan->tone_confirmed = true;
             return;
         }
@@ -235,6 +239,39 @@ bool dsp_boot_rom4_candidates_report(const DspBootRadio *radio, uint8_t report[1
     report[9] = age <= 27u;
     return true;
 }
+
+#ifdef DSP54_TEST_HOOKS
+bool dsp_boot_rom4_candidate_timing_contract_test(void)
+{
+    /* One eighth-turn per complex sample. The first complete pair falls
+     * on a frame edge. An earlier power peak must not set the FCCH time. */
+    const int16_t wave[] = {3252,0, 2300,2300, 0,3252, -2300,2300,
+                            -3252,0, -2300,-2300, 0,-3252, 2300,-2300};
+    const uint64_t origin = 100u * GSM_QS_PER_FRAME + 1u;
+    DspBootRadio radio = {0};
+    DspBootRom4Candidates *c = &radio.rom4_candidates;
+    c->phase = REPORT;
+    c->channels[0] = 1;
+    c->estimator.peak_index = 991;
+    c->estimator.saw_signal = 1;
+    c->first_batch_rtc = origin * GSM_QS_PER_MCU_CYCLE + BATCH_PHASE_RTC + OPEN_PHASE_RTC;
+    DspBootRom4CandidateTone tone = {0};
+    DspBootRom4CandidateBlock block = { .first_qs = UINT64_MAX };
+    uint8_t report[10];
+    dsp_boot_rom4_candidates_observe(&radio, &tone, &block);
+    if (!dsp_boot_rom4_candidates_report(&radio, report) || report[0] != 1u)
+        return false;
+    block.first_qs = origin + 8u * GSM_QS_PER_FRAME - 1u;
+    for (unsigned i = 0; i < DSP_BOOT_RX_WORDS; ++i)
+        block.samples[i] = (uint16_t)wave[i % 16u];
+    for (unsigned n = 0; n < 5; ++n) {
+        dsp_boot_rom4_candidates_observe(&radio, &tone, &block);
+        block.first_qs += DSP_BOOT_RX_WORDS;
+    }
+    return dsp_boot_rom4_candidates_report(&radio, report) && !report[0] &&
+           ((unsigned)report[6] * 256u + report[7]) == 8u * GSM_QS_PER_FRAME;
+}
+#endif
 
 void dsp_boot_rom4_candidates_posted(DspBootRadio *radio, uint64_t rtc)
 {

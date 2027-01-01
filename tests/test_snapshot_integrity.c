@@ -42,8 +42,9 @@ static long dsp_payload_offset(const char *path)
     return offset;
 }
 
-static int validate_peer(const void *data, uint32_t size, void *expected)
+static int validate_peer(const void *data, uint32_t size, void *expected, const char *active_imsi)
 {
+    (void)active_imsi;
     return size == 1 && memcmp(data, expected, size) == 0 ? 0 : -1;
 }
 

@@ -89,7 +89,7 @@ const char *gsm_live_peer_state_name(GsmLivePeerState state)
 {
     static const char *const names[] = {
         "ready", "mt-call", "mt-sms", "mo-call", "mo-sms",
-        "mo-sms-loopback", "failed"
+        "mo-sms-loopback", "ss", "failed"
     };
     return (unsigned)state < sizeof names / sizeof names[0]
                ? names[state] : "invalid";
@@ -528,7 +528,7 @@ static int start_mt_call(GsmLivePeer *peer,
 }
 
 static int start_mo_owner(GsmLivePeer *peer, GsmLivePeerMoOwner owner,
-                          int emergency)
+                          const uint8_t *sabm)
 {
     if (!peer || owner == GSM_LIVE_PEER_MO_NONE ||
         peer->mo_owner != GSM_LIVE_PEER_MO_NONE || !peer->mo_prelude_count)
@@ -544,7 +544,11 @@ static int start_mo_owner(GsmLivePeer *peer, GsmLivePeerMoOwner owner,
     if (owner == GSM_LIVE_PEER_MO_CALL_OWNER) {
         if (!peer->mo_call.armed && !gsm_mo_call_p1_arm(&peer->mo_call))
             return 0;
-        peer->mo_call.call.emergency = emergency ? 1u : 0u;
+        int ss = sabm[5] == GSM_MO_SERVICE_SS;
+        if (ss && !gsm_live_peer_i_ss_begin(peer, sabm))
+            return 0;
+        peer->mo_call.call.ss_enabled = ss;
+        peer->mo_call.call.emergency = sabm[5] == GSM_MO_SERVICE_EMERGENCY;
         /* Fresh service attribution for this transaction (mask restarts
          * per call; a retained terminal wait keeps its place in line).
          * Under a MANUAL backend policy the network CONNECT waits for
@@ -564,7 +568,7 @@ static int start_mo_owner(GsmLivePeer *peer, GsmLivePeerMoOwner owner,
             &peer->mo_call,
             peer->service_ops.answer_policy == GSM_LINK_ANSWER_MANUAL);
         peer->mo_owner = owner;
-        peer->state = GSM_LIVE_PEER_MO_CALL;
+        peer->state = ss ? GSM_LIVE_PEER_SS : GSM_LIVE_PEER_MO_CALL;
         for (unsigned i = 0; i < peer->mo_prelude_count; ++i) {
             if (!gsm_mo_call_p1_service_event(&peer->mo_call,
                                                &peer->mo_prelude[i])) {
@@ -610,7 +614,7 @@ static GsmLivePeerMoOwner classify_mo_sabm(const GsmLivePeer *peer,
     if (!is_sabm(event))
         return GSM_LIVE_PEER_MO_NONE;
     const GsmMoService service = gsm_mo_call_service_request(event->ul.l2);
-    if (service == GSM_MO_SERVICE_ORDINARY)
+    if (service == GSM_MO_SERVICE_ORDINARY || service == GSM_MO_SERVICE_SS)
         return GSM_LIVE_PEER_MO_CALL_OWNER;
     if (service == GSM_MO_SERVICE_EMERGENCY &&
         peer->service_ops.answer_policy == GSM_LINK_ANSWER_AUTO_KEEP &&
@@ -732,6 +736,8 @@ static int finish_mo_call(GsmLivePeer *peer)
                               peer->mo_call.native_config_epoch,
                               peer->mo_call.last_tx_source_sequence))
         return 0;
+    if (peer->state == GSM_LIVE_PEER_SS)
+        gsm_live_peer_i_ss_finish(peer);
     peer->progress = GSM_LIVE_PEER_PROGRESS_COMPLETE;
     peer->state = GSM_LIVE_PEER_READY;
     /* Transaction state dies with the leg: no echo may survive into
@@ -901,6 +907,7 @@ static int progress(GsmLivePeer *peer, unsigned budget, int from_poll)
             gsm_live_peer_i_finish_mt_sms(peer))
             work++;
         break;
+    case GSM_LIVE_PEER_SS:
     case GSM_LIVE_PEER_MO_CALL:
         if (gsm_mo_call_p1_service_tick)
             work = gsm_mo_call_p1_service_tick(&peer->mo_call);
@@ -1136,6 +1143,16 @@ int gsm_live_peer_init(GsmLivePeer *peer, const GsmLivePeerConfig *config)
     return 1;
 }
 
+int gsm_live_peer_rebind_audio(GsmLivePeer *peer)
+{
+    /* A warm boot rebuilds COBBA in place. The radio address survives
+     * while the source, codec state and frame count are cleared. */
+    if (!peer || !peer->initialized)
+        return 0;
+    peer->audio_bound = 0;
+    return sync_audio(peer);
+}
+
 int gsm_live_peer_set_audio_mode(GsmLivePeer *peer,
                                  GsmLivePeerAudioMode mode)
 {
@@ -1349,7 +1366,7 @@ int gsm_live_peer_service_p1(GsmLivePeer *peer,
             gsm_live_peer_i_peer_reason(peer, GSM_LIVE_PEER_REASON_NOT_ARMED);
             return 0;
         }
-        if (!start_mo_owner(peer, owner, event->ul.l2[5] == GSM_MO_SERVICE_EMERGENCY)) {
+        if (!start_mo_owner(peer, owner, event->ul.l2)) {
             gsm_live_peer_i_peer_reason(peer, GSM_LIVE_PEER_REASON_NOT_ARMED);
             return 0;
         }

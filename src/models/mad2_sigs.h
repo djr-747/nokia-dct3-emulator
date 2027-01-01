@@ -70,6 +70,10 @@ extern const SigResolve MAD2_SIGS_MMI61[];
 #define MAD2_N_SIGS_MMI61 1
 extern const SigResolve MAD2_SIGS_MMI_NSK[];
 #define MAD2_N_SIGS_MMI_NSK 1
+#ifdef DCT3_NME3
+extern const SigResolve MAD2_SIGS_MMI_NME[];
+#define MAD2_N_SIGS_MMI_NME 1
+#endif
 
 // NSB-line MMI serving lattice (6190 NSB-3 v6.13): the serving publish is an
 // ORR-0x80 tail (`mov r0,#128 ; ldrb r1,[r4,#28] ; orr r0,r1 ; strb r0,[r4,#28]`

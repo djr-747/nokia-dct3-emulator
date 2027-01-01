@@ -11,7 +11,7 @@ static struct {
     SimHost *host;
     SimFileList files;
     unsigned first;
-    bool open, typing, inserted, pending, dirty, physical;
+    bool open, typing, inserted, pending, dirty, physical, handset, empty;
     char entry[TRAY_NAME + 1], name[SIM_NAME_SIZE], message[96];
     char profile[16], directory[SIM_PATH_SIZE];
 } g_tray;
@@ -54,17 +54,22 @@ static void gui_sim_list(void)
     if (g_tray.first >= g_tray.files.count) g_tray.first = 0;
 }
 
-static void gui_sim_capture(const Mad2 *m)
+static void gui_sim_capture(const Dct3Machine *mach)
 {
     if (!g_tray.open || !g_tray.host) return;
-    const SimStore *store = &g_tray.host->store;
-    const SimState *st = &m->sim;
-    g_tray.physical = st->reader != 0;
-    g_tray.inserted = !!st->present;
-    g_tray.pending = !!st->insert_cyc;
-    g_tray.dirty = sim_store_dirty(store, &st->card);
-    const char *app = st->card.media.application == SIM_PROFILE_OPTUS ? "Optus" :
-                      st->card.media.application == SIM_PROFILE_TELSTRA ? "Telstra" : "Default";
+    SimHostSlot slot = sim_host_slot(g_tray.host, mach, g_tray.handset);
+    if (!slot.store) {
+        g_tray.handset = false;
+        slot = sim_host_slot(g_tray.host, mach, false);
+    }
+    const SimStore *store = slot.store;
+    g_tray.physical = slot.physical;
+    g_tray.inserted = slot.present;
+    g_tray.pending = !!slot.insert_cyc;
+    g_tray.empty = !sim_image_size(slot.card);
+    g_tray.dirty = sim_store_dirty(store, slot.card);
+    const char *app = slot.card->media.application == SIM_PROFILE_OPTUS ? "Optus" :
+                      slot.card->media.application == SIM_PROFILE_TELSTRA ? "Telstra" : "Default";
     snprintf(g_tray.profile, sizeof g_tray.profile, "%s", app);
     const char *base = strrchr(store->path, '/');
     const char *name = store->imported ? "Imported (use Save As)" :
@@ -81,7 +86,7 @@ static void gui_sim_typing(bool on)
     else SDL_StopTextInput();
 }
 
-static void gui_sim_save_as(const Mad2 *m)
+static void gui_sim_save_as(const Dct3Machine *mach)
 {
     if (!g_tray.entry[0]) {
         gui_sim_notice("Enter a card name");
@@ -90,8 +95,8 @@ static void gui_sim_save_as(const Mad2 *m)
     char path[SIM_PATH_SIZE], leaf[SIM_NAME_SIZE];
     snprintf(leaf, sizeof leaf, "%s.d3sim", g_tray.entry);
     if (!sim_store_path(path, leaf, 1) ||
-        !sim_store_write(&g_tray.host->store, &m->sim.card, path)) {
-        gui_sim_notice(sim_store_error());
+        !sim_host_write(g_tray.host, mach, g_tray.handset, path)) {
+        gui_sim_notice(sim_host_error());
         return;
     }
     gui_sim_typing(false);
@@ -99,7 +104,7 @@ static void gui_sim_save_as(const Mad2 *m)
     gui_sim_list();
 }
 
-static bool gui_sim_text(Mad2 *m, const SDL_Event *e)
+static bool gui_sim_text(Dct3Machine *mach, const SDL_Event *e)
 {
     if (e->type == SDL_TEXTINPUT) {
         size_t n = strlen(g_tray.entry);
@@ -114,7 +119,7 @@ static bool gui_sim_text(Mad2 *m, const SDL_Event *e)
     if (e->type == SDL_KEYDOWN) {
         SDL_Keycode k = e->key.keysym.sym;
         if (k == SDLK_ESCAPE) gui_sim_typing(false);
-        if (k == SDLK_RETURN || k == SDLK_KP_ENTER) gui_sim_save_as(m);
+        if (k == SDLK_RETURN || k == SDLK_KP_ENTER) gui_sim_save_as(mach);
         if (k == SDLK_BACKSPACE && *g_tray.entry)
             g_tray.entry[strlen(g_tray.entry) - 1] = '\0';
         return true;
@@ -122,11 +127,20 @@ static bool gui_sim_text(Mad2 *m, const SDL_Event *e)
     return e->type == SDL_KEYUP || e->type == SDL_TEXTEDITING;
 }
 
+static void gui_sim_changed(Dct3Machine *mach, bool ok, const char *notice)
+{
+#ifdef DCT3_NME3
+    if (ok) machine_settle_parked_trays(mach);
+#else
+    (void)mach;
+#endif
+    gui_sim_notice(ok ? notice : sim_host_error());
+}
+
 static bool gui_sim_event(Dct3Machine *mach, const SDL_Event *e)
 {
     if (!g_tray.host) return false;
-    Mad2 *m = &mach->mad2;
-    if (g_tray.typing && gui_sim_text(m, e)) return true;
+    if (g_tray.typing && gui_sim_text(mach, e)) return true;
     bool click = e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_LEFT;
     SDL_Point p = click ? (SDL_Point){e->button.x, e->button.y} : (SDL_Point){-1, -1};
     SDL_Rect tab = gui_sim_button(), setup = gui_settings_button();
@@ -152,22 +166,36 @@ static bool gui_sim_event(Dct3Machine *mach, const SDL_Event *e)
         return false;
     }
     if (!click || p.x < g_panel_x0 || p.x >= g_panel_x0 + PANEL_W || p.y < 30) return false;
-    if (m->sim.reader) {
+    if (mach->mad2.model && mach->mad2.model->sim_reader_order &&
+        (gui_sim_hit(p, 30, 0, 2) || gui_sim_hit(p, 30, 1, 2))) {
+        gui_sim_typing(false);
+        g_tray.handset = gui_sim_hit(p, 30, 1, 2);
+        gui_sim_notice("Select a file to load it");
+        return true;
+    }
+    const SimHostSlot slot = sim_host_slot(g_tray.host, mach, g_tray.handset);
+    if (!slot.store) return true;
+    if (slot.physical) {
         gui_sim_notice("Physical reader in use");
         return true;
     }
     if (g_tray.typing) {
-        if (gui_sim_hit(p, 113, 0, 2)) gui_sim_save_as(m);
+        if (gui_sim_hit(p, 113, 0, 2)) gui_sim_save_as(mach);
         if (gui_sim_hit(p, 113, 1, 2)) gui_sim_typing(false);
         return true;
     }
+    if (!sim_image_size(slot.card) && (gui_sim_hit(p, 82, 0, 1) || gui_sim_hit(p, 113, 0, 2))) {
+        gui_sim_notice("Create or load a card first");
+        return true;
+    }
     if (gui_sim_hit(p, 82, 0, 2)) {
-        mad2_sim_set_present(m, !(m->sim.present || m->sim.insert_cyc));
-        gui_sim_notice(m->sim.present ? "Card inserted" : "Removed. Can still save");
+        const bool insert = !(slot.present || slot.insert_cyc);
+        gui_sim_changed(mach, sim_host_present(mach, g_tray.handset, insert),
+                        insert ? "Card inserted" : "Removed. Can still save");
     } else if (gui_sim_hit(p, 82, 1, 2)) {
-        if (!g_tray.host->store.path[0]) gui_sim_typing(true);
-        else gui_sim_notice(sim_store_write(&g_tray.host->store, &m->sim.card, NULL)
-                            ? "Card saved" : sim_store_error());
+        if (!slot.store->path[0]) gui_sim_typing(true);
+        else gui_sim_notice(sim_host_write(g_tray.host, mach, g_tray.handset, NULL)
+                            ? "Card saved" : sim_host_error());
     } else if (gui_sim_hit(p, 113, 0, 2)) {
         gui_sim_typing(true);
         gui_sim_notice("Name without extension");
@@ -182,15 +210,15 @@ static bool gui_sim_event(Dct3Machine *mach, const SDL_Event *e)
         static const char *const names[] = {"Default", "Telstra", "Optus"};
         for (unsigned i = 0; i < 3; ++i) {
             if (gui_sim_hit(p, 162, (int)i, 3))
-                gui_sim_notice(sim_host_change(g_tray.host, mach, 0, names[i])
-                               ? "New SIM in tray" : sim_host_error());
+                gui_sim_changed(mach, sim_host_change_reader(g_tray.host, mach, g_tray.handset,
+                                                             0, names[i]), "New SIM in tray");
         }
         for (unsigned i = 0; i < TRAY_ROWS && i + g_tray.first < g_tray.files.count; ++i) {
             if (!gui_sim_hit(p, 219 + 28 * (int)i, 0, 1)) continue;
             char path[SIM_PATH_SIZE];
             const char *name = g_tray.files.name[g_tray.first + i];
-            gui_sim_notice(sim_store_path(path, name, 0) &&
-                sim_host_change(g_tray.host, mach, 1, path) ? "Card loaded" : sim_host_error());
+            gui_sim_changed(mach, sim_store_path(path, name, 0) &&
+                sim_host_change_reader(g_tray.host, mach, g_tray.handset, 1, path), "Card loaded");
         }
     }
     return true;

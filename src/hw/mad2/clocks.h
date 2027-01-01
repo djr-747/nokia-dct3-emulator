@@ -9,7 +9,7 @@
 #define MAD2_ACTIVITY_PERIOD (DCT3_ARM_HZ / 100u)
 #define MAD2_PULSE (32ull * GSM_QS_PER_MCU_CYCLE)
 #define MAD2_SLEEP_STEP (32u * MAD2_PULSE)
-#define MAD2_SLEEP_PERIOD (32768u * MAD2_SLEEP_STEP)
+#define MAD2_SLEEP_RESET_TOP 0x7fffu
 
 /* The device owns its absolute cycle. A new earlier edge must wake the
  * scheduler. A cancelled or deferred edge can leave an early wake, where

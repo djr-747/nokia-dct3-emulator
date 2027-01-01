@@ -75,6 +75,19 @@ static void test_held_network_clear_sequence(void)
             &c, u, GSM_MO_CALL_REASON_BAD_MESSAGE);
         release_frame(0x93u, 0x22u, u); /* Real next N(S)=1, N(R)=1. */
         u[4] = 0x6du;
+        if (retuned) {
+            /* NME-3 5.13 A sends the optional normal clearing cause. */
+            const uint8_t cause[] = {0x08u, 0x02u, 0xe0u, 0x90u};
+            memcpy(u + 5, cause, sizeof cause);
+            u[2] = 0x19u;
+            for (unsigned i = 2; i < 9; ++i) {
+                const uint8_t mask = i == 2 ? 4u : 1u;
+                u[i] ^= mask;
+                assert_network_release_rejected_unchanged(
+                    &c, u, GSM_MO_CALL_REASON_BAD_MESSAGE);
+                u[i] ^= mask;
+            }
+        }
         assert(gsm_mo_call_prepare(&c, u, &r));
         assert(r.outbound[1] == 0x42u && r.outbound[4] == 0x2au);
         seq = r.source_sequence;

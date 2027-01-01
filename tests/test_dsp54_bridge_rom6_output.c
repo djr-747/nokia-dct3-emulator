@@ -988,7 +988,7 @@ static void test_rom6_timed_output_bridge_contracts(void)
     mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
     have_machine = 0;
 
-    /* A selected ROM4 context never services or accepts timed outputs. */
+    /* A direct-only ROM4 configuration ignores timed outputs. */
     {
         Dct3Machine rom4;
         Mad2 *m4;
@@ -996,7 +996,9 @@ static void test_rom6_timed_output_bridge_contracts(void)
         CobbaRfState *rf4;
         Dsp54MachineStamp now = { 1200u, 0u };
 
-        machine_init(&rom4, &model_5110);
+        ModelProfile direct = model_5110;
+        direct.rf_timed_divider = 0;
+        machine_init(&rom4, &direct);
         m4 = &rom4.mad2;
         c4 = (Dsp54BridgeCtx *)m4->dsp_backend;
         CHECK(c4 != NULL);

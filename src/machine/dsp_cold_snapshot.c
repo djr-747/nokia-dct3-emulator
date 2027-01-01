@@ -32,7 +32,7 @@ typedef struct ColdSnapshot {
     DspBootCsdTx csd_tx;
     DspBootAuxControl aux_control;
     DspRom6SoundMeterSession sound_meter;
-    DspBootRom6PagingSetup rom6_paging_setup;
+    DspBootCbchSetup cbch_setup;
     DspBootRom6AuxSetup rom6_aux_setup;
     _Alignas(ColdState) DspBootAuxParameters aux_parameters;
     uint8_t rom6_access_ramp;
@@ -44,9 +44,10 @@ typedef struct ColdSnapshot {
     _Alignas(ColdState) uint64_t mu4_powerup_due;
     _Alignas(ColdState) uint8_t mu4_startup_phase;
     _Alignas(ColdState) Mu4FbusKeys mu4_keys;
+    _Alignas(ColdState) DspBootCbchPage cbch_page;
 } ColdSnapshot;
 
-_Static_assert(offsetof(ColdSnapshot, rom6_paging_setup) % _Alignof(ColdSnapshot) == 0,
+_Static_assert(offsetof(ColdSnapshot, cbch_setup) % _Alignof(ColdSnapshot) == 0,
                "ROM6 paging state must follow the rounded previous snapshot layout");
 
 /* The ROM6 extensions start after the entire previous snapshot image. */
@@ -117,7 +118,8 @@ enum {
     COLD_SNAPSHOT_PRE_MU4_REGISTRATION = 110,
     COLD_SNAPSHOT_PRE_MU4_KEYS = 111,
     COLD_SNAPSHOT_FIXED_PAGING = 112,
-    COLD_SNAPSHOT_FORMAT = 113,
+    COLD_SNAPSHOT_PRE_CBCH_PAGE = 113,
+    COLD_SNAPSHOT_FORMAT = 114,
 };
 size_t cold_snapshot_size(void *context)
 {
@@ -139,14 +141,15 @@ bool cold_snapshot_accepts_size(void *context, size_t size)
     const size_t traffic = rx + sizeof(DspBootSdcchTx);
     const size_t prior_changes = traffic + sizeof(DspBootRom4BcchSetup);
     const size_t prespeech = offsetof(ColdSnapshot, speech);
-    return size == sizeof(ColdSnapshot) || size == offsetof(ColdSnapshot, mu4_keys) ||
+    return size == sizeof(ColdSnapshot) || size == offsetof(ColdSnapshot, cbch_page) ||
+           size == offsetof(ColdSnapshot, mu4_keys) ||
            size == offsetof(ColdSnapshot, mu4_startup_phase) ||
            size == offsetof(ColdSnapshot, mu4_powerup_due) ||
            size == offsetof(ColdSnapshot, candidate_tone) ||
            size == offsetof(ColdSnapshot, rom4_gain) ||
            size == offsetof(ColdSnapshot, csd_rx) ||
            size == offsetof(ColdSnapshot, sound_meter) ||
-           size == offsetof(ColdSnapshot, rom6_paging_setup) ||
+           size == offsetof(ColdSnapshot, cbch_setup) ||
            size == offsetof(ColdSnapshot, aux_parameters) ||
            size == offsetof(ColdSnapshot, speech_wave_due) ||
            size == offsetof(ColdSnapshot, voice_scoring) ||
@@ -188,7 +191,8 @@ int cold_snapshot_save(void *context, void *out, size_t size)
     snapshot.rom6_traffic_ramp = boot->rom6_tx_control.traffic_ramp;
     snapshot.rom6_short_service_flags = boot->rom6_short_service_flags;
     snapshot.sound_meter = boot->sound_meter;
-    snapshot.rom6_paging_setup = boot->rom6_paging_setup;
+    snapshot.cbch_setup = boot->cbch_setup;
+    snapshot.cbch_page = boot->cbch_page;
     snapshot.rom6_aux_setup = boot->rom6_aux_setup;
     snapshot.voice = boot->voice;
     snapshot.voice_template = boot->voice_template;
@@ -290,7 +294,8 @@ static void cold_snapshot_install(void *context, void *data, const DspHostServic
     };
     boot->rom6_short_service_flags = snapshot->rom6_short_service_flags;
     boot->sound_meter = snapshot->sound_meter;
-    boot->rom6_paging_setup = snapshot->rom6_paging_setup;
+    boot->cbch_setup = snapshot->cbch_setup;
+    boot->cbch_page = snapshot->cbch_page;
     boot->rom6_aux_setup = snapshot->rom6_aux_setup;
     if (format <= COLD_SNAPSHOT_PRE_SPEECH_WAVE && speech_tx->edge) {
         /* The old format stored either a stage or a wave edge in one field. */
@@ -329,8 +334,10 @@ int cold_snapshot_prepare(void *context, const void *in, size_t size,
     const size_t prespeech = offsetof(ColdSnapshot, speech);
     if (size == sizeof snapshot) {
         memcpy(&snapshot, in, size);
-        if (snapshot.format == COLD_SNAPSHOT_FIXED_PAGING)
-            format = snapshot.format;
+    } else if (size == offsetof(ColdSnapshot, cbch_page)) {
+        memcpy(&snapshot, in, size);
+        format = snapshot.format == COLD_SNAPSHOT_FIXED_PAGING
+            ? COLD_SNAPSHOT_FIXED_PAGING : COLD_SNAPSHOT_PRE_CBCH_PAGE;
     } else if (size == offsetof(ColdSnapshot, mu4_keys)) {
         memcpy(&snapshot, in, size);
         format = COLD_SNAPSHOT_PRE_MU4_KEYS;
@@ -364,7 +371,7 @@ int cold_snapshot_prepare(void *context, const void *in, size_t size,
     } else if (size == offsetof(ColdSnapshot, csd_rx)) {
         memcpy(&snapshot, in, size);
         format = COLD_SNAPSHOT_PRE_CSD;
-    } else if (size == offsetof(ColdSnapshot, rom6_paging_setup)) {
+    } else if (size == offsetof(ColdSnapshot, cbch_setup)) {
         memcpy(&snapshot, in, size);
         if (snapshot.format < COLD_SNAPSHOT_PRE_ROM6_PAYLOAD_STATUS ||
             snapshot.format > COLD_SNAPSHOT_PRE_ROM6_PAGING)
@@ -549,11 +556,11 @@ int cold_snapshot_prepare(void *context, const void *in, size_t size,
         !gsm_fr_decoder_valid(&speech->decoder) ||
         !cold_speech_tx_valid(speech_tx) ||
         !cold_sound_meter_valid(&snapshot.sound_meter, boot->version) ||
-        !dsp_boot_mdi_rom6_paging_valid(&snapshot.rom6_paging_setup) ||
+        !dsp_boot_mdi_cbch_valid(&snapshot.cbch_setup, boot->version) ||
+        !dsp_boot_cbch_page_valid(&snapshot.cbch_setup, &snapshot.cbch_page, boot->version) ||
         !dsp_boot_rom6_aux_setup_valid(&snapshot.rom6_aux_setup, boot->version) ||
         (snapshot.rom6_aux_setup.edge &&
          (state->phase != RUN_AUX_CONTROL || snapshot.aux_control.edge)) ||
-        (boot->version != 6 && snapshot.rom6_paging_setup.words[0]) ||
         !dsp_rom6_voice_recording_valid(&snapshot.voice) ||
         !dsp_rom6_voice_recognition_valid(&snapshot.voice_recognition) ||
         snapshot.voice_banks.imported > snapshot.voice_recognition.transfer_count ||

@@ -8,7 +8,7 @@
 
 static int help(void)
 {
-    fprintf(stderr, "sim_card new default|telstra|optus [--sms-records N] OUT.d3sim\n"
+    fprintf(stderr, "sim_card new default|telstra|optus [--sms-records N] [--fdn] OUT.d3sim\n"
                     "sim_card info FILE\n"
                     "sim_card copy|migrate FILE OUT.d3sim\n"
                     "sim_card set-binary FILE DDDD/EEEE HEX OUT.d3sim\n"
@@ -36,6 +36,51 @@ static int set_binary(SimCard *card, const char *id, const char *hex)
     return sim_set_binary(card, (uint16_t)df, (uint16_t)ef, data, n/2);
 }
 
+/* Service 3 in EF_SST advertises fixed dialling. Keep EF_ADN valid so
+ * the fresh card starts unrestricted. The phone uses PIN2 to change it. */
+static int offer_fdn(SimCard *card)
+{
+    const uint16_t dirs[] = {0x7F20, 0x7F21};  /* DF_GSM and DF_DCS1800 */
+    for (unsigned i = 0; i < sizeof dirs / sizeof *dirs; ++i) {
+        uint8_t table[SIM_STORAGE];
+        size_t n;
+        const uint8_t *src = sim_file_data(card, dirs[i], 0x6F38, &n);
+        if (!src || !n || n > sizeof table)
+            return 0;
+        memcpy(table, src, n);
+        table[0] |= 0x30;
+        if (!sim_set_binary(card, dirs[i], 0x6F38, table, n))
+            return 0;
+    }
+    return 1;
+}
+
+static int new_card(SimStore *store, SimCard *card, int argc, char **argv)
+{
+    unsigned records = 0;
+    int fdn = 0;
+    if (argc < 4 || !strncmp(argv[argc - 1], "--", 2))
+        return 0;
+    for (int i = 3; i < argc - 1; ++i) {
+        if (!strcmp(argv[i], "--fdn") && !fdn) {
+            fdn = 1;
+        } else if (!strcmp(argv[i], "--sms-records") && !records && i + 1 < argc - 1) {
+            char *end;
+            unsigned long n = strtoul(argv[++i], &end, 10);
+            if (*end || !n || n > SIM_SMS_RECORDS)
+                return 0;
+            records = (unsigned)n;
+        } else {
+            return 0;
+        }
+    }
+    if (!sim_store_new(store, card, argv[2]))
+        return 0;
+    if (records && !sim_init_with_sms_records(card, (SimProfile)card->media.application, records))
+        return 0;
+    return !fdn || offer_fdn(card);
+}
+
 int main(int argc, char **argv)
 {
     SimStore store;
@@ -53,15 +98,8 @@ int main(int argc, char **argv)
     if (argc < 3)
         return help();
     if (!strcmp(argv[1], "new")) {
-        if ((argc != 4 && argc != 6) || !sim_store_new(&store, &card, argv[2]))
+        if (!new_card(&store, &card, argc, argv))
             return help();
-        if (argc == 6) {
-            char *end;
-            unsigned long n = strtoul(argv[4], &end, 10);
-            if (strcmp(argv[3], "--sms-records") || *end || !n || n > SIM_SMS_RECORDS ||
-                !sim_init_with_sms_records(&card, (SimProfile)card.media.application, (unsigned)n))
-                return help();
-        }
     } else {
         if (!sim_store_read(&store, &card, argv[2]))
             goto error;

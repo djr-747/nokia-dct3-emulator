@@ -39,21 +39,23 @@ int ctsi_fcch_sweep_origin(uint64_t close_qs, int sweep_complete,
     return 1;
 }
 
-/* P03.8 is the receiver-transfer active latch.  The terminal receive event
- * is the active compare programmed with raw P0F=0ED8; its expiry is the
- * external ASIC completion edge that drops transfer-active before raising
- * the receiver interrupt.  Acquisition reaches this compare before the
- * SCH-derived phase epoch exists, so its relative-bank form is admitted only
- * while the external receiver gate is open.  Closed-gate acquisition scans
- * program the same raw word without owning a receiver transfer. */
+/* During acquisition the relative compare owns an open receiver. In
+ * the phase bank the terminal may follow a gate close. On PLUSSA a
+ * loaded P04 profile still owns the transfer across that compare. The
+ * falling P03 edge consumes P04, allowing the terminal to drop P03.8.
+ * Clearing it earlier makes the resident send the fixed RF setup pair
+ * in place of a queued neighbour divider. */
 uint16_t ctsi_p03_compare_completion(uint16_t port3_latch,
                                      uint16_t active_port0f_value,
-                                     int rx_selected)
+                                     int rx_selected, uint16_t profile,
+                                     Dsp54RfTopology topology)
 {
-    if (active_port0f_value == 0x0ED8u &&
-        (rx_selected || (port3_latch & 0x0001u)))
-        port3_latch &= (uint16_t)~0x0100u;
-    return port3_latch;
+    if (active_port0f_value != 0x0ED8u)
+        return port3_latch;
+    if (ctsi_plussa_capture_pending(rx_selected, profile, topology) ||
+        (!rx_selected && !(port3_latch & 1u)))
+        return port3_latch;
+    return port3_latch & (uint16_t)~0x0100u;
 }
 
 /* The P29 gain update can finish while P03 is already sampling TS0.

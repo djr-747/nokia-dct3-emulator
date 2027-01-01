@@ -336,10 +336,8 @@ int boot_trace_load_image(BootTraceRun *run, const BootTraceConfig *cfg, long *i
 {
     run->c = dct3_core_create();
     if (!run->c) { return 1; }
-    bool supplied_boot = dct3_load_arm_boot_rom(run->c, DCT3_ARM_BOOT_PATH);
-    provenance_out("[arm-boot] %s\n", supplied_boot ? DCT3_ARM_BOOT_PATH : "built-in MAD reset program");
-    /* A GUI or cable session can stay open indefinitely with stdout piped. */
-    fflush(stdout);
+    run->arm_boot_file = dct3_load_arm_boot_rom(run->c, DCT3_ARM_BOOT_PATH)
+        ? DCT3_ARM_BOOT_PATH : NULL;
     // Firmware images (FIASCO-unwrapped or raw). MCU (raw .fls or FIASCO .390),
     // then an optional separate PPM language pack, then an optional EEPROM/PMM.
     // The blank EEPROM partition in a raw .fls fails the NVRAM self-test, so a

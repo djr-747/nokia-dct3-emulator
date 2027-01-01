@@ -421,13 +421,13 @@ static void write_ccont(Dct3Machine *machine, uint8_t reg, uint8_t value)
 }
 
 // Power-key boots restore the board's normal switch state and CCONT
-// startup cause. Serial keypads sample a released switch after PWRONX.
+// startup cause. Both serial and direct-high boards latch PWRONX in CCONT.
 static bool power_key_start(const Mad2 *m, const ModelProfile *profile)
 {
     if (m->keypad.special_cols ||
         (m->ccont.int_lines & 3u) != (profile->ccont_poweron_int & 3u))
         return false;
-    if (profile->keypad.scan == KP_SCAN_SERIAL)
+    if (profile->keypad.scan == KP_SCAN_SERIAL || profile->keypad.scan == KP_SCAN_DIRECT_HIGH)
         return (m->ccont.int_lines & 2u) && !m->keypad.boot_power_hold;
     return m->keypad.boot_power_hold;
 }

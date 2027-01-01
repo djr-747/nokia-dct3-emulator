@@ -36,8 +36,9 @@ void machine_write_fiq_mask(Dct3Machine *mach, uint8_t value)
     } else if ((mach->mad2.fiq_mask & timer) && !mbus_tx_enabled(mbus)) {
         const ModelProfile *model = mach->mad2.model;
         const bool receiving = model &&
-            model->audio_connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM &&
-            mbus_hfu2_receiving(mbus);
+            ((model->audio_connector == DCT3_AUDIO_CONNECTOR_MAD2WD1_SYSTEM &&
+              mbus_hfu2_receiving(mbus)) ||
+             (model->lcd.controller == LCD_RTE2HJ && mbus_rx_enabled(mbus)));
         /* Preserve the existing idle first edge. Its phase relative to
          * the UART divider has not been measured. */
         mach->mad2.fiq3_deadline_cyc = mach->mad2.rtc_mono + (receiving ? MBUS_TIMER_RTC : 64u);

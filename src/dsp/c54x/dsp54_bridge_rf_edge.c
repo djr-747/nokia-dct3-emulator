@@ -10,6 +10,7 @@
 #include "dsp/host/dsp54_synth_trace.h"
 #include "dsp54_rf_synth.h"
 #include "dsp54_bridge_synth.h"
+#include "dsp54_bridge_requests.h"
 #include "dsp54_descriptor_oracle.h"
 #include "mad2/cobba.h"
 #include "gsm/radio/clocks.h"
@@ -32,6 +33,14 @@
  * effect.  Do not turn newly observed bit patterns into an allowlist. */
 
 static uint64_t unknown_p04_observations;
+
+int dsp54_bridge_plussa_output_selected(const Dsp54BridgeCtx *ctx)
+{
+    return ctx && ctx->tick_svc.radio.rf_timed_divider &&
+        ctx->tick_svc.radio.rf_topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU &&
+        dsp54_bridge_rom4_selected(ctx->selected_image_protocol,
+                                    ctx->selected_image_protocol_valid);
+}
 
 int dsp54_bridge_timed_output_selected(const Dsp54BridgeCtx *ctx)
 {
@@ -194,11 +203,22 @@ void dsp54_bridge_timed_output_service(Dsp54BridgeCtx *ctx,
 {
     Dsp54BridgeTimedOutputEvent pending;
 
-    if (!dsp54_bridge_timed_output_selected(ctx))
+    const bool plussa = dsp54_bridge_plussa_output_selected(ctx);
+    if (!plussa && !dsp54_bridge_timed_output_selected(ctx))
         return;
-    if (dsp54_bridge_timed_output_take_due(&ctx->timed_output,
-                                           now.mono_cycles, &pending))
+    if (!dsp54_bridge_timed_output_take_due(&ctx->timed_output,
+                                            now.mono_cycles, &pending))
+        return;
+    if (plussa) {
+        /* A zero P30 clocks a normal PLUSSA transfer. The completion
+         * request advances the DSP's command queue even for setup words. */
+        const unsigned pair = DSP54_TIMED_OUTPUT_P31_VALID | DSP54_TIMED_OUTPUT_P32_VALID;
+        if ((pending.valid_mask & pair) == pair)
+            dsp54_rf_synth_plussa_deliver(ctx, pending.target, pending.p31, pending.p32);
+        dsp54_bridge_requests_timed_output_complete(ctx, now);
+    } else {
         timed_output_deliver(ctx, &pending, host_cycle, now);
+    }
 }
 
 static void timed_output_observe_p0c(Dsp54BridgeCtx *ctx, uint16_t value)
@@ -215,8 +235,17 @@ int dsp54_bridge_timed_output_port_write(Dsp54BridgeCtx *ctx,
 {
     Dsp54BridgeTimedOutputStatus result;
 
-    if (!dsp54_timed_output_port(port) || !dsp54_bridge_timed_output_selected(ctx))
+    if (!dsp54_timed_output_port(port))
         return 0;
+    if (dsp54_bridge_plussa_output_selected(ctx)) {
+        /* NME-3 masks P01.12 during the direct power sweep. There is no
+         * P04 per pair then. A masked P04 still latches a capture profile
+         * and leaves any previously queued transfer in flight. */
+        if (port != 0x30u && (ctx->requests.mask & DSP54_REQUEST_OUTPUT_COMPLETE_BIT))
+            return 0;
+    } else if (!dsp54_bridge_timed_output_selected(ctx)) {
+        return 0;
+    }
     if (port == 0x0Cu) {
         /* Sample the new level only after the old compare at equality. */
         if (ctx->tick_svc.radio.rf_topology == DSP54_RF_TOPOLOGY_HAGAR) {
@@ -626,15 +655,20 @@ void dsp54_observed_port_write(void *opaque, uint16_t pa, uint16_t val, uint16_t
 static uint64_t capture_deadline(const Dsp54BridgeCtx *bc, CobbaRfOwner *owner,
                                  uint64_t now, uint64_t deadline)
 {
-    if (!deadline || !owner->radio ||
-        (!owner->radio->rx_assignment.valid && bc->port4_latch != 0x0834u))
-        return deadline;
     const DspRadioPort *radio = &bc->tick_svc.radio;
-    Dsp54RfP04Result profile = dsp54_rf_p04_result_for_topology(
-        (Dsp54RfProtocol)radio->dsp_image_protocol, bc->port4_latch,
-        (Dsp54RfTopology)radio->rf_topology);
+    /* The P04 receive bank works with either synthesiser interface.
+     * The first paging burst may use 0299, followed by three on 0834. */
+    if (!deadline || !owner->radio ||
+        (!owner->radio->rx_assignment.valid && bc->port4_latch != 0x0834u &&
+         !(bc->port4_latch == 0x0299u &&
+           radio->rf_topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU &&
+           radio->dsp_image_protocol == DSP54_RF_PROTOCOL_ROM4)))
+        return deadline;
+    const GsmRadioCaptureGeometry geometry = dsp54_rf_p04_geometry(
+        radio->dsp_image_protocol, bc->port4_latch, radio->rf_topology,
+        owner->bts_locked && *owner->bts_locked && !owner->radio->rx_assignment.valid);
     uint64_t begin = 0;
-    uint64_t ready = cobba_rf_capture_ready_cycle(owner, profile.capture_geometry,
+    uint64_t ready = cobba_rf_capture_ready_cycle(owner, geometry,
         bc->rf_frame_counter.fine_deadline, &begin, NULL);
     return now < begin && ready > deadline ? ready : deadline;
 }

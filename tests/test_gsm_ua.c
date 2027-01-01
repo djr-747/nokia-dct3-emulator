@@ -158,6 +158,26 @@ static void test_lu_accept(void)
     assert(gsm_ua_lu_request_valid(malformed) == 0);
 }
 
+static void test_lu_request_classmark_6090(void)
+{
+    /* NME-3 5.13 A SEND_BLOCK, GSM 900 on the local test cell. */
+    uint8_t request[GSM_UA_L2_BYTES];
+    const uint8_t plmn[3] = { 0x05, 0xF5, 0x10 };
+    uint8_t response[GSM_UA_L2_BYTES];
+    memcpy(request, sabm, sizeof request);
+    request[11] = 0x21;
+    assert(gsm_ua_lu_request_valid(request));
+    assert(gsm_ua_build_from_sabm(request, response));
+    assert(!memcmp(response + 2, request + 2, 19));
+    assert(gsm_ua_build_lu_accept(request, plmn, 1u, response));
+    assert(!memcmp(response + 5, plmn, sizeof plmn));
+    request[12] = 7;
+    assert(!gsm_ua_lu_request_valid(request));
+    request[12] = 8;
+    request[11] = 0x22;
+    assert(!gsm_ua_lu_request_valid(request));
+}
+
 static void test_lu_request_classmark_7110(void)
 {
     /* Captured 7110 NSE-5 SABM (cosim air decode, fn=7973): identical
@@ -524,6 +544,7 @@ int main(void)
     test_ua_vectors_and_rejection();
     test_sdcch_schedule();
     test_lu_accept();
+    test_lu_request_classmark_6090();
     test_lu_request_classmark_7110();
     test_lu_request_classmark_5130();
     test_lu_request_classmark_6150_dcs();

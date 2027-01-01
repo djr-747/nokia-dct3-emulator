@@ -114,7 +114,8 @@ typedef struct ColdBoot {
     DspBootRom6TxControl rom6_tx_control;
     uint16_t rom6_short_service_flags;
     DspRom6SoundMeterSession sound_meter;
-    DspBootRom6PagingSetup rom6_paging_setup;
+    DspBootCbchSetup cbch_setup;
+    DspBootCbchPage cbch_page;
     DspBootRom6AuxSetup rom6_aux_setup;
     DspBootToneCommand tone_command;
     DspBootRom4CandidateTone candidate_tone;
@@ -196,6 +197,7 @@ uint64_t dsp_cold_irda_deadline(const DspColdIrda *ir);
 void dsp_cold_irda_receive(ColdBoot *boot, uint64_t now);
 bool dsp_cold_fbus_attach(void *context, struct DspFbus *bus);
 bool dsp_cold_fbus_take(uint16_t *shared);
+bool dsp_cold_rs232_take(ColdBoot *boot, uint64_t now);
 void dsp_cold_fbus_transmit(ColdBoot *boot, unsigned head, uint64_t now);
 uint64_t dsp_cold_fbus_deadline(const ColdBoot *boot);
 void dsp_cold_fbus_receive(ColdBoot *boot, uint64_t now);

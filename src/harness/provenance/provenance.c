@@ -83,7 +83,8 @@ int provenance_timeline_parse(ProvenanceTimeline *tl,
     memset(tl->anchor, 0, sizeof tl->anchor);
     tl->invalid = 0;
     tl->down = 0; tl->up_cycle = 0; tl->down_row = 0; tl->down_col = 0;
-    tl->shot_enabled = cfg->replay_shot;
+    const char *dir = cfg->replay_outdir;
+    tl->shot_dir = !cfg->replay_shot ? NULL : (dir && *dir ? dir : "build");
     const char* dur_env = cfg->replay_dur;
     tl->dur = dur_env
         ? strtoull(dur_env, 0, 0)
@@ -318,14 +319,7 @@ static const char *replay_key_edge(Dct3Machine *mach, int row, int col, int down
         return "ExtUI";
     }
 
-    const uint8_t mask = (uint8_t)(1u << col);
-    if (down)
-        mad2->keypad.norm_cols[row] |= mask;
-    else
-        mad2->keypad.norm_cols[row] &= (uint8_t)~mask;
-    mad2_keypad_irq(&mad2->keypad, mad2->mem, mad2->mem_mask,
-                    mad2->model ? mad2->model->mem.mmio_base : 0, &mad2->irq_pending);
-    return "keypad IRQ0";
+    return machine_matrix_key(mach, row, col, down) ? "RTE-2HJ MBUS" : "keypad IRQ0";
 }
 
 const char *provenance_timeline_step(ProvenanceTimeline *tl,
@@ -450,15 +444,17 @@ const char *provenance_timeline_step(ProvenanceTimeline *tl,
                 *gates->mo_sms_home_origin_seen = 1;
             }
         }
-        // REPLAYSHOT=1 (testing): render the LCD (ASCII + build/lcd_ks<NN>.pgm)
-        // just before each key so the on-screen state the key acts on is
-        // observable as a filmstrip in one run. Inert unless REPLAYSHOT set.
-        if (tl->shot_enabled) {
+        // Capture before the edge. Concurrent replays can supply separate REPLAY_OUTDIRs.
+        if (tl->shot_dir) {
             printf("REPLAY-LCD: state BEFORE key #%d '%s' @step %ld:\n",
                    tl->i, ev->name, steps);
             mad2_render_ascii(&mad2->display);
-            char pth[64]; snprintf(pth, sizeof pth, "build/lcd_ks%02d.pgm", tl->i);
-            mad2_save_pgm(&mad2->display, pth);
+            char path[1024];
+            int n = snprintf(path, sizeof path, "%s/lcd_ks%02d.pgm", tl->shot_dir, tl->i);
+            if (n < 0 || (size_t)n >= sizeof path || mad2_save_pgm(&mad2->display, path) < 0) {
+                tl->invalid = 1;
+                return "cannot save replay LCD frame";
+            }
         }
         if (ev->roller) {
             if (!roller_phase || !machine_roller_step(mach, roller_phase, ev->roller > 0))
@@ -628,7 +624,7 @@ void provenance_servewatch_transition(uint8_t previous,
 
 int provenance_emit_final_verdicts(const ProvenanceVerdictArgs *a)
 {
-    int exit_status = 0;
+    int exit_status = a->tl && a->tl->invalid ? 2 : 0;
     if (a->chain_enabled) {
         const int replay_complete = !a->tl->invalid &&
             a->tl->n > 0 && a->tl->i == a->tl->n;

@@ -128,6 +128,7 @@ bool rf_facch_dl_quiet_through(const GsmBtsState *bts, const CobbaRadio *radio,
                               int bts_locked, uint64_t through_qs);
 
 /* Service a pending event against the current immutable cursor. */
+void rf_agch_expire(CobbaRfOwner *owner, uint64_t air_qs);
 void cobba_rf_rach_service(CobbaRfOwner *o);
 void cobba_rf_rach_service_observed(CobbaRfOwner *o,
                                    const struct GsmRadioTxIqObserver *observer);

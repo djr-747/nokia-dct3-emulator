@@ -231,9 +231,11 @@ void gsm_mixed_runner_sim_observe(GsmMixedRunnerCtx *ctx)
 /* Read-only persistence evidence for mixed SMS legs.  This observes
  * the exact firmware UPDATE RECORD/BINARY APDU captured by the card;
  * no card or RAM state is modified. */
-if (ctx->chain_enabled &&
-    ctx->mach->mad2.sim.card.update.serial != (*ctx->gsm_mixed_update_floor)) {
-    const unsigned update_serial = ctx->mach->mad2.sim.card.update.serial;
+if (!ctx->chain_enabled)
+    return;
+const SimUpdate *update = machine_sim_update(ctx->mach);
+if (update->serial != (*ctx->gsm_mixed_update_floor)) {
+    const unsigned update_serial = update->serial;
     const int update_ok = (*ctx->gsm_mixed_update_floor) != UINT_MAX &&
         update_serial == (*ctx->gsm_mixed_update_floor) + 1u;
     if (!update_ok) {
@@ -249,7 +251,6 @@ if (ctx->chain_enabled &&
                                  GSM_MIXED_REASON_BAD_ARGUMENT);
         }
     }
-    const SimUpdate *update = &ctx->mach->mad2.sim.card.update;
     const uint16_t fid = update->fid, len = update->len;
     const uint8_t record = update->record, *data = update->data;
     const uint8_t cla = update->header[0], ins = update->header[1];
@@ -542,7 +543,7 @@ if (ctx->chain_enabled &&
                 (*ctx->gsm_mixed_mt_ef_sms_unread) = 0;
                 (*ctx->gsm_mixed_mt_ef_sms_payload) = 0;
                 (*ctx->gsm_mixed_mt_ui_envelope_seen) = 0;
-                (*ctx->gsm_mixed_update_floor) = ctx->mach->mad2.sim.card.update.serial;
+                (*ctx->gsm_mixed_update_floor) = machine_sim_update(ctx->mach)->serial;
                 break;
             case GSM_MIXED_LEG_MO_SMS_1:
                 if (!gsm_mo_sms_adapter_init_config(ctx->gsm_mo_sms,
@@ -576,7 +577,7 @@ if (ctx->chain_enabled &&
                  * notification-exit C. */
                 (*ctx->gsm_mixed_mo_sms_clean_start) =
                     !ctx->gsm_mt_sms->transaction_complete;
-                (*ctx->gsm_mixed_update_floor) = ctx->mach->mad2.sim.card.update.serial;
+                (*ctx->gsm_mixed_update_floor) = machine_sim_update(ctx->mach)->serial;
                 break;
             default:
                 break;

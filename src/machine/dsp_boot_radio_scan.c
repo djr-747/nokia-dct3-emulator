@@ -91,8 +91,6 @@ DspBootRadioAction dsp_boot_radio_rom4_manual_advance(DspBootRadio *radio, uint6
     DspBootRadioAction action = { .rtc = rtc };
     switch (sweep->phase) {
     case ROM4_MANUAL_OPEN:
-        /* The resident measurement index advances independently of the
-         * receiver's completed PLL state. Read the currently selected input. */
         action.op = DSP_BOOT_RADIO_OPEN;
         sweep->power = (DspBootRom4Power){
             .arfcn = (sweep->dcs ? ROM4_DCS_SCAN_FIRST : 1u) +
@@ -132,6 +130,17 @@ DspBootRadioAction dsp_boot_radio_rom4_manual_advance(DspBootRadio *radio, uint6
     case ROM4_MANUAL_IDLE:
         sweep->deadline = 0;
         break;
+    }
+    /* The 1007 sweep visits two GSM 900 channels per frame. Select the
+     * measured carrier before opening the receiver, then return to the
+     * serving carrier between windows so displaced paging still works.
+     * The gain loop continues to consume the normal COBBA sample stream. */
+    if (!sweep->dcs && (action.op == DSP_BOOT_RADIO_OPEN || action.op == DSP_BOOT_RADIO_CLOSE)) {
+        action.effect = (DspRadioRxEffect){
+            .kind = DSP_RADIO_RX_TUNE,
+            .channel = action.op == DSP_BOOT_RADIO_OPEN ? sweep->power.arfcn
+                                                       : radio->rom4_fcch.channel,
+        };
     }
     return action;
 }
@@ -222,6 +231,56 @@ DspBootRadioAction dsp_boot_radio_rom4_post_sweep_advance(DspBootRadio *radio, u
     return action;
 }
 
+void dsp_boot_radio_rom4_clear_channel(DspBootRadio *radio)
+{
+    radio->rom4_sch = (DspBootSch){0};
+    radio->rom4_bcch = (DspBootBcch){0};
+    radio->cbch_arfcn = 0;
+    radio->rom4_rssi = (DspBootServingRssi){0};
+    radio->rom4_rach = (DspBootRach){0};
+    radio->rom4_grant = (CobbaRfNativeChannelConfig){0};
+    radio->rom4_sdcch_request_rtc = 0;
+    radio->rom4_sdcch_tx = (DspBootSdcchTx){0};
+    radio->facch_tx = (DspBootSdcchTx){0};
+    radio->facch_rx = (DspBootFacchRx){0};
+    radio->facch_next = (DspBootSdcchTx){0};
+    radio->rom4_serving_mode = ROM4_SERVING_ACTIVE;
+    radio->rom4_bcch_setup.deadline = 0;
+}
+
+/* A saved-frequency request with an empty carrier bitmap also
+ * measures all 124 channels. A single set bit is a directed probe. */
+static bool rom4_gsm900_sweep(const DspBootSearch *search)
+{
+    return (search->rom4.control == 0x11u &&
+            search->rom4.channels == DSP_BOOT_ROM4_GSM900_CHANNELS) ||
+           (search->rom4.control == 0x10u && !search->rom4.channels);
+}
+
+/* MDI 03 deactivates the receiver without a reply. A full GSM 900
+ * acquisition can also replace BCCH or CCCH directly,
+ * including after location update during a SIM reader change. The
+ * directed follow-up and manual measurement paths have their own
+ * schedules. Do not drop a dedicated channel here. */
+bool dsp_boot_radio_rom4_stop(DspBootRadio *radio, const DspBootSearch *replacement,
+                              uint64_t now, DspBootRadioAction *action)
+{
+    const unsigned logical = radio->rom4_bcch.logical;
+    const bool broadcast = logical == 0x50u || logical == 0x60u;
+    if (replacement && (!broadcast || !rom4_gsm900_sweep(replacement)))
+        return false;
+    if ((!broadcast && (logical || radio->rom4_sch.valid || radio->rom4_bcch.frame_rtc)) ||
+        radio->rom4_manual.phase != ROM4_MANUAL_IDLE || radio->rom4_candidates.phase ||
+        radio->rom4_neighbour_sch.phase || radio->rom4_neighbour_bcch.phase ||
+        radio->rom4_phase == ROM4_SDCCH_RELEASE)
+        return false;
+    if (radio->open)
+        *action = (DspBootRadioAction){ .op = DSP_BOOT_RADIO_CLOSE, .rtc = now };
+    dsp_boot_radio_rom4_clear_channel(radio);
+    dsp_boot_radio_rom4_end_search(radio);
+    return true;
+}
+
 void dsp_boot_radio_rom4_end_search(DspBootRadio *radio)
 {
     /* Retire just the acquisition work. Keep the running frame clock,
@@ -251,9 +310,7 @@ bool dsp_boot_radio_rom4_begin_sweep(DspBootRadio *radio, const DspBootSearch *s
     const bool dcs = control == 0x21u && count == ROM4_DCS_SWEEP_CHANNELS;
     const bool pcs = (control == 0x41u && count == ROM4_PCS_SWEEP_CHANNELS) ||
                      (control == 0x40u && !count);
-    const bool gsm = (control == 0x11u && count == DSP_BOOT_ROM4_GSM900_CHANNELS) ||
-                     (control == 0x10u && !count);
-    if (!dual && !gsm && !dcs && !pcs)
+    if (!dual && !rom4_gsm900_sweep(search) && !dcs && !pcs)
         return false;
     radio->rom4_channels = dcs || pcs ? 0 : DSP_BOOT_ROM4_GSM900_CHANNELS;
     return true;
@@ -615,6 +672,66 @@ bool dsp_boot_rom4_saved_carrier_contract_test(const DspBootSearch *search, uint
     return !!radio.started == !!channel && radio.rom4_fcch.channel == channel &&
            dsp_boot_radio_rom4_probe_active(&radio) == !!channel &&
            dsp_boot_radio_valid(&radio, 4);
+}
+
+bool dsp_boot_rom4_serving_stop_contract_test(void)
+{
+    const DspBootSearch scan = {
+        .rom4 = { .control = 0x11u, .channels = DSP_BOOT_ROM4_GSM900_CHANNELS },
+    };
+    DspBootRadio radio;
+    dsp_boot_radio_init(&radio);
+    dsp_boot_radio_anchor(&radio, 500u);
+    radio.started = radio.open = radio.rom4_sch.valid = 1;
+    radio.rom4_fcch.channel = 1;
+    radio.rom4_bcch = (DspBootBcch){ .logical = 0x80u, .frame_rtc = 6000u };
+    radio.rom4_bcch_setup.enabled = 1;
+    radio.rom4_bcch_setup.deadline = 4000u;
+    DspBootRadioAction action = {0};
+    if (dsp_boot_radio_rom4_stop(&radio, &scan, 1000u, &action) ||
+        dsp_boot_radio_rom4_stop(&radio, NULL, 1000u, &action))
+        return false;  /* No cancellation on the dedicated channel. */
+
+    radio.rom4_bcch.logical = 0x60u;
+    radio.rom4_serving_mode = ROM4_SERVING_RETURN;
+    DspBootSearch direct = { .rom4 = { .control = 0x10u, .channels = 1 } };
+    if (dsp_boot_radio_rom4_stop(&radio, &direct, 1000u, &action) ||
+        !radio.started || !radio.open || !radio.rom4_sch.valid)
+        return false;
+    DspBootRadio restored = radio;
+    const DspBootSearch empty = { .rom4 = { .control = 0x10u } };
+    if (!dsp_boot_radio_rom4_stop(&restored, &empty, 1000u, &action))
+        return false;
+    dsp_boot_radio_start(&restored, 4, &empty, 1000u);
+    if (!restored.started || restored.rom4_channels != DSP_BOOT_ROM4_GSM900_CHANNELS ||
+        dsp_boot_radio_rom4_probe_active(&restored))
+        return false;
+    action = (DspBootRadioAction){0};
+    if (!dsp_boot_radio_rom4_stop(&radio, &scan, 1000u, &action) ||
+        action.op != DSP_BOOT_RADIO_CLOSE || action.rtc != 1000u ||
+        radio.open || radio.started || radio.rom4_sch.valid || radio.rom4_bcch.frame_rtc ||
+        !radio.rom4_bcch_setup.enabled || radio.rom4_bcch_setup.deadline ||
+        !radio.anchored || radio.frame_origin != 500u)
+        return false;
+    dsp_boot_radio_start(&radio, 4, &scan, 1000u);
+    if (!radio.started || radio.rom4_report_flags != 0x10u ||
+        dsp_boot_radio_next(&radio) == UINT64_MAX || !dsp_boot_radio_valid(&radio, 4))
+        return false;
+
+    radio.rom4_bcch = (DspBootBcch){ .logical = 0x50u, .tsc = 5, .frame_rtc = FRAME_RTC };
+    radio.rom4_clock_rtc = FRAME_RTC;
+    radio.rom4_sch = (DspBootSch){ .valid = 1, .bsic = 5 };
+    radio.rom4_fcch.channel = 1;
+    const DspBootChannelConfig page = {
+        .logical = 0x60, .coding = 2, .arfcn = 1, .tsc = 5, .bsic = 5,
+        .selector = 0x13, .frame_delta = GSM_FN_MODULUS,
+    };
+    if (!dsp_boot_radio_rom4_channel_start(&radio, &page, FRAME_RTC) ||
+        !dsp_boot_radio_rom4_idle(&radio) || radio.rom4_rssi.report_rtc <= FRAME_RTC)
+        return false;
+    return dsp_boot_radio_rom4_stop(&radio, NULL, FRAME_RTC + 1u, &action) &&
+           !radio.started && !radio.rom4_sch.valid && !radio.rom4_bcch.logical &&
+           dsp_boot_radio_next(&radio) == UINT64_MAX && dsp_boot_radio_valid(&radio, 4);
 }
 
 bool dsp_boot_rom4_gsm_selection_contract_test(void)

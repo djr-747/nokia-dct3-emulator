@@ -28,8 +28,31 @@ static void test_frame_order(void)
     assert(!gsm_fn_strictly_after(0, UINT32_MAX));
 }
 
+static void test_next_slot_sacch(void)
+{
+    /* Sample the physical slot and its preceding tick for the whole
+     * calendar, including the 104-frame period across hyperframe wrap. */
+    for (unsigned tn = 0; tn < GSM_SLOTS_PER_FRAME; ++tn) {
+        for (unsigned delayed = 0; delayed < 2; ++delayed) {
+            unsigned offset = delayed ? GSM_UL_OFFSET_QS : 0u;
+            for (uint32_t fn = GSM_FN_MODULUS - 52u; fn < GSM_FN_MODULUS + 52u; ++fn) {
+                uint64_t slot = (uint64_t)fn * GSM_QS_PER_FRAME +
+                                tn * GSM_QS_PER_SLOT + offset;
+                for (unsigned at = 0; at <= 1; ++at) {
+                    uint64_t cursor = slot - 1u + at;
+                    unsigned pos = cursor % GSM_QS_PER_FRAME;
+                    uint32_t frame = cursor / GSM_QS_PER_FRAME % GSM_FN_MODULUS;
+                    assert(gsm_tchf_next_sacch_lane(frame, pos, tn, offset) ==
+                           gsm_tchf_sacch_lane((fn + at) % GSM_FN_MODULUS, tn));
+                }
+            }
+        }
+    }
+}
+
 int main(void) {
     test_frame_order();
+    test_next_slot_sacch();
     McuCycles m0 = { 0u };
     assert(mcu_to_air_qs(m0).qs == 0u);
     McuCycles m11 = { 11u };

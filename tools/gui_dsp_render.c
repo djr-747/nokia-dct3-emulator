@@ -68,6 +68,9 @@ void gui_host_render_status(GuiRfMonitor *rf, int x, int y)
     if (host->audio_output == GUI_AUDIO_STEREO) {
         draw_level(rf, right, top, 318, "HEADSET L", host->headphone_peak[0], host->speaker_enabled);
         draw_level(rf, right, bottom, 318, "HEADSET R", host->headphone_peak[1], host->speaker_enabled);
+    } else if (host->audio_output == GUI_AUDIO_VEHICLE) {
+        draw_level(rf, right, top, 318, "HANDSET", host->speaker_peak, host->speaker_enabled);
+        draw_level(rf, right, bottom, 318, "CAR SPEAKER", host->external_peak, host->speaker_enabled);
     } else {
         draw_level(rf, right, top, 318, "SPEAKER", host->speaker_peak, host->speaker_enabled);
         if (host->audio_output == GUI_AUDIO_HANDSET) {

@@ -331,6 +331,33 @@ int sim_command_takes_data(uint8_t ins)
     }
 }
 
+/* GSM 11.11 §10.2.7 and §11.5.1. With fixed dialling enabled, invalidate
+ * IMSI and LOCI once per session. The phone rehabilitates both files.
+ * Use the first command because the host also resets unpowered cards
+ * and a live snapshot must retain the phone's progress. */
+static void start_fixed_dialling(SimCard *c)
+{
+    SimMedia *m = &c->media;
+    const SimFile *adn = sim_find(m, SIM_TELECOM, 0x6F3A);
+    for (unsigned i = 0; i < m->count; ++i) {
+        SimFile *f = &m->files[i];
+        if (f->df != SIM_GSM && f->df != SIM_DCS1800)
+            continue;
+        if (f->invalid || (f->fid != 0x6F07 && f->fid != 0x6F7E))
+            continue;
+        const SimFile *sst = sim_find(m, f->df, 0x6F38);
+        if (!sst || sst->structure != SIM_TRANSPARENT)
+            continue;
+        uint8_t services = m->bytes[sst->offset];
+        if ((services & 0x30) != 0x30)  /* service 3: FDN */
+            continue;
+        if ((services & 0x0C) == 0x0C && adn && !adn->invalid)
+            continue;                  /* service 2: ordinary dialling */
+        f->invalid = 1;
+        ++c->writes;
+    }
+}
+
 static uint16_t execute(SimCard *c, const uint8_t *cmd, size_t n, uint8_t *out,
                         unsigned *len)
 {
@@ -342,11 +369,14 @@ static uint16_t execute(SimCard *c, const uint8_t *cmd, size_t n, uint8_t *out,
      * even if the terminal reads just a prefix. The implicit MF selection
      * at activation is the one exception to a preceding 9Fxx. */
     unsigned available = s->pending_len;
-    if (s->first && ins == 0xC0) {
-        directory_info(&c->media, SIM_MF, s->pending);
-        available = 23;
+    if (s->first) {
+        start_fixed_dialling(c);
+        if (ins == 0xC0) {
+            directory_info(&c->media, SIM_MF, s->pending);
+            available = 23;
+        }
+        s->first = 0;
     }
-    s->first = 0;
     s->pending_len = 0;
     if (cmd[0] != 0xA0)
         return UNKNOWN_CLASS;

@@ -4,6 +4,7 @@
 #include "dsp54_accif.h"
 
 struct Dsp54BridgeCtx;
+int dsp54_bridge_plussa_output_selected(const struct Dsp54BridgeCtx *ctx);
 uint16_t c54x_port_read(void *opaque, uint16_t pa);
 void c54x_port_write(void *opaque, uint16_t pa, uint16_t val);
 void c54x_port_write_with_pc(void *opaque, uint16_t pa, uint16_t val,

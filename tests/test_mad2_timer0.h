@@ -191,7 +191,37 @@ static void test_timer0_wakes(void)
     CHECK_EQ("next equality is beyond one second", g_m.peripherals.next, DCT3_ARM_HZ);
 }
 
+/* The board limit must drive the register pair, wake and diagnostic,
+ * including a resume which spans more than one comparison. */
+static void test_sleep_limit(void)
+{
+    ModelProfile board = *fixture();
+    board.asic.sleep_top = 2047;
+    mad2_init(&g_m, &board);
+    g_m.mem = g_mem;
+    g_m.mem_mask = TEST_RAM_SIZE - 1u;
+    const uint64_t tick = 12288u, wrap = 2048u * tick;
+    CHECK_EQ("configured sleep wake", g_m.sleep_next, wrap + tick);
+    mad2_timers_tick(&g_m, NULL, wrap - 1u);
+    CHECK_EQ("configured top", timer_half(IO_SLEEP_CTR + 2), 2047);
+    CHECK_EQ("configured last count", timer_half(IO_SLEEP_CTR), 2047);
+    mad2_timers_tick(&g_m, NULL, wrap);
+    CHECK_EQ("short wrap", timer_half(IO_SLEEP_CTR), 0);
+    CHECK_EQ("no early FIQ5", timer_byte(IO_FIQ_ACT) & 32u, 0);
+    mad2_timers_tick(&g_m, NULL, wrap + tick);
+    CHECK_EQ("FIQ5 at count one", timer_byte(IO_FIQ_ACT) & 32u, 32u);
+    mad2_write(&g_tm, 0, MMIO_BASE + IO_FIQ_ACT, 1, 32u);
+    CHECK_EQ("clear FIQ5", timer_byte(IO_FIQ_ACT) & 32u, 0);
+    mad2_timers_tick(&g_m, NULL, 7 * wrap + 3 * tick);
+    CHECK_EQ("late count", timer_half(IO_SLEEP_CTR), 3);
+    CHECK_EQ("late FIQ5", timer_byte(IO_FIQ_ACT) & 32u, 32u);
+    CHECK_EQ("next boundary", g_m.sleep_next, 8 * wrap + tick);
+    CHECK_EQ("reported wakes", mad2_sleep_events(&board, g_m.rtc_mono), 7);
+    fixture();
+}
+
 static void test_mad2_timer0(void) {
+    test_sleep_limit();
     test_timer0_wakes();
     test_counter_port();
     /* Even at time zero a pending store restored from a snapshot

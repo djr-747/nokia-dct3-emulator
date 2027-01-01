@@ -3,11 +3,12 @@
 #include "gsm/radio/gsm_radio_tch_audio.h"
 #include "gsm/radio/radio_owner.h"
 #include "machine/dsp_domain.h"
+#include "host/tch_audio_fixture.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-enum { PEER_SNAPSHOT_VERSION = 3 };
+enum { PEER_SNAPSHOT_VERSION = 4 };
 
 typedef struct PeerSnapshot {
     uint32_t version;
@@ -115,7 +116,20 @@ static int script_valid(const GsmLivePeerScript *script,
     return 1;
 }
 
-static int validate(const void *data, uint32_t size, void *context)
+/* Preserve fixture matching. On a dual-reader machine, an accepted
+ * location update can also have addressed the card active in the image.
+ * An explicit host paging override takes precedence in both cases. */
+static bool subscriber_matches(const GsmLivePeer *saved, const GsmLivePeer *live,
+                               const char *active_imsi)
+{
+    if (!strncmp(saved->imsi, live->imsi, sizeof saved->imsi))
+        return true;
+    char target[sizeof saved->imsi];
+    return active_imsi && tch_audio_fixture_live_peer_imsi(active_imsi, target, sizeof target) &&
+           !strncmp(saved->imsi, target, sizeof saved->imsi);
+}
+
+static int validate(const void *data, uint32_t size, void *context, const char *active_imsi)
 {
     const GsmLivePeerSnapshotTarget *target = context;
     const GsmLivePeer *live = target->peer;
@@ -125,7 +139,7 @@ static int validate(const void *data, uint32_t size, void *context)
         !saved->initialized || !saved->audio_bound ||
         saved->fish_frame_count != live->fish_frame_count ||
         image->audio_fixture != fixture_digest(live) ||
-        strncmp(saved->imsi, live->imsi, sizeof saved->imsi) ||
+        !subscriber_matches(saved, live, active_imsi) ||
         strncmp(saved->smsc, live->smsc, sizeof saved->smsc) ||
         saved->mo_call_alert_dwell_frames != live->mo_call_alert_dwell_frames ||
         (unsigned)saved->state > GSM_LIVE_PEER_FAILED ||

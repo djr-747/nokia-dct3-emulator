@@ -319,6 +319,12 @@ int mbus_service_read(MbusServicePeer *peer, MbusState *st, uint64_t now)
 bool mbus_service_write(const MbusServicePeer *peer, MbusState *st, uint64_t now,
                         uint8_t *fiq_pending, uint8_t byte)
 {
+#ifdef DCT3_NME3
+    // The radio needs the idle gap after a handset reply even once the
+    // last byte has left RX. A service request shares that same wire.
+    if (st->handset.count || st->handset.used || now < st->handset.next)
+        return false;
+#endif
     // A queued handset byte can predate the next host poll. Never send
     // past it, even when the UART already advertises RX enable.
     if (st->tx_pending || st->tx_out_head != st->tx_out_tail || mbus_tx_enabled(st) ||

@@ -28,26 +28,24 @@ legacy mixed coordinator and the MO network-clear policy enabled.
 ```sh
 capture=$(rtk proxy mktemp -d "$PWD/build/5110-four-leg.XXXXXX")
 rtk proxy tools/safe_run.sh --kind run --runtime 30m -- \
-    env PATH="$PATH" python3 tools/guards/check_5110_four_leg.py --out "$capture"
+    env PATH="$PATH" TMPDIR="$capture" python3 tools/guards/check_5110_four_leg.py --out "$capture"
 ```
 
 The replay completes both calls and both SMS legs, reports
 `FINAL VERDICT=PASS transitions=4 replay=37/37`, and finishes
 `REGISTERED` with zero resets on each connector setting. With the BLS-2
-pack, both routes span source generations 1189 through 2060 and radio
-frames 5148 through 8929.
+pack, both routes span source generations 1471 through 2330 and radio
+frames 6370 through 10099. With no microphone input, both yield 14
+decoded uplink frames on the incoming call and three on the outgoing
+call. The combined codec hash is `96786252` with zero bit, tail or CRC
+errors. Separate earpiece checks compare the received speech in each
+direction with a reference recording.
 
-| Connector setting | Non-silent uplink frames | Codec hash | Errors |
-| --- | --- | --- | --- |
-| Empty, launcher default | 18 | `54754D39` | `0/0/0` |
-| HFU-1 analog handsfree | 18 | `769AEBD3` | `0/0/0` |
-
-The original 17-frame prefixes end at FN 8908 with hashes `3562B5BC`
-and `96786252` respectively. The receiver now follows the air exchange
-through release. It decodes the speech block spanning FN 8922–8929,
-which overlaps Channel Release at FN 8925 and ends before the phone
-sends DISC at FN 8931. Both call directions also have independent
-earpiece PCM guards. See the NSE-1 connector and survey.
+In this run the first SACCH burst on timeslot 1 falls in frame 6369.
+The DSP starts writing it near the end of frame 6368. The collector
+uses the next assigned slot to distinguish it from a second FACCH
+message. This keeps the two halves of the first FACCH message in
+frames 6365–6368 and 6370–6373.
 
 ## Ten-leg stress fixtures
 

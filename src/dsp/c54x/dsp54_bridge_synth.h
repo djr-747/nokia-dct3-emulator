@@ -37,6 +37,8 @@ void dsp54_rf_synth_require_receiver(struct Dsp54BridgeCtx *ctx,
                                     const char *boundary);
 void dsp54_rf_synth_trace_resolution(const struct Dsp54BridgeCtx *ctx,
                                       struct Dsp54SynthTraceEvent *event);
+void dsp54_rf_synth_plussa_deliver(struct Dsp54BridgeCtx *ctx, uint16_t target,
+                                   uint16_t lo, uint16_t hi);
 int dsp54_rf_synth_port_write(struct Dsp54BridgeCtx *ctx,
                               uint16_t pa, uint16_t value);
 int dsp54_rf_synth_timed_output_apply(struct Dsp54BridgeCtx *ctx,

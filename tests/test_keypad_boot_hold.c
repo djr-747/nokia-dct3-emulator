@@ -169,6 +169,28 @@ int main(void) {
     st.row_sig = 0;
     CHECK("plain matrix with all rows low", kbd_cols(&st) == 0x1B);
 
+    /* The GM8B radio has one active-high switch. Its other keys
+     * belong to a remote handset, independent of the row strobes. */
+    cfg.scan = KEYPAD_SCAN_DIRECT_HIGH;
+    cfg.power_special_cols = 1;
+    keypad_init(&st, &cfg);
+    CHECK("GM8B switch released on boot", !st.boot_power_hold && kbd_cols(&st) == 0x1E);
+    st.row_dir = 0x0F;
+    st.norm_cols[0] = 0x1F;
+    st.special_cols = 1;
+    CHECK("GM8B pressed", kbd_cols(&st) == 0x1F);
+    st.special_cols = 0;
+    CHECK("GM8B released, rows driven", kbd_cols(&st) == 0x1E);
+    st.direct_low = 2;
+    CHECK("GM8B DTR", kbd_cols(&st) == 0x1C);
+    st.direct_low = 4;
+    CHECK("GM8B RTS", kbd_cols(&st) == 0x1A);
+    st.direct_low = 6;
+    st.special_cols = 1;
+    CHECK("GM8B DTR + RTS + power", kbd_cols(&st) == 0x19);
+    keypad_init(&st, &cfg);
+    CHECK("GM8B unplugged after reset", kbd_cols(&st) == 0x1E);
+
     if (g_fail) {
         printf("FAIL keypad-boot-hold: %d/%d\n", g_fail, g_pass + g_fail);
         return 1;

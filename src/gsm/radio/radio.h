@@ -110,6 +110,7 @@ struct CobbaRadio {
     uint8_t rf_offchannel_noise;
     /* Independent scheduled CCCH remains on air before receiver lock. */
     uint8_t independent_ccch;
+    uint8_t shared_burst_gain; /* Scheduled tones pass through the burst ADC. */
     CobbaRfTxScheduler scheduler;
     CobbaRfTxTargetState target;
     CobbaRfTxAirEvent air[COBBA_RF_TX_AIR_EVENTS];

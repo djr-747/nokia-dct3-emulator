@@ -387,6 +387,27 @@ static bool keyseq_entry(const char *p, BootTraceKeyEvent *event)
     if (!strncmp(p, "pwr@", 4)) {
         key.power = true;
         p += 4;
+#ifdef DCT3_NME3
+    } else if (!strncmp(p, "ignition-on@", 12)) {
+        key.action = BOOT_IGNITION_ON;
+        p += 12;
+    } else if (!strncmp(p, "ignition-off@", 13)) {
+        key.action = BOOT_IGNITION_OFF;
+        p += 13;
+    } else if (!strncmp(p, "dimmer-", 7)) {
+        uint64_t duty;
+        p += 7;
+        if (!keyseq_number(&p, &duty) || duty > 100 || *p++ != '@')
+            return false;
+        key.action = BOOT_DIMMER;
+        key.duty = (uint8_t)duty;
+    } else if (!strncmp(p, "lift@", 5)) {
+        key.action = BOOT_CRADLE_LIFT;
+        p += 5;
+    } else if (!strncmp(p, "replace@", 8)) {
+        key.action = BOOT_CRADLE_REPLACE;
+        p += 8;
+#endif
     } else if (!strncmp(p, "roll-up@", 8)) {
         key.action = BOOT_ROLL_UP;
         p += 8;
@@ -756,6 +777,7 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("GSM_CALL_P1_AFTER", gsm_call_p1_after),
     CFG_ROW("GSM_CALL_P1_COUNT", gsm_call_p1_count),
     CFG_ROW("GSM_CALL_P1_REARM_IDLE_STEPS", gsm_call_p1_rearm_idle_steps),
+    CFG_ROW("GSM_FAX_OUT", gsm_fax_out),
     CFG_ROW("GSM_HEARTBEAT_STEPS", gsm_heartbeat_steps),
     CFG_ROW("GSM_LINK", gsm_link),
     CFG_ROW("GSM_LINK_CA", gsm_link_ca),
@@ -809,6 +831,10 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("FBUSPORT", fbusport),
     CFG_ROW("FBUSPTY", fbuspty),
     CFG_ROW("FBUSBRIDGE", fbusbridge),
+#ifdef DCT3_NME3
+    CFG_ROW("MODEMPORT", modem_port),
+    CFG_ROW("MODEMPTY", modem_pty),
+#endif
     CFG_ROW("IRDAPORT", irdaport),
     CFG_ROW("IRDAPTY", irdapty),
     CFG_ROW("MBUSAT", mbusat),
@@ -865,6 +891,14 @@ static const BootTraceConfigEntry boot_trace_config_entries[] = {
     CFG_ROW("SENDLOG_BYTES", sendlog_bytes),
     CFG_ROW("SENDLOG_MAX", sendlog_max),
     CFG_ROW("SENDLOG_PC", sendlog_pc),
+#ifdef DCT3_NME3
+    CFG_ROW("HS_SIM_IN", hs_sim_in),
+    CFG_ROW("HS_SIM_OUT", hs_sim_out),
+    CFG_ROW("HS_SIM_PROFILE", hs_sim_profile),
+    CFG_ROW("HS_SIMPINON", hs_simpinon),
+    CFG_ROW("HS_SIMPIN", hs_simpin),
+    CFG_ROW("HS_SIMPUK", hs_simpuk),
+#endif
     CFG_ROW("SIM_EVENTS", sim_events),
     CFG_ROW("SIM_IN", sim_in),
     CFG_ROW("SIM_OUT", sim_out),

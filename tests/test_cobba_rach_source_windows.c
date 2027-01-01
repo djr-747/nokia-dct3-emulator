@@ -4,6 +4,8 @@
 
 #include <assert.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include "gsm/radio/clocks.h"
 #include <string.h>
 
 extern int rf_bts_page_sample(GsmBtsState *bts, CobbaRadio *radio,
@@ -139,6 +141,39 @@ static void native_daram_write(CobbaRfState *state, uint16_t current[8],
     cobba_rf_tx_lanes_data_write(&state->bts, &state->radio,
                                  &state->observer, addr, current[index], value);
     current[index] = value;
+}
+
+/* Advance an isolated copy of a real air grant. The live fixture still
+ * needs the original assignment for its duplicate and teardown checks. */
+void test_cobba_rach_grant_lifetime(const CobbaRfState *source, int established)
+{
+    CobbaRfState *rf = malloc(sizeof *rf);
+    assert(rf);
+    *rf = *source;
+    CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
+    const GsmBtsRxAssignment grant = rf->radio.rx_assignment;
+    assert(grant.valid && grant.air_delivered && grant.source_seq && grant.transaction_seq);
+    assert(!!grant.native_config_epoch == established);
+    const uint64_t deadline = ((uint64_t)grant.block_fn + 650u) * GSM_QS_PER_FRAME;
+    assert(rf->bts.clock.qs + rf->bts_phase_qs < deadline);
+    const uint64_t edge = (deadline - rf->bts_phase_qs) * GSM_QS_PER_MCU_CYCLE;
+    cobba_rf_master_cycle(&owner, edge - 1);
+    assert(rf->radio.rx_assignment.valid && rf->bts.assignment_generation == grant.generation);
+    cobba_rf_master_cycle(&owner, edge);
+    assert(!!rf->radio.rx_assignment.valid == established);
+    assert((rf->bts.assignment_generation == grant.generation) == established);
+    if (!established)
+        assert(!rf->radio.capture_valid && !rf->radio.capture_active);
+    const uint32_t after = rf->bts.assignment_generation;
+    cobba_rf_master_cycle(&owner, edge + 7u * GSM_MCU_CYCLES_PER_FRAME);
+    assert(rf->bts.assignment_generation == after);
+    /* Direct receiver fixtures can carry the same provenance fields
+     * without sending a grant. No network timer is running in that case. */
+    *rf = *source;
+    rf->radio.rx_assignment.air_delivered = 0;
+    cobba_rf_master_cycle(&owner, edge);
+    assert(rf->radio.rx_assignment.valid && rf->bts.assignment_generation == grant.generation);
+    free(rf);
 }
 
 uint32_t test_cobba_rach_assert_sabm_link(CobbaRfState *state,

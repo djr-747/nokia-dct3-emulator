@@ -32,6 +32,19 @@ bool boot_trace_bind_cell(BootTraceRun *run)
 {
     if (!boot_trace_has_native_dsp(run))
         return true;
+    /* The phone has restarted, but its RF environment has not. Earlier
+     * changes have already left the event queue. Apply them in order to
+     * the fresh carrier list without rewinding the script or the radio. */
+    if (run->h.mach.mad2.reset_ctrl == MAD2_RESET_SOFTWARE) {
+        CobbaRfOwner owner = cobba_rf_owner_from_state(&run->h.mach.cobba_rf);
+        for (size_t i = 0; i < run->rf_cell_dbm_next; ++i) {
+            const BootTraceRfCellDbmChange *change = &run->rf_cell_dbm_changes[i];
+            if (!cobba_rf_cell_dbm_set(&owner, change->arfcn, change->dbm)) {
+                provenance_err("[rf] missing carrier %u after restart\n", (unsigned)change->arfcn);
+                return false;
+            }
+        }
+    }
     gsm_mm_build_information(run->h.mach.cobba_rf.bts.registration_time_info,
                              &run->cell.time);
     if (!run->cell.cipher)
@@ -268,26 +281,52 @@ void boot_trace_link_drain(BootTraceRun *run)
 }
 #endif
 
+static bool boot_trace_init_local_peer(BootTraceRun *run, const char *phase)
+{
+    if (!gsm_live_peer_configure_machine(
+            &run->gsm_live_peer_cfg, &run->gsm_live_peer_ports, &run->h.mach,
+            run->gsm_live_peer_imsi, sizeof run->gsm_live_peer_imsi,
+            run->gsm_live_peer_smsc, sizeof run->gsm_live_peer_smsc)) {
+        provenance_err("[gsm-live-peer] host fixture/port setup failed\n");
+        return false;
+    }
+    run->gsm_live_peer_initialized =
+        gsm_live_peer_init(&run->gsm_live_peer, &run->gsm_live_peer_cfg);
+    if (!run->gsm_live_peer_initialized) {
+        provenance_err("[gsm-live-peer] %s rejected: %s\n", phase,
+                       gsm_live_peer_reason_name(run->gsm_live_peer.reason));
+        return false;
+    }
+    return true;
+}
+
+/* The new BTS starts its event counters from zero. Retire sequence
+ * floors and bearer state together, before it publishes its first event.
+ * Keep the script cursor and selected audio source across the reset. */
+bool boot_trace_peer_restart(BootTraceRun *run)
+{
+    if (!run->gsm_live_peer_initialized) return true;
+#ifndef DCT3_RELEASE
+    /* A running link worker owns its endpoint and its queues. */
+    if (run->link_worker_up)
+        return gsm_live_peer_rebind_audio(&run->gsm_live_peer);
+#endif
+    const GsmLivePeerAudioMode mode = run->gsm_live_peer.audio_mode;
+    const GsmLiveServices ss = run->gsm_live_peer.ss;
+    if (!boot_trace_init_local_peer(run, "machine restart") ||
+        !gsm_live_peer_set_audio_mode(&run->gsm_live_peer, mode))
+        return false;
+    run->gsm_live_peer.ss = ss;
+    boot_trace_live_peer_bind_owner(run, false);
+    return true;
+}
+
 bool boot_trace_peer_connect(BootTraceRun *run, CosimConsole *console,
                              bool restored, const char *phase)
 {
     if (!run->gsm_live_peer_enabled) return true;
-    if (!restored) {
-        if (!gsm_live_peer_configure_machine(
-                &run->gsm_live_peer_cfg, &run->gsm_live_peer_ports, &run->h.mach,
-                run->gsm_live_peer_imsi, sizeof run->gsm_live_peer_imsi,
-                run->gsm_live_peer_smsc, sizeof run->gsm_live_peer_smsc)) {
-            provenance_err("[gsm-live-peer] host fixture/port setup failed\n");
-            return false;
-        }
-        run->gsm_live_peer_initialized =
-            gsm_live_peer_init(&run->gsm_live_peer, &run->gsm_live_peer_cfg);
-        if (!run->gsm_live_peer_initialized) {
-            provenance_err("[gsm-live-peer] %s rejected: %s\n", phase,
-                           gsm_live_peer_reason_name(run->gsm_live_peer.reason));
-            return false;
-        }
-    }
+    if (!restored && !boot_trace_init_local_peer(run, phase))
+        return false;
     cosim_console_bind_live_peer(console, &run->gsm_live_peer);
 #ifndef DCT3_RELEASE
     if (!restored) boot_trace_link_init(run);

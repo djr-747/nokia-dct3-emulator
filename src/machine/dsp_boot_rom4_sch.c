@@ -508,8 +508,12 @@ void dsp_boot_rom4_neighbour_sch_samples(DspBootRadio *radio, const uint16_t *sa
 bool dsp_boot_rom4_neighbour_sch_valid(const DspBootRadio *radio, unsigned version)
 {
     const DspBootRom4NeighbourSch *sch = &radio->rom4_neighbour_sch;
-    if (!sch->phase)
+    if (!sch->phase && !sch->valid)
         return !sch->deadline;
+    if (!sch->phase)
+        return version == 4 && !sch->deadline && sch->valid == 1 &&
+               sch->arfcn && sch->arfcn <= DSP_BOOT_ROM4_GSM900_CHANNELS &&
+               sch->frame_rtc > RX_OPEN_LEAD && sch->frame < GSM_FN_MODULUS;
     return version == 4 && dsp_boot_radio_rom4_idle(radio) &&
            sch->phase <= ROM4_NEIGHBOUR_SCH_REPORT &&
            (!!sch->deadline == (sch->phase != ROM4_NEIGHBOUR_SCH_REPORT)) &&
@@ -539,6 +543,9 @@ bool dsp_boot_rom4_neighbour_sch_report(const DspBootRadio *radio, uint8_t repor
 
 void dsp_boot_rom4_neighbour_sch_posted(DspBootRadio *radio)
 {
-    radio->rom4_neighbour_sch = (DspBootRom4NeighbourSch){0};
+    /* Posting completes the request. A successful synchronisation still
+     * identifies the neighbour when the MCU subsequently selects its BCCH.
+     * The next search replaces this entire measurement. */
+    radio->rom4_neighbour_sch.phase = 0;
 }
 #endif

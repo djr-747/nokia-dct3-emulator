@@ -13,14 +13,16 @@ void keypad_init(KeypadState *st, const KeypadConfig *cfg) {
     st->row_sig = 0;
     st->row_dir = 0;
     // Live special state starts released; the cold-boot PWR hold is a separate
-    // flag (real HW: nothing pressed reads 0x1F, never 0x1D). Seeding
+    // flag (active-low boards idle at 0x1F). Seeding
     // special_cols with the mask stuck power ON for every native session.
     st->special_cols = 0;
     st->power_mask = cfg->power_special_cols;
+    st->direct_low = 0;
     // Serial boards latch PWRONX in CCONT. The switch can already be
     // up when the firmware scans it. Only a live press should pull its
     // column low, even if the user has yet to touch the matrix.
-    st->boot_power_hold = cfg->scan != KEYPAD_SCAN_SERIAL && cfg->power_special_cols != 0;
+    st->boot_power_hold = cfg->scan != KEYPAD_SCAN_SERIAL &&
+                          cfg->scan != KEYPAD_SCAN_DIRECT_HIGH && cfg->power_special_cols != 0;
     for (int r = 0; r < 8; ++r) st->norm_cols[r] = 0;
     st->src2b = 0;
     for (int r = 0; r < 8; ++r) st->prev_norm_cols[r] = 0;
@@ -52,6 +54,8 @@ static int dedicated_pass(const KeypadState *st) {
 
 uint8_t kbd_cols(const KeypadState *st) {
     int scan = st->scan;
+    if (scan == KEYPAD_SCAN_DIRECT_HIGH)
+        return (uint8_t)((0x1F & ~st->power_mask & ~st->direct_low) | (st->special_cols & st->power_mask));
     if (dedicated_pass(st)) {
         // A floating scan reads the live switch. CCONT has already
         // latched the start. Only the driven E0/E1 passes also sample

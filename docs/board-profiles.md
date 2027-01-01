@@ -89,7 +89,8 @@ must keep all the bytes on the chip, including unused addresses.
 The board catalogue compares 40 program records in the Volume 02
 serial store register with the assembly parts lists. Seven products
 have an order number in that register. The remaining three use the
-previous capacities while the physical fitting is unresolved.
+previous capacities while the physical fitting is unresolved. The
+6090 entry uses the GM8B parts lists and the whole D601 chip image.
 
 | Handset | Parts list | MCU range | Emulated chip | Service catalogue e32747ed |
 | --- | --- | --- | --- | --- |
@@ -97,6 +98,7 @@ previous capacities while the physical fitting is unresolved.
 | 5130 | Unresolved | 2 KiB | 2 KiB | 2 KiB |
 | 5110i | Unresolved | 8 KiB | 4 KiB | 4 KiB |
 | 5190 | D230 4342264 | 8 KiB | 8 KiB | 4 KiB |
+| 6090 | D601 4342264 | Unverified | 8 KiB | Unverified |
 | 6110, 6130 | D230 4342264 | 8 KiB | 8 KiB | 8 KiB |
 | 6190 | Unresolved | 8 KiB | 8 KiB | 8 KiB |
 | 3210 | D303 4340357 | 16 KiB | 16 KiB | 16 KiB |
@@ -147,7 +149,8 @@ use 16-byte pages for the 5130 and 32-byte pages for the 5110i and
 6190. Their protection wiring and that of the 6130 remain unassigned.
 The two GM8B lists give D601, order 4342264. Both CPU drawings use
 IO0 for data, IO2 for the clock and IO3 for write protection.
-This catalogue entry supplies no 6090 firmware or loader settings.
+The [native 6090 profile](6090.md) uses an 8 KiB AT24C64N with
+32-byte pages. D601 holds the reader priority and vehicle settings.
 
 On [GF7](https://archive.org/download/nokia-535314/ch2a3.pdf#page=3),
 R302 holds write control low when IO4 is an input. The ST comparison
@@ -184,20 +187,31 @@ The test counts each programming cycle, including repeated uses of
 the same page. It does not measure physical programming speed.
 
 Run `tests/board_boot.py --serial` with a native tracer and the stock
-images to check cold starts. Each of the ten chip files was read back
+images to check cold starts. Each of the ten handheld chip files was read back
 unchanged in a fresh process and booted successfully with automatic
 provisioning disabled. On NSM-1 v5.23 the firmware made 1,274 busy
 polls. It registered 177,092 CPU steps later than in the original
 comparison. Both monitor settings delivered the location update on
 the same radio frame and produced the same acknowledgement.
 
-`python3 tests/mbus_boot.py --serial` checks startup on the same ten
-products over local pseudo-terminals. Each handset must acknowledge
+The serial cold-start test also covers the 6090 NME-3 5.13 A. The
+radio completed 85 page writes and registered on the local network.
+A fresh process read the 8 KiB D601 image back byte for byte and the
+radio registered again.
+
+`python3 tests/mbus_boot.py --serial` checks startup on all eleven serial
+EEPROM products over local pseudo-terminals. Each radio must acknowledge
 both requests and return distinct replies. The monitor also checks
 the page masks, the write interval and the integrity of the combined
 MBUS and EEPROM trace. These two service requests do not ask the
 handset to write settings. The firmware can still update the chip
 as part of normal startup.
+
+On the 6090 NME-3 5.13 A, the radio numbers service replies (address
+`10h`) and RTE-2HJ handset commands (address `34h`) in a single
+sequence. Each acknowledgement echoes the sender’s number.
+The service port waits for the idle interval after the last handset byte.
+Both status reads completed with the handset attached and configured.
 
 ### Music board and saved settings
 
@@ -871,8 +885,8 @@ C54x backend and completed with zero resets.
   `8210-b017` for RM7L layout 16 or `8210-b020` for layout 21. The board
   catalogue in `src/models/board_catalogue.h` lists the applicable models,
   assembly and order numbers, issue and DSP mask. Records with unresolved
-  masks or product assignments do not select a board. The 6090 entry has
-  no emulated handset.
+  masks or product assignments do not select a board. The standard native
+  GUI selects the GM8B radio with `./run 6090 gui`.
 * A raw full backup must fit the board. For example, use
   `./run fubu boot FW=backup.fls BOARD=8210-r6-intel COSIM=1`. An explicit
   receiving board permits an erased image or firmware from another

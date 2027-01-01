@@ -109,6 +109,11 @@ static inline Dsp54RfRachTxOrigin dsp54_rf_rach_tx_origin(
     return origin;
 }
 
+enum {
+    DSP54_PLUSSA_P04_MEASURE = 0x09ECu,
+    DSP54_PLUSSA_P04_RETURN = 0x0FB4u
+};
+
 static inline int dsp54_rf_p04_rom4_observed(uint16_t value)
 {
     switch (value) {
@@ -121,6 +126,8 @@ static inline int dsp54_rf_p04_rom4_observed(uint16_t value)
     case 0x08D4u:
     case 0x0924u:
     case 0x0974u:
+    case DSP54_PLUSSA_P04_MEASURE:
+    case DSP54_PLUSSA_P04_RETURN:
     case 0x3A98u:
         return 1;
     default:
@@ -203,6 +210,23 @@ dsp54_rf_p04_result_for_topology(Dsp54RfProtocol protocol, uint16_t value,
         break;
     }
     return result;
+}
+
+/* Once locked, the TS0 bank on PLUSSA starts on the serving frame.
+ * Retaining the eight-quarter-symbol acquisition prefix here makes
+ * ROM4 see the same late training sequence at every paging interval.
+ * It then lengthens its frame repeatedly even on an ideal clock.
+ * The assigned slot still uses its own lead, including on odd slots. */
+static inline GsmRadioCaptureGeometry
+dsp54_rf_p04_geometry(Dsp54RfProtocol protocol, uint16_t value,
+                      Dsp54RfTopology topology, int locked)
+{
+    GsmRadioCaptureGeometry geometry =
+        dsp54_rf_p04_result_for_topology(protocol, value, topology).capture_geometry;
+    if (locked && protocol == DSP54_RF_PROTOCOL_ROM4 &&
+        topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU)
+        geometry.ordinary_lead_qs = 0u;
+    return geometry;
 }
 
 static inline Dsp54RfP04Result

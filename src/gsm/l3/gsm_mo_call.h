@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "gsm/l3/gsm_call_timeout.h"
+#include "gsm/l3/gsm_ss.h"
 
 /* LAPDm blocks exchanged by the native SAPI-0 endpoint. */
 #define GSM_MO_CALL_FRAME_BYTES 23u
@@ -36,6 +37,7 @@ typedef enum {
     GSM_MO_CALL_WAIT_DISC,
     GSM_MO_CALL_WAIT_UA_DELIVERY,
     GSM_MO_CALL_RELEASED,
+    GSM_MO_CALL_WAIT_SS_ACK,
     GSM_MO_CALL_FAILED
 } GsmMoCallState;
 
@@ -110,6 +112,12 @@ typedef enum {
 } GsmMoCallTargetAction;
 
 typedef struct {
+    GsmSsResult reply;
+    uint8_t sent;
+    uint8_t last[GSM_MO_CALL_FRAME_BYTES];
+} GsmMoSs;
+
+typedef struct {
     GsmMoCallState before;
     GsmMoCallState after;
     unsigned source_sequence;
@@ -134,6 +142,7 @@ typedef struct {
     uint8_t setup_segment_len;
     uint8_t setup_segment[GSM_MO_CALL_LAPDM_INFO_BYTES];
     uint8_t outbound[GSM_MO_CALL_FRAME_BYTES];
+    GsmMoSs ss;
 } GsmMoCallResult;
 
 typedef struct {
@@ -158,6 +167,8 @@ typedef struct {
      * automatically; AUTO_KEEP leaves this clear (legacy behavior). */
     uint8_t answer_hold;
     uint8_t emergency;
+    uint8_t ss_enabled;
+    GsmMoSs ss;
     uint8_t cc_ti_pd_valid;
     uint8_t cc_mobile_ti_pd;
     uint8_t cipher_algorithm;
@@ -179,7 +190,8 @@ typedef struct {
 typedef enum {
     GSM_MO_SERVICE_INVALID = 0,
     GSM_MO_SERVICE_ORDINARY = 1,
-    GSM_MO_SERVICE_EMERGENCY = 2
+    GSM_MO_SERVICE_EMERGENCY = 2,
+    GSM_MO_SERVICE_SS = 8
 } GsmMoService;
 
 GsmMoService gsm_mo_call_service_request(const uint8_t *frame);

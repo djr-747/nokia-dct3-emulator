@@ -6,22 +6,46 @@ static int failures;
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
     failures++; } } while (0)
 
+static void test_serving_window(void)
+{
+    const Dsp54RfTopology plussa = DSP54_RF_TOPOLOGY_PLUSSA_CRFU;
+    const Dsp54RfProtocol rom4 = DSP54_RF_PROTOCOL_ROM4;
+    GsmRadioCaptureGeometry g = dsp54_rf_p04_geometry(rom4, 0x0299u, plussa, 0);
+    CHECK(g.ordinary_lead_qs == 8u && g.assigned_lead_qs == 8u);
+    g = dsp54_rf_p04_geometry(rom4, 0x0299u, plussa, 1);
+    CHECK(g.ordinary_lead_qs == 0u && g.assigned_lead_qs == 8u);
+    g = dsp54_rf_p04_geometry(rom4, 0x0FB4u, plussa, 1);
+    CHECK(g.ordinary_lead_qs == 0u && g.assigned_lead_qs == 8u);
+    g = dsp54_rf_p04_geometry(rom4, 0x0299u, DSP54_RF_TOPOLOGY_HAGAR, 1);
+    CHECK(g.ordinary_lead_qs == 64u && g.assigned_lead_qs == 64u);
+}
+
 static void test_p03_compare_completion(void)
 {
+    const Dsp54RfTopology plussa = DSP54_RF_TOPOLOGY_PLUSSA_CRFU;
+    /* A programmed capture may span the frame boundary with either
+     * gate level. P03 falling consumes P04 before the next terminal. */
+    CHECK(ctsi_p03_compare_completion(0x0154u, 0x0ED8u, 1, 0x0834u, plussa) == 0x0154u);
+    CHECK(ctsi_p03_compare_completion(0x0155u, 0x0ED8u, 1, 0x0299u, plussa) == 0x0155u);
+    CHECK(ctsi_p03_compare_completion(0x0155u, 0x0ED8u, 1, 0x3A98u, plussa) == 0x0155u);
+    CHECK(ctsi_p03_compare_completion(0x0154u, 0x0ED8u, 1, 0u, plussa) == 0x0054u);
+    CHECK(ctsi_p03_compare_completion(0x0105u, 0x0ED8u, 0, 0x0299u, plussa) == 0x0005u);
+    CHECK(ctsi_p03_compare_completion(0x0154u, 0x0ED8u, 1, 0x0834u,
+                                      DSP54_RF_TOPOLOGY_SUMMA_CRFU3) == 0x0054u);
     CHECK(ctsi_p03_compare_completion(
-              0xA5A4u, 0x0ED8u, 0) == 0xA5A4u);
+              0xA5A4u, 0x0ED8u, 0, 0u, DSP54_RF_TOPOLOGY_PLUSSA_CRFU) == 0xA5A4u);
     CHECK(ctsi_p03_compare_completion(
-              0xA5A5u, 0x0ED8u, 0) == 0xA4A5u);
+              0xA5A5u, 0x0ED8u, 0, 0u, DSP54_RF_TOPOLOGY_PLUSSA_CRFU) == 0xA4A5u);
     CHECK(ctsi_p03_compare_completion(
-              0xA5A5u, 0x0BB8u, 1) == 0xA5A5u);
+              0xA5A5u, 0x0BB8u, 1, 0u, DSP54_RF_TOPOLOGY_PLUSSA_CRFU) == 0xA5A5u);
     CHECK(ctsi_p03_compare_completion(
-              0xA5A5u, 0x0ED8u, 1) == 0xA4A5u);
+              0xA5A5u, 0x0ED8u, 1, 0u, DSP54_RF_TOPOLOGY_PLUSSA_CRFU) == 0xA4A5u);
     CHECK(ctsi_p03_compare_completion(
-              0xA5A4u, 0x0ED8u, 1) == 0xA4A4u);
+              0xA5A4u, 0x0ED8u, 1, 0u, DSP54_RF_TOPOLOGY_PLUSSA_CRFU) == 0xA4A4u);
     CHECK(ctsi_p03_compare_completion(
-              0xA5A5u, 0x3A98u, 0) == 0xA5A5u);
+              0xA5A5u, 0x3A98u, 0, 0u, DSP54_RF_TOPOLOGY_PLUSSA_CRFU) == 0xA5A5u);
     CHECK(ctsi_p03_compare_completion(
-              0xA5A5u, 0x3A98u, 1) == 0xA5A5u);
+              0xA5A5u, 0x3A98u, 1, 0u, DSP54_RF_TOPOLOGY_PLUSSA_CRFU) == 0xA5A5u);
 }
 
 /* Pre-epoch hunt producer allowance: the independent 32-qs producer may run
@@ -281,7 +305,7 @@ static void test_p03_and_dbus_do_not_move_p0f_counter(void)
     /* The P03 receive-gate completion and an unrelated DBUS/HPI word write
      * are independent of P0E/P0F ownership. */
     CHECK(ctsi_p03_compare_completion(
-              0x0105u, 0x0ED8u, 1) == 0x0005u);
+              0x0105u, 0x0ED8u, 1, 0u, DSP54_RF_TOPOLOGY_PLUSSA_CRFU) == 0x0005u);
     dsp54_hpi_write(dsp, 0x000100A8u, 0x3333u);
     CHECK(dsp54_hpi_read(dsp, 0x000100A8u) == 0x3333u);
     CHECK(dsp54_bridge_rf_counter_read(&timer, 2400u, &count_after) ==
@@ -298,6 +322,7 @@ static void test_p03_and_dbus_do_not_move_p0f_counter(void)
 int dsp54_bridge_synth_p0f_contract_tests(void)
 {
     failures += dsp54_bridge_synth_decode_contract_tests();
+    test_serving_window();
     test_p03_compare_completion();
     test_rx_hunt_block_profiles();
     test_receive_sequence();

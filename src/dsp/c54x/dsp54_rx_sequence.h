@@ -54,9 +54,18 @@ uint16_t ctsi_fcch_close_stage(uint16_t current_stage,
 int ctsi_rx_frame_hold_begin(uint16_t port4_latch,
                              uint16_t active_port0f_value,
                              int rx_selected);
+
+/* The P04 latch is consumed on the falling edge of the receive gate. */
+static inline bool ctsi_plussa_capture_pending(int selected, uint16_t profile,
+                                                Dsp54RfTopology topology)
+{
+    return topology == DSP54_RF_TOPOLOGY_PLUSSA_CRFU && selected && profile;
+}
+
 uint16_t ctsi_p03_compare_completion(uint16_t port3_latch,
                                      uint16_t active_port0f_value,
-                                     int rx_selected);
+                                     int rx_selected, uint16_t profile,
+                                     Dsp54RfTopology topology);
 int ctsi_capture_p29_sequence_advance(uint16_t *sequence_stage,
                                       uint16_t value, int p03_enabled,
                                       uint16_t port4_latch);

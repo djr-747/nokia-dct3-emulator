@@ -295,6 +295,7 @@ static void disc_frame(uint8_t *frame)
 
 #include "test_gsm_mo_call_held_clear.h"
 #include "test_gsm_mo_call_csd.h"
+#include "test_gsm_mo_call_ss.h"
 
 /* A fresh handset DISCONNECT at the call's live counters must run the
  * normal DISCONNECT/RELEASE exchange: RELEASE prepared, delivery
@@ -486,6 +487,16 @@ int main(void)
     assert(gsm_mo_call_prepare(&call, clir_setup, &result));
     assert(result.after == GSM_MO_CALL_WAIT_PROCEEDING_ACK && result.outbound_valid &&
            result.called_number_valid && !strcmp(result.called_number, "12345"));
+
+    /* NME-3 5.13 A menu 4-1-5 Off requests CLIR on the same SETUP. */
+    memcpy(u, clir_setup, sizeof clir_setup);
+    u[17] = 0xa2u;
+    assert(gsm_mo_call_prepare(&call, u, &result));
+    assert(result.after == GSM_MO_CALL_WAIT_PROCEEDING_ACK &&
+           result.called_number_valid && !strcmp(result.called_number, "12345"));
+    u[2] += 4u;
+    u[21] = 0xa1u; /* conflicting suppression at end of the message */
+    assert(!gsm_mo_call_prepare(&call, u, &result));
 
     /* Native CC SETUP carries called-party BCD IE 0x5E = 12345. */
     setup_12345(u, 0x93u);
@@ -1220,6 +1231,7 @@ int main(void)
     }
 
     test_segmented_csd_setup();
+    test_modem_csd_setup();
 
     /* Strict malformed/fill and ordering rejection. */
     gsm_mo_call_init(&call);
@@ -1651,6 +1663,7 @@ int main(void)
                complete_held.tx_ns == 1u && complete_held.rx_ns == 1u);
     }
 
+    test_mo_ss();
     test_handset_disconnect_preanswer();
     puts("gsm_mo_call: MO protocol FSM PASS");
     return 0;

@@ -2,6 +2,7 @@
 #include "dsp54_bridge_prelude.h"
 #include "dsp54_bridge_ports_internal.h"
 #include "dsp/host/dsp_irda.h"
+#include "dsp/host/dsp_fbus.h"
 #include "dsp54_bridge_rf_edge.h"
 #include "dsp54_bridge_ctsi_registers.h"
 #include "dsp/host/dsp54_reset_trace.h"
@@ -87,6 +88,9 @@ static void start_ports(Dsp54BridgeCtx *c, const Dsp54BridgeRequests *retained)
 {
     c->accessory.ir_fitted = c->selected_image_protocol_valid &&
         c->owner && model_supports_irda(c->owner->model, c->selected_image_protocol);
+    c->accessory.rs232_fitted = c->selected_image_protocol_valid &&
+        c->selected_image_protocol == DSP54_RF_PROTOCOL_ROM4 &&
+        c->owner && c->owner->model && c->owner->model->asic.has_rs232;
     dsp54_accessory_power_on(&c->accessory, dsp54_bridge_accif_baud(c));
     if (c->accessory.ir_fitted && c->owner->model->asic.irda_vr1_sw)
         dsp54_bridge_irda_power(c, ccont_vr1_on(&c->owner->ccont));
@@ -232,8 +236,17 @@ bool dsp54_bridge_irda_attach(void *ctx, struct DspIrda *wire)
 bool dsp54_bridge_fbus_attach(void *ctx, struct DspFbus *bus)
 {
     Dsp54BridgeCtx *bridge = ctx;
-    if (!bridge || (bridge->selected_image_protocol_valid && !dsp54_bridge_requests_selected(bridge)))
+    if (!bridge)
         return false;
+    if (bus && bus->rs232) {
+        if (!bridge->owner || !bridge->owner->model || !bridge->owner->model->asic.has_rs232 ||
+            (bridge->selected_image_protocol_valid &&
+             bridge->selected_image_protocol != DSP54_RF_PROTOCOL_ROM4))
+            return false;
+    } else if (bridge->selected_image_protocol_valid && !dsp54_bridge_requests_selected(bridge) &&
+               (bus || !bridge->accessory.rs232_fitted)) {
+        return false;
+    }
     bridge->accessory.external = bus;
     return true;
 }

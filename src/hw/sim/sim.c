@@ -76,20 +76,26 @@ static void sim_txempty_signal(Mad2* m) {
 }
 
 
-static void cache_identity(SimState *st)
+uint8_t simi_card_identity(const SimCard *card, char out[16])
 {
     size_t n;
-    const uint8_t *imsi = sim_file_data(&st->card, 0x7F20, 0x6F07, &n);
-    memset(st->imsi, 0, sizeof st->imsi);
-    sim_decode_imsi(imsi, n, st->imsi);
-    const uint8_t *ad = sim_file_data(&st->card, 0x7F20, 0x6FAD, &n);
-    st->mnc_digits = ad && n >= 4 && (ad[3] & 15) == 3 ? 3 : 2;
+    const uint8_t *imsi = sim_file_data(card, 0x7F20, 0x6F07, &n);
+    memset(out, 0, 16);
+    sim_decode_imsi(imsi, n, out);
+    const uint8_t *ad = sim_file_data(card, 0x7F20, 0x6FAD, &n);
+    return ad && n >= 4 && (ad[3] & 15) == 3 ? 3 : 2;
+}
+
+static void cache_identity(SimState *st)
+{
+    st->mnc_digits = simi_card_identity(&st->card, st->imsi);
 }
 
 void mad2_sim_current_imsi(const Mad2* m, char out[16])
 {
     if (!out) return;
-    memcpy(out, m && m->sim.imsi[0] ? m->sim.imsi : "505010000000001", 16);
+    const char *imsi = m ? sim_subscription(&m->sim, &m->mbus).imsi : NULL;
+    memcpy(out, imsi && imsi[0] ? imsi : "505010000000001", 16);
     out[15] = '\0';
 }
 
@@ -144,12 +150,12 @@ void mad2_sim_current_plmn(const Mad2* m, uint8_t out[3]) {
     uint8_t d4 = (uint8_t)(imsi[3] - '0');
     uint8_t d5 = (uint8_t)(imsi[4] - '0');
     uint8_t d6 = (n > 5u) ? (uint8_t)(imsi[5] - '0') : 0u;
+    int mnc3 = m && sim_subscription(&m->sim, &m->mbus).mnc_digits == 3u;
     if (d1 > 9u || d2 > 9u || d3 > 9u || d4 > 9u || d5 > 9u ||
-        ((m && m->sim.mnc_digits == 3u) && d6 > 9u)) {
+        (mnc3 && d6 > 9u)) {
         mad2_sim_home_plmn(out);
         return;
     }
-    int mnc3 = m && m->sim.mnc_digits == 3u;
     out[0] = (uint8_t)((d2 << 4) | d1);
     out[1] = (uint8_t)(((mnc3 ? d6 : 0x0Fu) << 4) | d3);
     out[2] = (uint8_t)((d5 << 4) | d4);
@@ -307,6 +313,9 @@ static void sim_dispatch_apdu(Mad2 *m)
     uint8_t out[SIM_RESPONSE_MAX];
     int n;
     ++st->apdus;
+#ifdef DCT3_NME3
+    m->mbus.handset.reader.selected = false;
+#endif
     if (st->log) {
         printf("[sim] APDU CLA=%02X INS=%02X P1=%02X P2=%02X P3=%02X len=%u :",
                cmd[0], cmd[1], cmd[2], cmd[3], cmd[4], (unsigned)st->apdu_len);

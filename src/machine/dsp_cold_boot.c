@@ -169,7 +169,7 @@ static bool cold_rom6_stop_serving(ColdBoot *boot, uint64_t now, uint64_t *retry
         return true;
     }
     if (radio->started && radio->rom6_follow.bcch.logical != 0x60u &&
-        radio->rom6_follow.bcch.logical != ROM6_CBCH_LOGICAL)
+        radio->rom6_follow.bcch.logical != DSP_BOOT_CBCH_LOGICAL)
         return false;
 
     // The resident stop returns to dispatch after retiring the command.
@@ -177,7 +177,7 @@ static bool cold_rom6_stop_serving(ColdBoot *boot, uint64_t now, uint64_t *retry
     if (radio->started) {
         boot->radio = (DspBootRadioAction){ .op = DSP_BOOT_RADIO_CLOSE, .rtc = now };
         dsp_boot_radio_rom6_stop(radio);
-        boot->rom6_paging_setup = (DspBootRom6PagingSetup){0};
+        boot->cbch_setup = (DspBootCbchSetup){0};
         state->rom6_channel_change_due = 0;
         state->rom6_temperature_due = 0;
     }
@@ -309,7 +309,7 @@ static void cold_advance(ColdBoot *boot, uint64_t now, const uint8_t serial[4])
             }
             DspBootChannelConfig channel;
             uint64_t channel_retry_rtc;
-            DspBootRom6PagingSetup paging;
+            DspBootCbchSetup paging;
             DspBootAccess access;
             unsigned access_words;
             DspBootRom4NeighbourRequest neighbour;
@@ -332,15 +332,15 @@ static void cold_advance(ColdBoot *boot, uint64_t now, const uint8_t serial[4])
                 ? state->receiver.rom4_bcch.logical == 0x60u
                 : dsp_boot_radio_rom6_access_ready(&state->receiver);
             DspBootMdiAction action = DSP_BOOT_MDI_UNHANDLED;
-            const unsigned paging_words = boot->version == 6
-                ? dsp_boot_mdi_peek_rom6_paging(state->shared, &paging) : 0;
+            const unsigned paging_words = dsp_boot_mdi_peek_cbch(state->shared, &paging, boot->version);
             /* Without U101, keep the existing auxiliary port setup ahead of
              * generic FBUS transmission. An attached board owns its requests. */
             const unsigned aux_setup_delay = boot->version == 6 && !paging_words &&
                 !boot->mu4_controller.board
                 ? dsp_boot_mdi_rom6_aux_setup(&boot->rom6_aux_setup, state->shared) : 0;
-            if (paging_words && dsp_boot_radio_rom6_paging_refresh(&state->receiver, &paging)) {
-                boot->rom6_paging_setup = paging;
+            if (paging_words && dsp_boot_radio_cbch_refresh(&state->receiver, &paging, boot->version, due)) {
+                boot->cbch_setup = paging;
+                boot->cbch_page = (DspBootCbchPage){0};
                 state->shared[BOOT_MDI_SEND_HEAD] =
                     (uint16_t)((before + paging_words) % BOOT_MDI_SEND_TAIL);
                 action = DSP_BOOT_MDI_IMPORTED;
@@ -369,12 +369,9 @@ static void cold_advance(ColdBoot *boot, uint64_t now, const uint8_t serial[4])
                 action = DSP_BOOT_MDI_IMPORTED;
             } else if (boot->version == 4 && before < BOOT_MDI_SEND_TAIL &&
                        state->shared[before] == mdi_frame_word(0x03, 0) &&
-                       !state->receiver.rom4_bcch.frame_rtc && !state->receiver.rom4_sch.valid) {
-                /* The MCU can cancel an in-flight acquisition or retire a
-                 * measurements-only scan. It does not expect an MDI reply. */
-                if (state->receiver.open)
-                    boot->radio = (DspBootRadioAction){ .op = DSP_BOOT_RADIO_CLOSE, .rtc = due };
-                dsp_boot_radio_rom4_end_search(&state->receiver);
+                       dsp_boot_radio_rom4_stop(&state->receiver, NULL, due, &boot->radio)) {
+                boot->cbch_setup = (DspBootCbchSetup){0};
+                boot->cbch_page = (DspBootCbchPage){0};
                 state->mdi.search.pending = 0;
                 state->shared[BOOT_MDI_SEND_HEAD] = (uint16_t)((before + 1u) % BOOT_MDI_SEND_TAIL);
                 action = DSP_BOOT_MDI_IMPORTED;
@@ -595,6 +592,9 @@ static void cold_advance(ColdBoot *boot, uint64_t now, const uint8_t serial[4])
                         state->mdi.search.pending = 0;
                         schedule_rom4_page(state, 3, due + rtc_delay(12));
                     } else {
+                        if (boot->version == 4)
+                            dsp_boot_radio_rom4_stop(&state->receiver, &state->mdi.search,
+                                                     due, &boot->radio);
                         dsp_boot_radio_start(&state->receiver, boot->version,
                                              &state->mdi.search, due);
                     }
@@ -745,7 +745,8 @@ static void cold_control(ColdBoot *boot, bool released, uint64_t now)
     state->released = released;
     dsp_cold_irda_off(boot);
     boot->aux_control = (DspBootAuxControl){0};
-    boot->rom6_paging_setup = (DspBootRom6PagingSetup){0};
+    boot->cbch_setup = (DspBootCbchSetup){0};
+    boot->cbch_page = (DspBootCbchPage){0};
     boot->rom6_aux_setup = (DspBootRom6AuxSetup){0};
     boot->aux_parameters = (DspBootAuxParameters){0};
     boot->rom6_tx_control = (DspBootRom6TxControl){0};
@@ -844,7 +845,8 @@ static void process_event(void *context, const DspTransportMsg *message)
         memset(state, 0, sizeof *state);
         boot->candidate_tone = (DspBootRom4CandidateTone){0};
         boot->aux_control = (DspBootAuxControl){0};
-        boot->rom6_paging_setup = (DspBootRom6PagingSetup){0};
+        boot->cbch_setup = (DspBootCbchSetup){0};
+        boot->cbch_page = (DspBootCbchPage){0};
         boot->rom6_aux_setup = (DspBootRom6AuxSetup){0};
         boot->aux_parameters = (DspBootAuxParameters){0};
         boot->rom6_tx_control = (DspBootRom6TxControl){0};
@@ -930,7 +932,8 @@ static void process_event(void *context, const DspTransportMsg *message)
                                                message->rtc_mono);
             }
         } else if (boot->version == 4) {
-            if (*command == DSP_SHORT_IDLE_ACK || ((*command == 0x1007 || *command == 0x2007) &&
+            if (*command == DSP_SHORT_IDLE_ACK || dsp_boot_rom4_cbch_skip(&boot->cbch_page, *command) ||
+                ((*command == 0x1007 || *command == 0x2007) &&
                 dsp_boot_radio_rom4_manual_start(&state->receiver, message->rtc_mono,
                                                  *command == 0x2007))) {
                 /* The resident short-command handler clears the request and raises HINT. */

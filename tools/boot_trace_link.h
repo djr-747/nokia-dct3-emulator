@@ -10,6 +10,7 @@ struct BootTraceConfig;
 bool boot_trace_install_scan_cell(struct BootTraceRun *run);
 bool boot_trace_init_cell(struct BootTraceRun *run, const struct BootTraceConfig *cfg);
 bool boot_trace_bind_cell(struct BootTraceRun *run);
+bool boot_trace_peer_restart(struct BootTraceRun *run);
 
 /* The local peer is common to all native builds. Restore reuses its
  * coordinator and any queued actions already read from the snapshot. */

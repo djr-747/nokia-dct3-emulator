@@ -211,6 +211,29 @@ bool dsp_boot_mdi_aux_control(DspBootAuxControl *control, uint16_t *shared, bool
     return true;
 }
 
+/* NME-3 5.13 A requests the wired data interface. After draining
+ * the last F-Bus word, ROM4 switches PA36 to single characters at
+ * 19200 bit/s. It does not run the idle/release strobe sequence. */
+enum { ROM4_AUX_WIRED = 0x028c };
+
+bool dsp_boot_mdi_rom4_aux_active(DspBootAuxControl *control, uint16_t *shared)
+{
+    const unsigned head = shared[BOOT_MDI_SEND_HEAD];
+    const unsigned tail = shared[BOOT_MDI_SEND_TAIL];
+    if (head >= BOOT_MDI_SEND_TAIL || tail >= BOOT_MDI_SEND_TAIL ||
+        mdi_ring_avail(tail, head, BOOT_MDI_SEND_TAIL) < 3u ||
+        shared[head] != mdi_frame_word(0x4c, 4) ||
+        ring_word(shared, head, 1) != ROM4_AUX_WIRED ||
+        ring_word(shared, head, 2) != 0x01ffu || control->edge)
+        return false;
+    control->mode = 2;
+    control->pending = ROM4_AUX_WIRED;
+    control->scale_slow = 347u >> 4;
+    control->scale_fast = UINT16_MAX;
+    shared[BOOT_MDI_SEND_HEAD] = (uint16_t)((head + 3u) % BOOT_MDI_SEND_TAIL);
+    return true;
+}
+
 enum { ROM6_AUX_PARAMETER_MODE = 0x8100 };
 
 bool dsp_boot_mdi_rom6_aux_active(DspBootAuxControl *control,
@@ -338,6 +361,10 @@ unsigned dsp_boot_aux_control_step(DspBootAuxControl *control, Dsp54CobbaPar *pa
 
 bool dsp_boot_aux_control_valid(const DspBootAuxControl *control, unsigned version, bool running)
 {
+    if (version == 4 && control->pending == ROM4_AUX_WIRED)
+        return !running && !control->edge && control->mode == 2u &&
+            control->scale_slow == (347u >> 4) && control->scale_fast == UINT16_MAX &&
+            control->pa0_strobe <= 1u && control->pa2_control_enabled <= 1u;
     if (version == 6 && control->pending == DSP_BOOT_ROM6_AUX_ACTIVE_PENDING)
         return control->edge <= 3u && (control->edge != 0) == running && control->mode == 2u &&
             control->pa0_strobe <= 1u && control->pa2_control_enabled <= 1u;

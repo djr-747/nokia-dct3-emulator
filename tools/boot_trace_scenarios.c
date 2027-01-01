@@ -13,6 +13,10 @@
 #include "harness/scenarios/gsm_live_peer_link.h"
 #include "harness/scenarios/gsm_live_peer_machine.h"
 #include "machine/dsp_domain.h"
+#ifdef DCT3_NME3
+#include "host/tch_audio_fixture.h"
+#include "lib/gsm_sim/gsm_sim.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -69,19 +73,73 @@ void boot_trace_peer_commands(BootTraceRun *run, CosimConsole *console)
 #endif
 }
 
+/* Transparent data passes characters to PPP. A Group 3 fax uses the
+ * same rate adaptation with a synchronous bit stream instead. */
+static void boot_trace_v110_transfer(BootTraceRun *run, CobbaRadio *radio,
+                                      uint32_t generation, int log)
+{
+    V110Peer *peer = &run->csd_v110;
+    V110Async *line = &run->csd_async;
+    PppPeer *ppp = &run->csd_ppp;
+    uint8_t user[V110_USER_BITS], bytes[V110_MAX_BYTES];
+    _Static_assert(V110_AIR_BITS == GSM_TCH_F96_INFO_BITS, "TCH/F9.6 size");
+
+    if (radio->tch_f96_generation == generation && radio->tch_f96_frame_end &&
+        radio->tch_f96_frame_end != run->csd_last_uplink) {
+        run->csd_last_uplink = radio->tch_f96_frame_end;
+        if (v110_receive(peer, radio->tch_f96_frame, user)) {
+            if (run->csd_fax) {
+                fax_peer_receive(run->csd_fax, user);
+            } else {
+                unsigned n = v110_async_read(line, user, bytes);
+                if (n)
+                    ppp_rx_bytes(ppp, bytes, n, log);
+            }
+        }
+    }
+    if (radio->tchfill.data_idle_generation != generation || radio->tchfill.data_queued)
+        return;
+
+    uint8_t bits[V110_AIR_BITS];
+    const bool send = v110_ready(peer) && !peer->paused;
+    if (send && run->csd_fax) {
+        fax_peer_send(run->csd_fax, user);
+    } else if (send) {
+        wap_host_pump(&ppp->wap);
+        unsigned n = ppp_tx_take(ppp, bytes, v110_async_capacity(line));
+        v110_async_write(line, bytes, n, user);
+    }
+    v110_send(peer, send ? user : NULL, bits);
+    cobba_rf_tch_f96_queue(radio, generation, bits);
+}
+
 static void boot_trace_csd_transfer(BootTraceRun *run, CobbaRadio *radio, uint32_t generation)
 {
+    const int log = observation_wants(&run->obs_req, OBS_FEATURE_MDI_TRACE);
+    const uint8_t *bearer = run->gsm_live_peer.mo_call.call.csd_bearer;
+    const bool fax = bearer[0] == 0xa3u;
     if (run->csd_generation != generation) {
+        fax_peer_close(&run->csd_fax);
         rlp_peer_reset(&run->csd_rlp);
+        run->csd_v110 = (V110Peer){0};
+        run->csd_async = (V110Async){0};
         ppp_reset(&run->csd_ppp);
-        wap_host_configure(&run->csd_ppp.wap);
+        if (fax)
+            run->csd_fax = fax_peer_create(run->gsm_fax_out, log);
+        else
+            wap_host_configure(&run->csd_ppp.wap);
         run->csd_generation = generation;
         run->csd_last_uplink = 0u;
     }
 
     RlpPeer *rlp = &run->csd_rlp;
     PppPeer *ppp = &run->csd_ppp;
-    int log = observation_wants(&run->obs_req, OBS_FEATURE_MDI_TRACE);
+    if (fax && !run->csd_fax)
+        return;
+    if (bearer[0] && !(bearer[6] & 0x20u)) {
+        boot_trace_v110_transfer(run, radio, generation, log);
+        return;
+    }
     uint8_t bytes[128];
     unsigned length;
     if (radio->tch_f96_generation == generation && radio->tch_f96_frame_end &&
@@ -118,12 +176,38 @@ static void boot_trace_csd_transfer(BootTraceRun *run, CobbaRadio *radio, uint32
         fprintf(stderr, "[csd] queued downlink RLP=%04x\n", header);
 }
 
+#ifdef DCT3_NME3
+/* A change to the handset reader can register a different SIM without a
+ * reset. Run on the radio owner. The UA echoes the mobile identity LV in
+ * the location update request. Join it to the delivered accept before a
+ * new page, leaving an outstanding transaction and its retries alone. */
+static void follow_registered_subscriber(GsmLivePeer *peer, const GsmBtsState *bts)
+{
+    const GsmBtsLuAccept *lu = &bts->lu_accept;
+    const GsmBtsUa *ua = &bts->ua;
+    if (peer->state != GSM_LIVE_PEER_READY ||
+        !gsm_bts_lu_accept_current(lu, bts->epoch) ||
+        ua->cfg_epoch != lu->cfg_epoch || ua->source_seq != lu->source_seq ||
+        ua->assignment_generation != lu->assignment_generation ||
+        ua->l2[2] != 0x49u || ua->l2[3] != 0x05u || ua->l2[4] != 0x08u ||
+        ua->l2[12] != 8u)
+        return;
+    char imsi[16];
+    if (sim_decode_imsi(ua->l2 + 12, 9u, imsi))
+        (void)tch_audio_fixture_live_peer_imsi(imsi, peer->imsi, sizeof peer->imsi);
+}
+#endif
+
 /* The event and C54x owners consume the same publication stream. The
  * readiness test includes overflow and target admission. The peer still
  * observes every admitted tick, even with an empty event queue. */
 static inline void boot_trace_poll_radio(BootTraceRun *run, CobbaRfState *rf, bool p1_ready)
 {
     if (p1_ready) {
+#ifdef DCT3_NME3
+        if (run->h.mach.mad2.model && run->h.mach.mad2.model->sim_reader_order)
+            follow_registered_subscriber(&run->gsm_live_peer, &rf->bts);
+#endif
         CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
         CobbaRfP1Event event;
         unsigned budget = 16u;
@@ -135,8 +219,10 @@ static inline void boot_trace_poll_radio(BootTraceRun *run, CobbaRfState *rf, bo
     if (rf->radio.rx_assignment.valid &&
         gsm_bts_traffic_is_csd(&rf->bts.traffic_assignment.pub, generation))
         boot_trace_csd_transfer(run, &rf->radio, generation);
-    else
+    else if (run->csd_generation) {
+        fax_peer_close(&run->csd_fax);
         run->csd_generation = 0u;
+    }
 }
 
 static inline bool boot_trace_sms_active(const GsmLivePeer *peer)

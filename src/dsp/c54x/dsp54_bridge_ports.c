@@ -458,14 +458,14 @@ static void write_capture(void *opaque, Dsp54BridgeCtx *bc, CobbaRfOwner *owner,
     if (pa == 0x29u) {
         dsp54_rx_advance(&capture, val);
     } else {
-        const Dsp54RfP04Result profile = dsp54_rf_p04_result_for_topology(
-            (Dsp54RfProtocol)bc->tick_svc.radio.dsp_image_protocol, val,
-            (Dsp54RfTopology)bc->tick_svc.radio.rf_topology);
+        const GsmRadioCaptureGeometry geometry = dsp54_rf_p04_geometry(
+            bc->tick_svc.radio.dsp_image_protocol, val, bc->tick_svc.radio.rf_topology,
+            owner->bts_locked && *owner->bts_locked && !owner->radio->rx_assignment.valid);
         CobbaRfSampleObserverContext *monitor = NULL;
         if (dsp54_diag_private_observation_enabled() &&
             dsp54_rf_monitor_bridge_from_opaque(opaque, &monitor) != bc)
             monitor = NULL;
-        dsp54_rx_latch(&capture, profile.capture_geometry, monitor);
+        dsp54_rx_latch(&capture, geometry, monitor);
     }
 }
 
@@ -475,7 +475,7 @@ uint16_t write_devices(void *opaque, Dsp54BridgeCtx *bc, CobbaRfOwner *owner,
                        const CobbaRfContractState *p03_before, bool observed)
 {
     const Dsp54MachineStamp now = write->now;
-    if (dsp54_timed_output_port(pa))
+    const bool staged = dsp54_timed_output_port(pa) &&
         dsp54_bridge_timed_output_port_write(bc, pa, val, now, bc->sem.host_cycle);
     if (pa >= 0x0Du && pa <= 0x12u)
         return dsp54_bridge_timer_write(bc, owner, now, pa, val);
@@ -510,9 +510,9 @@ uint16_t write_devices(void *opaque, Dsp54BridgeCtx *bc, CobbaRfOwner *owner,
         dsp54_accessory_write(&bc->accessory, dsp54_bridge_accif_baud(bc), val, now.mono_cycles);
         break;
     default:
-        if (pa != 0x2Cu && pa != 0x2Du && (pa < 0x30u || pa > 0x3Fu))
-            break;
-        if ((pa == 0x31u || pa == 0x32u) && owner->radio && cobba_rf_enabled(owner))
+        if (pa != 0x2Cu && pa != 0x2Du && (pa < 0x30u || pa > 0x3Fu)) break;
+        if ((pa == 0x31u || pa == 0x32u) && owner->radio && cobba_rf_enabled(owner) &&
+            !(staged && dsp54_bridge_plussa_output_selected(bc)))
             dsp54_rf_synth_port_write(bc, pa, val);
         if (pa == DSP54_ACCIF_CONTROL)
             dsp54_accessory_control_write(&bc->accessory, val);

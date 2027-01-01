@@ -382,6 +382,7 @@
         "tools/gui_sdl_worker.h",
         "tools/gui_pacing.h",
         "tools/gui_controls.h",
+        "tools/gui_vehicle.h",
         "tools/gui_sim.h",
         "tools/gui_sim_render.h",
         "tools/gui_controls_render.h",
@@ -608,7 +609,8 @@
         "src/gsm/l3/gsm_mt_call.h",
         "src/gsm/l3/gsm_mt_sms.h",
         "src/gsm/l3/gsm_sms.h",
-        "src/gsm/l3/gsm_sms_loopback.h"
+        "src/gsm/l3/gsm_sms_loopback.h",
+        "src/gsm/l3/gsm_ss.h"
       ],
       "may_depend_on": [
         "gsm-l1",
@@ -751,6 +753,7 @@
         "src/harness/scenarios/gsm_call_adapter.h",
         "src/harness/scenarios/gsm_call_caller_id.h",
         "src/harness/scenarios/gsm_live_peer.h",
+        "src/harness/scenarios/gsm_live_peer_ss.h",
         "src/harness/scenarios/gsm_live_peer_sms.h",
         "src/harness/scenarios/gsm_live_peer_machine.h",
         "src/harness/scenarios/gsm_mo_call_adapter.h",
@@ -802,6 +805,10 @@
         "src/host/stereo_wave.h",
         "src/host/ppp.h",
         "src/host/rlp.h",
+        "src/host/v110.h",
+        "src/host/fax_page.h",
+        "src/host/fax_bcs.h",
+        "src/host/fax.h",
         "src/host/tch_audio_fixture.h",
         "src/host/tchfill_playlist.h"
       ],

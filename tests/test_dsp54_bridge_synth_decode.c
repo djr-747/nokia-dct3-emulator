@@ -36,6 +36,89 @@ static void test_legacy_synth_pair(void)
     CHECK(channel == 1023u);
 }
 
+/* Exercise the NME-3 wiring on the common single-band ROM4 fixture.
+ * The reference phone must continue to use the direct divider. */
+static void test_plussa_timed_divider(void)
+{
+    Dct3Machine mach;
+    const uint16_t done = DSP54_REQUEST_OUTPUT_COMPLETE_BIT;
+    const uint64_t start = 1200u;
+
+    setenv("DSP54_COSIM", "1", 1);
+    machine_init(&mach, &model_6110);
+    Mad2 *m = &mach.mad2;
+    Dsp54BridgeCtx *c = (Dsp54BridgeCtx *)m->dsp_backend;
+    mad2_dsp_c54x_ensure_init(m);
+    CHECK(c && c->dsp);
+    if (!c || !c->dsp)
+        return;
+    c->tick_svc = machine_dsp_tick_services(&mach);
+    c->selected_image_protocol = DSP54_RF_PROTOCOL_ROM4;
+    c->selected_image_protocol_valid = 1u;
+    CobbaRfState *rf = &mach.cobba_rf;
+    rf->radio.on = 1;
+    CHECK(dsp54_bridge_plussa_output_selected(c));
+    c->tick_svc.radio.rf_timed_divider = 0;
+    CHECK(!dsp54_bridge_plussa_output_selected(c));
+    c->tick_svc.radio.rf_timed_divider = 1;
+    CHECK(dsp54_bridge_plussa_output_selected(c));
+    CHECK(!dsp54_bridge_timed_output_selected(c));
+    dsp54_bridge_rf_counter_init(&c->rf_frame_counter);
+    dsp54_bridge_timed_output_init(&c->timed_output);
+    CHECK(dsp54_bridge_rf_counter_write_top(&c->rf_frame_counter, 4999u, start) ==
+          DSP54_RF_COUNTER_OK);
+    CHECK(dsp54_bridge_rf_counter_write_load(&c->rf_frame_counter, 0u, start) ==
+          DSP54_RF_COUNTER_OK);
+    timed_output_test_clock(c, start);
+
+    /* Direct acquisition sweep, followed by a timed neighbour measurement. */
+    c54x_port_write(c, 0x02u, done);
+    c54x_port_write(c, 0x30u, 0u);
+    c54x_port_write(c, 0x31u, 0x2727u);
+    c54x_port_write(c, 0x32u, 0x0030u);
+    CHECK(rf->handset.synth_arfcn == 1u);
+    c54x_port_write(c, 0x02u, 0u);
+    c54x_port_write(c, 0x31u, 0x278Eu);
+    c54x_port_write(c, 0x32u, 0x0030u);
+    CHECK(rf->handset.synth_arfcn == 1u);
+    c54x_port_write(c, 0x04u, 0x09ECu);
+    CHECK(c->port4_latch == 0x09ECu);
+    CHECK(c->timed_output.pending && c->timed_output.deadline_valid);
+    uint64_t due = c->timed_output.deadline_rtc_mono;
+    CHECK(due > start);
+    timed_output_test_clock(c, due - 1u);
+    c54x_port_write(c, 0x31u, 0x2727u);
+    CHECK(rf->handset.synth_arfcn == 1u);
+    CHECK(!(c->requests.pending & done));
+    timed_output_test_clock(c, due);
+    c54x_port_write(c, 0x32u, 0x0030u);
+    CHECK(rf->handset.synth_arfcn == 40u);
+    CHECK(c->requests.pending & done);
+    CHECK(!c->timed_output.pending);
+    c54x_port_write(c, 0x01u, done);
+    CHECK(!(c->requests.pending & done));
+
+    /* P04 can be reused for capture after the return has been scheduled. */
+    c54x_port_write(c, 0x04u, 0x0FB4u);
+    const uint64_t back = c->timed_output.deadline_rtc_mono;
+    CHECK(back > due);
+    c54x_port_write(c, 0x02u, done);
+    c54x_port_write(c, 0x04u, 0x3A98u);
+    CHECK(c->port4_latch == 0x3A98u);
+    CHECK(c->timed_output.target == 0x0FB4u);
+    CHECK(c->timed_output.deadline_rtc_mono == back);
+    timed_output_test_clock(c, back);
+    dsp54_bridge_timed_output_service(c, (Dsp54MachineStamp){back, back}, back);
+    CHECK(rf->handset.synth_arfcn == 1u);
+    CHECK(c->requests.pending & done);
+    c54x_port_write(c, 0x01u, done);
+    c54x_port_write(c, 0x02u, 0u);
+    c54x_port_write(c, 0x04u, 0x3A98u);
+    CHECK(!c->timed_output.deadline_valid);
+    CHECK(!(c->requests.pending & done));
+    mad2_dsp_backend_destroy(m, mad2_active_dsp(m));
+}
+
 static void test_port3_readback_latch(void)
 {
     Dct3Machine mach;
@@ -384,6 +467,16 @@ static void test_legacy_synth_camped_tx_swallow(void)
     CHECK(rf->handset.synth_arfcn == 1u);
     CHECK(!dsp54_rf_synth_port_write(c, 0x0Cu, 0x0000u));
     CHECK(rf->handset.synth_arfcn == 1u);
+
+    /* NME-3/PLUSSA, same serving selector. A receive profile in the
+     * phase bank owns its queued divider before the next gate opens. */
+    c->rx.compare_selected = 1u;
+    c->port3_latch = 0x0154u;
+    c->port4_latch = 0x0299u;
+    CHECK(dsp54_rf_synth_port_write(c, 0x31u, 0x278Eu));
+    CHECK(dsp54_rf_synth_port_write(c, 0x32u, 0x0030u));
+    CHECK(rf->handset.synth_arfcn == 40u && !rf->bts_locked);
+    c->rx.compare_selected = c->port3_latch = c->port4_latch = 0u;
 
     /* Scan probe (channel word off-camp): historical tune to ch60. */
     rf->handset.synth_arfcn = 59u;
@@ -962,6 +1055,7 @@ static void test_synth_tune_skips_install_without_mapping(void)
 int dsp54_bridge_synth_decode_contract_tests(void)
 {
     test_legacy_synth_pair();
+    test_plussa_timed_divider();
     test_port3_readback_latch();
     test_dualband_synth_decode();
     test_dualband_synth_port_ordering();

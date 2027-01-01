@@ -233,11 +233,15 @@ int c54x_snapshot_prepare(void *ctx, const void *buf, size_t len,
     uint64_t low_due;
     memcpy(&low_due, context + offsetof(Dsp54BridgeCtx, accessory.tx_low_due), sizeof low_due);
     memcpy(&mode, context + offsetof(Dsp54BridgeCtx, accessory.control), sizeof mode);
+    const bool paired = (mode & DSP54_ACCIF_SIR) ||
+                        (c->accessory.rs232_fitted && dsp54_accif_x80_mode(mode));
     if (memcmp(context + offsetof(Dsp54BridgeCtx, accessory.ir_fitted),
                &c->accessory.ir_fitted, sizeof c->accessory.ir_fitted) ||
+        memcmp(context + offsetof(Dsp54BridgeCtx, accessory.rs232_fitted),
+               &c->accessory.rs232_fitted, sizeof c->accessory.rs232_fitted) ||
         context[offsetof(Dsp54BridgeCtx, accessory.ir_shutdown)] > 1 ||
-        (mode & ~DSP54_ACCIF_MODE_MASK) || (mode && !c->accessory.ir_fitted) ||
-        (low_due && (!(mode & DSP54_ACCIF_SIR) || low_due == UINT64_MAX)))
+        (mode & ~DSP54_ACCIF_MODE_MASK) || (mode && !c->accessory.ir_fitted && !c->accessory.rs232_fitted) ||
+        (low_due && (!paired || low_due == UINT64_MAX)))
         return -1;
     Dsp54Mu4Link link;
     memcpy(&link, context + offsetof(Dsp54BridgeCtx, accessory.link), sizeof link);

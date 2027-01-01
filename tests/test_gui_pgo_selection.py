@@ -402,6 +402,30 @@ class LauncherDefaultsTest(unittest.TestCase):
         self.assertEqual((env["TEST_BINARY"], env["GUIQUITAT"]), (str(gui.NORMAL), "4000"))
         self.assertEqual(self.launch("3310", "gui-pgo", "cosim=1")["TEST_BINARY"], str(gui.OPTIMIZED))
 
+    def test_car_phone_uses_shared_native_executables(self):
+        # Only the launcher is under test here. Check its two inputs without
+        # requiring a radio dump, service tool or pre-existing board.
+        chip = Path("firmware/6090/NME-3/nvram/nme-3-v513-canonical.bin")
+        (self.root / chip).parent.mkdir(parents=True)
+        (self.root / chip).write_bytes(bytes(8192))
+        (self.root / "tools/prepare_6090.py").write_text(
+            "import sys\n"
+            f"assert sys.argv[1:] == ['--check', {str(self.firmware)!r}, {str(chip)!r}]\n")
+        for scenario, binary in (("gui", gui.NORMAL), ("gui-reset", gui.NORMAL),
+                                 ("gui-pgo", gui.OPTIMIZED), ("boot", "build/dct3_boot_trace")):
+            with self.subTest(scenario=scenario):
+                env = self.launch("6090", scenario, "4000", "HS_SIM_PROFILE=telstra")
+                self.assertEqual(env["TEST_BINARY"], str(binary))
+                self.assertEqual(env["EE5110"], str(chip))
+                self.assertEqual(env["HS_SIM_PROFILE"], "telstra")
+                self.assertEqual(env["DSP54_COSIM"], "1")
+                if scenario != "boot":
+                    self.assertEqual(env["GUIQUITAT"], "4000")
+        hle = self.launch("6090", "gui", "HLE_COLD_BOOT=1")
+        self.assertEqual(hle["TEST_BINARY"], str(gui.NORMAL))
+        self.assertNotIn("DSP54_COSIM", hle)
+        self.assertEqual(hle["HLE_COLD_BOOT"], "1")
+
     def test_cosim_opt_out_and_scope(self):
         for args, env in [
             (("3310", "gui"), {}),

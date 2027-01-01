@@ -1,5 +1,13 @@
 #include "test_gsm_call_epoch.h"
 
+static unsigned bind_release_receiver(GsmMoCallP1Adapter *a)
+{
+    a->rf->radio.rx_assignment.valid = 1u;
+    a->rf->radio.rx_assignment.generation = a->assignment_generation;
+    a->rf->radio.rx_assignment.config_epoch = a->config_epoch;
+    return rx_clear_calls;
+}
+
 /* A real CHREL has aired. The final DISC/UA exchange may never arrive.
  * The BTS must retire its old bearer without inventing a mobile reply. */
 typedef struct MoReleaseTimerFixture {
@@ -39,9 +47,7 @@ static MoReleaseTimerFixture mo_timer_begin(GsmMoCallP1Adapter *a,
     a->rf->bts.clock.cycle = 1000u;
     a->rf->bts.epoch = a->config_epoch;
     a->rf->bts.assignment_generation = a->assignment_generation;
-    a->rf->radio.rx_assignment.valid = 1u;
-    a->rf->radio.rx_assignment.generation = a->assignment_generation;
-    a->rf->radio.rx_assignment.config_epoch = a->config_epoch;
+    bind_release_receiver(a);
     GsmMoCallState state = a->call.state;
     assert(state == GSM_MO_CALL_WAIT_DISC || state == GSM_MO_CALL_WAIT_CHANNEL_RELEASE_DELIVERY ||
            state == GSM_MO_CALL_WAIT_CONNECT_ACK || state == GSM_MO_CALL_WAIT_NETWORK_RELEASE ||

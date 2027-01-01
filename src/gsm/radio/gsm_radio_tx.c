@@ -964,7 +964,7 @@ commit_ready:
 
                 if (ready_mask == 0x0600u) {
                     unsigned generation_delta;
-                    int overlap = rf_tx_traffic_collect_overlap(radio,
+                    int overlap = rf_tx_traffic_collect_overlap(radio, data_traffic,
                         &block, &lane, &generation_delta);
 
                     if (overlap < 0) {

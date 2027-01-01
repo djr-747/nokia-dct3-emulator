@@ -10,14 +10,40 @@ static void observe_codec_output(int16_t earpiece, int16_t external)
     ++observed_outputs;
 }
 
-static void check_codec_output(uint16_t control, uint16_t pdata, int16_t ear, int16_t ext)
+static void check_codec_route(uint16_t control, uint16_t gain, uint16_t pdata, int16_t ear, int16_t ext)
 {
     observed_outputs = 0;
-    int16_t sample = emu_audio_cobba_output(&g_m, control, pdata, INT16_MIN);
+    int16_t sample = emu_audio_cobba_output(&g_m, control, gain, pdata, INT16_MIN);
     CHECK_EQ("one observation per codec sample", observed_outputs, 1);
     CHECK_EQ("earpiece carries only its routed signal", observed_earpiece, ear);
     CHECK_EQ("accessory carries only its routed signal", observed_external, ext);
     CHECK_EQ("host plays one copy even with both outputs live", sample, ear ? ear : ext);
+}
+
+static void check_codec_output(uint16_t control, uint16_t pdata, int16_t ear, int16_t ext)
+{
+    check_codec_route(control, 0, pdata, ear, ext);
+}
+
+static void test_gm8b_audio(void)
+{
+    ModelProfile board = *model_by_name("5110");
+    board.audio_connector = DCT3_AUDIO_CONNECTOR_GM8B;
+    mad2_init(&g_m, &board);
+    CHECK("fixed audio has no plug-in headset", !machine_attach_audio_accessory(&g_tm, DCT3_ACCESSORY_HEADSET));
+    CHECK("fixed audio has no external kit", !machine_attach_audio_accessory(&g_tm, DCT3_ACCESSORY_HANDSFREE));
+    CHECK("MIC0 before answer is disconnected", !emu_audio_cobba_mic_connected(&g_m, 0x602, 0x00f, 0));
+    CHECK("hands-free MIC1", emu_audio_cobba_mic_connected(&g_m, 0x60e, 0x6a7, 0));
+    CHECK("AH89 MIC2", emu_audio_cobba_mic_connected(&g_m, 0x60e, 0x968, 0));
+    CHECK("MIC3 is open", !emu_audio_cobba_mic_connected(&g_m, 0x60e, 0xc00, 0));
+    emu_set_codec_output_sink(&g_m, observe_codec_output);
+    check_codec_route(0x602, 0x6a7, 0, 0, 0);
+    check_codec_route(0x60e, 0x6a7, 0, 0, INT16_MIN);
+    check_codec_route(0x60e, 0x00f, 0, 0, 0);
+    check_codec_route(0x60e, 0x108, 0, INT16_MIN, 0);
+    check_codec_route(0x60e, 0x968, 0, INT16_MIN, 0);
+    check_codec_route(0x60e, 0x207, 0, 0, INT16_MIN);
+    emu_set_codec_output_sink(&g_m, NULL);
 }
 
 static void test_empty_accessory_connector(void)
@@ -520,7 +546,7 @@ static void test_janette_accessory(void) {
     CHECK("3310 kit speaker needs power", !emu_audio_cobba_speaker_connected(&g_m, 0x707, 0x04));
     check_codec_output(0x707, 0x04, 0, 0);
     emu_set_codec_output_sink(&g_m, NULL);
-    CHECK_EQ("detaching meters leaves playback intact", emu_audio_cobba_output(&g_m, 0x60b, 0, 1337), 1337);
+    CHECK_EQ("detaching meters leaves playback intact", emu_audio_cobba_output(&g_m, 0x60b, 0, 0, 1337), 1337);
     CHECK_EQ("detached meter receives nothing", observed_outputs, 1);
     machine_set_charger_connected(&g_tm, true);
     codec[0] = 0x10;

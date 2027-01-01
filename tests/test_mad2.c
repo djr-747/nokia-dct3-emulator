@@ -1366,6 +1366,7 @@ int main(void) {
     test_nested_interrupt_guard();
     test_interrupt_commands();
     test_empty_accessory_connector();
+    test_gm8b_audio();
     test_nse5_accessory_adc();
     test_mad2wd1_connector();
     test_nse6_headset();

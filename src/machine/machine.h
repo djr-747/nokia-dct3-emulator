@@ -244,8 +244,21 @@ FlashGeometry machine_flash_geometry(const ModelProfile *board);
 /* Read immutable image selection from the projected machine object. */
 Dsp54ImageSelection machine_dsp_image_selection(const void *machine);
 
+/* The active SIM's write observer follows subscriber changes. The
+ * physical trays are addressed separately for card insertion and export. */
+static inline const SimUpdate *machine_sim_update(const Dct3Machine *m)
+{
+    return &sim_subscription(&m->mad2.sim, &m->mad2.mbus).card->update;
+}
+
 /* Install a validated card. Use live=0 only before executing guest code. */
 int machine_mount_sim(Dct3Machine *m, const SimCard *card, int live);
+#ifdef DCT3_NME3
+int machine_mount_handset_sim(Dct3Machine *m, const SimCard *card, int live);
+bool machine_handset_sim_present(Dct3Machine *m, bool present);
+/* A parked GUI has no live smart-card supply or running contact timer. */
+void machine_settle_parked_trays(Dct3Machine *m);
+#endif
 /* Only for a reboot that restarts the guest cycle counter at zero.
  * A machine snapshot instead preserves the in-flight protocol and clock. */
 void machine_save_sim_tray(const Dct3Machine *m, SimState *tray);
@@ -321,6 +334,18 @@ bool machine_audio_accessory_supported(const Dct3Machine *mach, Dct3AudioAccesso
 bool machine_attach_audio_accessory(Dct3Machine *mach, Dct3AudioAccessory accessory);
 bool machine_set_headset_hook(Dct3Machine *mach, bool pressed);
 bool machine_extui_key_event(Dct3Machine *mach, uint8_t raw, bool down);
+/* Drive a validated matrix contact. True indicates the remote handset. */
+bool machine_matrix_key(Dct3Machine *mach, unsigned row, unsigned col, bool down);
+#ifdef DCT3_NME3
+bool machine_rte2hj_hook(Dct3Machine *mach, bool lifted);
+bool machine_set_ignition(Dct3Machine *mach, bool on);
+bool machine_set_dimmer(Dct3Machine *mach, unsigned duty);
+unsigned machine_dimmer(const Dct3Machine *mach);
+typedef struct {
+    bool antenna, stereo_mute;
+} MachineVehicleOutputs;
+MachineVehicleOutputs machine_vehicle_outputs(const Dct3Machine *mach);
+#endif
 bool machine_mu4_stereo(Dct3Machine *mach, bool *inserted);
 bool machine_set_mu4_stereo(Dct3Machine *mach, bool inserted);
 bool machine_mu4_line_in(Dct3Machine *mach, bool *inserted);
@@ -340,6 +365,9 @@ typedef struct {
     uint16_t vbatt, bsi, btemp, charger_adc, accessory_adc;
     uint8_t audio_accessory, hfu2_inputs;
     bool battery_removed, acp9, hfu2;
+#ifdef DCT3_NME3
+    bool ignition_off;
+#endif
 } MachinePowerInputs;
 MachinePowerInputs machine_save_power_inputs(const Dct3Machine *mach);
 void machine_restore_power_inputs(Dct3Machine *mach, MachinePowerInputs inputs);

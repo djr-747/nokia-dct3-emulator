@@ -6,6 +6,11 @@ v5.79, 5510 NPM-5 v3.50 and 8250 NSM-3D v6.02. See the
 firmware version, storage type, byte count and SHA-256 digest. The 3310
 and 3315 use the same code image and separate settings.
 
+The native [6090 NME-3 5.13 A](6090.md) uses an 8 KiB I²C EEPROM at
+D601. Its installer prepares the chip separately from the 30 handheld
+profiles in the manifest. Use `EE5110=` to load a working copy and
+`EE5110SAVE=` to save changes to a different file.
+
 ## Boot a phone
 
 Use the usual launcher, for example `./run 3210 gui`. Ten handsets use

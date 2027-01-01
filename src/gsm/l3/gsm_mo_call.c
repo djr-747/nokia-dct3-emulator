@@ -1,19 +1,8 @@
 #include "gsm/l3/gsm_mo_call_internal.h"
 #include "gsm/l3/gsm_mo_call_lapdm.h"
-#include "gsm/l3/gsm_mo_call_setup.h"
 #include "gsm/l2/gsm_ua.h"
 
 #include <string.h>
-
-static void i_frame(uint8_t *frame, unsigned ns, unsigned nr,
-                    const uint8_t *info, unsigned length)
-{
-    memset(frame, GSM_MO_CALL_FILL, GSM_MO_CALL_FRAME_BYTES);
-    frame[0] = 0x03u; /* network-side SAPI-0 address */
-    frame[1] = (uint8_t)(((ns & 7u) << 1) | ((nr & 7u) << 5));
-    frame[2] = (uint8_t)((length << 2) | 1u);
-    memcpy(frame + 3u, info, length);
-}
 
 static int cm_complete_valid(const uint8_t *info, unsigned length)
 {
@@ -63,11 +52,11 @@ static int release_complete_valid(const GsmMoCall *call, const uint8_t *info,
 static int release_valid(const GsmMoCall *call, const uint8_t *info,
                          unsigned length)
 {
-    /* GSM 04.08 carries the mobile-send direction in octet bit 7 (0x40) of
-     * the CC message type.  The stock handset emits 0x6D here; the canonical
-     * base form is 0x2D.  Both are the same RELEASE message, while all other
-     * base types remain invalid. */
-    return call && call->cc_ti_pd_valid && info && length == 2u &&
+    /* NME-3 5.13 A includes the optional Cause IE for normal clearing.
+     * NSE-1 sends a bare RELEASE. Both forms allow either N(SD) bit. */
+    static const uint8_t normal[] = {0x08u, 0x02u, 0xe0u, 0x90u};
+    return call && call->cc_ti_pd_valid && info &&
+           (length == 2u || (length == 6u && !memcmp(info + 2, normal, sizeof normal))) &&
            info[0] == call->cc_mobile_ti_pd && (info[1] & 0xbfu) == 0x2du;
 }
 
@@ -77,7 +66,7 @@ static void build_release(const GsmMoCall *call, unsigned ns, unsigned nr,
 {
     uint8_t info[] = {0x00u, 0x2du};
     info[0] = (uint8_t)(call->cc_mobile_ti_pd ^ 0x80u);
-    i_frame(frame, ns, nr, info, sizeof info);
+    gsm_mo_lapdm_i_frame(frame, ns, nr, info, sizeof info);
     if (pf)
         frame[1] |= 0x10u;
 }
@@ -88,7 +77,7 @@ void gsm_mo_lapdm_channel_release(unsigned ns, unsigned nr, unsigned pf,
     /* Channel Release continues the acknowledged SAPI 0 link. A fixed
      * control octet would replay an old N(S) on an established call. */
     const uint8_t info[] = {0x06u, 0x0du, 0x00u};
-    i_frame(frame, ns, nr, info, sizeof info);
+    gsm_mo_lapdm_i_frame(frame, ns, nr, info, sizeof info);
     if (pf)
         frame[1] |= 0x10u;
 }
@@ -98,7 +87,7 @@ static void build_ciphering(unsigned ns, unsigned nr, uint8_t algorithm,
 {
     uint8_t info[] = {0x06u, 0x35u, 0x00u};
     info[2] = algorithm;
-    i_frame(frame, ns, nr, info, sizeof info);
+    gsm_mo_lapdm_i_frame(frame, ns, nr, info, sizeof info);
 }
 
 void gsm_mo_call_network_info(uint8_t out[2], uint8_t mobile_ti_pd,
@@ -114,21 +103,7 @@ static void build_cc(unsigned ns, unsigned nr, uint8_t network_ti_pd,
                      uint8_t *frame)
 {
     const uint8_t info[] = {network_ti_pd, type};
-    i_frame(frame, ns, nr, info, sizeof info);
-}
-
-static void build_call_proceeding(unsigned ns, unsigned nr, uint8_t mobile_ti_pd,
-                                  const uint8_t csd_bearer[GSM_MO_CALL_CSD_BEARER_BYTES],
-                                  uint8_t *frame)
-{
-    uint8_t info[4u + GSM_MO_CALL_CSD_BEARER_BYTES];
-    gsm_mo_call_network_info(info, mobile_ti_pd, 0x02u);
-    if (csd_bearer[0]) {
-        info[2] = 0x04u;
-        info[3] = GSM_MO_CALL_CSD_BEARER_BYTES;
-        memcpy(info + 4u, csd_bearer, GSM_MO_CALL_CSD_BEARER_BYTES);
-    }
-    i_frame(frame, ns, nr, info, csd_bearer[0] ? sizeof info : 2u);
+    gsm_mo_lapdm_i_frame(frame, ns, nr, info, sizeof info);
 }
 
 static void build_network_disconnect(unsigned ns, unsigned nr,
@@ -138,7 +113,7 @@ static void build_network_disconnect(unsigned ns, unsigned nr,
      * 0x65 sets the MS-only N(SD) bit and is not a valid network-originated
      * encoding. */
     const uint8_t info[] = { network_ti_pd, 0x25u, 0x02u, 0xe0u, 0x90u };
-    i_frame(frame, ns, nr, info, sizeof info);
+    gsm_mo_lapdm_i_frame(frame, ns, nr, info, sizeof info);
 }
 
 static void build_assignment(unsigned ns, unsigned nr, const GsmMoCall *call,
@@ -155,7 +130,7 @@ static void build_assignment(unsigned ns, unsigned nr, const GsmMoCall *call,
     info[5] = 0x00u; /* power command */
     info[6] = 0x63u; /* channel mode IEI */
     info[7] = call->csd_bearer[0] ? 0x03u : 0x01u; /* 12 kbit/s data or full-rate speech */
-    i_frame(frame, ns, nr, info, sizeof info);
+    gsm_mo_lapdm_i_frame(frame, ns, nr, info, sizeof info);
 }
 
 void gsm_mo_call_init(GsmMoCall *call)
@@ -217,18 +192,6 @@ int gsm_mo_call_build_ciphering_command(const GsmMoCall *call,
     if (!call || !frame || call->state != GSM_MO_CALL_WAIT_CIPHER_COMMAND)
         return 0;
     build_ciphering(call->tx_ns, call->rx_ns, call->cipher_algorithm, frame);
-    return 1;
-}
-
-int gsm_mo_call_build_call_proceeding(const GsmMoCall *call,
-                                      uint8_t frame[GSM_MO_CALL_FRAME_BYTES])
-{
-    if (!call || !frame || call->state != GSM_MO_CALL_WAIT_PROCEEDING_ACK)
-        return 0;
-    if (!call->cc_ti_pd_valid)
-        return 0;
-    build_call_proceeding((call->tx_ns + 7u) & 7u, call->rx_ns,
-                          call->cc_mobile_ti_pd, call->csd_bearer, frame);
     return 1;
 }
 
@@ -472,62 +435,6 @@ int gsm_mo_call_prepare_network_channel_release_from_active(
     return 1;
 }
 
-static GsmMoCallReason prepare_setup(const GsmMoCall *call,
-                                     const uint8_t *uplink,
-                                     GsmMoCallResult *result)
-{
-    uint8_t info[GSM_MO_CALL_SETUP_MAX_BYTES];
-    unsigned ns, nr, length, pf, more;
-    GsmMoCallReason why = gsm_mo_lapdm_parse_i_segment(
-        uplink, &ns, &nr, &length, &pf, &more);
-    const uint8_t *segment = uplink + 3u;
-
-    if (why != GSM_MO_CALL_REASON_NONE)
-        return why;
-    if (nr != call->tx_ns)
-        return GSM_MO_CALL_REASON_BAD_SEQUENCE;
-    if (ns != call->rx_ns) {
-        /* A retransmission after a lost RR acknowledges the same frontier. */
-        if (!more || ns != ((call->rx_ns + 7u) & 7u) ||
-            call->setup_len < length || call->setup_len > sizeof info ||
-            memcmp(call->setup + call->setup_len - length, segment, length))
-            return GSM_MO_CALL_REASON_BAD_SEQUENCE;
-        gsm_mo_lapdm_rr_response(result->outbound, call->rx_ns, pf);
-        result->outbound_valid = 1u;
-        return GSM_MO_CALL_REASON_NONE;
-    }
-    if (!length || call->setup_len + length > sizeof info ||
-        (more && call->setup_len + length == sizeof info))
-        return GSM_MO_CALL_REASON_BAD_LENGTH;
-    if (more) {
-        memcpy(result->setup_segment, segment, length);
-        result->setup_segment_len = (uint8_t)length;
-        gsm_mo_lapdm_rr_response(result->outbound, (ns + 1u) & 7u, pf);
-        result->outbound_valid = 1u;
-        return GSM_MO_CALL_REASON_NONE;
-    }
-
-    memcpy(info, call->setup, call->setup_len);
-    memcpy(info + call->setup_len, segment, length);
-    const unsigned info_length = call->setup_len + length;
-    if (call->emergency) {
-        if (!gsm_mo_call_decode_emergency_setup(info, info_length,
-                                                &result->cc_mobile_ti_pd))
-            return GSM_MO_CALL_REASON_BAD_MESSAGE;
-    } else if (!gsm_mo_call_decode_setup(info, info_length,
-                                  result->called_number, &result->called_number_len,
-                                  &result->cc_mobile_ti_pd, call->expected_called_number,
-                                  result->csd_bearer))
-        return GSM_MO_CALL_REASON_BAD_MESSAGE;
-    build_call_proceeding(call->tx_ns, (ns + 1u) & 7u,
-                          result->cc_mobile_ti_pd, result->csd_bearer, result->outbound);
-    result->outbound_valid = 1u;
-    result->called_number_valid = !call->emergency;
-    result->cc_ti_pd_valid = 1u;
-    result->after = GSM_MO_CALL_WAIT_PROCEEDING_ACK;
-    return GSM_MO_CALL_REASON_NONE;
-}
-
 /* Accept the assignment even while waiting for the remote answer. An RR
  * acknowledges ASSIGNMENT COMPLETE without sending CONNECT prematurely. */
 static void assignment_reply(const GsmMoCall *call, unsigned pf,
@@ -605,7 +512,8 @@ int gsm_mo_call_prepare(const GsmMoCall *call,
     switch (call->state) {
     case GSM_MO_CALL_READY:
         if (gsm_mo_call_service_request(uplink) !=
-            (call->emergency ? GSM_MO_SERVICE_EMERGENCY : GSM_MO_SERVICE_ORDINARY))
+            (call->ss_enabled ? GSM_MO_SERVICE_SS :
+             call->emergency ? GSM_MO_SERVICE_EMERGENCY : GSM_MO_SERVICE_ORDINARY))
             why = GSM_MO_CALL_REASON_BAD_MESSAGE;
         else {
             gsm_mo_call_build_ua(uplink, result->outbound);
@@ -627,7 +535,11 @@ int gsm_mo_call_prepare(const GsmMoCall *call,
         break;
 
     case GSM_MO_CALL_WAIT_SETUP:
-        why = prepare_setup(call, uplink, result);
+        why = gsm_mo_call_i_prepare_setup(call, uplink, result);
+        break;
+
+    case GSM_MO_CALL_WAIT_SS_ACK:
+        why = gsm_mo_call_i_prepare_ss_ack(call, uplink, result);
         break;
 
     case GSM_MO_CALL_WAIT_PROCEEDING_ACK: {
@@ -1160,6 +1072,7 @@ int gsm_mo_call_commit(GsmMoCall *call, const GsmMoCallResult *result)
     if (result->after != GSM_MO_CALL_WAIT_CIPHER_COMMAND &&
         result->after != GSM_MO_CALL_WAIT_CIPHER_COMPLETE &&
         result->after != GSM_MO_CALL_WAIT_SETUP &&
+        result->after != GSM_MO_CALL_WAIT_SS_ACK &&
         result->after != GSM_MO_CALL_WAIT_PROCEEDING_ACK &&
         result->after != GSM_MO_CALL_WAIT_ALERTING_DWELL &&
         result->after != GSM_MO_CALL_WAIT_ASSIGNMENT &&
@@ -1178,6 +1091,8 @@ int gsm_mo_call_commit(GsmMoCall *call, const GsmMoCallResult *result)
         result->after != GSM_MO_CALL_RELEASED)
         return 0;
 
+    if (result->after == GSM_MO_CALL_WAIT_SS_ACK && !gsm_mo_call_i_ss_valid(call, result))
+        return 0;
     if (result->setup_segment_len &&
         (call->state != GSM_MO_CALL_WAIT_SETUP || result->after != GSM_MO_CALL_WAIT_SETUP ||
          result->setup_segment_len != sizeof result->setup_segment ||
@@ -1203,6 +1118,17 @@ int gsm_mo_call_commit(GsmMoCall *call, const GsmMoCallResult *result)
     } else if (call->state == GSM_MO_CALL_WAIT_CIPHER_COMPLETE &&
                result->after == GSM_MO_CALL_WAIT_SETUP) {
         call->rx_ns = 1u;
+    } else if (result->after == GSM_MO_CALL_WAIT_SS_ACK) {
+        if (call->state == GSM_MO_CALL_WAIT_SETUP) {
+            call->rx_ns = (uint8_t)((call->rx_ns + 1u) & 7u);
+            call->setup_len = 0;
+        }
+        if (result->ss.sent != call->ss.sent)
+            call->tx_ns = (uint8_t)((call->tx_ns + 1u) & 7u);
+        call->ss = result->ss;
+    } else if (call->state == GSM_MO_CALL_WAIT_SS_ACK &&
+               result->after == GSM_MO_CALL_WAIT_CHANNEL_RELEASE_DELIVERY) {
+        call->tx_ns = (uint8_t)((call->tx_ns + 1u) & 7u);
     } else if (result->setup_segment_len) {
         memcpy(call->setup + call->setup_len, result->setup_segment,
                result->setup_segment_len);
@@ -1345,7 +1271,7 @@ const char *gsm_mo_call_state_name(GsmMoCallState state)
         "wait-network-channel-release", "wait-network-channel-release-delivery",
         "wait-release-delivery", "wait-release-complete",
         "wait-channel-release-delivery", "wait-disc", "wait-ua-delivery",
-        "released", "failed"
+        "released", "wait-ss-ack", "failed"
     };
     return state <= GSM_MO_CALL_FAILED ? names[state] : "unknown";
 }

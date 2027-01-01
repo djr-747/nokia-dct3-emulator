@@ -58,6 +58,7 @@ void boot_power_resume(BootPowerEvents *events, Dct3Machine *mach)
         events->charger_wake = false;
         boot_power_charger_start(mach);
     }
+    events->ignition_wake = false;
 }
 #endif
 

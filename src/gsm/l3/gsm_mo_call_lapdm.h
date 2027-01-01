@@ -9,6 +9,16 @@
 void gsm_mo_lapdm_channel_release(unsigned ns, unsigned nr, unsigned pf,
                                   uint8_t *frame);
 
+static inline void gsm_mo_lapdm_i_frame(uint8_t *frame, unsigned ns, unsigned nr,
+                                        const uint8_t *info, unsigned length)
+{
+    memset(frame, GSM_MO_CALL_FILL, GSM_MO_CALL_FRAME_BYTES);
+    frame[0] = 0x03u; /* network-side SAPI-0 address */
+    frame[1] = (uint8_t)(((ns & 7u) << 1) | ((nr & 7u) << 5));
+    frame[2] = (uint8_t)((length << 2) | 1u);
+    memcpy(frame + 3u, info, length);
+}
+
 static inline int gsm_mo_lapdm_traffic_sabm_valid(const uint8_t *frame)
 {
     if (!frame || frame[0] != 0x01u || frame[1] != 0x3fu || frame[2] != 0x01u)

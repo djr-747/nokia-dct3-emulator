@@ -20,6 +20,8 @@ def check(root):
         ("invalid", 2, None),
     ):
         options = {"BTS_SECOND_ARFCN": "2"} if mode == "reset" else {}
+        if mode == "plain":
+            options.update(DIFFTRACE="1", DIFFTRACE_LO="0", DIFFTRACE_HI="1")
         log = replay(root, mode, COMMAND, expected=status, DSP54_COSIM="1",
                      DSP54_EXEC="inline", TEST_NATIVE_STOP=mode, **options)
         require(log, f"[stop-test] {mode} at step 3000", mode)
@@ -30,6 +32,18 @@ def check(root):
             assert "=== stopped:" not in log
         assert log.count("[stop-test] fault report") == int(mode == "fault"), mode
         assert log.count("warm reset complete") == int(mode == "reset"), mode
+        boots = [line for line in log.splitlines() if line.startswith("[arm-boot] ")]
+        paths = ("[arm-boot] supplied boot ROM (firmware/bootrom/bootrom.bin)",
+                 "[arm-boot] synthetic boot ROM (built-in MAD reset program)")
+        selected = [line for line in boots if line in paths]
+        count = 1 + int(mode == "reset")
+        assert len(selected) == count and len(set(selected)) == 1, (mode, boots)
+        assert log.count("reset vector : 0x00000000 (ARM, BE)") == count, mode
+        assert log.count("flash target : 0x00200040 (ARM, BE)") == count, mode
+        assert log.count("=== flash entry (disassembly) ===") == 1, mode
+        assert "  entry  :" not in log and "=== boot entry ===" not in log, mode
+        if mode == "plain":
+            assert log.index(selected[0]) < log.index("=== execution ===") < log.index("DIFFTRACE row 0 ")
         if mode == "reset":
             require(log, "[stop-test] fixed network time after reset", mode)
             for step in (3000, 3001):
@@ -48,6 +62,23 @@ def check_checkpoint(root):
     assert rows[0] == rows[1], rows
     assert "irq=0 fiq=0" not in rows[0] and "reset=0" in rows[0], rows
     print("Native firmware observations and forked continuation passed")
+
+
+def check_replay_lcd(root):
+    keys = '[{"key":"menu","step":1000000,"hold":60000}]'
+    command = [*COMMAND[:-1], "1500000"]
+    out = root / "frames"
+    out.mkdir()
+    opts = dict(REPLAY=keys, REPLAYSHOT="1")
+    log = replay(root, "shot", command, REPLAY_OUTDIR=str(out), **opts)
+    require(log, "REPLAY-LCD: state BEFORE key #0 'menu'", "replay shot")
+    header = b"P5\n84 48\n255\n"
+    frame = (out / "lcd_ks00.pgm").read_bytes()
+    assert frame.startswith(header) and len(frame) == len(header) + 84 * 48
+    log = replay(root, "shot-error", command, expected=2,
+                 REPLAY_OUTDIR=str(out / "missing"), **opts)
+    require(log, "=== stopped: cannot save replay LCD frame ===", "missing directory")
+    print("Native pre-key LCD capture and output error passed")
 
 
 def check_string_probe(root):
@@ -178,6 +209,7 @@ def check_snapshot_errors(root):
     ):
         log = replay(root, name, COMMAND, expected=2, **options, **request)
         assert "[stop-test]" not in log and "SNAPSHOT OUT complete" not in log
+        assert "[arm-boot] snapshot resume" not in log
         assert blocked.read_bytes() == b"original"
     print("Native snapshot failures stop before continuation")
 
@@ -208,6 +240,8 @@ def check_trace_window(root):
     assert all(line.endswith(f"@{first}") for line in events)
     restored = replay(root, "trace-restored", [*command[:-1], str(resume + 32)],
                       SNAPSHOT_IN=str(snapshot), **opts, **window)
+    require(restored, f"[arm-boot] snapshot resume at step {resume}", "trace-restored")
+    assert "reset vector :" not in restored and "=== flash entry" not in restored
     live = [line for line in log.splitlines() if line.startswith("DIFFTRACE row ")]
     assert len(live) == 32 and live[0].startswith(f"DIFFTRACE row {resume} ")
     mode = int(live[0].split("cpsr=")[1].split()[0], 16) & 0x1F
@@ -305,6 +339,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="native-stops-", dir=os.environ["TMPDIR"]) as work:
         check(Path(work))
         check_checkpoint(Path(work))
+        check_replay_lcd(Path(work))
         check_string_probe(Path(work))
         check_overrides(Path(work))
         check_scenario_admission(Path(work))

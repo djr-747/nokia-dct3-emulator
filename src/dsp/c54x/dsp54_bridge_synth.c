@@ -56,8 +56,8 @@ static void synth_reseed_dwell(struct Dsp54BridgeCtx *ctx)
  * state fails safe to the historical RX decode — so 3210/7110 keep exact
  * behavior.  LEGACY (5110/6110) joins the classification: its offsets tie
  * at 5030 so the formula can only tie (RX wins), and only the camped
- * outcome swallows — the MO RACH-TX pair (N=5090, RX-decodes ch60) while
- * camped on ch1.  Scan probes and RX-built pairs keep the historical tune.
+ * outcome consumes a divider. A pending PLUSSA receive profile owns its
+ * programmed pair even while the TX selector still names the serving cell.
  *
  * UNFAITHFULL: this samples DSP-private selector words at pair-decode time
  * to re-derive the ROM's A261 decision. The faithful replacement tags each
@@ -316,6 +316,74 @@ int dsp54_rf_synth_timed_output_apply(struct Dsp54BridgeCtx *ctx,
         : dsp54_rf_synth_rom6_rx_effect(&s->rom6, hi, &r));
 }
 
+static void synth_rom4_commit(struct Dsp54BridgeCtx *ctx, uint16_t lo, uint16_t value,
+                              DspRadioRxEffectKind effect, bool timed)
+{
+    Dsp54RfSynthState *s = &ctx->sem.synth;
+    const RfSynthModel model = (RfSynthModel)ctx->tick_svc.radio.rf_synth_model;
+
+    /* Non-PLL setup writes do not replace the last completed PLL pair. */
+    if (value == 0x0030u) {
+        /* The single-band 71/116 MHz IFs share the same UHF divider.
+         * During a capture the PLL can move to a neighbour while the
+         * resident's TX selector still names the camped channel. */
+        const bool capture = model == RF_SYNTH_LEGACY &&
+            (ctx->port3_latch & 0x0100u) &&
+            ctsi_plussa_capture_pending(ctx->rx.compare_selected, ctx->port4_latch,
+                                        ctx->tick_svc.radio.rf_topology);
+        Dsp54RfSynthSelector selector = {0};
+        /* A timed transfer owns its pair at the compare. A direct
+         * P31/P32 write can still be a serving-cell TX command. */
+        if (!capture && !timed)
+            selector = synth_selector_read(ctx);
+        Dsp54RfSynthAction action = dsp54_rf_synth_rom4_action(
+            model, s->band_control, lo, value,
+            DSP54_RF_SYNTH_COMMAND_COMMIT, &selector);
+
+        s->pll_lo = lo;
+        s->pll_hi = value;
+        s->pll_valid = 2u;
+        switch (action.kind) {
+        case DSP54_RF_SYNTH_ACTION_TX_CONSUME:
+        case DSP54_RF_SYNTH_ACTION_CAMPED_TX_CONSUME:
+            synth_consume_tx_pair(ctx, action.kind == DSP54_RF_SYNTH_ACTION_TX_CONSUME);
+            return;
+        case DSP54_RF_SYNTH_ACTION_RX_TUNE:
+            s->pll_valid = 1u;
+            synth_apply_effect(ctx, (DspRadioRxEffect){
+                .kind = effect, .channel = action.channel,
+            });
+            if (dsp54_synth_trace_routine_enabled())
+                fprintf(stderr, "[synth] TUNE ch=%u\n", action.channel);
+            break;
+        case DSP54_RF_SYNTH_ACTION_RX_UNTUNE:
+            synth_untune(ctx);
+            if (dsp54_synth_trace_routine_enabled())
+                fprintf(stderr,
+                        "[synth] REJECT lo=%04X hi=%04X p0c=%04X\n",
+                        lo, value, s->band_control);
+            break;
+        case DSP54_RF_SYNTH_ACTION_NONE:
+        case DSP54_RF_SYNTH_ACTION_OPAQUE:
+            break;
+        }
+    }
+}
+
+void dsp54_rf_synth_plussa_deliver(struct Dsp54BridgeCtx *ctx, uint16_t target,
+                                   uint16_t lo, uint16_t hi)
+{
+    CobbaRfOwner owner = cobba_rf_owner_from_radio(&ctx->tick_svc.radio);
+    if (!owner.radio || !cobba_rf_enabled(&owner))
+        return;
+    /* ROM4 queues an inter-cell measurement and a return in the same
+     * frame. The divider in each tuple supplies the actual carrier. */
+    const DspRadioRxEffectKind effect =
+        target == DSP54_PLUSSA_P04_MEASURE ? DSP_RADIO_RX_MEASURE :
+        target == DSP54_PLUSSA_P04_RETURN ? DSP_RADIO_RX_RETURN : DSP_RADIO_RX_TUNE_STROBE;
+    synth_rom4_commit(ctx, lo, hi, effect, true);
+}
+
 int dsp54_rf_synth_port_write(struct Dsp54BridgeCtx *ctx,
                               uint16_t pa, uint16_t value)
 {
@@ -399,39 +467,7 @@ int dsp54_rf_synth_port_write(struct Dsp54BridgeCtx *ctx,
                 value, s->staged_lo, s->band_control, dsp54_diag_pc(),
                 (unsigned long long)ctx->tick_svc.clock.dsp_steps);
 
-    /* Non-PLL setup writes do not replace the last completed PLL pair. */
-    if (value == 0x0030u) {
-        Dsp54RfSynthSelector selector = synth_selector_read(ctx);
-        Dsp54RfSynthAction action = dsp54_rf_synth_rom4_action(
-            model, s->band_control, s->staged_lo, value,
-            DSP54_RF_SYNTH_COMMAND_COMMIT, &selector);
-
-        s->pll_lo = s->staged_lo;
-        s->pll_hi = value;
-        s->pll_valid = 2u;
-        switch (action.kind) {
-        case DSP54_RF_SYNTH_ACTION_TX_CONSUME:
-        case DSP54_RF_SYNTH_ACTION_CAMPED_TX_CONSUME:
-            synth_consume_tx_pair(ctx, action.kind == DSP54_RF_SYNTH_ACTION_TX_CONSUME);
-            return 1;
-        case DSP54_RF_SYNTH_ACTION_RX_TUNE:
-            s->pll_valid = 1u;
-            synth_tune(ctx, action.channel);
-            if (dsp54_synth_trace_routine_enabled())
-                fprintf(stderr, "[synth] TUNE ch=%u\n", action.channel);
-            break;
-        case DSP54_RF_SYNTH_ACTION_RX_UNTUNE:
-            synth_untune(ctx);
-            if (dsp54_synth_trace_routine_enabled())
-                fprintf(stderr,
-                        "[synth] REJECT lo=%04X hi=%04X p0c=%04X\n",
-                        s->staged_lo, value, s->band_control);
-            break;
-        case DSP54_RF_SYNTH_ACTION_NONE:
-        case DSP54_RF_SYNTH_ACTION_OPAQUE:
-            break;
-        }
-    }
+    synth_rom4_commit(ctx, s->staged_lo, value, DSP_RADIO_RX_TUNE_STROBE, false);
     s->staged_lo = 0u;
     return 1;
 }

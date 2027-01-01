@@ -10,6 +10,9 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#ifdef DCT3_NME3
+#include "hw/mbus/rte2hj.h"
+#endif
 
 typedef struct MbusState {
     uint8_t  ctrl;              // 0x18 shadow (bit5 = TX enable/start, bit6 = RX enable)
@@ -29,6 +32,9 @@ typedef struct MbusState {
     // mbus.c; zero at reset, snapshot-transparent (MbusState is snapshotted
     // wholesale). Peers must fit + be zero-init valid (static-assert it).
     uint8_t  peer_priv[64];
+#ifdef DCT3_NME3
+    Rte2hjState handset;
+#endif
 } MbusState;
 
 // --- Receive FIFO ----------------------------------------------------------

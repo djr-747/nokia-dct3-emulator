@@ -219,9 +219,11 @@ static void corrupt_card_checksum(const char *image)
 
 void test_sim_handset(void)
 {
-    char dir[] = "/tmp/dct3-sim-tray-XXXXXX";
-    assert(mkdtemp(dir));
-    char image[256], path[256];
+    const char *tmp = getenv("TMPDIR");
+    char dir[SIM_PATH_SIZE - 16];
+    int len = snprintf(dir, sizeof dir, "%s/dct3-sim-tray-XXXXXX", tmp && *tmp ? tmp : ".");
+    assert(len > 0 && (size_t)len < sizeof dir && mkdtemp(dir));
+    char image[SIM_PATH_SIZE], path[SIM_PATH_SIZE];
     snprintf(image, sizeof image, "%s/handset.snap", dir);
     snprintf(path, sizeof path, "%s/A.d3sim", dir);
     DCT3Core *core = dct3_core_create();
@@ -242,14 +244,31 @@ void test_sim_handset(void)
     unsetenv("BTS_PLMN");
     assert(sim_host_start(&h, machine, "optus", NULL, NULL, NULL, NULL));
     assert(!memcmp(machine->cobba_rf.bts.cfg.plmn, optus, 3));
+    assert(machine_install_scan_cell(machine, "28", "505-02"));
     assert(!setenv("BTS_PLMN", "505-01", 1));
     assert(sim_host_start(&h, machine, "optus", NULL, NULL, NULL, NULL));
+    assert(machine->cobba_rf.radio.ncells == 2);
+    assert(machine->cobba_rf.radio.cell_arfcn[1] == 28);
+    assert(!memcmp(machine->cobba_rf.bts.scan_cell.plmn, optus, 3));
     assert(!memcmp(machine->cobba_rf.bts.cfg.plmn, telstra, 3));
     assert(!strncmp(m->sim.imsi, "50502", 5));
     unsetenv("BTS_PLMN");
     assert(sim_host_start(&h, machine, "telstra", NULL, NULL, NULL, NULL));
     assert(sim_store_write(&h.store, &m->sim.card, path));
     assert(!strncmp(m->sim.imsi, "50501", 5));
+#ifdef DCT3_NME3
+    // A second, otherwise valid SIM must never become the subscriber
+    // of this single-reader board, even when restored from a snapshot.
+    assert(!machine_mount_handset_sim(machine, &m->sim.card, 0));
+    m->mbus.handset.reader = (Rte2hjReader){
+        .card = m->sim.card, .present = true, .selected = true,
+    };
+    assert(rte2hj_snapshot_valid(&m->mbus.handset));
+    assert(machsnap_write(image, core, machine, 41) == 0);
+    m->mbus.handset.reader = (Rte2hjReader){0};
+    assert(machsnap_load(image, core, machine) == -1);
+    assert(!m->mbus.handset.reader.present && !m->mbus.handset.reader.card.media.count);
+#endif
     // Merely asking about a disabled waiting timer must not change the
     // UART's recorded activity, in regular or clock-only scheduling.
     assert(!m->sim.wwt_threshold_cyc);

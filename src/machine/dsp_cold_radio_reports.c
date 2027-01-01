@@ -51,10 +51,17 @@ void dsp_cold_rom4_report(ColdBoot *boot, uint64_t now)
     DspBootBcch *bcch = &state->receiver.rom4_bcch;
     if (bcch->pending) {
         const uint16_t channel = state->receiver.rom4_fcch.channel;
-        const uint32_t frame = (bcch->frame + 3u) % GSM_FN_MODULUS;
-        if (cold_xcch_report(boot, bcch->broadcast ? 0x50 : bcch->logical, bcch->bsic,
-                             frame, channel, bcch->data))
-            dsp_boot_radio_rom4_bcch_posted(&state->receiver, now);
+        /* ROM4 numbers a CBCH report at the next frame boundary. */
+        const bool cbch = bcch->broadcast == ROM4_CBCH;
+        const uint32_t frame = (bcch->frame + (cbch ? 4u : 3u)) % GSM_FN_MODULUS;
+        const uint8_t logical = cbch ? DSP_BOOT_CBCH_LOGICAL : bcch->broadcast ? 0x50u : bcch->logical;
+        /* Hold the filter at the previous sequence if the MCU mailbox is full. */
+        DspBootCbchPage page = boot->cbch_page;
+        const bool wanted = !cbch || dsp_boot_rom4_cbch_block(&boot->cbch_setup, &page, bcch->data);
+        if (wanted && !cold_xcch_report(boot, logical, bcch->bsic, frame, channel, bcch->data))
+            return;
+        boot->cbch_page = page;
+        dsp_boot_radio_rom4_bcch_posted(&state->receiver, now);
         return;
     }
     const DspBootSch *sch = &state->receiver.rom4_sch;

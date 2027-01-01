@@ -47,6 +47,7 @@ COMP_MAD2 := \
     src/harness/scenarios/gsm_call_caller_id.c \
     src/harness/mixed_chain.c \
     src/harness/scenarios/gsm_live_peer.c \
+    src/harness/scenarios/gsm_live_peer_ss.c \
     src/harness/scenarios/gsm_live_peer_sms_requests.c \
     src/harness/scenarios/gsm_live_peer_sms_mo.c \
     src/harness/scenarios/gsm_live_peer_sms_mt.c \

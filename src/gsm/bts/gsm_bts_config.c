@@ -186,6 +186,14 @@ int rf_bts_select_rach_cell(CobbaRfOwner *o, uint16_t arfcn)
         !*o->bts_on || o->radio->rx_assignment.valid)
         return 0;
 
+    /* Both local cells share a clock. A decoded RACH selects the other
+     * broadcaster even when the receiver is making a short measurement
+     * between bursts. Carry only a current SCH map for that carrier. */
+    CobbaRadio *radio = o->radio;
+    CobbaRfRetuneAnchor *a = &radio->retune_anchor;
+    const bool measuring = cobba_rf_retune_matches(bts, radio, *o->bts_on, *o->bts_phase_qs, arfcn);
+    const bool continuous = *o->bts_locked && (o->handset->synth_arfcn == arfcn || measuring) &&
+        cobba_rf_timing_map_current(bts, radio, *o->bts_on, *o->bts_phase_qs);
     const GsmBtsConfig previous = bts->cfg;
     CobbaRfBtsConfig next;
     memcpy(&next, &bts->scan_cell, sizeof next);
@@ -196,6 +204,11 @@ int rf_bts_select_rach_cell(CobbaRfOwner *o, uint16_t arfcn)
                             o->rf_master_service_valid, &next))
         return 0;
 
+    if (continuous) {
+        radio->timing_map.bts_epoch = bts->epoch;
+        if (measuring)
+            a->bts_epoch = bts->epoch;
+    }
     bts->scan_cell = previous;
     bts->rach.request_cfg_epoch = bts->epoch;
     rf_trace_bts_config_reconfigure(bts->cfg.plmn, bts->cfg.lac, bts->cfg.cid,

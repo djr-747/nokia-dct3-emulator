@@ -52,6 +52,26 @@ def read_frame(fd, deadline):
     return data
 
 
+def service_frames(fd, deadline, model):
+    """Track the radio's sequence across both destinations on the shared wire."""
+    sequence = BEACON[-2] + 1
+    while True:
+        frame = read_frame(fd, deadline)
+        # ACK echoes the sender's number. Only a new radio message advances it.
+        if frame[3] != 0x7f:
+            if frame[-2] != sequence:
+                raise RuntimeError(f"expected radio sequence {sequence}, got {frame[-2]}")
+            sequence = (sequence + 1) & 0xff
+        if model == "6090" and frame[:3] == b"\x1f\x34\x00":
+            continue
+        yield frame
+
+
+def acknowledge(frame):
+    ack = bytes((0x1f, 0, 0x10, 0x7f, frame[-2]))
+    return ack + bytes((reduce(xor, ack),))
+
+
 def turnaround(root, pool, model, *, serial=False):
     # Supply our own local PTY so even the first broadcast reaches the peer.
     # No writes to handset settings. ACK and request go in one host write.
@@ -66,23 +86,29 @@ def turnaround(root, pool, model, *, serial=False):
         for _ in range(3):
             if read_frame(host, deadline) != BEACON:
                 raise RuntimeError("expected D0 at MBUS service startup")
+        frames = service_frames(host, deadline, model)
         request = bytes.fromhex("1F 00 10 40 00 04 00 01 64 01 00 2F")
-        followup = bytes.fromhex("1F 00 10 7F 02 72  1F 00 10 40 00 04 00 01 64 02 02 2E")
-        for packet, seq, reply, response_seq in ((request, 0, 3, 2), (followup, 2, 2, 3)):
+        followup = bytes.fromhex("1F 00 10 40 00 04 00 01 64 02 02 2E")
+        pending_ack = b""
+        for query, seq, reply in ((request, 0, 3), (followup, 2, 2)):
+            packet = pending_ack + query
             if os.write(host, packet) != len(packet):
                 raise RuntimeError("short MBUS PTY write")
-            ack = read_frame(host, deadline)
+            ack = next(frames)
             if ack[:5] != bytes((0x1f, 0x10, 0, 0x7f, seq)):
                 raise RuntimeError(f"expected ACK {seq}, received header {ack[:6].hex()}")
-            frame = read_frame(host, deadline)
-            if (frame[:4] != b"\x1f\x10\x00\x40" or frame[-2] != response_seq or
-                    frame[6:10] != bytes((1, 1, 0x64, reply))):
+            frame = next(frames)
+            if frame[:4] != b"\x1f\x10\x00\x40" or frame[6:10] != bytes((1, 1, 0x64, reply)):
                 raise RuntimeError(f"expected MBUS 64/{reply:02x} reply")
-        if os.write(host, bytes.fromhex("1F 00 10 7F 03 73")) != 6:
+            pending_ack = acknowledge(frame)
+        if os.write(host, pending_ack) != len(pending_ack):
             raise RuntimeError("short MBUS PTY acknowledgement")
         log = run.result()
         require(log, f"[board] id={model}-legacy ", model)
         require(log, f"step={steps} reset_count=0 ", model)
+        if model == "6090":
+            require(log, "[rte2hj] attached=1 configured=1 ", model)
+            require(log, "bad=0 duplicate=0 dropped=0", model)
         if serial:
             kib, page, _ = SERIAL_CHIPS[model]
             require(log, "[mbus-bridge]   ->phone ", model)
@@ -104,7 +130,7 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--all", action="store_true", help="check the PTY on every curated handset")
     group.add_argument("--serial", action="store_true",
-                       help="check the MBUS and I2C traces together on the ten serial boards")
+                       help="check MBUS and I2C together on every serial EEPROM board")
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix="mbus.", dir=os.environ["TMPDIR"])).resolve()
     try:

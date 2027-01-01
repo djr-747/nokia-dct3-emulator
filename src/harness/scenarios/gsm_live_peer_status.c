@@ -65,6 +65,7 @@ static GsmLivePeerProgress live_peer_progress(const GsmLivePeer *peer)
             return GSM_LIVE_PEER_PROGRESS_QUEUED;
         return GSM_LIVE_PEER_PROGRESS_WAITING;
 
+    case GSM_LIVE_PEER_SS:
     case GSM_LIVE_PEER_MO_CALL:
         if (peer->mo_call.call.state == GSM_MO_CALL_FAILED)
             return GSM_LIVE_PEER_PROGRESS_FAILED;
@@ -145,8 +146,9 @@ void gsm_live_peer_status(const GsmLivePeer *peer, GsmLivePeerStatus *status)
         status->protocol_complete = gsm_mt_sms_adapter_complete(&peer->mt_sms);
         status->physical_complete = status->protocol_complete &&
                                      peer->mt_sms.state == GSM_MT_SMS_ADAPTER_SMS_COMPLETE;
-    } else if (peer->state == GSM_LIVE_PEER_MO_CALL) {
-        status->payload_valid = peer->mo_call.assigned;
+    } else if (peer->state == GSM_LIVE_PEER_MO_CALL || peer->state == GSM_LIVE_PEER_SS) {
+        status->payload_valid = peer->state == GSM_LIVE_PEER_SS ?
+            peer->mo_call.call.ss.reply.length != 0 : peer->mo_call.assigned;
         status->protocol_complete = peer->mo_call.call.state == GSM_MO_CALL_RELEASED;
         status->physical_complete = status->protocol_complete &&
                                      !peer->mo_call.pending.pending;

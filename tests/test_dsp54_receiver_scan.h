@@ -34,7 +34,7 @@ static void searchdwell_attach_rf(Dsp54BridgeCtx *c, uint16_t arfcn)
 /* A P03 deadline at the end of a multi-cycle grant owns the entire
  * preceding 32-QS interval. With one stale air tick this used to leave
  * word 671 in the live capture and displace the next burst. */
-static void test_streaming_block_grant(void)
+static void check_streaming_block_grant(uint16_t paging_profile)
 {
     Dct3Machine mach;
     CHECK(machine_init(&mach, &model_6110) == DSP54_IMAGE_RESOLVE_OK);
@@ -79,6 +79,7 @@ static void test_streaming_block_grant(void)
      * A second capture here used to replace the unread BCCH frame. */
     const uint64_t slot = 10000u;
     const uint64_t arm = (slot - 200u) * 12u;
+    c->port4_latch = paging_profile;
     rf->bts_locked = 1;
     rf->handset.synth_arfcn = rf->bts.cfg.arfcn;
     rf->radio.acquisition.rpf = 5000;
@@ -87,6 +88,7 @@ static void test_streaming_block_grant(void)
     rf->radio.capture_valid = 1u;
     rf->radio.capture_cursor = 0u;
     rf->radio.capture_streaming = 0u;
+    /* Preserve the previous acquisition bank, including its 8-QS lead. */
     for (unsigned i = 0; i < RF_CAPTURE_WORDS; ++i)
         rf->radio.capture_src_qs[i] = 4992u + i;
     c->rf_frame_counter.compare = 0x01F4u;
@@ -98,7 +100,9 @@ static void test_streaming_block_grant(void)
     c54x_port_write(c, 0x03u, 0x0155u);
     const uint64_t first = c->rf_block_next;
     const uint32_t generation = c->rf_block_generation;
-    CHECK(first == (slot + 56u) * 12u);
+    /* Once locked, both the initial and subsequent paging bursts
+     * start at TS0. The two 32-word setup blocks are ready at +64. */
+    CHECK(first == (slot + 64u) * GSM_QS_PER_MCU_CYCLE);
     Dsp54Status irq;
     dsp54_interrupt_clear(c->dsp, 16);
     c->sem.host_cycle = c->tick_svc.clock.rtc_mono = stamp.mono_cycles = first - 1u;
@@ -166,6 +170,12 @@ static void test_streaming_block_grant(void)
     CHECK(c->frame_tick_next == stamp.mono_cycles + 768u);
     CHECK(!c->rf_block_next);
     mad2_dsp_backend_destroy(&mach.mad2, mad2_active_dsp(&mach.mad2));
+}
+
+static void test_streaming_block_grant(void)
+{
+    check_streaming_block_grant(0x0299u);
+    check_streaming_block_grant(0x0834u);
 }
 
 /* Live projection probes: production projects these predicates from the

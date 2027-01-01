@@ -16,11 +16,11 @@ def native_image():
     data = 16 + 42112 + 101 + 404
     struct.pack_into("<HH", dsp, data + 2 * 0x0800, 0x1234, 0x5678)
     struct.pack_into("<H", dsp, data + 2 * 0x1fff, 0xabcd)
-    return [(b"ARM", 1, b"A"), (b"MAD2", 16, b"M"), (b"COBBA", 38, b"C"),
+    return [(b"ARM", 1, b"A"), (b"MAD2", 17, b"M"), (b"COBBA", 38, b"C"),
             (b"DSP", 1, dsp), (b"SIM", 2, b"S"), (b"RAM", 1, b"R")]
 
 
-def image(sections, *, flags=0, version=23):
+def image(sections, *, flags=0, version=24):
     raw = struct.pack("<8sIIIQQ", b"DCT3MACH", version, len(sections), flags, 16000000, 0)
     return raw + b"".join(struct.pack("<8sII", tag, ver, len(buf)) + buf
                           for tag, ver, buf in sections)
@@ -66,7 +66,7 @@ class TestOverlay(unittest.TestCase):
         parts = self.sections
         good = image(parts)
         for i, raw in enumerate((
-            b"", b"BADMAGIC" + good[8:], image(parts, version=22),
+            b"", b"BADMAGIC" + good[8:], image(parts, version=23),
             image(parts, flags=2), good[:40], good[:-1], good + b"!",
             image(parts[1:]), image(parts + [parts[3]]),
             image(parts + [(b"OTHER", 1, b"x")]),

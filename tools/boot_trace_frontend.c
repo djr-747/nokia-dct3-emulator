@@ -80,17 +80,9 @@ static bool boot_trace_fire_call(BootTraceRun *run, uint32_t pc)
     return true;
 }
 
-static void boot_trace_matrix_edge(Dct3Machine *machine, int row, int col, bool down)
+static const char *boot_trace_matrix_edge(Dct3Machine *machine, int row, int col, bool down)
 {
-    Mad2 *mad2 = &machine->mad2;
-    uint8_t *cols = &mad2->keypad.norm_cols[row];
-    const uint8_t bit = (uint8_t)(1u << col);
-    if (down)
-        *cols |= bit;
-    else
-        *cols &= (uint8_t)~bit;
-    mad2_keypad_irq(&mad2->keypad, mad2->mem, mad2->mem_mask,
-                    mad2->model ? mad2->model->mem.mmio_base : 0, &mad2->irq_pending);
+    return machine_matrix_key(machine, row, col, down) ? "RTE-2HJ MBUS" : "keypad IRQ0";
 }
 
 static uint64_t boot_trace_input_due(const BootTraceInputs *input)
@@ -133,13 +125,13 @@ static uint64_t boot_trace_apply_inputs(BootTraceRun *run, BootTraceInputs *inpu
         provenance_out("SLIDECLOSE: reed switch -> closed + cover IRQ at cycle %llu\n", now);
     }
     if (boot_trace_take_input(&input->key_down, now)) {
-        boot_trace_matrix_edge(machine, input->row, input->col, true);
-        provenance_out("KEYPRESS: key DOWN (row %u,col %u) + keypad IRQ0 at cycle %llu\n",
-                       input->row, input->col, now);
+        const char *route = boot_trace_matrix_edge(machine, input->row, input->col, true);
+        provenance_out("KEYPRESS: key DOWN (row %u,col %u) + %s at cycle %llu\n",
+                       input->row, input->col, route, now);
     }
     if (boot_trace_take_input(&input->key_up, now)) {
-        boot_trace_matrix_edge(machine, input->row, input->col, false);
-        provenance_out("KEYPRESS: key UP + keypad IRQ0 at cycle %llu\n", now);
+        const char *route = boot_trace_matrix_edge(machine, input->row, input->col, false);
+        provenance_out("KEYPRESS: key UP + %s at cycle %llu\n", route, now);
     }
     return boot_trace_input_due(input);
 }
@@ -170,6 +162,28 @@ static void boot_trace_keyseq_step(BootTraceRun *run)
                 }
                 continue;
             }
+#ifdef DCT3_NME3
+            if (key.action == BOOT_CRADLE_LIFT || key.action == BOOT_CRADLE_REPLACE) {
+                const bool lift = key.action == BOOT_CRADLE_LIFT;
+                if (machine_rte2hj_hook(&run->h.mach, lift))
+                    provenance_out("[keyseq] HANDSET %s @rtc %llu\n",
+                                   lift ? "LIFT" : "REPLACE", (unsigned long long)now);
+                continue;
+            }
+            if (key.action == BOOT_DIMMER) {
+                if (machine_set_dimmer(&run->h.mach, key.duty))
+                    provenance_out("[keyseq] BACKL %u%% @rtc %llu\n", key.duty,
+                                   (unsigned long long)now);
+                continue;
+            }
+            if (key.action == BOOT_IGNITION_ON || key.action == BOOT_IGNITION_OFF) {
+                const bool on = key.action == BOOT_IGNITION_ON;
+                if (machine_set_ignition(&run->h.mach, on))
+                    provenance_out("[keyseq] IGNS %s @rtc %llu\n", on ? "ON" : "OFF",
+                                   (unsigned long long)now);
+                continue;
+            }
+#endif
             const bool press = key.action == BOOT_KEY_PRESS;
             if (key.power) {
                 Mad2 *m = &run->h.mach.mad2;
@@ -279,11 +293,15 @@ static void boot_trace_pace_uart(BootTraceUartClock *anchor, uint64_t rtc)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
+    if (!anchor->anchored || rtc < anchor->rtc) {
+        *anchor = (BootTraceUartClock){now, rtc, true};
+        return;
+    }
     const double emu_s = (double)(rtc - anchor->rtc) / GSM_MCU_HZ;
     const double wall_s = (now.tv_sec - anchor->wall.tv_sec) +
                           (now.tv_nsec - anchor->wall.tv_nsec) / 1e9;
     double ahead = emu_s - wall_s;
-    if (!anchor->anchored || ahead < -0.5) {
+    if (ahead < -0.5) {
         *anchor = (BootTraceUartClock){now, rtc, true};
     } else if (ahead > .001) {
         if (ahead > .05)
@@ -360,6 +378,15 @@ static inline bool boot_trace_apply_rf_events(BootTraceRun *run)
     return true;
 }
 
+#ifdef DCT3_NME3
+static void set_handset_service_tap(BootTraceRun *run, bool servicing)
+{
+    Mad2 *mad2 = &run->h.mach.mad2;
+    if (model_has_rte2hj(mad2->model))
+        mad2->mbus.handset.service_tap = servicing || run->mbus_fd >= 0;
+}
+#endif
+
 BootTraceHost boot_trace_start_host(BootTraceRun *run, const BootTraceConfig *cfg)
 {
     if (run->mbus_fd >= 0) {
@@ -368,6 +395,9 @@ BootTraceHost boot_trace_start_host(BootTraceRun *run, const BootTraceConfig *cf
         int echo = cfg->mbusecho ? atoi(cfg->mbusecho) : 1;
         run->mbus_fd = mbus_bridge_open(cfg->mbusport, echo);
     }
+#ifdef DCT3_NME3
+    set_handset_service_tap(run, false);
+#endif
     return (BootTraceHost){ .commands = run->commands, .mbus_next = run->commands.mbus_period };
 }
 
@@ -417,6 +447,9 @@ static void boot_trace_provision_step(BootTraceRun *run, BootTraceHost *host)
         Mad2 *mad2 = &run->h.mach.mad2;
         int started = mode == BOOT_PROVISION_UI_RESET ? identity_provision_with_ui_reset(mad2)
             : identity_provision_run(mad2, mode == BOOT_PROVISION_VERIFY);
+#ifdef DCT3_NME3
+        set_handset_service_tap(run, started);
+#endif
         if (!started)
             provenance_out("[idprov] not started: %s\n", identity_provision_status());
     }
@@ -424,6 +457,9 @@ static void boot_trace_provision_step(BootTraceRun *run, BootTraceHost *host)
         int state = identity_provision_state();
         if (state == IDPROV_DONE || state == IDPROV_FAILED) {
             host->provisioning = false;
+#ifdef DCT3_NME3
+            set_handset_service_tap(run, false);
+#endif
             provenance_out("[idprov] %s: %s (step %ld, eeprom writes %llu)\n",
                            state == IDPROV_DONE ? "DONE" : "FAILED", identity_provision_status(),
                            run->steps, (unsigned long long)run->h.mach.mad2.flash.eeprom_programs);

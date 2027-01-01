@@ -1,5 +1,5 @@
-// Native headless and SDL driver. The selected board owns the reset
-// address. A GUI restart replaces the machine and keeps its storage.
+// Native headless and SDL driver. The selected board owns the flash
+// target. A GUI restart replaces the machine and keeps its storage.
 //
 //   make trace                 # default flash image
 //   ./build/dct3_boot_trace <flash.bin> [budget]
@@ -90,9 +90,7 @@ static BootTracePhase boot_trace_phase_args(int argc, char **argv, const BootTra
     }
 #endif
 
-    /* All registered boards share this entry. Detection follows image loading. */
-    provenance_out("DCT3 boot trace\n  entry  : 0x%08X (ARM, BE)\n  budget : %ld insns\n  images :\n",
-           model_default()->mem.boot_entry, run->budget);
+    boot_trace_report_header(run);
     return BT_CONTINUE;
 }
 
@@ -289,10 +287,9 @@ static BootTracePhase boot_trace_phase_setup(const BootTraceConfig *cfg, BootTra
         *status = 2;
         return BT_EXIT;
     }
-    provenance_out("=== boot entry ===\n");
-    boot_trace_disassemble(run->c, run->board.mem.boot_entry, 8, 0);
-    provenance_out("\n=== execution ===\n");
     dct3_boot_at(run->c, run->board.mem.boot_entry);
+    if (!run->snapshot_in_path || !*run->snapshot_in_path)
+        boot_trace_report_arm_boot(run, true);
 
     run->steps = 0;
 #ifdef DCT3_SDL
@@ -401,9 +398,16 @@ static BootTracePhase boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, B
     machine_save_external_eeprom(&run->h.mach, &eeprom);
     SimState tray;
     machine_save_sim_tray(&run->h.mach, &tray);
+#ifdef DCT3_NME3
+    Rte2hjRetained handset;
+    const bool has_handset = model_has_rte2hj(run->prof);
+    if (has_handset)
+        rte2hj_save(&run->h.mach.mad2.mbus.handset, &handset, run->h.mach.mad2.rtc_mono, false);
+#endif
     const MachinePowerInputs power_inputs = machine_save_power_inputs(&run->h.mach);
     provenance_out("\n=== GUI: warm reboot (%s) — core+mad2 reset, flash persists ===\n",
-                   run->watchdog_reset ? "watchdog" : power_inputs.rtc_wake ? "RTC" : "PWR / R");
+                   run->watchdog_reset ? "watchdog" : power_inputs.rtc_wake ? "RTC" :
+                   run->power_events.ignition_wake ? "ignition" : "PWR / R");
     fflush(stdout);
     /* Frontend restart policy clears SRAM and the mailbox for a fresh DSP
      * download. This is preparation, not a claim that reset clears real SRAM. */
@@ -427,6 +431,10 @@ static BootTracePhase boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, B
     }
     machine_restore_flash_after_reset(&run->h.mach, &flash);
     machine_restore_external_eeprom(&run->h.mach, &eeprom);
+#ifdef DCT3_NME3
+    if (has_handset)
+        rte2hj_restore(&run->h.mach.mad2.mbus, &handset);
+#endif
     machine_restore_sim_tray(&run->h.mach, &tray);
     boot_trace_bind_runtime_identity(run);
     /* The observation subscription spans boots. */
@@ -467,6 +475,7 @@ static BootTracePhase boot_trace_phase_warm_reboot(const BootTraceConfig *cfg, B
     }
     dct3_refresh_io2_fetch(run->c);
     dct3_boot_at(run->c, run->board.mem.boot_entry);
+    boot_trace_report_arm_boot(run, false);
     harness_init(&run->hc, &run->h.mach, 0, run->SPIN_LIMIT, HARNESS_WILD_PC_GRACE_STEPS);
     gui_reset();
     boot_trace_pcm_attach_gui(run, cfg);
@@ -498,6 +507,7 @@ static int boot_trace_main(int argc, char **argv)
     }
     BootTraceRun run;
     boot_trace_run_init(&run);
+    run.gsm_fax_out = cfg->gsm_fax_out;
     int status = 0;
     BootTracePhase rc = boot_trace_phase_args(argc, argv, cfg, &run, &status);
     if (rc != BT_CONTINUE) goto done;
@@ -569,6 +579,7 @@ done:
     if (dsp && dsp->inspect_event && run.h.mach.mad2.dsp_backend)
         mad2_dsp_backend_destroy(&run.h.mach.mad2, dsp);
     boot_trace_pcm_close();
+    fax_peer_close(&run.csd_fax);
     boot_trace_serial_close(&run.serial);
     if (!mu4_native_close(run.mu4)) {
         provenance_err("[mu4] could not save NAND state\n");

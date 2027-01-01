@@ -262,6 +262,55 @@ bool machine_advance_power_off(Dct3Machine *mach, uint64_t elapsed_cycles)
     return rtc_requests_power(cc);
 }
 
+#ifdef DCT3_NME3
+/* GM8B_07 A-34. V704 inverts the vehicle BACKL input. D700 drives
+ * two equal 200k arms of R711. Model the settled voltage across C729
+ * at EAD, with VBB = 2.8 V and CCONT VREF = 1.5 V. */
+enum { EAD_SPAN = (1400 * 1023 + 750) / 1500 };
+
+static bool vehicle_fitted(const Dct3Machine *mach)
+{
+    return mach->mad2.model && mach->mad2.model->asic.ignition_mask;
+}
+
+bool machine_set_dimmer(Dct3Machine *mach, unsigned duty)
+{
+    if (!vehicle_fitted(mach) || duty > 100)
+        return false;
+    mach->mad2.ccont.adc[0] = (uint16_t)(((100 - duty) * EAD_SPAN + 50) / 100);
+    return true;
+}
+
+unsigned machine_dimmer(const Dct3Machine *mach)
+{
+    const unsigned ad = mach->mad2.ccont.adc[0];
+    return ad >= EAD_SPAN ? 0 : 100 - (ad * 100 + EAD_SPAN / 2) / EAD_SPAN;
+}
+
+MachineVehicleOutputs machine_vehicle_outputs(const Dct3Machine *mach)
+{
+    const uint8_t *mem = mach->mad2.mem;
+    if (!vehicle_fitted(mach) || !mem || mach->mad2.power_off)
+        return (MachineVehicleOutputs){0};
+
+    /* GM8B_07 A-30 and A-32. GENOUT5 drives the antenna motor relay
+     * supply via V455/V454. GENOUT3 makes V451 pull radio mute low. */
+    const uint8_t pins = mem[(MMIO_BASE + IO_PUP_GENOUT) & mach->mad2.mem_mask];
+    return (MachineVehicleOutputs){
+        .antenna = (pins & 0x20u) != 0,
+        .stereo_mute = (pins & 0x08u) != 0,
+    };
+}
+
+bool machine_set_ignition(Dct3Machine *mach, bool on)
+{
+    if (!vehicle_fitted(mach))
+        return false;
+    mach->mad2.ignition_off = !on;
+    return true;
+}
+#endif
+
 MachinePowerInputs machine_save_power_inputs(const Dct3Machine *mach)
 {
     const CcontState *cc = &mach->mad2.ccont;
@@ -281,6 +330,9 @@ MachinePowerInputs machine_save_power_inputs(const Dct3Machine *mach)
         .battery_rise_remaining = cc->battery_removed ? 0 :
             charge_left(pscc, battery_sense(cc, pscc), mach->mad2.battery_deadline,
                         mach->mad2.rtc_mono, mach->mad2.battery_rise_remaining),
+#ifdef DCT3_NME3
+        .ignition_off = mach->mad2.ignition_off,
+#endif
         .battery_removed = cc->battery_removed,
         .supply_hold = cc->battery_removed && mach->mad2.battery_deadline > mach->mad2.rtc_mono
             ? mach->mad2.battery_deadline - mach->mad2.rtc_mono : 0,
@@ -309,6 +361,9 @@ void machine_restore_power_inputs(Dct3Machine *mach, MachinePowerInputs inputs)
             cc->int_lines &= (uint8_t)~CCONT_BOOT_PWRONX;
         }
     }
+#ifdef DCT3_NME3
+    mach->mad2.ignition_off = inputs.ignition_off;
+#endif
     mach->mad2.audio_accessory = inputs.audio_accessory;
     mach->mad2.battery_rise_remaining = inputs.battery_rise_remaining;
     cc->adc[0] = inputs.accessory_adc;

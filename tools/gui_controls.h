@@ -80,9 +80,9 @@ static void gui_controls_poll(Dct3Machine *mach)
     GuiHostInputs *sample = &g_controls.sample;
     if (!gui_host_monitor_take(&g_controls.monitor, sample))
         return;
-    if (sample->percent >= 0)
+    if (!gui_vehicle(mach) && sample->percent >= 0)
         gui_change_level(mach, (unsigned)sample->percent);
-    if (sample->external >= 0)
+    if (!gui_vehicle(mach) && sample->external >= 0)
         gui_change_supply(mach, sample->external != 0);
     if (sample->wifi_dbm)
         gui_change_signal(mach, sample->wifi_dbm);
@@ -91,6 +91,19 @@ static void gui_controls_poll(Dct3Machine *mach)
 static void gui_controls_manual(unsigned flag)
 {
     gui_host_monitor_set(&g_controls.monitor, g_controls.monitor.enabled & ~flag);
+}
+
+static void gui_toggle_supply(Dct3Machine *mach, bool acp9)
+{
+    if (gui_vehicle(mach)) {
+        gui_accessory_key(mach, SDLK_F11, true, KMOD_CTRL, NULL);
+        return;
+    }
+    gui_controls_manual(GUI_HOST_POWER);
+    if (acp9 && !mach->mad2.ccont.charger_present)
+        machine_connect_acp9(mach);
+    else
+        gui_change_supply(mach, !mach->mad2.ccont.charger_present);
 }
 
 static SDL_Rect gui_settings_button(void)
@@ -122,9 +135,12 @@ static void gui_drag_slider(Dct3Machine *mach, int x)
     int span = bar.w - 1;
     int offset = x < bar.x ? 0 : x >= bar.x + bar.w ? span : x - bar.x;
     unsigned value = (unsigned)(offset * 100 + span / 2) / (unsigned)span;
-    if (which == SLIDER_LIGHT)
+    if (which == SLIDER_LIGHT) {
+#ifdef DCT3_NME3
+        if (machine_set_dimmer(mach, value)) return;
+#endif
         g_controls.brightness = value;
-    else if (which == SLIDER_LEVEL) {
+    } else if (which == SLIDER_LEVEL) {
         gui_controls_manual(GUI_HOST_LEVEL);
         gui_change_level(mach, value);
     } else if (which == SLIDER_SIGNAL) {
@@ -162,6 +178,7 @@ static bool gui_controls_event(Dct3Machine *mach, const SDL_Event *event)
     if (event->type != SDL_MOUSEBUTTONDOWN || event->button.button != SDL_BUTTON_LEFT)
         return false;
     SDL_Point p = {event->button.x, event->button.y};
+    if (gui_vehicle_click(mach, p)) return true;
     SDL_Rect rect = gui_settings_button();
     if (SDL_PointInRect(&p, &rect)) {
         g_controls.open = !g_controls.open;
@@ -172,18 +189,19 @@ static bool gui_controls_event(Dct3Machine *mach, const SDL_Event *event)
     for (int i = SLIDER_LIGHT; i <= SLIDER_SIGNAL; ++i) {
         rect = gui_slider_rect((enum GuiSlider)i);
         if (SDL_PointInRect(&p, &rect)) {
+            if (i == SLIDER_LEVEL && gui_vehicle(mach))
+                return gui_accessory_key(mach, SDLK_F11, true, 0, NULL);
             g_controls.drag = (enum GuiSlider)i;
             gui_drag_slider(mach, p.x);
             return true;
         }
     }
     rect = gui_supply_button();
-    if (SDL_PointInRect(&p, &rect)) {
-        gui_controls_manual(GUI_HOST_POWER);
-        gui_change_supply(mach, !mach->mad2.ccont.charger_present);
-    }
+    if (SDL_PointInRect(&p, &rect))
+        gui_toggle_supply(mach, false);
     for (int i = 0; i < 3; ++i) {
-        rect = gui_mirror_button(i);
+        if (gui_vehicle(mach) && (1u << i) != GUI_HOST_WIFI) continue;
+        rect = gui_mirror_button(gui_vehicle(mach) ? 0 : i);
         if (SDL_PointInRect(&p, &rect)) {
             gui_host_monitor_set(&g_controls.monitor, g_controls.monitor.enabled ^ (1u << i));
             g_controls.sample = (GuiHostInputs){-1, -1, 0};

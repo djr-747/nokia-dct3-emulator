@@ -1797,12 +1797,15 @@ static void test_data_facch_shares_sacch_arm(
     assert(!memcmp(record.words, data_words, sizeof data_words));
 }
 
-static void test_first_sacch_splits_facch_after_retune(void)
+static void test_first_sacch_splits_facch_after_retune(uint32_t first, int early)
 {
     /* NPM-5 v3.50, TN1. After the traffic-channel retune there is no
      * earlier SACCH to identify the gap in Assignment Complete. The
      * first four FACCH bursts occupy frames 7405..7408, the first SACCH
-     * burst is at 7409, and FACCH continues at 7410. */
+     * burst is at 7409, and FACCH continues at 7410.
+     * NSE-1 v5.30 also prepares the burst for FN 6369 while still
+     * in FN 6368. Its first write is 55 quarter symbols before TS0. */
+    cobba_rf_state_init(&g_test_rf_state);
     (void)configure_traffic_receiver();
     CobbaRfState *rf = &g_test_rf_state;
     CobbaRfOwner owner = cobba_rf_owner_from_state(rf);
@@ -1812,9 +1815,12 @@ static void test_first_sacch_splits_facch_after_retune(void)
     uint64_t facch = 0;
 
     for (unsigned i = 0; i < 9u; ++i) {
-        uint32_t frame = 7405u + i;
-        uint64_t cycle = ((uint64_t)frame * GSM_QS_PER_FRAME + 42u) *
-                         GSM_QS_PER_MCU_CYCLE;
+        uint32_t frame = first + i;
+        uint64_t cycle = (uint64_t)frame * GSM_MCU_CYCLES_PER_FRAME;
+        if (early)
+            cycle -= 55u * GSM_QS_PER_MCU_CYCLE;
+        else
+            cycle += 42u * GSM_QS_PER_MCU_CYCLE;
         cobba_rf_master_cycle(&owner, cycle);
         if (i == 0u || i == 4u)
             cobba_rf_tx_lanes_begin_block(&rf->bts, &rf->radio, &rf->observer);
@@ -1824,7 +1830,7 @@ static void test_first_sacch_splits_facch_after_retune(void)
             publish_facch_lane(current, i < 4u ? i : i - 1u,
                                i < 4u ? 0x0400u : 0x0200u);
         assert(cobba_rf_tx_lanes_pop(&rf->radio, &rf->observer, &record) == 1);
-        assert(record.air_origin_valid && record.local_frame == frame);
+        assert(record.air_origin_valid && record.local_frame == frame - early);
         if (i == 0u)
             facch = record.generation;
         if (i == 4u) {
@@ -2900,7 +2906,8 @@ int main(void)
     test_clear_shared_sdcch_cross_frame();
     test_data_facch_shares_sacch_arm(emit_shared_daram_write);
     test_data_facch_shares_sacch_arm(emit_daram_write_callback);
-    test_first_sacch_splits_facch_after_retune();
+    test_first_sacch_splits_facch_after_retune(7405u, 0);
+    test_first_sacch_splits_facch_after_retune(6365u, 1);
     test_completed_sacch_precedes_facch_hl_boundary();
     test_newer_hu_facch_supersedes_incomplete_block();
     test_ccch_capture_restarts_burst_index_per_block();

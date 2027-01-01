@@ -3,6 +3,7 @@
 #include "dsp/c54x/mu4/board.h"
 #include "dsp/c54x/mu4/nand.h"
 #include "dsp/host/dsp_fbus.h"
+#include "gsm/radio/clocks.h"
 
 static int failures;
 
@@ -57,6 +58,66 @@ static void test_port_deadlines(void)
     CHECK(dsp54_bridge_port_deadline(&c, 21) == 20);
     c.pa09_compare.phase_queued = 1;
     CHECK(dsp54_pa09_busy(&c.pa09_compare));
+}
+
+/* An equipped radio clocks the F-Bus even with no terminal connected.
+ * Only the connector hardware changes. The ROM4 PA1/2 masks stay intact. */
+static void test_accif_wired(void)
+{
+    ModelProfile radio = model_5110;
+    Dct3Machine mach = {0};
+    mach.mad2.model = &radio;
+    Dsp54BridgeCtx c = {.owner = &mach.mad2, .selected_image_protocol_valid = 1,
+                        .selected_image_protocol = DSP54_RF_PROTOCOL_ROM4};
+    Dsp54AccessoryPort *port = &c.accessory;
+    dsp54_bridge_accif_start(&c);
+    CHECK(!port->rs232_fitted && !port->ir_fitted);
+    CHECK(!dsp54_accessory_write(port, 0, 0x1eff, 100));
+
+    radio.asic.has_rs232 = 1;
+    dsp54_bridge_accif_start(&c);
+    CHECK(port->rs232_fitted && !port->ir_fitted);
+    dsp54_accessory_control_write(port, 0x0080);
+    CHECK(dsp54_accessory_control_read(port) == 0x5080);
+    CHECK(dsp54_accessory_write(port, 0, 0x1eff, 100));
+    CHECK(dsp54_accessory_control_read(port) == 0x4080);
+    const uint64_t due = dsp54_accessory_deadline(port);
+    CHECK(due > 100 && due != UINT64_MAX);
+    CHECK(!dsp54_accessory_service(port, 0, due - 1, 0));
+    CHECK(dsp54_accessory_service(port, 0, due, 0) == DSP54_ACCIF_P1_TX);
+    CHECK(dsp54_accessory_deadline(port) == UINT64_MAX);
+    CHECK(dsp54_accessory_control_read(port) == 0x5080);
+    DspFbus cable = {.rs232 = true};
+    CHECK(mad2_dsp_c54x.fbus_attach(&c, &cable));
+    dsp54_accessory_set_mask(port, 0);
+    CHECK(!atomic_load(&cable.rx_enabled));
+    dsp54_accessory_control_write(port, 0x518c);
+    CHECK(dsp54_accessory_control_read(port) == 0x518c);
+    CHECK(atomic_load(&cable.rx_enabled));
+    /* Shift an incoming byte while sending a pair, then send one
+     * character with an unused trailing byte. TX and RX both fire. */
+    cable.rx[0] = (FbusInput){.start = due, .size = 1, .bytes = {0x41}};
+    atomic_store(&cable.rx_in, 1);
+    CHECK(dsp54_accessory_write(port, 0, 0x4f4b, due));
+    CHECK(!dsp54_accessory_service(port, 0, due, 0));
+    const uint64_t tick = (GSM_MCU_HZ * 10u + RS232_BAUD - 1u) / RS232_BAUD;
+    CHECK(dsp54_accessory_deadline(port) == due + tick);
+    CHECK(dsp54_accessory_service(port, 0, due + tick, 0) == DSP54_ACCIF_P1_SERIAL);
+    uint16_t byte = 0;
+    CHECK(dsp54_accessory_read(port, 0, &byte) && byte == 0x4100);
+    dsp54_accessory_ack_rx(port, 0, due + tick);
+    CHECK(atomic_load(&cable.tx_in) == 1 && cable.tx[0].word == 'O');
+    dsp54_accessory_control_write(port, 0x508c);
+    CHECK(dsp54_accessory_write(port, 0, 0x0dff, due + tick));
+    CHECK(dsp54_accessory_deadline(port) == due + 2 * tick);
+    CHECK(!dsp54_accessory_service(port, 0, due + 2 * tick, 0));
+    CHECK(atomic_load(&cable.tx_in) == 2 && cable.tx[1].word == 'K');
+    CHECK(dsp54_accessory_service(port, 0, due + 3 * tick, 0) == DSP54_ACCIF_P1_TX);
+    dsp54_accessory_control_write(port, 0x518c);
+    CHECK(dsp54_accessory_deadline(port) == UINT64_MAX);
+    CHECK(atomic_load(&cable.tx_in) == 3 && cable.tx[2].word == '\r');
+    dsp54_accessory_control_write(port, 0x5080);
+    CHECK(!atomic_load(&cable.rx_enabled));
 }
 
 static void test_accif_full_duplex_word(void)
@@ -1513,6 +1574,7 @@ int dsp54_bridge_rom6_request_contract_tests(void)
     test_accessory_deadlines();
     test_port_deadlines();
     test_accif_full_duplex_word();
+    test_accif_wired();
     test_accif_control();
     test_accif_infrared();
     test_fbus_cable_word_timing();

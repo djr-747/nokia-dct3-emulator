@@ -27,6 +27,27 @@ int cobba_rf_timing_map_current(const GsmBtsState *bts,
            radio->timing_map.rpf == (uint32_t)radio->acquisition.rpf;
 }
 
+/* Called only with a current SCH timing map. A measurement can
+ * temporarily leave either of the two synchronized broadcast carriers. */
+void cobba_rf_retune_begin(CobbaRadio *radio, uint16_t arfcn, bool measuring)
+{
+    const CobbaRfTimingMap *map = &radio->timing_map;
+    radio->retune_anchor = (CobbaRfRetuneAnchor){
+        .armed = 1, .arfcn = arfcn, .measuring = measuring,
+        .bts_source = map->bts_source, .bts_epoch = map->bts_epoch,
+        .phase_qs = map->phase_qs, .rpf = map->rpf,
+    };
+}
+
+bool cobba_rf_retune_matches(const GsmBtsState *bts, const CobbaRadio *radio,
+                             int bts_on, uint32_t phase_qs, uint16_t arfcn)
+{
+    const CobbaRfRetuneAnchor *a = &radio->retune_anchor;
+    return a->armed && a->arfcn == arfcn && bts->frozen && bts->epoch &&
+           a->bts_source == (uint8_t)(bts_on != 0) && a->bts_epoch == bts->epoch &&
+           a->phase_qs == phase_qs && a->rpf && a->rpf == (uint32_t)radio->acquisition.rpf;
+}
+
 int cobba_rf_serving_timing_map_current(
     const GsmBtsState *bts, const CobbaRadio *radio,
     const CobbaHandset *handset, int bts_on, uint32_t bts_phase_qs,
@@ -158,6 +179,8 @@ void cobba_rf_reset_acquisition(CobbaRfOwner *o)
      * and serve zero-content images for F/S frames, so the hunt reads
      * guards and parks.  Capture arming, settled gain, and pending CTSI
      * rephase survive a retune; the SCH handoff re-establishes the lock. */
+    if (radio->retune_anchor.measuring)
+        radio->retune_anchor = (CobbaRfRetuneAnchor){0};
     radio->acquisition.detector_synced = 0;
     /* A tuner retune starts a fresh active detector/counter lifetime but
      * retains any confirmed physical FCCH lattice as holdover.  Global
@@ -307,6 +330,11 @@ bool cobba_rf_master_cycle_after_init(CobbaRfOwner *owner, uint64_t cycle)
 
     const uint64_t air_qs = clock_now_qs + phase_qs;
     rf_refresh_air_cursor(bts, radio, bts_on, phase_qs);
+    /* An unanswered immediate assignment still ages while the handset
+     * is silent. Quiet advances never cross a TDMA frame boundary. */
+    if (radio->rx_assignment.air_delivered && !radio->rx_assignment.native_config_epoch &&
+        radio->last_sched_pos < clock_now_qs - previous_qs)
+        rf_agch_expire(owner, air_qs);
     rf_sdcch_dl_service(bts, air_qs);
     rf_facch_dl_service(bts, radio, owner->observer, bts_on, timing_map_valid, air_qs);
     rf_sacch_dl_service(bts, radio, owner->observer, bts_on, timing_map_valid, air_qs);

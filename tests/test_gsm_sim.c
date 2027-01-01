@@ -250,6 +250,75 @@ static void files(void)
 #define TWO '5','6','7','8',255,255,255,255
 #define PUK '1','2','3','4','5','6','7','8'
 
+/* GSM 11.11 §10.2.7, §11.5.1. Service 3 permits fixed dialling.
+ * With service 2 available, the invalidation flag on EF_ADN selects it. */
+static void fixed_dialling(void)
+{
+    SimCard card, *c = &card;
+    uint8_t sst[14];
+    size_t n;
+    assert(sim_init(c, SIM_PROFILE_DEFAULT));
+    const uint8_t *data = sim_file_data(c, GSM, 0x6F38, &n);
+    assert(data && n == sizeof sst);
+    memcpy(sst, data, n);
+    sst[0] |= 0x10;                /* allocated but inactive in DCS */
+    assert(sim_set_binary(c, DCS, 0x6F38, sst, n));
+    sst[0] |= 0x20;
+    assert(sim_set_binary(c, GSM, 0x6F38, sst, n));
+    reload(c);
+    select_file(c, GSM);
+    select_file(c, IMSI);
+    assert(out[11] && !c->writes);  /* allocated, still off */
+    select_file(c, TEL);
+    select_file(c, ADN);
+    CHECK(c, 0x9000, 0x20,0,2,8,TWO);
+    CHECK(c, 0x9000, 0x04,0,0,0);
+    assert(sim_set_code(c, 0, "1234", NULL, 1));
+    reload(c);
+    CHECK(c, 0x9000, 0xC0,0,0,23);  /* activation via implicit MF */
+    select_file(c, GSM);
+    select_file(c, IMSI);
+    assert(!out[11] && c->writes == 2 && !c->update.serial);
+    CHECK(c, 0x9804, 0x44,0,0,0);
+    CHECK(c, 0x9000, 0x20,0,1,8,ONE);
+    CHECK(c, 0x9810, 0xB0,0,0,9);
+    CHECK(c, 0x9000, 0x44,0,0,0);
+    CHECK(c, 0x9000, 0xB0,0,0,9);
+    checkpoint(c);
+    select_file(c, LOCI);
+    assert(!out[11]);
+    CHECK(c, 0x9000, 0x44,0,0,0);
+    select_file(c, IMSI);
+    assert(out[11]);                /* no second invalidation */
+    select_file(c, DCS);
+    select_file(c, LOCI);
+    assert(out[11]);                /* no active service 3 here */
+    sim_reset(c);
+    select_file(c, GSM);
+    CHECK(c, 0x9000, 0x20,0,1,8,ONE);
+    select_file(c, LOCI);
+    assert(!out[11]);
+    CHECK(c, 0x9000, 0x44,0,0,0);
+    select_file(c, IMSI);
+    assert(!out[11]);
+    CHECK(c, 0x9000, 0x44,0,0,0);
+    select_file(c, TEL);
+    select_file(c, ADN);
+    CHECK(c, 0x9804, 0x44,0,0,0);
+    CHECK(c, 0x9000, 0x20,0,2,8,TWO);
+    CHECK(c, 0x9000, 0x44,0,0,0);
+    reload(c);
+    select_file(c, GSM);
+    select_file(c, LOCI);
+    assert(out[11] && !c->writes);
+    sst[0] &= (uint8_t)~0x0C;       /* no service 2: FDN always on */
+    assert(sim_set_binary(c, GSM, 0x6F38, sst, n));
+    reload(c);
+    select_file(c, GSM);
+    select_file(c, IMSI);
+    assert(!out[11] && c->writes == 2);
+}
+
 static void verification(void)
 {
     SimCard card, *c = &card;
@@ -524,6 +593,7 @@ int main(void)
     profiles();
     files();
     verification();
+    fixed_dialling();
     authentication();
     toolkit(SIM_PROFILE_TELSTRA);
     toolkit(SIM_PROFILE_OPTUS);

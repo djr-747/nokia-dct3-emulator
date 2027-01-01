@@ -27,9 +27,11 @@ GSM_L3 := \
     src/gsm/l3/gsm_call.c \
     src/gsm/l3/gsm_mm.c \
     src/gsm/l3/gsm_mo_call.c \
+    src/gsm/l3/gsm_mo_call_sdcch.c \
     src/gsm/l3/gsm_mo_call_timeout.c \
     src/gsm/l3/gsm_mo_call_link.c \
     src/gsm/l3/gsm_mo_call_setup.c \
+    src/gsm/l3/gsm_ss.c \
     src/gsm/l3/gsm_mo_call_target.c \
     src/gsm/l3/gsm_mo_sms.c \
     src/gsm/l3/gsm_mt_call.c \

@@ -373,9 +373,18 @@ static void service_due_slot(Dsp54BridgeCtx *bridge, Dsp54MachineStamp now)
     c54x_complete_rach_tx(bridge, target, deadline);
 
     if (dsp54_bridge_rom4_selected(bridge->selected_image_protocol,
-                                   bridge->selected_image_protocol_valid))
+                                   bridge->selected_image_protocol_valid)) {
+        /* Closing P03.0 consumes the capture latch. A queued return to
+         * the serving carrier still holds P03.8 across the fine compare. */
+        const Dsp54BridgeTimedOutput *out = &bridge->timed_output;
+        uint16_t profile = bridge->port4_latch;
+        if (!profile && out->pending && out->deadline_valid &&
+            dsp54_bridge_plussa_output_selected(bridge))
+            profile = out->target;
         g_port3_latch = ctsi_p03_compare_completion(
-            g_port3_latch, target, bridge->rx.compare_selected);
+            g_port3_latch, target, bridge->rx.compare_selected, profile,
+            (Dsp54RfTopology)bridge->tick_svc.radio.rf_topology);
+    }
     dsp54_bridge_counter_schedule(
         bridge, now, DSP54_RF_COUNTER_STRICTLY_FUTURE,
         DSP54_RF_COUNTER_OP_REARM, target);
@@ -388,8 +397,11 @@ static void service_due_slot(Dsp54BridgeCtx *bridge, Dsp54MachineStamp now)
 void dsp54_bridge_slottimer_service(Dsp54BridgeCtx *bridge,
                                     Dsp54MachineStamp now)
 {
-    if (bridge && bridge->dsp_run &&
-        dsp54_bridge_slot_deadline(bridge) <= now.mono_cycles)
+    if (!bridge || !bridge->dsp_run)
+        return;
+    if (bridge->timed_output.pending && dsp54_bridge_plussa_output_selected(bridge))
+        dsp54_bridge_timed_output_service(bridge, now, bridge->sem.host_cycle);
+    if (dsp54_bridge_slot_deadline(bridge) <= now.mono_cycles)
         service_due_slot(bridge, now);
 }
 

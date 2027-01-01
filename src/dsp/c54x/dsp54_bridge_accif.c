@@ -14,9 +14,24 @@ static unsigned optical_baud(const Dsp54AccessoryPort *port)
         ? irda_baud_from_control(port->control) : 0;
 }
 
-static uint32_t optical_clocks(const Dsp54AccessoryPort *port)
+static uint32_t character_clocks(const Dsp54AccessoryPort *port)
 {
     return irda_char_clocks(GSM_MCU_HZ, irda_baud_from_control(port->control));
+}
+
+/* ROM4 uses the same PA34/35 and PA36 baud selector in both modes.
+ * The GM8B data connector can only receive at its specified line rate. */
+static bool rs232_active(const Dsp54AccessoryPort *port)
+{
+    return port->rs232_fitted && dsp54_accif_x80_mode(port->control);
+}
+
+static void update_receiver(Dsp54AccessoryPort *port)
+{
+    DspFbus *bus = port->external;
+    if (bus)
+        atomic_store(&bus->rx_enabled, port->serial.rx_started &&
+                     (bus->rs232 ? rs232_active(port) : !(port->control & DSP54_ACCIF_SIR)));
 }
 
 uint64_t dsp54_accessory_active_deadline(const Dsp54AccessoryPort *port)
@@ -34,6 +49,8 @@ uint64_t dsp54_accessory_active_deadline(const Dsp54AccessoryPort *port)
     const Dsp54Mu4Controller *controller = &port->controller;
     const Dsp54Mu4Link *link = &port->link;
     uint64_t serial = dsp54_accif_deadline(&port->serial);
+    if (port->tx_low_due && port->tx_low_due < serial)
+        serial = port->tx_low_due;
     uint64_t powerup = dsp54_mu4_link_deadline(link, &port->serial);
     if (port->external && !port->serial.rx_due && !port->serial.rx_full) {
         const FbusInput *frame = dsp_fbus_input(port->external);
@@ -83,7 +100,7 @@ uint64_t dsp54_accessory_idle_peer_deadline(const Dsp54AccessoryPort *port)
 uint16_t dsp54_accessory_control_read(const Dsp54AccessoryPort *port)
 {
     uint16_t value = cobba_parallel_control_read();
-    if (port && port->ir_fitted) {
+    if (port && (port->ir_fitted || port->rs232_fitted)) {
         value |= port->control;
         if (!port->serial.tx_due && !port->tx_low_due)
             value |= DSP54_ACCIF_TX_IDLE;
@@ -93,20 +110,21 @@ uint16_t dsp54_accessory_control_read(const Dsp54AccessoryPort *port)
 
 void dsp54_accessory_control_write(Dsp54AccessoryPort *port, uint16_t value)
 {
-    if (!port->ir_fitted)
+    if (!port->ir_fitted && !port->rs232_fitted)
         return;
     const uint16_t changed = port->control ^ value;
     port->control = value & DSP54_ACCIF_MODE_MASK;
-    if ((changed & DSP54_ACCIF_SIR) || (value & DSP54_ACCIF_TX_OCTET))
+    const bool reroute = (changed & DSP54_ACCIF_SIR) ||
+                         (port->rs232_fitted && (changed & DSP54_ACCIF_RATE_MASK));
+    if (reroute || (value & DSP54_ACCIF_TX_OCTET))
         port->tx_low_due = 0;
-    if (changed & DSP54_ACCIF_SIR) {
+    if (reroute) {
         port->serial.rx_due = 0;
         port->serial.rx_full = false;
         dsp_fbus_reset_rx(port->external);
-        if (port->external && !(value & DSP54_ACCIF_SIR))
-            atomic_store(&port->external->rx_enabled, port->serial.rx_started);
+        update_receiver(port);
     }
-    if (changed & (DSP54_ACCIF_SIR | 0x1cu))
+    if (changed & (DSP54_ACCIF_SIR | DSP54_ACCIF_RATE_MASK))
         irda_set_baud(port->infrared, optical_baud(port));
 }
 
@@ -122,7 +140,7 @@ void dsp54_accessory_ir_shutdown(Dsp54AccessoryPort *port, bool shutdown)
 
 bool dsp54_accessory_read(Dsp54AccessoryPort *port, uint32_t baud, uint16_t *value)
 {
-    if (!baud && !port->external && !port->ir_fitted)
+    if (!baud && !port->external && !port->ir_fitted && !port->rs232_fitted)
         return false;
     dsp54_accif_read(&port->serial, value);
     return true;
@@ -130,10 +148,10 @@ bool dsp54_accessory_read(Dsp54AccessoryPort *port, uint32_t baud, uint16_t *val
 
 bool dsp54_accessory_write(Dsp54AccessoryPort *port, uint32_t baud, uint16_t value, uint64_t rtc)
 {
-    if (!baud && !port->external && !port->ir_fitted)
+    if (!baud && !port->external && !port->ir_fitted && !port->rs232_fitted)
         return false;
-    if (port->control & DSP54_ACCIF_SIR) {
-        const uint32_t clocks = optical_clocks(port);
+    if ((port->control & DSP54_ACCIF_SIR) || rs232_active(port)) {
+        const uint32_t clocks = character_clocks(port);
         if (rtc < port->tx_low_due)
             rtc = port->tx_low_due;
         if (!clocks || rtc >= UINT64_MAX - 2u * clocks)
@@ -154,7 +172,7 @@ static void receive_next(Dsp54AccessoryPort *port, uint32_t baud, uint64_t rtc)
             !s->rx_full && !s->rx_due) {
             const int byte = irda_pop(&port->infrared->rx, rtc);
             if (byte >= 0)
-                dsp54_accif_receive(s, rtc, optical_clocks(port),
+                dsp54_accif_receive(s, rtc, character_clocks(port),
                                     (uint16_t)(byte << 8));
         }
         return;
@@ -184,6 +202,19 @@ static void receive_next(Dsp54AccessoryPort *port, uint32_t baud, uint64_t rtc)
     const FbusInput *frame = dsp_fbus_input(bus);
     if (!frame || frame->start > rtc)
         return;
+    if (bus->rs232) {
+        /* Unlike SIR the wired UART can shift RX and TX simultaneously.
+         * ROM4 reads one octet from the high byte of PA35. */
+        if (!rs232_active(port)) {
+            dsp_fbus_consume(bus, 0);
+            return;
+        }
+        const uint16_t data = (uint16_t)frame->bytes[bus->rx_offset] << 8;
+        if (dsp54_accif_receive(&port->serial, rtc, character_clocks(port), data) &&
+            ++bus->rx_offset == frame->size)
+            dsp_fbus_consume(bus, 0);
+        return;
+    }
     /* Pass the wire checksum through unchanged. The stock DSP validates it. */
     if (dsp54_accif_receive(&port->serial, rtc, mu4_fbus_word_clocks(FBUS_BAUD, GSM_MCU_HZ),
                             fbus_word(frame->bytes + bus->rx_offset))) {
@@ -203,8 +234,7 @@ void dsp54_accessory_set_mask(Dsp54AccessoryPort *port, uint16_t mask)
     if (mask & DSP54_ACCIF_P1_RX)
         return;
     port->serial.rx_started = true;
-    if (port->external && !(port->control & DSP54_ACCIF_SIR))
-        atomic_store(&port->external->rx_enabled, true);
+    update_receiver(port);
 }
 
 void dsp54_accessory_ack_rx(Dsp54AccessoryPort *port, uint32_t baud, uint64_t rtc)
@@ -229,30 +259,40 @@ void dsp54_accessory_power_on(Dsp54AccessoryPort *port, uint32_t baud)
     }
 }
 
+static void output_character(Dsp54AccessoryPort *port, uint64_t due, uint8_t byte)
+{
+    if (port->control & DSP54_ACCIF_SIR)
+        irda_output(port->infrared, due, byte);
+    else if (port->external && port->external->rs232)
+        dsp_fbus_output(port->external, due, byte);
+}
+
 uint16_t dsp54_accessory_service(Dsp54AccessoryPort *port, uint32_t baud,
                                  uint64_t rtc, uint16_t pending)
 {
     const uint64_t tx_due = port->serial.tx_due;
     Dsp54AccifEvents events = dsp54_accif_service(&port->serial, rtc);
-    if (port->control & DSP54_ACCIF_SIR) {
-        /* The high byte leaving the shifter frees PA34. ROM6 uses
+    if ((port->control & DSP54_ACCIF_SIR) || rs232_active(port)) {
+        /* The high byte leaving the shifter frees PA34. The DSP uses
          * this interrupt to select an odd last character in PA36
          * or to fill the holding register while the low byte shifts. */
         if (port->tx_low_due && rtc >= port->tx_low_due) {
-            irda_output(port->infrared, port->tx_low_due, port->tx_low);
+            output_character(port, port->tx_low_due, port->tx_low);
             port->tx_low_due = 0;
         }
         if (events.requests & DSP54_ACCIF_P1_TX) {
-            irda_output(port->infrared, tx_due, (uint8_t)(events.transmitted >> 8));
+            output_character(port, tx_due, (uint8_t)(events.transmitted >> 8));
             port->tx_low = (uint8_t)events.transmitted;
-            port->tx_low_due = tx_due + optical_clocks(port);
+            port->tx_low_due = tx_due + character_clocks(port);
         }
+        if (port->external && port->external->rs232 && (events.requests & DSP54_ACCIF_P1_RX))
+            port->external->rx_due = UINT64_MAX; /* wait for the PA1 acknowledgement */
         if (!((events.requests | pending) & DSP54_ACCIF_P1_RX))
             receive_next(port, baud, rtc);
         return events.requests;
     }
     if (port->external) {
-        if (events.requests & DSP54_ACCIF_P1_TX)
+        if ((events.requests & DSP54_ACCIF_P1_TX) && !port->external->rs232)
             dsp_fbus_output(port->external, rtc, events.transmitted);
         if (events.requests & DSP54_ACCIF_P1_RX)
             port->external->rx_due = UINT64_MAX; /* wait for the PA1 acknowledgement */

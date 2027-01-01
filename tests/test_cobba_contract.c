@@ -87,6 +87,9 @@ static void test_profile_receive_window(void)
     cobba_rf_apply_model_profile(&state, &profile);
     cobba_rf_clock_block(&owner, 586u, 0u);
     assert(state.observer.fs_dbm == -28);
+    profile.rf_shared_burst_gain = 1u;
+    cobba_rf_bind_board(&state, &profile);
+    assert(state.radio.shared_burst_gain && state.observer.fs_dbm == -28);
     assert(unsetenv("DSP54_RF_FS") == 0);
 }
 
@@ -295,6 +298,39 @@ static void test_scheduled_fcch_matches_different_receive_histories(void)
     assert(memcmp(expected, actual, sizeof expected) == 0);
 }
 
+static void test_scheduled_fcch_uses_receiver_gain(void)
+{
+    CobbaRfState rf;
+    uint16_t hunt[32], settled[32], programmed[32];
+    ModelProfile profile = {
+        .rf_topology = DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
+        .rf_adc_full_scale_dbm = -40,
+        .rf_shared_burst_gain = 1u,
+    };
+    fixture_air_clock(&rf, -1);
+    cobba_rf_apply_model_profile(&rf, &profile);
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&rf);
+    rf.observer.burst_amp = -1;
+    rf.radio.cell_dbm[0] = -60;
+    uint64_t before = collect_air_window(&rf, 683u, 100u, 586u, hunt);
+    cobba_rf_settle_rx_gain(&owner);
+    uint64_t after = collect_air_window(&rf, 683u, 100u, 586u, settled);
+    /* The legacy gain step quarters amplitude while retaining the
+     * scheduled phase. A programmed gain supersedes that estimate. */
+    assert(after > 0 && 15u * after < before && before < 17u * after);
+    for (unsigned i = 0u; i < 32u; ++i)
+        assert(abs((int16_t)hunt[i] - 4 * (int16_t)settled[i]) <= 4);
+    rf.handset.rx_gain_valid = 1u;
+    rf.handset.rx_gain_q15 = 32768u;
+    (void)collect_air_window(&rf, 683u, 100u, 586u, programmed);
+    assert(memcmp(hunt, programmed, sizeof hunt) == 0);
+    rf.handset.rx_gain_valid = 0u;
+    profile.rf_shared_burst_gain = 0u;
+    cobba_rf_bind_board(&rf, &profile);
+    (void)collect_air_window(&rf, 683u, 100u, 586u, programmed);
+    assert(memcmp(hunt, programmed, sizeof hunt) == 0);
+}
+
 static void test_receive_block_uses_compare_time(void)
 {
     CobbaRfState on_time, delayed;
@@ -370,6 +406,7 @@ static void test_configured_c0_idle_fill(void)
 
     test_receive_block_uses_compare_time();
     test_scheduled_fcch_matches_different_receive_histories();
+    test_scheduled_fcch_uses_receiver_gain();
     test_scheduled_sch_uses_bts_airtime();
     fixture_air_clock(&enabled, -1);
     fill_energy = collect_air_window(&enabled, 678u, 1418u, 586u, fill);
@@ -383,6 +420,16 @@ static void test_configured_c0_idle_fill(void)
     off_energy = collect_air_window(&enabled, 678u, 1418u, 587u, off_carrier);
     assert(off_energy < fill_energy / 100u);
 
+    /* Adding a second C0 puts energy in the same window on 587. The
+     * active cell still owns 586, and guard periods stay silent. */
+    enabled.bts.scan_cell = enabled.bts.cfg;
+    enabled.bts.scan_cell.arfcn = 587u;
+    enabled.radio.ncells = 2u;
+    enabled.radio.cell_arfcn[1] = 587u;
+    enabled.radio.cell_dbm[1] = enabled.radio.cell_dbm[0];
+    assert(collect_air_window(&enabled, 678u, 1418u, 587u, off_carrier) > fill_energy / 2u);
+    assert(collect_air_window(&enabled, 678u, 1842u, 587u, guard) == 0u);
+    assert(enabled.bts.cfg.arfcn == 586u);
     enabled.handset.synth_arfcn = 586u;
     guard_energy = collect_air_window(&enabled, 678u, 1842u, 586u, guard);
     assert(guard_energy == 0u);

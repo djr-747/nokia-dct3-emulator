@@ -10,11 +10,16 @@ static void gui_sim_label(int y, const char *label)
     draw_text(g_ren, g_panel_x0 + 3, y, line, 1);
 }
 
-static void gui_draw_sim(void)
+static void gui_draw_sim(bool vehicle)
 {
     char line[64];
     SDL_SetRenderDrawColor(g_ren, 235, 242, 251, 255);
-    draw_text(g_ren, g_panel_x0, 35, "SIM cards", 2);
+    if (vehicle) {
+        gui_control_box(gui_sim_box(30, 0, 2), "Radio SIM", !g_tray.handset);
+        gui_control_box(gui_sim_box(30, 1, 2), "Handset SIM", g_tray.handset);
+    } else {
+        draw_text(g_ren, g_panel_x0, 35, "SIM cards", 2);
+    }
     if (g_tray.physical) {
         gui_sim_label(64, "Physical SIM reader active");
         gui_sim_label(82, "Virtual cards unavailable");
@@ -23,8 +28,8 @@ static void gui_draw_sim(void)
     snprintf(line, sizeof line, "%s  %s%s", g_tray.profile,
              g_tray.pending ? "Inserting" : g_tray.inserted ? "Inserted" : "Removed",
              g_tray.dirty ? " *" : "");
-    gui_sim_label(56, line);
-    gui_sim_label(68, g_tray.name);
+    gui_sim_label(56, g_tray.empty ? "Empty reader" : line);
+    gui_sim_label(68, g_tray.empty ? "Choose a card below" : g_tray.name);
     if (g_tray.typing) {
         snprintf(line, sizeof line, "%s_", g_tray.entry);
         gui_control_box(gui_sim_box(82, 0, 1), line, true);
@@ -34,10 +39,12 @@ static void gui_draw_sim(void)
         gui_sim_label(172, g_tray.message);
         return;
     }
-    gui_control_box(gui_sim_box(82, 0, 2),
-                    g_tray.pending || g_tray.inserted ? "Remove SIM" : "Insert SIM", false);
-    gui_control_box(gui_sim_box(82, 1, 2), "Save", g_tray.dirty);
-    gui_control_box(gui_sim_box(113, 0, 2), "Save As", false);
+    if (!g_tray.empty) {
+        gui_control_box(gui_sim_box(82, 0, 2),
+                        g_tray.pending || g_tray.inserted ? "Remove SIM" : "Insert SIM", false);
+        gui_control_box(gui_sim_box(82, 1, 2), "Save", g_tray.dirty);
+        gui_control_box(gui_sim_box(113, 0, 2), "Save As", false);
+    }
     gui_control_box(gui_sim_box(113, 1, 2), "Refresh", false);
     gui_sim_label(146, "New SIM");
     gui_control_box(gui_sim_box(162, 0, 3), "Default", false);

@@ -344,9 +344,17 @@ GSM_CALL_P1_RETRY_TEST := \
     src/mad2/cobba.h \
     src/hw/cobba/cobba_rf_owner.c
 
+GSM_SS_TEST := \
+    tests/test_gsm_ss.c \
+    src/gsm/l3/gsm_ss.c \
+    src/gsm/l3/gsm_ss.h
+
 GSM_MO_CALL_TEST := \
     tests/test_gsm_mo_call.c \
     src/gsm/l3/gsm_mo_call.c \
+    src/gsm/l3/gsm_mo_call_sdcch.c \
+    src/gsm/l3/gsm_ss.c \
+    src/gsm/l3/gsm_ss.h \
     src/gsm/l3/gsm_mo_call_internal.h \
     src/gsm/l3/gsm_mo_call_timeout.c \
     src/gsm/l3/gsm_mo_call_link.c \
@@ -460,6 +468,8 @@ GSM_LINK_MT_TEST := \
     tests/test_gsm_live_peer_link_mt.c \
     src/gsm/bts/gsm_bts_withdraw.c \
     src/harness/scenarios/gsm_live_peer.c \
+    src/harness/scenarios/gsm_live_peer_ss.c \
+    src/harness/scenarios/gsm_live_peer_ss.h \
     src/gsm/l3/gsm_mo_call_setup.c \
     src/gsm/l3/gsm_mm.h \
     src/gsm/l3/gsm_mo_call_setup.h \
@@ -519,6 +529,9 @@ GSM_MO_CALL_ADAPTER_TEST := \
     src/harness/scenarios/gsm_call_target_adapter.c \
     src/harness/scenarios/gsm_mo_call_adapter.h \
     src/gsm/l3/gsm_mo_call.c \
+    src/gsm/l3/gsm_mo_call_sdcch.c \
+    src/gsm/l3/gsm_ss.c \
+    src/gsm/l3/gsm_ss.h \
     src/gsm/l3/gsm_mo_call_internal.h \
     src/gsm/l3/gsm_mo_call_timeout.c \
     src/gsm/l3/gsm_mo_call_link.c \
@@ -754,10 +767,15 @@ COSIM_LIVE_PEER_ACTIONS_TEST := \
     tools/gsm_live_peer_script.h \
     tools/gui.h \
     src/harness/scenarios/gsm_live_peer.c \
+    src/harness/scenarios/gsm_live_peer_ss.c \
+    src/harness/scenarios/gsm_live_peer_ss.h \
     src/harness/scenarios/gsm_live_peer_sms_requests.c \
     src/harness/scenarios/gsm_live_peer_sms_mo.c \
     src/harness/scenarios/gsm_live_peer_sms_mt.c \
     src/gsm/l3/gsm_mo_call.c \
+    src/gsm/l3/gsm_mo_call_sdcch.c \
+    src/gsm/l3/gsm_ss.c \
+    src/gsm/l3/gsm_ss.h \
     src/gsm/l3/gsm_mo_call_internal.h \
     src/gsm/l3/gsm_mo_call_setup.c \
     src/gsm/l3/gsm_mm.h \
@@ -802,6 +820,8 @@ COSIM_LIVE_PEER_MO_PRELUDE_TEST := \
     tests/test_live_peer_sms_mo.h \
     tests/test_live_peer_sms_mt.h \
     src/harness/scenarios/gsm_live_peer.c \
+    src/harness/scenarios/gsm_live_peer_ss.c \
+    src/harness/scenarios/gsm_live_peer_ss.h \
     src/gsm/l3/gsm_mo_call_setup.c \
     src/gsm/l3/gsm_mm.h \
     src/gsm/l3/gsm_mo_call_setup.h \

@@ -66,14 +66,23 @@ static BootTraceStep boot_trace_consume_warm_reset(BootTraceRun *run, PowerStart
      * rebuilt the machine and must keep its SRAM, cause and step count. */
     const bool replace = run->gui_on && mach->mad2.reset_ctrl != MAD2_RESET_SOFTWARE;
     if (!replace) {
+        boot_trace_report_arm_boot(run, false);
         /* Rebuilding MAD2 restarts its clock at zero. Start the
          * accessory controller on that clock, as on a full SDL boot. */
+        if (!boot_trace_serial_rebind(&run->serial, mach)) {
+            run->reason = "serial endpoint rebind failed";
+            return BT_STEP_ERROR;
+        }
         if (!mu4_native_reset(run->mu4, mach)) {
             run->reason = "music board reset failed";
             return BT_STEP_ERROR;
         }
         if (!boot_trace_install_scan_cell(run) || !boot_trace_bind_cell(run)) {
             run->reason = "network setup failed after reset";
+            return BT_STEP_ERROR;
+        }
+        if (!boot_trace_peer_restart(run)) {
+            run->reason = "local peer setup failed after reset";
             return BT_STEP_ERROR;
         }
         run->prior_boot_cycles = active;
@@ -160,6 +169,8 @@ static bool boot_trace_prepare_loop(BootTraceLoop *loop, BootTraceRun *run,
     if (run->snapshot_in_path && *run->snapshot_in_path) {
         if (!boot_trace_snapshot_load(run, run->console))
             return false;
+        provenance_out("[arm-boot] snapshot resume at step %ld\n", run->steps);
+        fflush(stdout);
         boot_trace_pcm_clear_window();
     }
     loop->snapshot = boot_trace_snapshot_plan(cfg, run->console);

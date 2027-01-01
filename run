@@ -30,7 +30,7 @@ cd "$(dirname "$0")"
 #      under that model's version dirs (firmware/<model>/*/v*/*.fls).
 #      (firmware/ is gitignored; the preflight prints the one-line rebuild
 #      when nothing matches.)
-PROFILED="2100 3210 3310 3315 3310v6 3330 3350 3390 3395 3410 3610 5110 5110i 5130 5190 5210 5510 6110 6130 6150 6190 6210 6250 7110 8210 8250 8290 8810 8850 8855 8890"
+PROFILED="2100 3210 3310 3315 3310v6 3330 3350 3390 3395 3410 3610 5110 5110i 5130 5190 5210 5510 6090 6110 6130 6150 6190 6210 6250 7110 8210 8250 8290 8810 8850 8855 8890"
 
 fw_curated() {
   case "$1" in
@@ -62,6 +62,7 @@ fw_curated() {
     5190)   echo "firmware/5190/NSB-1/v6.71/Nokia 5190 NSB-1 v6.71 A.fls" ;;
     5210)   echo "firmware/5210/NSM-5/v5.40/Nokia 5210 NSM-5 v5.40 A (EEPROM).fls" ;;
     5510)   echo "firmware/5510/NPM-5/v3.50/Nokia 5510 NPM-5 v3.50 A.fls" ;;
+    6090)   echo "firmware/6090/NME-3/v5.13/Nokia 6090 NME-3 v5.13 A.fls" ;;
     6110)   echo "firmware/6110/NSE-3/v5.48/Nokia 6110 NSE-3 v5.48 A.fls" ;;
     6130)   echo "firmware/6130/NSK-3/v5.61/Nokia 6130 NSK-3 v5.61 A.fls" ;;
     6150)   echo "firmware/6150/NSM-1/v5.23/Nokia 6150 NSM-1 v5.23 A.fls" ;;
@@ -189,6 +190,7 @@ EOF
   examples:
     ./run 3410 gui-reset
     ./run 3310 boot
+    ./run 6090 gui                # GM8B radio and RTE-2HJ handset, see docs/6090.md
     ./run 5510 fbus               # pre-boot UART firmware and identity check
     ./run 3310 fbus cosim=0 --warm --repeat 2
     ./run 3310 gammu              # external Gammu --identify over a Unix PTY
@@ -203,6 +205,8 @@ EOF
     ./run 5510 gui music=demo   # separate NAND with a stereo test track, Ctrl+F10 for headphones
     ./run 3410 reset-recover
     TRACE=sim,dsp ./run 8850 boot 120000000   # extra knobs pass through
+    ./run 6090 gui HS_SIM_PROFILE=telstra  # second reader in the handset
+    ./run 6090 gui MODEMPTY=1     # local 19200 8N1 terminal, prints the peer path
     SIM_PROFILE=optus ./run 3310 gui          # default, telstra or optus
     SIM_IN=card.d3sim SIM_OUT=copy.d3sim ./run 3310 boot
 
@@ -215,6 +219,14 @@ EOF
 [ $# -lt 2 ] && { usage; exit "$([ $# -eq 0 ] && echo 0 || echo 2)"; }
 
 MODEL="$1"; SCEN="$2"; shift 2
+if [[ $MODEL == 6090 ]]; then
+  # Only native scenarios use the radio's checked D601 inputs. In
+  # particular the 5110 factory save target belongs to a different board.
+  case "$SCEN" in
+    boot|gui|camp|gui-pgo|gui-reset|reset-recover|nosim|link) ;;
+    *) echo "run: use a native 6090 scenario such as gui or boot" >&2; exit 2 ;;
+  esac
+fi
 if [ "$MODEL" = fubu ]; then
   case "$SCEN" in gui|boot) ;; *) echo "run: use fubu gui or fubu boot" >&2; exit 2 ;; esac
   set -- "$@" FUBU=1
@@ -319,6 +331,7 @@ HLE_EXPLICIT=0
 [ "${HLE_COLD_BOOT+x}" ] && HLE_EXPLICIT=1
 EEPROM_EXPLICIT=0
 CHIP_OVERRIDE="${EE5110:-}"
+CHIP_SAVE="${EE5110SAVE:-}"
 MU4_DIR_EFFECTIVE=${MU4_DIR-firmware/5510/NPM-5/dsp/mu4/R061}
 MU4_DIR_EXPLICIT=${MU4_DIR+x}
 MU4_STATE_EXPLICIT=${MU4_STATE+x}
@@ -346,11 +359,19 @@ for a in "$@"; do
         ENVK+=("$a")                                      # VAR=VAL → debug knob (env)
         [[ "$a" == EEPROM=* ]] && EEPROM_EXPLICIT=1
         [[ "$a" == EE5110=* ]] && CHIP_OVERRIDE="${a#*=}"
+        [[ "$a" == EE5110SAVE=* ]] && CHIP_SAVE="${a#*=}"
       elif [[ "$a" =~ ^[0-9]+$ ]];                 then STEPS="$a"; STEPS_EXPLICIT=1 # numeric → step override
       else PASS+=("$a"); fi ;;
   esac
 done
 set -- ${PASS[@]+"${PASS[@]}"}
+
+# NME-3 has a pinned ROM4 board. Require an explicit backend choice
+# to use HLE for this model. Respect COSIM=0 and HLE_COLD_BOOT.
+if [[ $MODEL == 6090 && -z ${DSP54_COSIM+x} && $HLE_EXPLICIT == 0 ]]; then
+  DSP54_COSIM=1
+  COSIM_NOTE="6090 ROM4 C54x co-simulation"
+fi
 
 # The emulator tests co-simulation by presence. Apply the final caller value,
 # including a trailing override of an inherited setting.
@@ -464,6 +485,48 @@ fi
 GUI_SCENARIO=0
 if [[ $BIN == build/dct3_boot_trace_gui || $SCEN == gui-pgo ]]; then GUI_SCENARIO=1; fi
 
+if [[ $MODEL == 6090 ]]; then
+  if [[ $EEPROM_EXPLICIT == 1 ]]; then
+    echo "run: the 6090 has a separate serial EEPROM. Use EE5110=chip.bin." >&2
+    exit 2
+  fi
+  if [[ -z $CHIP_OVERRIDE ]]; then
+    CHIP_OVERRIDE=firmware/6090/NME-3/nvram/nme-3-v513-stock.bin
+    EE_NOTE="6090 virtual factory chip (8 KiB)"
+    if [[ ! -f $CHIP_OVERRIDE ]]; then
+      CHIP_OVERRIDE=firmware/6090/NME-3/nvram/nme-3-test.bin
+      EE_NOTE="6090 development chip (6110-derived)"
+    fi
+    # Prefer the board made by menu 4-4. Keep earlier prepared files
+    # available until the installer has created the canonical chip.
+    CANONICAL_CHIP=firmware/6090/NME-3/nvram/nme-3-v513-canonical.bin
+    READY_CHIP=firmware/6090/NME-3/nvram/nme-3-v513-ready-handset.bin
+    if [[ -f $CANONICAL_CHIP ]]; then
+      CHIP_OVERRIDE=$CANONICAL_CHIP
+      EE_NOTE="6090 canonical menu 4-4 board (8 KiB), handset first"
+    elif [[ -f $READY_CHIP ]]; then
+      CHIP_OVERRIDE=$READY_CHIP
+      EE_NOTE="6090 standby settings (8 KiB), handset first"
+    elif [[ -f ${CHIP_OVERRIDE%.bin}-handset.bin ]]; then
+      CHIP_OVERRIDE=${CHIP_OVERRIDE%.bin}-handset.bin
+      EE_NOTE="$EE_NOTE, handset first"
+    fi
+    ENVK+=("EE5110=$CHIP_OVERRIDE")
+  fi
+  if [[ -n $CHIP_SAVE ]]; then
+    for original in "$FW" firmware/6090/NME-3/nvram/nme-3-{v513-canonical,v513-reset,v513-ready,v513-stock,v513-factory,factory,test}{,-handset,-radio}.bin; do
+      if [[ $CHIP_SAVE -ef "$original" ]]; then
+        echo "run: keep the factory inputs intact. Choose a separate EE5110SAVE file." >&2
+        exit 2
+      fi
+    done
+  fi
+  python3 tools/prepare_6090.py --check "$FW" "$CHIP_OVERRIDE" || {
+    echo "run: prepare the 6090 inputs with python3 tools/prepare_6090.py" >&2
+    exit 2
+  }
+fi
+
 if [[ $COSIM_ENABLED == 1 && $GUI_SCENARIO == 1 ]]; then
   # Inherited knob values take precedence over these defaults; trailing
   # NAME=VALUE arguments are applied last through ENVK.
@@ -553,7 +616,7 @@ if [ ! -x "$BIN" ]; then
   case "$BIN" in
     build/dct3_boot_trace_gui) echo "     build:  make gui" >&2 ;;
     build/pgo/gui/*/dct3_boot_trace_gui_pgo_use) echo "     build:  make gui-pgo" >&2 ;;
-    *) echo "     build:  make trace" >&2 ;;
+    *) echo "     build:  make build/dct3_boot_trace" >&2 ;;
   esac
   exit 1
 fi
@@ -595,8 +658,11 @@ esac
 printf  "│  scenario  %s — %s\n" "$SCEN" "$DESC"
 printf  "│  firmware  %s%s\n" "$FW" "${FW_NOTE:+  ($FW_NOTE)}"
 printf  "│  binary    %s%s\n" "$BIN" "${STALE_NOTE:+  $STALE_NOTE}"
-printf  "│  steps     %s\n" "$STEPS"
-[ -n "$GUI_BUDGET_KNOB" ] && printf "│  gui exit  %s\n" "$GUI_BUDGET_KNOB"
+if [ "$GUI_SCENARIO" = 0 ]; then
+  printf "│  steps     %s\n" "$STEPS"
+elif [ -n "$GUI_BUDGET_KNOB" ]; then
+  printf "│  gui exit  %s\n" "$GUI_BUDGET_KNOB"
+fi
 [ -n "${EE_NOTE:-}" ] && printf "│  eeprom    %s\n" "$EE_NOTE"
 [ -n "${COSIM_NOTE:-}" ] && printf "│  dsp       %s\n" "$COSIM_NOTE"
 [ -n "${MU4_NOTE:-}" ] && printf "│  music     %s\n" "$MU4_NOTE"

@@ -11,6 +11,15 @@ typedef struct {
 static inline const char *gui_accessory_help(Dct3Machine *m, GuiMu4Jacks *jacks)
 {
     *jacks = (GuiMu4Jacks){0};
+#ifdef DCT3_NME3
+    if (m->mad2.model && m->mad2.model->asic.ignition_mask) {
+        if (rte2hj_lifted(&m->mad2.mbus.handset))
+            return m->mad2.ignition_off ? "F11 Seat / Ctrl+F11 IGN on"
+                                        : "F11 Seat / Ctrl+F11 IGN off";
+        return m->mad2.ignition_off ? "F11 Lift / Ctrl+F11 IGN on"
+                                    : "F11 Lift / Ctrl+F11 IGN off";
+    }
+#endif
     const Dct3AudioConnector connector = machine_audio_connector(m);
     if (connector == DCT3_AUDIO_CONNECTOR_UNMODELED)
         return NULL;
@@ -48,8 +57,17 @@ static inline const char *gui_accessory_help(Dct3Machine *m, GuiMu4Jacks *jacks)
 static inline bool gui_accessory_key(Dct3Machine *m, SDL_Keycode key, bool down,
                                      unsigned modifiers, void (*stereo_unplugged)(void))
 {
+#ifdef DCT3_NME3
+    if (key == SDLK_F11 && m->mad2.model && m->mad2.model->asic.ignition_mask) {
+        if (down && (modifiers & KMOD_CTRL))
+            machine_set_ignition(m, m->mad2.ignition_off);
+        else if (down)
+            machine_rte2hj_hook(m, !rte2hj_lifted(&m->mad2.mbus.handset));
+        return true;
+    }
+#endif
     const Dct3AudioConnector connector = machine_audio_connector(m);
-    if (connector == DCT3_AUDIO_CONNECTOR_UNMODELED)
+    if (connector == DCT3_AUDIO_CONNECTOR_UNMODELED || connector == DCT3_AUDIO_CONNECTOR_GM8B)
         return false;
     if (connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET && key == SDLK_F10 &&
         (modifiers & KMOD_CTRL)) {

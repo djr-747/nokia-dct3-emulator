@@ -4,6 +4,7 @@
 #include "gsm/bts/gsm_bts_ports.h"
 #include "gsm/radio/gsm_radio_tch_audio.h"
 #include "gsm/radio/radio_api.h"
+#include "gsm/radio/clocks.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -237,6 +238,40 @@ static void test_csd_tchfill_facch_complement(void)
     }
 }
 
+static void test_csd_late_sample(uint32_t first, uint32_t next, uint32_t late,
+                                 uint32_t again, uint32_t following)
+{
+    (void)configure_traffic_receiver();
+    CobbaRfOwner owner = cobba_rf_owner_from_state(&g_test_rf_state);
+    CobbaRadio *radio = owner.radio;
+    GsmBtsTrafficAssignment *ledger = &owner.bts->traffic_assignment.pub;
+    uint32_t generation = radio->rx_assignment.generation;
+    ledger->history_valid = 1u;
+    ledger->bound_assignment_generation = generation;
+    ledger->l2[10] = 0x03u;
+
+    /* The receiver can revisit the end of the previous group after the
+     * first read of the next one. Only the forward air clock consumes RLP. */
+    uint8_t bits[GSM_TCH_F96_INFO_BITS] = {1u};
+    assert(cobba_rf_tchfill_advance(&owner, first));
+    assert(cobba_rf_tch_f96_queue(radio, generation, bits));
+    assert(cobba_rf_tchfill_advance(&owner, next));
+    bits[1] = 1u;
+    assert(cobba_rf_tch_f96_queue(radio, generation, bits));
+    CobbaRfTchFill before;
+    memcpy(&before, &radio->tchfill, sizeof before);
+    assert(!cobba_rf_tchfill_advance(&owner, late));
+    assert(!cobba_rf_tchfill_advance(&owner, again));
+    assert(!memcmp(&before, &radio->tchfill, sizeof before));
+    assert(cobba_rf_tchfill_advance(&owner, following));
+    assert(!radio->tchfill.data_queued);
+
+    GsmTchF96Tx expected = before.data_tx;
+    uint8_t bursts[4][GSM_TCH_F96_BURST_BITS];
+    gsm_tch_f96_tx_air_group(&expected, 1u, bits, bursts);
+    assert(!memcmp(bursts, radio->tchfill.data_bits, sizeof bursts));
+}
+
 static void record_tchfill_provider(void *opaque, const CobbaRfProducerDecision *event)
 {
     *(unsigned *)opaque = event->provider;
@@ -281,6 +316,10 @@ void run_cobba_tx_tchfill_tests(void)
     test_tchfill_stateful_diagonal_interleave(0u);
     test_tchfill_stateful_diagonal_interleave(1u);
     test_csd_tchfill_facch_complement();
+    test_csd_late_sample(4918u, 4922u, 4921u, 4923u, 4927u);
+    test_csd_late_sample(GSM_FN_MODULUS - 9u, GSM_FN_MODULUS - 5u,
+                         GSM_FN_MODULUS - 6u, GSM_FN_MODULUS - 4u, 0u);
+    test_csd_late_sample(GSM_FN_MODULUS - 5u, 0u, GSM_FN_MODULUS - 2u, 1u, 4u);
     test_registered_csd_tchfill_without_acquisition_lock();
     g_test_rf_state.radio.legacy_rf_rx_window = saved_window;
 }

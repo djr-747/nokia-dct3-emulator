@@ -17,11 +17,18 @@ enum {
     DSP54_ACCIF_PINS = 0x1cu,
     DSP54_ACCIF_IRONX = 0x0200u,
     DSP54_ACCIF_CONTROL = 0x36u,
+    DSP54_ACCIF_RATE_MASK = 0x001cu,
+    DSP54_ACCIF_RATE_19200 = 0x000cu,
     DSP54_ACCIF_SIR = 0x0020u,
     DSP54_ACCIF_TX_OCTET = 0x0100u,
     DSP54_ACCIF_TX_IDLE = 0x1000u,
     DSP54_ACCIF_MODE_MASK = 0x01ffu,
 };
+
+static inline bool dsp54_accif_x80_mode(uint16_t control)
+{
+    return (control & (DSP54_ACCIF_SIR | DSP54_ACCIF_RATE_MASK)) == DSP54_ACCIF_RATE_19200;
+}
 
 /* The observed FBUS mode transfers two characters per DSP data access.
  * The clock period is provided by the machine, in its monotonic RTC domain.
@@ -115,6 +122,7 @@ typedef struct Dsp54AccessoryPort {
     struct DspIrda *infrared;
     uint64_t tx_low_due;
     uint8_t tx_low;
+    bool rs232_fitted; /* in tail padding on both ILP32 and LP64 */
 } Dsp54AccessoryPort;
 
 uint64_t dsp54_mu4_rejoin_deadline(const struct DspFbus *bus);
@@ -131,7 +139,7 @@ static inline uint64_t dsp54_accessory_deadline(const Dsp54AccessoryPort *port)
 {
     /* Keep the live IR receiver in the transfer path even when both
      * shifters are idle. A peer can supply the next octet at any grant. */
-    if (port->serial.tx_due | port->serial.rx_due | port->link.powerup_due |
+    if (port->serial.tx_due | port->serial.rx_due | port->tx_low_due | port->link.powerup_due |
         port->link.keys.count | port->controller.count | (port->control & DSP54_ACCIF_SIR))
         return dsp54_accessory_active_deadline(port);
     if (port->external || port->controller.board || port->controller.ready)

@@ -29,8 +29,10 @@
 #include "harness/scenarios/gsm_mo_call_adapter.h"
 #include "harness/scenarios/gsm_mo_sms_adapter.h"
 #include "harness/scenarios/gsm_mt_sms_adapter.h"
+#include "host/fax.h"
 #include "host/ppp.h"
 #include "host/rlp.h"
+#include "host/v110.h"
 #include "machine/machine.h"
 #include "services/rom6_identity.h"
 
@@ -59,6 +61,7 @@ typedef struct {
     uint64_t at[POWER_ACTIONS];
     uint64_t next;
     bool charger_wake;
+    bool ignition_wake;
     PowerReplay replay;
 #if defined(DCT3_SDL) && !defined(DCT3_RELEASE)
     FlasherPort *flasher;
@@ -133,6 +136,7 @@ typedef struct BootTraceRun {
     int board_modeled;
     int fubu;
     const char *path;
+    const char *arm_boot_file;  /* NULL for the built-in MAD reset program. */
     long budget;
     BootTraceRfCellDbmChange rf_cell_dbm_changes[BOOT_TRACE_RF_CELL_DBM_MAX];
     size_t rf_cell_dbm_count;
@@ -163,6 +167,10 @@ typedef struct BootTraceRun {
     BootTraceCell cell;
     GsmLivePeer gsm_live_peer;
     RlpPeer csd_rlp;
+    V110Peer csd_v110;
+    V110Async csd_async;
+    FaxPeer *csd_fax;
+    const char *gsm_fax_out;
     PppPeer csd_ppp;
     uint32_t csd_generation;
     uint64_t csd_last_uplink;

@@ -1704,6 +1704,8 @@ static int place_key(const KeyLine* lines, int n, KeypadFamily fam, KeyId id, in
     return 1;
 }
 
+#include "gui_vehicle.h"
+
 // Build the runtime keypad + on-screen geometry (rects, LCD origin, window size).
 static void build_layout(const struct ModelProfile* prof) {
     KeypadFamily fam = prof ? prof->keypad.family : KP_FAMILY_3310;
@@ -1793,6 +1795,8 @@ static void build_layout(const struct ModelProfile* prof) {
         content_bottom = by + KEY_H;
     }
 
+    if (prof && prof->asic.ignition_mask) gui_vehicle_layout();
+
     // Window geometry.
     int lcd_right = g_lcd_x0 + lcd_w, pad_right = pad_x0 + pad_w;
     int content_right = (lcd_right > pad_right ? lcd_right : pad_right);
@@ -1871,13 +1875,11 @@ static void gui_apply_key_command(Dct3Machine *mach, const GuiKeyCommand *key)
         machine_extui_key_event(mach, (uint8_t)key->bridge_raw, key->down);
     } else if (key->special) {
         emu_key_special(m, key->special, key->down);
-    } else {
-        uint8_t *cols = &m->keypad.norm_cols[key->row];
-        const uint8_t bit = (uint8_t)(1u << key->col);
-        if (key->down) *cols |= bit;
-        else           *cols &= (uint8_t)~bit;
-        mad2_keypad_irq(&m->keypad, m->mem, m->mem_mask,
-                        m->model ? m->model->mem.mmio_base : 0, &m->irq_pending);
+    } else if (machine_matrix_key(mach, key->row, key->col, key->down)) {
+        if (g_keylog)
+            fprintf(stderr, "[gui-key] %s %s (r%d c%d) RTE-2HJ @step %lld\n",
+                    key->label, key->down ? "DOWN" : "UP", key->row, key->col, key->step);
+        return;
     }
     if (!g_keylog)
         return;
@@ -1986,11 +1988,6 @@ static SDL_Rect g_jack_btn[3]; /* mono, stereo, line-in */
 
 #include "gui_controls.h"
 
-static void gui_toggle_charger(Dct3Machine *mach)
-{
-    gui_controls_manual(GUI_HOST_POWER);
-    gui_change_supply(mach, !mach->mad2.ccont.charger_present);
-}
 static void gui_dump_flash(const struct Mad2 *m, long long step) {
     const char *prefix = getenv("GUIDUMP");
     if (!prefix || !*prefix) prefix = "build/gui_dump";
@@ -2531,11 +2528,7 @@ static GuiInput gui_frame_owner(struct Dct3Machine* mach, struct ARMCore* cpu,
             if (down && k == SDLK_F12)    { gi.reboot = 1; continue; }
             if (down && k == SDLK_F9)     { gui_dump_flash(m, step); continue; }
             if (down && k == SDLK_F10 && (ev.key.keysym.mod & KMOD_SHIFT)) {
-                gui_controls_manual(GUI_HOST_POWER);
-                if ((ev.key.keysym.mod & KMOD_CTRL) && !m->ccont.charger_present)
-                    machine_connect_acp9(mach);
-                else
-                    gui_toggle_charger(mach);
+                gui_toggle_supply(mach, (ev.key.keysym.mod & KMOD_CTRL) != 0);
                 continue;
             }
             if (gui_accessory_key(mach, k, down != 0, ev.key.keysym.mod, stereo_unplugged)) continue;
@@ -2567,7 +2560,7 @@ static GuiInput gui_frame_owner(struct Dct3Machine* mach, struct ARMCore* cpu,
                 continue;
             }
             if (SDL_PointInRect(&p, &g_charger_btn)) {
-                gui_toggle_charger(mach);
+                gui_toggle_supply(mach, false);
                 continue;
             }
             if (p.x >= g_dump_btn.x && p.x < g_dump_btn.x + g_dump_btn.w &&

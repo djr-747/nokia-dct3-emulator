@@ -102,6 +102,7 @@ enum {
     TX_SOURCE_CALL = 0x4Du,
     TX_PROV_CIPHER = 0x35u,
     TX_PROV_RR_ACK = 0x52u,
+    TX_PROV_SS = 0x53u,
     TX_PROV_PROCEEDING = 0x50u,
     TX_PROV_ALERTING = 0x41u,
     TX_PROV_ASSIGNMENT = 0x54u,
@@ -143,17 +144,10 @@ static int strict_sabm(const uint8_t *l2, int traffic)
 {
     if (!l2 || l2[0] != 0x01u || l2[1] != 0x3Fu)
         return 0;
-    if (traffic) {
-        if (l2[2] != 0x01u)
-            return 0;
-        for (unsigned i = 3u; i < GSM_MO_CALL_FRAME_BYTES; ++i)
-            if (l2[i] != GSM_MO_CALL_FILL) return 0;
-        return 1;
-    }
-    if (l2[2] != 0x41u)
-        return 0;
     /* The pure FSM performs the exact CM SERVICE REQUEST check. */
-    for (unsigned i = 19u; i < GSM_MO_CALL_FRAME_BYTES; ++i)
+    if (l2[2] != (traffic ? 0x01u : 0x41u))
+        return 0;
+    for (unsigned i = traffic ? 3u : 19u; i < GSM_MO_CALL_FRAME_BYTES; ++i)
         if (l2[i] != GSM_MO_CALL_FILL) return 0;
     return 1;
 }
@@ -1002,14 +996,10 @@ static int sdcch_delivery(GsmMoCallP1Adapter *a)
         a->sacch_stream_on = 0u;
         tl_note("net-channel-release-sdcch");
     } else if (kind == PENDING_SDCCH_NETWORK_UA) {
-        if (!a->ua_result_pending ||
-            !gsm_mo_call_admit_ua_delivery(
-                &a->call, a->ua_result.source_sequence))
+        /* The exact UA just aired. Retire the matching receiver here
+         * too, even when no traffic channel was ever assigned. */
+        if (!teardown_delivery(a, kind, l.source_seq))
             return 0;
-        a->ua_result_pending = 0u;
-        a->traffic_assigned = 0u;
-        a->active = 0u;
-        a->codec_valid = 0u;
         tl_note("net-ua-sdcch");
     }
     return 1;
@@ -1290,7 +1280,8 @@ int gsm_mo_call_p1_service_event(GsmMoCallP1Adapter *a,
                            (r.delivery == GSM_MO_CALL_DELIVERY_NETWORK_CHANNEL_RELEASE) ? (traffic ? PENDING_FACCH_NETWORK_CHANNEL_RELEASE : PENDING_SDCCH_NETWORK_CHANNEL_RELEASE) :
                            (r.delivery == GSM_MO_CALL_DELIVERY_RR_ACK) ? PENDING_FACCH_OTHER :
                            (r.after == GSM_MO_CALL_ACTIVE) ? PENDING_FACCH_CONNECT_RR :
-                           (r.after == GSM_MO_CALL_WAIT_SETUP) ? PENDING_SDCCH_RR_ACK :
+                           (r.after == GSM_MO_CALL_WAIT_SETUP ||
+                            r.after == GSM_MO_CALL_WAIT_SS_ACK) ? PENDING_SDCCH_RR_ACK :
                            (r.after == GSM_MO_CALL_WAIT_PROCEEDING_ACK) ? PENDING_SDCCH_PROCEEDING :
                            (r.after == GSM_MO_CALL_WAIT_ALERTING_DWELL) ? PENDING_SDCCH_ALERTING :
                            (r.after == GSM_MO_CALL_WAIT_CONNECT_ACK) ? PENDING_FACCH_CONNECT : PENDING_FACCH_OTHER;
@@ -1304,6 +1295,7 @@ int gsm_mo_call_p1_service_event(GsmMoCallP1Adapter *a,
                            (kind == PENDING_FACCH_NETWORK_CHANNEL_RELEASE || kind == PENDING_SDCCH_NETWORK_CHANNEL_RELEASE) ? TX_PROV_NETWORK_CHANNEL_RELEASE :
                            (kind == PENDING_SDCCH_NETWORK_UA) ? TX_PROV_UA :
                            (kind == PENDING_FACCH_CONNECT_RR) ? TX_PROV_CONNECT_RR :
+                           (r.after == GSM_MO_CALL_WAIT_SS_ACK) ? TX_PROV_SS :
                            (kind == PENDING_SDCCH_RR_ACK ||
                             kind == PENDING_FACCH_RR_ACK) ? TX_PROV_RR_ACK :
                            (kind == PENDING_SDCCH_PROCEEDING) ? TX_PROV_PROCEEDING :
@@ -1343,7 +1335,7 @@ int gsm_mo_call_p1_service_event(GsmMoCallP1Adapter *a,
                 return 0;
             }
             if (r.target_action == GSM_MO_CALL_TARGET_ACTION_ASSIGNMENT_COMPLETE && !gsm_mo_call_p1_target_promote(a, &r, &target)) return 0;
-            /* The RR acknowledgement commits only on its physical
+            /* RR and SS segments commit only on their physical
              * delivery (stored result, like the cipher RR): the bearer
              * admission it may carry must not land twice, and a repost
              * meanwhile simply prepares a fresh acknowledgement. */

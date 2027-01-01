@@ -9,6 +9,9 @@
 
 // Profiles (one translation unit each, under src/models/<model>/).
 extern const ModelProfile model_3310;
+#ifdef DCT3_NME3
+extern const ModelProfile model_6090;
+#endif
 extern const ModelProfile model_3315;   // NHM-5 3310 variant (programmed EEPROM)
 // The offline SDL build exposes only the 3310. Board support and DSP
 // backend selection are separate from registration.
@@ -89,7 +92,10 @@ static const ModelProfile* const REGISTRY[] = {
     &model_6250,   // 4 MB — NHM-3 (6210 sibling, in-flash EEPROM, 96x65)
     &model_2100,   // 2 MB — NAM-2 (5210 personality + 3410 LCD; scaffold)
     &model_3210,   // 2 MB — NSE-8 (serial-bus, external 24C128 EEPROM; ROM-4 DSP)
-    &model_3610,   // 3.5 MB — NAM-1 (2100-based scaffold; appended last: NAM-1 is unique)
+    &model_3610,   // 3.5 MB — NAM-1 (2100-based scaffold)
+#ifdef DCT3_NME3
+    &model_6090,   // 2 MB — NME-3 (GM8B, external 24C64 and RTE-2HJ handset)
+#endif
 #endif
 };
 #endif // DCT3_MODEL_3410_ONLY

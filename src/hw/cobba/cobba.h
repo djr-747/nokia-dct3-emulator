@@ -510,6 +510,8 @@ void cobba_rf_state_init(CobbaRfState *st);
 void cobba_rf_use_independent_ccch(CobbaRfState *st);
 void cobba_rf_settle_rx_gain(CobbaRfOwner *o);
 struct ModelProfile;
+/* Restore board wiring without replacing a saved ADC reference. */
+void cobba_rf_bind_board(CobbaRfState *st, const struct ModelProfile *profile);
 void cobba_rf_apply_model_profile(CobbaRfState *st,
                                   const struct ModelProfile *profile);
 

@@ -218,9 +218,9 @@ static void test_mad2_comp_registry(void) {
     // Structural registry: 11 components (MCORE + 10 owned structs), MAD2
     // one version per schema. Lengths track the live structs — see the
     // layout-change contract above.
-    assert(MACHSNAP_VERSION == 23u); // independent watchdogs
+    assert(MACHSNAP_VERSION == 24u); // MBUS handset and vehicle inputs
     assert(MACHSNAP_MAD2_NCOMP == 11u);
-    assert(MACHSNAP_MAD2_VER == 16u);
+    assert(MACHSNAP_MAD2_VER == 17u);
     size_t expect = 16 + MCORE_BYTES
         + 16 + sizeof(((Dct3Machine*)0)->mad2.mbus)
         + 16 + sizeof(((Dct3Machine*)0)->mad2.keypad)

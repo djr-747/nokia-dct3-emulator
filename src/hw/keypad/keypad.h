@@ -18,6 +18,7 @@ enum {
     KEYPAD_SCAN_DIR_AWARE,   // isolate matrix rows by direction
     KEYPAD_SCAN_SERIAL,      // serial port, five matrix rows plus upper strobes
     KEYPAD_SCAN_DIR_AWARE_ROW0, // special scan with row zero driven low
+    KEYPAD_SCAN_DIRECT_HIGH, // independent active-high switch, no matrix rows
 };
 
 enum {
@@ -56,6 +57,7 @@ typedef struct KeypadState {
                               // the first key edge. Serial and floating
                               // scans use only the live Power contact.
     uint8_t  norm_cols[8];    // per-row columns pressed in the normal scan
+    uint8_t  direct_low;      // external active-low inputs on boards with a separate PWR pin
     uint32_t reads;           // count of keypad column-port reads (scan activity)
     uint8_t  im_status;       // 8850-class UIF interrupt-source status (I/O 0x2B bit4)
     uint8_t  src34;           // later-serial matrix interrupt-source (I/O 0x34 bits[4:0])

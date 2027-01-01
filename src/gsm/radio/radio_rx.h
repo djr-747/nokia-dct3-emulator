@@ -92,6 +92,7 @@ typedef struct {
     int armed;
     uint16_t arfcn;
     uint8_t bts_source;
+    uint8_t measuring; /* Temporary PLL excursion, including the first sample back. */
     uint32_t bts_epoch;
     uint32_t phase_qs;
     uint32_t rpf;

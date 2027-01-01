@@ -137,6 +137,7 @@ const ModelProfile model_6110 = {
     .dsp_rf_protocol_mask = DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM3) |
                             DSP54_RF_PROTOCOL_MASK(DSP54_RF_PROTOCOL_ROM4),
     .rf_topology = DSP54_RF_TOPOLOGY_PLUSSA_CRFU,
+    .rf_timed_divider = 1,
     // External 24C64 (8 KB) I2C EEPROM — the prepared NSE-3 chip.
     .i2c_eeprom_default = EE_NSE3,
     .i2c_eeprom_size    = EE_NSE3_LEN,

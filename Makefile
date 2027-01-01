@@ -234,6 +234,11 @@ NATIVE_ONLY_SRCS := src/harness/snapshot.c \
     src/dsp/c54x/dsp54_bridge_bus.c \
     src/dsp/c54x/mad2_dsp_c54x.c \
     src/dsp/c54x/tick_pump.c
+# The native roster includes the MBUS car handset. The browser does not.
+NME3_DISPLAY_SRCS := src/hw/display/rte2hj_lcd.c src/hw/display/rte2hj_resources.c
+NME3_HW_SRCS := src/hw/mbus/rte2hj.c $(NME3_DISPLAY_SRCS)
+NATIVE_ONLY_SRCS += src/models/6090/profile.c $(NME3_HW_SRCS)
+NATIVE_MODEL_DEFS := -DDCT3_NME3
 NATIVE_ONLY_SRCS += src/dsp/c54x/dsp54_bridge_reset.c
 NATIVE_ONLY_SRCS += src/dsp/c54x/mu4/worker.c
 NATIVE_ONLY_SRCS += $(DSP_C54X_DIR)/chips/baseband/mad2_dsp.c
@@ -243,6 +248,7 @@ NATIVE_ONLY_SRCS += $(DSP_C54X_DIR)/dsp54_device.c $(DSP_C54X_DIR)/dsp54_device_
 NATIVE_ONLY_SRCS += src/net/gsm_link_wire.c src/net/gsm_link_wire_sms.c
 NATIVE_ONLY_SRCS += src/net/gsm_link_agent.c src/net/gsm_link_agent_stream.c src/net/gsm_link_agent_sms.c
 NATIVE_ONLY_SRCS += src/net/gsm_link_crypto.c src/net/gsm_link_sms_budget.c
+NATIVE_ONLY_SRCS += src/host/v110.c src/host/fax_page.c src/host/fax_bcs.c src/host/fax.c
 NATIVE_ONLY_SRCS += src/harness/scenarios/gsm_live_peer_link.c
 NATIVE_ONLY_SRCS += src/harness/scenarios/gsm_live_peer_link_pump.c
 NATIVE_ONLY_SRCS += src/net/gsm_link_quic.c
@@ -521,7 +527,8 @@ check-core: $(CORE_OBJS)
 # --- Native test suite: one self-contained gcc build, no shared objects ---
 TEST_BIN    := build/dct3_test
 TEST_SRCS   := tests/test_core.c src/core/dct3_core.c src/core/dct3_debug_stub.c $(CORE_SRCS)
-TEST_CFLAGS := -std=gnu99 -O1 -g -Wall $(APP_INC) -Itools $(DEFS)   # -Itools: mad2.c SIM-bridge include (native only)
+TEST_BASE_CFLAGS := -std=gnu99 -O1 -g -Wall $(APP_INC) -Itools $(DEFS)
+TEST_CFLAGS := $(TEST_BASE_CFLAGS) $(NATIVE_MODEL_DEFS)
 # Optimized native build for boot_trace/gui: the co-sim is an interpreter in a
 # tight loop (ARM core + 4x C54x per step) — -O1 -g left ~2-3x on the table.
 # -O2 keeps -g line info. make test guards correctness; default boot stays
@@ -570,6 +577,7 @@ TEST_GSM_CALL_BIN := build/dct3_test_gsm_call
 TEST_GSM_MT_CALL_BIN := build/dct3_test_gsm_mt_call
 TEST_GSM_CALL_ADAPTER_BIN := build/dct3_test_gsm_call_adapter
 TEST_GSM_CALL_P1_RETRY_BIN := build/dct3_test_gsm_call_p1_retry
+TEST_GSM_SS_BIN := build/dct3_test_gsm_ss
 TEST_GSM_MO_CALL_BIN := build/dct3_test_gsm_mo_call
 TEST_GSM_MO_CALL_ADAPTER_BIN := build/dct3_test_gsm_mo_call_adapter
 TEST_GSM_LINK_WIRE_BIN := build/dct3_test_gsm_link_wire
@@ -959,6 +967,7 @@ DBGCON_BIN := build/dct3_dbgcon_selftest
 TEST_TARGETS :=  $(TEST_BIN) $(TEST_WR_BIN) $(TEST_MAD2_BIN) $(TEST_MDI_BIN) $(TEST_MDI_GSM_STATE_BIN) $(TEST_MDI_QUEUE_BIN) $(TEST_GSM_DL_BIN) $(TEST_GSM_GMSK_BIN) $(TEST_GSM_RACH_BIN) $(TEST_GSM_AGCH_BIN) $(TEST_GSM_UL_BIN) $(TEST_GSM_UA_BIN) $(TEST_GSM_CLOCKS_BIN) $(TEST_GSM_BTS_BIN) $(TEST_GSM_BTS_SI_BIN) $(TEST_GSM_BTS_AIR_BIN) $(TEST_GSM_BTS_CLOCK_BIN) $(TEST_GSM_BTS_HLE_BIN) $(TEST_GSM_CALL_BIN) $(TEST_GSM_MT_CALL_BIN) $(TEST_GSM_CALL_ADAPTER_BIN) $(TEST_GSM_CALL_P1_RETRY_BIN) $(TEST_GSM_LIVE_PEER_AUDIO_BIN) $(TEST_GSM_LINK_PORTS_BIN) $(TEST_GSM_LIVE_PEER_PCM_BIN) $(TEST_GUI_KEY_RECORD_BIN) $(TEST_COSIM_LIVE_PEER_ACTIONS_BIN) $(TEST_COSIM_LIVE_PEER_MO_PRELUDE_BIN) $(TEST_GSM_LIVE_PEER_LINK_MT_BIN) $(TEST_COSIM_RF_MONITOR_BIN) $(TEST_COSIM_GUI_RF_BIN) $(TEST_COSIM_RF_SPECTRUM_BIN) cosim-monitor-determinism-test $(TEST_GSM_MO_CALL_BIN) $(TEST_GSM_MO_CALL_ADAPTER_BIN) $(TEST_GSM_LINK_WIRE_BIN) $(TEST_GSM_LINK_AGENT_BIN)    $(TEST_GSM_LINK_QUIC_BIN) $(TEST_GSM_LINK_WORKER_BIN)  $(TEST_GSM_SMS_BIN) $(TEST_GSM_MT_SMS_BIN) $(TEST_GSM_MT_SMS_ADAPTER_BIN) $(TEST_GSM_MO_SMS_BIN) $(TEST_GSM_MO_SMS_ADAPTER_BIN) $(TEST_GSM_SMS_LOOPBACK_BIN) $(TEST_GSM_MM_BIN) $(TEST_GSM_MIXED_CHAIN_BIN) build/test_gsm_sim $(TEST_NATIVE_D2M_BIN) $(TEST_NATIVE_D2M_ADAPTER_BIN) $(TEST_NSE1_CAPTURE_BIN) $(TEST_COBBA_RACH_BIN) $(TEST_COBBA_P1_DONE_BIN) $(TEST_COBBA_TX_BIN) $(TEST_COBBA_UA_BIN) $(TEST_COBBA_TARGET_ARM_BIN) $(TEST_COBBA_CAPTURE_POISON_BIN) $(TEST_COBBA_FACCH_DL_TARGET_ERA_BIN) $(TEST_COBBA_FCCH_FRAMING_BIN) $(TEST_COBBA_HOLD_SCH_DECODE_BIN) $(TEST_COBBA_BCCH_CATCHUP_BIN) $(TEST_COBBA_MO_DISC_BIN) $(TEST_COBBA_MO_DISC_LATE_BIN) $(TEST_COBBA_MO_DISC_DEFERRED_BIN) $(TEST_COBBA_CONTRACT_BIN) $(TEST_COBBA_RF_FCCH_BIN) $(TEST_COBBA_SDCCH_DL_BIN) $(TEST_COBBA_FACCH_DL_SERVE_BIN) $(TEST_COBBA_TCHFILL_SERVE_BIN) $(TEST_COBBA_TCH_SYNC_INHERIT_BIN) $(TEST_COBBA_TCH_RETUNE_READ_BIN) $(TEST_COBBA_TCH_SACCH_SERVE_BIN) $(TEST_BTS_OWNERSHIP_BIN) $(TEST_C54X_RF_BIN) $(TEST_COBBA_RF_PHASE_CONTRACT_BIN) $(TEST_BRIDGE_CONTRACTS_BIN) $(TEST_ROM4_ALLRSSI_BIN) $(TEST_DSP_BACKEND_SELECT_BIN) $(TEST_DSP_DROM_SELECT_BIN) $(TEST_DSP_IMAGE_SELECT_BIN) $(TEST_CTSI_SLOTTIMER_BIN) $(TEST_RACH_RETRIGGER_BIN) $(TEST_POSTMORTEM_BIN) $(TEST_SNAPSHOT_SECTIONS_BIN) $(TEST_SIMLOCK_PROVISION_BIN) $(TEST_ROM6_IDENTITY_BIN) $(TEST_ROM6_MANIFEST_BIN) $(TEST_BOOT_TRACE_CONFIG_BIN) $(TEST_LINK_BOOTSTRAP_BIN) $(TEST_OBSERVATION_BIN) $(TEST_DSP_TRANSPORT_BIN) $(TEST_DSP_DOMAIN_WORKER_BIN) $(TEST_PCM_LOOPBACK_BIN) $(TEST_PCM_INPUT_BIN) $(TEST_RF_INTERFERENCE_BIN) $(TEST_5510_DIGIT_BRIDGE_BIN) $(TEST_5510_SOFTKEY_WEDGE_BIN) $(TEST_5510_COMMS_LIVENESS_BIN) $(DBGCON_BIN) $(TEST_DSP54_TIMED_OUTPUT_BIN) $(TEST_DSP54_RX_CONJUGATION_BIN)
 TEST_TARGETS += $(TEST_ROM6_IDENTITY_PROFILES_BIN) $(TEST_2100_KEYPAD_MATRIX_BIN) $(TEST_KEYPAD_BOOT_HOLD_BIN) $(TEST_3610_MEMMAP_BIN) build/test_sim_migration
 TEST_TARGETS += $(TEST_MACHINE_WARM_RESET_BIN) $(TEST_GUEST_STEP_BIN)
+TEST_TARGETS += $(TEST_GSM_SS_BIN)
 TEST_TARGETS += $(TEST_COBBA_RF_SCH_BIN)
 TEST_TARGETS += $(TEST_COBBA_RF_OWNER_BIN)
 TEST_TARGETS += $(TEST_COBBA_LAURENT_ROUNDTRIP_BIN)
@@ -1071,6 +1080,7 @@ test: $(TEST_DSP54_RF_COUNTER_BIN) $(TEST_DSP54_TX_RAM_ORACLE_BIN) $(TEST_DSP54_
 	@./$(TEST_COSIM_RF_MONITOR_BIN)
 	@./$(TEST_COSIM_GUI_RF_BIN)
 	@./$(TEST_COSIM_RF_SPECTRUM_BIN)
+	@./$(TEST_GSM_SS_BIN)
 	@./$(TEST_GSM_MO_CALL_BIN)
 	@./$(TEST_GSM_MO_CALL_ADAPTER_BIN)
 	@./$(TEST_GSM_LINK_WIRE_BIN)
@@ -1139,12 +1149,12 @@ $(TEST_BOOT_TRACE_IO_BIN): tests/test_boot_trace_io.c tools/boot_trace_io.c tool
 	$(CC) $(TEST_CFLAGS) tests/test_boot_trace_io.c tools/boot_trace_io.c -o $@
 
 # Exercise the shared runner configuration with both release policies.
-$(TEST_BOOT_TRACE_RELEASE_CONFIG_BIN): TEST_CFLAGS += -DDCT3_RELEASE
-$(TEST_BOOT_TRACE_CONFIG_BIN) $(TEST_BOOT_TRACE_RELEASE_CONFIG_BIN): tests/test_boot_trace_config.c tools/boot_trace_config.c tools/boot_trace_config.h
+$(TEST_BOOT_TRACE_RELEASE_CONFIG_BIN): private TEST_CFLAGS := $(TEST_BASE_CFLAGS) -DDCT3_RELEASE
+$(TEST_BOOT_TRACE_CONFIG_BIN) $(TEST_BOOT_TRACE_RELEASE_CONFIG_BIN): Makefile tests/test_boot_trace_config.c tools/boot_trace_config.c tools/boot_trace_config.h
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) tests/test_boot_trace_config.c tools/boot_trace_config.c -o $@
 
-$(TEST_LINK_BOOTSTRAP_BIN): tests/test_gsm_link_bootstrap.c tools/gsm_link_bootstrap.c tools/gsm_link_bootstrap.h tools/boot_trace_config.h src/gsm/bts/gsm_link_sms_port.c src/gsm/bts/gsm_link_endpoint.c $(APP_HDRS)
+$(TEST_LINK_BOOTSTRAP_BIN): tests/test_gsm_link_bootstrap.c tests/link_test_tmpdir.h tools/gsm_link_bootstrap.c tools/gsm_link_bootstrap.h tools/boot_trace_config.h src/gsm/bts/gsm_link_sms_port.c src/gsm/bts/gsm_link_endpoint.c $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(LINK_NET_INC) tests/test_gsm_link_bootstrap.c tools/gsm_link_bootstrap.c src/gsm/bts/gsm_link_sms_port.c src/gsm/bts/gsm_link_endpoint.c -o $@
 
@@ -1352,7 +1362,11 @@ $(TEST_GSM_CALL_P1_RETRY_BIN): $(GSM_CALL_P1_RETRY_TEST)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(filter %.c,$(GSM_CALL_P1_RETRY_TEST)) -o $@
 
-$(TEST_GSM_MO_CALL_BIN): $(GSM_MO_CALL_TEST) src/gsm/l3/gsm_mo_call_lapdm.h tests/test_gsm_mo_call_held_clear.h tests/test_gsm_mo_call_assignment_repost.h tests/test_gsm_mo_call_csd.h tests/test_gsm_mo_call_emergency.h
+$(TEST_GSM_SS_BIN): $(GSM_SS_TEST)
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) $(filter %.c,$(GSM_SS_TEST)) -o $@
+
+$(TEST_GSM_MO_CALL_BIN): $(GSM_MO_CALL_TEST) src/gsm/l3/gsm_mo_call_lapdm.h tests/test_gsm_mo_call_held_clear.h tests/test_gsm_mo_call_assignment_repost.h tests/test_gsm_mo_call_csd.h tests/test_gsm_mo_call_emergency.h tests/test_gsm_mo_call_ss.h
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(filter %.c,$(GSM_MO_CALL_TEST)) -o $@
 
@@ -1388,7 +1402,7 @@ $(TEST_GSM_LINK_QUIC_BIN): $(GSM_LINK_QUIC_TEST) $(LINK_NET_DEPS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -Ithird_party/jsmn -Ithird_party/quicly/include -Ithird_party/picotls/include -Ithird_party/klib $(LINK_CRYPTO_INC) $(filter %.c,$(GSM_LINK_QUIC_TEST)) -o $@ $(LINK_NET_LIBS)
 
-$(TEST_GSM_LINK_WORKER_BIN): $(GSM_LINK_WORKER_TEST) $(LINK_NET_DEPS)
+$(TEST_GSM_LINK_WORKER_BIN): $(GSM_LINK_WORKER_TEST) tests/link_test_tmpdir.h $(LINK_NET_DEPS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -pthread -Ithird_party/jsmn -Ithird_party/quicly/include -Ithird_party/picotls/include -Ithird_party/klib $(LINK_CRYPTO_INC) $(filter %.c,$(GSM_LINK_WORKER_TEST)) -o $@ $(LINK_NET_LIBS)
 
@@ -2035,6 +2049,42 @@ $(TEST_POSTMORTEM_BIN): $(TEST_POSTMORTEM_SRCS) $(APP_HDRS)
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) $(TEST_POSTMORTEM_SRCS) -o $@
 
+# Standalone handset checks. No firmware or service bridge is needed.
+build/dct3_test_6090_mbus: tests/test_6090_mbus.c src/hw/mbus/mbus.c src/hw/mbus/rte2hj.c src/hw/mbus/mbus.h src/hw/mbus/rte2hj.h src/hw/mad2/irq.h $(GSM_SIM_SRCS) $(GSM_SIM_HDRS)
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) $(filter %.c,$^) -o $@
+
+build/dct3_test_6090_lcd: tests/test_6090_lcd.c src/hw/display/display.c $(NME3_DISPLAY_SRCS) src/hw/display/display.h src/hw/display/rte2hj_internal.h src/models/mcu_id.h
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) $(filter %.c,$^) -o $@
+
+build/dct3_test_6090_inbox: tests/test_6090_inbox.c build/libgsm_sim.a
+	$(CC) $(GSM_SIM_CFLAGS) $^ -o $@
+
+build/dct3_test_fax_bcs: tests/test_fax_bcs.c src/host/fax_bcs.c src/host/fax_bcs.h src/host/hdlc.h
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) $(filter %.c,$^) -o $@
+
+build/dct3_test_fax_page: tests/test_fax_page.c src/host/fax_page.c src/host/fax_page.h
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) $(filter %.c,$^) -o $@
+
+build/dct3_test_v110: tests/test_v110.c src/host/v110.c src/host/v110.h
+	@mkdir -p build
+	$(CC) $(TEST_CFLAGS) $(filter %.c,$^) -o $@
+
+.PHONY: 6090-test 6090-mbus-test
+test: 6090-test
+6090-mbus-test: build/dct3_test_6090_mbus
+	./$<
+6090-test: 6090-mbus-test build/dct3_test_6090_lcd $(TEST_BOOT_TRACE_CONFIG_BIN) build/dct3_test_v110 build/dct3_test_fax_page build/dct3_test_fax_bcs
+	./build/dct3_test_fax_bcs
+	./build/dct3_test_fax_page
+	./build/dct3_test_v110
+	./build/dct3_test_6090_lcd
+	./$(TEST_BOOT_TRACE_CONFIG_BIN)
+	python3 -B tests/test_6090_prepare.py
+
 # The final UI exchange is independent of firmware images and physical links.
 build/dct3_test_mbus_settings: tests/test_mbus_settings.c src/services/identity_provision.c src/hw/mbus/mbus.c src/services/dct3_calcul.c $(APP_HDRS)
 	@mkdir -p build
@@ -2136,7 +2186,16 @@ TRACE_SRCS := $(NATIVE_RUNNER_SRCS) $(MODEL_SRCS) tools/gsm_link_bootstrap.c \
     $(LINK_NET_SRCS) $(LINK_QUIC_SRCS) tools/flasher_bus.c tools/flasher_port.c
 FW         ?=
 
-NATIVE_TRACE_CFLAGS := -std=gnu11 -O2 $(NATIVE_LTO) $(NATIVE_PLATFORM_CFLAGS) -g -Wall $(APP_INC) -Itools $(DEFS) $(LINK_NET_INC)
+NATIVE_BASE_CFLAGS := -std=gnu11 -O2 $(NATIVE_LTO) $(NATIVE_PLATFORM_CFLAGS) -g -Wall $(APP_INC) -Itools $(DEFS) $(LINK_NET_INC)
+
+NATIVE_TRACE_CFLAGS := $(NATIVE_BASE_CFLAGS) $(NATIVE_MODEL_DEFS)
+
+# Older scripts can use the original targets. They build the same native
+# executables as every other phone. The trace alias must not start a run.
+.PHONY: 6090 6090-trace 6090-gui
+6090: 6090-trace 6090-gui
+6090-trace: $(TRACE_BIN)
+6090-gui: gui
 
 # Use Clang for the native GUI's lean C54x clock-budget interpreter.
 # An explicit CC applies to the GUI too, unless GUI_CC is set separately.
@@ -2159,7 +2218,7 @@ TRACE_NATIVE_DEPS := $(TRACE_NATIVE_OBJS:.o=.d)
 trace: $(TRACE_BIN)
 	@./$(TRACE_BIN) $(if $(FW),"$(FW)")
 
-$(TRACE_OBJDIR)/%.o: %.c | $(LINK_NET_DEPS)
+$(TRACE_OBJDIR)/%.o: %.c Makefile mk/components/native.mk | $(LINK_NET_DEPS)
 	@mkdir -p $(dir $@)
 	$(CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) -MMD -MP -MF "$(@:.o=.d)" -c $< -o $@
 
@@ -2177,7 +2236,7 @@ build/dct3_test_flash_stock: tests/flash_stock_trace.c $(TRACE_NATIVE_OBJS) $(NA
 NATIVE_STOP_RUNNER := $(TRACE_OBJDIR)/tests/native_stop_loop.o
 NATIVE_STOP_OBJS := $(filter-out $(TRACE_OBJDIR)/tools/boot_trace_loop.o,$(TRACE_NATIVE_OBJS)) $(NATIVE_STOP_RUNNER)
 -include $(NATIVE_STOP_RUNNER:.o=.d)
-$(NATIVE_STOP_RUNNER): tools/boot_trace_loop.c | $(LINK_NET_DEPS)
+$(NATIVE_STOP_RUNNER): tools/boot_trace_loop.c Makefile mk/components/native.mk | $(LINK_NET_DEPS)
 	@mkdir -p $(dir $@)
 	$(CC) $(NATIVE_TRACE_CFLAGS) $(C54X_INC) -fno-lto -MMD -MP -c $< -o $@
 
@@ -2444,7 +2503,7 @@ $(GUI_BIN): $(GUI_COMPILER_STAMP) Makefile mk/components/native.mk mk/native_pla
 GUIREL_BIN   := build/dct3-emu
 GUIREL_MODELS := $(filter-out %/profile.c,$(MODEL_SRCS)) \
     src/models/3310/profile.c src/models/5510/profile.c
-GUIREL_SRCS  := $(NATIVE_RUNNER_SRCS) $(GUIREL_MODELS) \
+GUIREL_SRCS  := $(filter-out $(NME3_HW_SRCS),$(NATIVE_RUNNER_SRCS)) $(GUIREL_MODELS) \
     $(filter-out tools/gui_audio_timeline.c,$(NAT_GUI_FRONTEND))
 # DCT3_ATTRIB → appended to the SDL window title (attribution on the shared build).
 # GUIREL_SCRUB → -g0 drops debug info and -ffile-prefix-map rewrites the source paths
@@ -2455,7 +2514,7 @@ GUIREL_SCRUB  := -g0 -ffile-prefix-map=$(CURDIR)=dct3-emu -ffile-prefix-map=$(HO
 gui-release: $(GUIREL_BIN)
 $(GUIREL_BIN): Makefile mk/components/native.mk mk/native_platform.mk $(GUIREL_SRCS) $(APP_HDRS) $(NAT_FRONTEND_HEADERS) $(NATIVE_PLATFORM_HEADERS) tools/gui_key_record.h tools/gui_audio_playback.h tools/gui_audio_meter.h tools/gui_mic.h
 	@mkdir -p build
-	tools/atomic_link.sh "$@" -- $(CC) $(NATIVE_TRACE_CFLAGS) $(GUIREL_SCRUB) $(C54X_INC) -DDCT3_SDL -DDCT3_MODEL_3310_ONLY -DDCT3_RELEASE \
+	tools/atomic_link.sh "$@" -- $(CC) $(NATIVE_BASE_CFLAGS) $(GUIREL_SCRUB) $(C54X_INC) -DDCT3_SDL -DDCT3_MODEL_3310_ONLY -DDCT3_RELEASE \
 	      '-DDCT3_ATTRIB="$(DCT3_ATTRIB)"'  \
 	      $(SDL_CFLAGS) $(GUIREL_SRCS) $(SDL_LIBS)
 	@echo "  [gui-release] $(GUIREL_BIN) — 3310-only, offline, restricted settings, path-scrubbed"
@@ -2599,7 +2658,7 @@ gsm-link-agent-sms-test: build/dct3_test_gsm_link_agent_sms
 test: gsm-link-sms-port-test gsm-link-sms-budget-test gsm-link-agent-sms-test
 
 GSM_LINK_SMS_CLIENT_TEST := $(filter-out tests/test_gsm_link_agent.c,$(GSM_LINK_AGENT_TEST)) tests/test_gsm_link_sms_client.c $(LINK_SMS_CLIENT_COMMON)
-build/dct3_test_gsm_link_sms_client: $(GSM_LINK_SMS_CLIENT_TEST) $(LINK_NET_DEPS) tools/gsm_link_sms_journal.py tools/gsm_link_storage_worker.py
+build/dct3_test_gsm_link_sms_client: $(GSM_LINK_SMS_CLIENT_TEST) tests/link_test_tmpdir.h $(LINK_NET_DEPS) tools/gsm_link_sms_journal.py tools/gsm_link_storage_worker.py
 	@mkdir -p build
 	$(CC) $(TEST_CFLAGS) -Ithird_party/jsmn $(LINK_CRYPTO_INC) $(filter %.c,$(GSM_LINK_SMS_CLIENT_TEST)) -o $@ $(LINK_CRYPTO_LIBS)
 gsm-link-sms-client-test: build/dct3_test_gsm_link_sms_client

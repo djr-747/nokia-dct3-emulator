@@ -179,6 +179,7 @@ NAT_FRONTEND_HEADERS := \
     tools/gui_host_inputs.h \
     tools/gui_handset_render.h \
     tools/gui_accessory.h \
+    tools/gui_vehicle.h \
     tools/gui_audio_playback.h \
     tools/gui_rf_monitor.h \
     tools/gui_rf_fft.h \
@@ -209,6 +210,7 @@ NAT_MAD2 := \
     src/harness/scenarios/gsm_call_caller_id.c \
     src/harness/mixed_chain.c \
     src/harness/scenarios/gsm_live_peer.c \
+    src/harness/scenarios/gsm_live_peer_ss.c \
     src/harness/scenarios/gsm_live_peer_sms_requests.c \
     src/harness/scenarios/gsm_live_peer_sms_mo.c \
     src/harness/scenarios/gsm_live_peer_sms_mt.c \
@@ -248,6 +250,7 @@ NAT_MAD2 := \
     src/host/pcm_input.c \
     src/host/pcm_loopback.c \
 
+NAT_MAD2 += $(NME3_HW_SRCS)
 NAT_MAD2 += src/gsm/radio/gsm_radio_tx_wave.c
 NAT_MAD2 += src/gsm/radio/gsm_radio_fcch_detector.c
 NAT_MAD2 += src/hw/cobba/cobba_rf_fcch.c
@@ -274,6 +277,10 @@ NAT_MAD2_DSP := \
     src/dsp/mdi/mdi_trace.c \
     src/host/ppp.c \
     src/host/rlp.c \
+    src/host/v110.c \
+    src/host/fax_page.c \
+    src/host/fax_bcs.c \
+    src/host/fax.c \
     src/host/wap.c \
     src/host/wap_gateway.c
 
@@ -299,6 +306,7 @@ NAT_MODELS := \
     src/models/5510/profile.c \
     src/models/5510/keymap.c \
     src/hw/extui/extui.c \
+    src/models/6090/profile.c \
     src/models/6110/profile.c \
     src/models/6130/profile.c \
     src/models/6150/profile.c \

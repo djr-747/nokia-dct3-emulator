@@ -15,11 +15,12 @@ static int mobile_identity_imsi_valid(const uint8_t *identity, unsigned octets) 
 
 GsmMoService gsm_mo_call_service_request(const uint8_t *frame)
 {
-    /* Both calls use CM SERVICE REQUEST in a SAPI-0 SABM. Validate
+    /* Calls and supplementary services use CM SERVICE REQUEST in a SAPI-0 SABM. Validate
      * framing and identity before classifying the service octet. */
     static const uint8_t prefix[] = {0x01u, 0x3fu, 0x41u, 0x05u, 0x24u};
     if (!frame || memcmp(frame, prefix, sizeof prefix) ||
-        (frame[5] != GSM_MO_SERVICE_ORDINARY && frame[5] != GSM_MO_SERVICE_EMERGENCY) ||
+        (frame[5] != GSM_MO_SERVICE_ORDINARY && frame[5] != GSM_MO_SERVICE_EMERGENCY &&
+         frame[5] != GSM_MO_SERVICE_SS) ||
         frame[6] != 0x03u || !gsm_mm_classmark2_valid(frame + 7u) || frame[10] != 0x08u ||
         !mobile_identity_imsi_valid(frame + 11u, 8u))
         return GSM_MO_SERVICE_INVALID;
@@ -69,17 +70,32 @@ int gsm_mo_call_decode_emergency_setup(const uint8_t *info, unsigned length,
     return 1;
 }
 
+/* GSM 04.08 10.5.4.5. These are the 9.6 kbit/s asynchronous data
+ * and synchronous Group 3 fax configurations. In particular octet 4 and the connection element
+ * in octet 6c must agree on transparent operation. */
+static int supports_csd96(const uint8_t *bc, unsigned length)
+{
+    static const uint8_t digital[] = {0xa1, 0x88, 0x89, 0x21, 0x15, 0x63, 0xa0};
+    static const uint8_t modem[] = {0xa2, 0x88, 0x81, 0x21, 0x15, 0x63};
+    static const uint8_t v110[] = {0xa1, 0xb8, 0x89, 0x21, 0x15, 0x63, 0x80};
+    static const uint8_t v32[] = {0xa2, 0xb8, 0x81, 0x21, 0x15, 0x63, 0x86};
+    static const uint8_t fax[] = {0xa3, 0xb8, 0x81, 0x20, 0x15, 0x63, 0x80};
+    if (length != GSM_MO_CALL_CSD_BEARER_BYTES)
+        return 0;
+    return !memcmp(bc, digital, sizeof digital) ||
+           !memcmp(bc, v110, sizeof v110) ||
+           !memcmp(bc, v32, sizeof v32) ||
+           !memcmp(bc, fax, sizeof fax) ||
+           (!memcmp(bc, modem, sizeof modem) &&
+            (bc[6] == 0xa6 || bc[6] == 0xa8)); /* V.32 or autobauding type 1 */
+}
+
 int gsm_mo_call_decode_setup(const uint8_t *info, unsigned length, char out[21],
                          uint8_t *out_len, uint8_t *mobile_ti_pd,
                          const char *expected, uint8_t *csd_bearer)
 {
-    /* GSM 24.008 §10.5.4.5: full-rate asynchronous UDI over a 9.6 kbit/s
-     * non-transparent bearer. Other data modes require their own radio codec. */
-    static const uint8_t csd96[GSM_MO_CALL_CSD_BEARER_BYTES] = {
-        0xa1u, 0x88u, 0x89u, 0x21u, 0x15u, 0x63u, 0xa0u,
-    };
     unsigned offset = 2u;
-    int found = 0;
+    int found = 0, clir = 0;
 
     /* Stock 5110 SETUP uses PD/TI=0x03 and message type 0x45.  The
      * high 0x40 flag on the type octet is legal and is ignored by the
@@ -92,18 +108,24 @@ int gsm_mo_call_decode_setup(const uint8_t *info, unsigned length, char out[21],
     while (offset < length) {
         unsigned ie_length;
         uint8_t iei = info[offset++];
-        /* 24.008 table 9.70a defines CLIR suppression as a tag-only IE. */
-        if (iei == 0xa1u)
+        /* GSM 04.08 9.3.23.2.11-12. CLIR suppression and invocation
+         * are mutually exclusive one-octet IEs. The following byte
+         * can already be the CC capabilities tag. */
+        if (iei == 0xa1u || iei == 0xa2u) {
+            if (clir)
+                return 0;
+            clir = 1;
             continue;
+        }
         if (offset >= length)
             return 0;
         ie_length = info[offset++];
         if (!ie_length || offset + ie_length > length)
             return 0;
         if (iei == 0x04u && (info[offset] & 0x0fu)) {
-            if (ie_length != sizeof csd96 || memcmp(info + offset, csd96, sizeof csd96))
+            if (!supports_csd96(info + offset, ie_length))
                 return 0;
-            memcpy(csd_bearer, info + offset, sizeof csd96);
+            memcpy(csd_bearer, info + offset, ie_length);
         }
         if (iei == 0x5eu) {
             /* Called-party BCD: TON/NPI octet plus 1..10 BCD octets

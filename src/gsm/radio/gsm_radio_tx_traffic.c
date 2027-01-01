@@ -114,7 +114,7 @@ CobbaRfTxLogicalBlock *rf_tx_traffic_collect_block(CobbaRadio *radio,
  * P39 transaction awaits H_u: that burst carries one half of each FACCH.
  * An already-active SACCH block wins first, preserving sparse SACCH/F
  * interleaving between ordinary FACCH halves. */
-int rf_tx_traffic_collect_overlap(CobbaRadio *radio,
+int rf_tx_traffic_collect_overlap(CobbaRadio *radio, int csd,
                                          CobbaRfTxLogicalBlock **predecessor,
                                          unsigned *predecessor_lane,
                                          unsigned *generation_delta)
@@ -144,13 +144,15 @@ int rf_tx_traffic_collect_overlap(CobbaRadio *radio,
         /* A retune clears the SACCH collector. Its first burst can land
          * between the two halves of a FACCH, with both stealing bits set
          * and a fresh P39 arm. The SACCH/F position (TS 45.002 table 1)
-         * cannot start another FACCH diagonal. Use the first-write frame,
-         * since the final repack may cross a frame boundary. */
+         * cannot start another FACCH diagonal. The first write can come
+         * just before the frame containing the assigned slot. */
         const GsmBtsRxAssignment *a = &radio->rx_assignment;
         const CobbaRfTxCandidateStamp *stamp = &radio->candidate_stamp;
         if (a->valid && a->channel_type == 1u && a->tn < GSM_SLOTS_PER_FRAME &&
             a->generation == facch->config_epoch && stamp->valid &&
-            stamp->air_origin_valid && gsm_tchf_sacch_lane(stamp->local_frame, a->tn) >= 0)
+            stamp->air_origin_valid &&
+            gsm_tchf_next_sacch_lane(stamp->local_frame, stamp->local_pos, a->tn,
+                                     csd ? GSM_UL_OFFSET_QS : 0u) >= 0)
             return 0;
         delta = radio->traffic.pending_generation - facch->generation;
         if (!delta || delta > COBBA_RF_TX_PHASE_DELTA_MASK)

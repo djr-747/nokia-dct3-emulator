@@ -10,6 +10,7 @@
 
 enum {
     FBUS_BAUD = 115200,
+    RS232_BAUD = 19200,
     FBUS_HEADER = 6,
     FBUS_MAX_BODY = 491, /* ROM6 rejects 492 and above. */
     FBUS_WIRE_MAX = FBUS_HEADER + FBUS_MAX_BODY + 1 + 2,
@@ -33,6 +34,9 @@ typedef struct DspFbus {
     FbusOutput tx[FBUS_TX_WORDS];
     atomic_uint rx_in, rx_out, tx_in, tx_out;
     atomic_bool overflow, rx_enabled;
+    /* The level shifter and service connector share the serial pins.
+     * X80 uses arbitrary spans of bytes on RX and one octet per TX entry. */
+    bool rs232;
     /* DSP owner only. A peer keeps the receive wire until its frame ends. */
     unsigned rx_offset;
     uint64_t rx_due, tx_due;

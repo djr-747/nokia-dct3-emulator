@@ -107,12 +107,13 @@ void boot_trace_p1_events(BootTraceRun *run)
         if (run->gsm_p1.call.stage != run->mt_call.last_stage ||
             run->gsm_p1.call.reason != run->mt_call.last_reason) {
             provenance_out("[gsm-call] transition evidence_seq=%llu accepted=%d "
-                   "stage=%s->%s reason=%s->%s\n",
+                   "stage=%s->%s reason=%s->%s rtc=%llu\n",
                    (unsigned long long)run->gsm_p1.last_sequence, accepted,
                    gsm_call_stage_name(run->mt_call.last_stage),
                    gsm_call_stage_name(run->gsm_p1.call.stage),
                    gsm_call_reason_name(run->mt_call.last_reason),
-                   gsm_call_reason_name(run->gsm_p1.call.reason));
+                   gsm_call_reason_name(run->gsm_p1.call.reason),
+                   (unsigned long long)run->h.mach.mad2.rtc_mono);
             run->mt_call.last_stage = run->gsm_p1.call.stage;
             run->mt_call.last_reason = run->gsm_p1.call.reason;
         }

@@ -394,12 +394,30 @@ static void test_nse8_acp9(void)
 
 static void test_battery_connectors(void)
 {
-    printf("[charger] cold insertion, open connector and supply decay on every board\n");
+    printf("[charger] battery connectors and vehicle supply inputs\n");
     for (int i = 0; i < model_count(); ++i) {
         const ModelProfile *model = model_at(i);
         const bool pscc = model->battery.charger_circuit == DCT3_CHARGER_PSCC_NSE8;
-        CHECK(model->name, model_battery_pack(model->battery.pack) != NULL);
         machine_init(&g_tm, model);
+        if (model->asic.ignition_mask) {
+            const uint16_t supply = g_m.ccont.adc[2];
+            CHECK("vehicle supply has no battery pack or charger",
+                  !model_battery_pack(model->battery.pack) &&
+                  model->battery.charger_circuit == DCT3_CHARGER_NONE && supply);
+            machine_set_charger_connected(&g_tm, true);
+            CHECK("vehicle charge inputs stay grounded", !g_m.ccont.charger_present &&
+                  !g_m.ccont.adc[5] && !g_m.ccont.adc[7]);
+            CHECK("ignition switch leaves supply connected",
+                  machine_set_ignition(&g_tm, false) && g_m.ignition_off &&
+                  g_m.ccont.adc[2] == supply && !g_m.power_off);
+            CHECK("ignition on", machine_set_ignition(&g_tm, true) && !g_m.ignition_off);
+            CHECK("dashboard dimmer", machine_set_dimmer(&g_tm, 40) &&
+                  machine_dimmer(&g_tm) == 40 && !machine_set_dimmer(&g_tm, 101));
+            continue;
+        }
+        CHECK(model->name, model_battery_pack(model->battery.pack) != NULL);
+        CHECK("no vehicle controls", !machine_set_ignition(&g_tm, false) &&
+              !machine_set_dimmer(&g_tm, 40));
         ccont_write_reg(0x0f, 0xf7);
         machine_start_on_charger(&g_tm);
         CHECK(model->name, (g_m.ccont.int_lines & 0x0eu) == 0x0cu && (g_m.irq_pending & 4u) &&

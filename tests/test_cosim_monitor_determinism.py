@@ -175,24 +175,27 @@ LIVE_PEER_SCRIPT = OUTDIR / "live-peer-status.script"
 # and independent watchdogs shifted audio and RF by +8, -131056 and
 # -32 bytes. Moving the register audit out of MachineDiag removed a
 # further 4352 bytes before the DSP cache. All mask widths are unchanged.
-MACHINE_VERSION = 23
-MAD2_VERSION = 16
-MCORE_LEN = 379968
-MCORE_COBBA_RF = (123720, 375336)       # reserved; authoritative COBBA follows
+# Machine v24 / MAD2 v17. The native MBUS handset, LCD state and
+# ignition input add 13080 bytes ahead of the audio fields. Compare
+# the entire new state. Only the existing host bindings are masked.
+MACHINE_VERSION = 24
+MAD2_VERSION = 17
+MCORE_LEN = 393048
+MCORE_COBBA_RF = (136800, 388416)       # reserved; authoritative COBBA follows
 # Exact host-only Mad2 audio fields that differ when the SDL sink is attached.
 # Keep the surrounding mixer/RF/audio state in the comparison.
 MCORE_AUDIO_HOST_FIELDS = [
-    (117712, 117720),                    # pcm_rate (double)
-    (117720, 117728),                    # audio_last_cyc
-    (117728, 117736),                    # audio_last_codec_cyc (stale-carrier cursor)
-    (117736, 117744),                    # audio_rf_last_cyc
-    (117780, 117781),                    # pcm_codec_seen
+    (130792, 130800),                    # pcm_rate (double)
+    (130800, 130808),                    # audio_last_cyc
+    (130808, 130816),                    # audio_last_codec_cyc (stale-carrier cursor)
+    (130816, 130824),                    # audio_rf_last_cyc
+    (130860, 130861),                    # pcm_codec_seen
 ]
-MCORE_PCM_SOURCE = (119672, 119688)    # Mad2 host input callback/latch
-MCORE_DSP_SELECT = (119688, 119696)    # DspOps host function-table pointer
-MCORE_DSP_CACHE = (377472, 379952)      # derived DspHostServices cache/pointers
-MCORE_BUZZER_SINK = (379952, 379960)
-MCORE_CODEC_SINK = (379960, 379968)
+MCORE_PCM_SOURCE = (132752, 132768)    # Mad2 host input callback/latch
+MCORE_DSP_SELECT = (132768, 132776)    # DspOps host function-table pointer
+MCORE_DSP_CACHE = (390552, 393032)      # derived DspHostServices cache/pointers
+MCORE_BUZZER_SINK = (393032, 393040)
+MCORE_CODEC_SINK = (393040, 393048)
 COBBA_FISH_FRAMES_PTR = (112608, 112616)  # tch_audio.fish_frames host pointer
 
 DSP_HEADER = 16
@@ -217,7 +220,7 @@ DSP_HEADER = 16
 # Compare the timing bytes and reject a non-null endpoint.
 # v79 stores the P09 match separately from receive bank availability.
 DSP_VERSION = 79
-MCORE_RUNTIME_IDENTITY = (119700, 119719)  # current typed 19-byte member
+MCORE_RUNTIME_IDENTITY = (132780, 132799)  # current typed 19-byte member
 
 # These host wiring fields must be zero in the image. Their offsets and
 # widths are compiler-derived from production structures, not snapshots.
@@ -436,7 +439,7 @@ def layout_guard() -> None:
         binary = work / "layout_guard"
         source.write_text(dsp_layout_helper_source(), encoding="utf-8")
         command = [compiler, "-std=gnu11", "-O0", "-Isrc",
-                   "-Ithird_party/mgba-arm/include", "-Itools",
+                   "-Ithird_party/mgba-arm/include", "-Itools", "-DDCT3_NME3",
                    "-Isrc/dsp/c54x",
                    f"-DC54X_DIAGNOSTIC_BUILD={int(mode == 'diag')}",
                    "-ffunction-sections", "-fdata-sections",

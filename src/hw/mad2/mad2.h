@@ -27,6 +27,7 @@
 #include "hw/mad2/register_ports.h"
 #include "hw/ccont/ccont.h"         // CcontState/RtcState/WdtState (owned instances, Phase 10)
 #include "hw/sim/sim.h"             // SimState SIMI UART + T=0 (owned instance, Phase 10)
+#include "hw/mad2/subscriber.h"
 #include "mad2/cobba.h"           // CobbaRfState RF/BTS runtime (owned instance, Phase 6)
 #include "host/rf_interference.h" // host-only RF speaker-demodulation state
 
@@ -158,7 +159,7 @@ struct Mad2 {
     uint64_t fiq3_deadline_cyc; // rtc_mono deadline for MBUS timer kickoff FIQ3 (0 = inactive)
 
     CtsiTimer0 t0;
-    uint64_t sleep_next;        // first count after the 15-bit wrap
+    uint64_t sleep_next;        // first count after the sleep counter wraps
     uint8_t  fiq8_ctrl;         // 0x16 EN, ACT and MSK
     uint8_t  intctrl_gate;      // master interrupt gating policy saved with the controller state
     uint8_t  fiq_enable_steps;  // advancing ARM boundaries until master FIQ opens
@@ -246,11 +247,10 @@ struct Mad2 {
     DisplayState display;
     RegisterPorts ports;
 
-    // Backlight LEDs (GenIO outputs). LCD LEDs = McuGenIO 0x20020 bit3; keypad LEDs
-    // = CTRL-I/O-3 0x20033 bit1. Observed (RAM still backs the registers for readback)
-    // and surfaced to the web UI as the LCD glow + keypad button backlight.
-    uint8_t led_lcd;
-    uint8_t led_kbd;
+#ifdef DCT3_NME3
+    bool ignition_off; // GM8B external input. A new running radio has IGNS high.
+#endif
+    uint8_t led_lcd, led_kbd; // Light outputs after board-specific decoding.
 
     // Buzzer + vibra (PUP/PWM registers). Observed for the web Audio model; RAM
     // still backs the registers for firmware readback. PUP-control 0x15: bit5 =
@@ -426,10 +426,6 @@ int  dsp_mailbox_read (Mad2* m, uint32_t addr, int size, uint32_t ram_value, uin
 int  dsp_mailbox_write(Mad2* m, uint32_t addr, int size, uint32_t value, struct DspDriverState* drv);
 void dsp_mailbox_tick (Mad2* m, struct DspDriverState* drv);
 
-// GSM bridge remainder (src/dsp/mdi/mdi_gsm.c): owned state/reset plus the
-// DSP-radio responder, called from the live dsp_mailbox_tick path and
-// self-gated by env GSMBRIDGE=1 (default OFF -> no effect). The broadcast
-// tick path was deleted in Phase 8.9a (no production callers).
 // Return the built-in test profile home PLMN. Kept for callers which do
 // not own a Mad2 instance.
 void mad2_sim_home_plmn(uint8_t out[3]);

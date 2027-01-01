@@ -107,7 +107,7 @@ int rf_tx_p39_stamp_lane(CobbaRfTxLaneCollector *lanes,
                          int allow_frame_boundary);
 CobbaRfTxLogicalBlock *rf_tx_traffic_collect_block(struct CobbaRadio *radio,
     uint16_t ready_mask, unsigned *lane, int short_facch_pass);
-int rf_tx_traffic_collect_overlap(struct CobbaRadio *radio,
+int rf_tx_traffic_collect_overlap(struct CobbaRadio *radio, int csd,
     CobbaRfTxLogicalBlock **predecessor, unsigned *predecessor_lane,
     unsigned *generation_delta);
 int rf_tx_traffic_collect_supersede(CobbaRfTxTrafficControl *traffic,

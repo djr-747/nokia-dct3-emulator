@@ -44,7 +44,7 @@ void dsp54_codec_output(Dsp54CodecPort port, uint16_t word, uint64_t cycle)
         : cobba_audio_present_sample(word, reg[9], port.rom56);
     if (port.mu4 && (reg[8] & COBBA_AUDIO_HF))
         mu4_board_xear(port.mu4, cycle, sample);
-    int16_t routed = emu_audio_cobba_output(port.handset, reg[8], reg[7], sample);
+    int16_t routed = emu_audio_cobba_output(port.handset, reg[8], reg[9], reg[7], sample);
     emu_audio_deliver_codec_frame(port.handset, cycle, routed);
     dsp54_diag_pcm_sample(routed);
 }

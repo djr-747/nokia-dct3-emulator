@@ -8,31 +8,45 @@
 
 #include <string.h>
 
-bool dsp_boot_csd_encode_uplink(uint8_t channel, const uint8_t *record, size_t length,
-                               uint8_t bits[RLP_AIR_FRAME_BITS])
+bool dsp_boot_csd_encode_uplink(uint8_t channel, bool transparent, const uint8_t *record,
+                               size_t length, uint8_t bits[RLP_AIR_FRAME_BITS])
 {
     if (length != DSP_BOOT_CSD_RECORD_BYTES || !dsp_boot_csd_channel(channel) ||
         record[0] > 1u || record[1] != channel)
         return false;
 
+    /* Transparent TCH/F9.6 carries four complete 60-bit V.110 frames,
+     * packed least significant bit first in the MDI payload. */
+    if (transparent) {
+        for (unsigned i = 0; i < GSM_TCH_F96_INFO_BITS; ++i)
+            bits[i] = (record[2u + i / 8u] >> (i % 8u)) & 1u;
+        return true;
+    }
     /* The MCU supplies the RLP body. The air encoder fills the FCS in
      * place of the trailing bytes left zero in the MDI record. */
     rlp_air_encode(record + 2, bits);
     return true;
 }
 
-void dsp_boot_csd_decode_downlink(uint8_t channel, const uint8_t bits[RLP_AIR_FRAME_BITS],
+void dsp_boot_csd_decode_downlink(uint8_t channel, bool transparent,
+                                  const uint8_t bits[RLP_AIR_FRAME_BITS],
                                   uint8_t record[DSP_BOOT_CSD_RECORD_BYTES])
 {
-    /* The DSP returns the received FCS even when the block failed. */
     record[0] = channel;
+    if (transparent) {
+        memset(record + 1, 0, DSP_BOOT_CSD_RECORD_BYTES - 1u);
+        for (unsigned i = 0; i < GSM_TCH_F96_INFO_BITS; ++i)
+            record[2u + i / 8u] |= (uint8_t)((bits[i] & 1u) << (i % 8u));
+        return;
+    }
+    /* The DSP returns the received FCS even when the block failed. */
     record[1] = (uint8_t)!rlp_air_decode(bits, record + 2);
 }
 
-bool dsp_boot_csd_queue_uplink(DspBootCsdTx *tx, uint8_t channel,
+bool dsp_boot_csd_queue_uplink(DspBootCsdTx *tx, uint8_t channel, bool transparent,
                                const uint8_t *record, size_t length)
 {
-    if (tx->queued || !dsp_boot_csd_encode_uplink(channel, record, length, tx->next))
+    if (tx->queued || !dsp_boot_csd_encode_uplink(channel, transparent, record, length, tx->next))
         return false;
     tx->queued = 1;
     return true;
@@ -64,7 +78,7 @@ bool dsp_boot_csd_uplink_burst(DspBootCsdTx *tx, uint64_t air_frame,
     return true;
 }
 
-bool dsp_boot_csd_receive(DspBootCsdRx *rx, uint8_t channel, uint32_t frame,
+bool dsp_boot_csd_receive(DspBootCsdRx *rx, uint8_t channel, bool transparent, uint32_t frame,
                           const int8_t *samples, uint8_t steal_mask, uint64_t rtc)
 {
     const uint64_t first_ordinal = gsm_tch_f96_traffic_ordinal(frame);
@@ -87,7 +101,7 @@ bool dsp_boot_csd_receive(DspBootCsdRx *rx, uint8_t channel, uint32_t frame,
         rx->diagonal.newest - rx->first_ordinal < GSM_TCH_F96_BURSTS - 1u ||
         rx->captured_rtc)
         return false;
-    dsp_boot_csd_decode_downlink(channel, bits, rx->record);
+    dsp_boot_csd_decode_downlink(channel, transparent, bits, rx->record);
     rx->captured_rtc = rtc;
     return true;
 }

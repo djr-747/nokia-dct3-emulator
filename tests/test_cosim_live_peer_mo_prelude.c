@@ -657,6 +657,54 @@ static void test_second_mo_call_after_finish(void)
     puts("mo-prelude: second MO call after finish ok");
 }
 
+static int start_ss(GsmLivePeer *peer)
+{
+    CobbaRfP1Event e = event(1u, COBBA_RF_P1_RACH, 100u);
+    assert(gsm_live_peer_service_p1(peer, &e));
+    e = event(2u, COBBA_RF_P1_AGCH, 150u);
+    assert(gsm_live_peer_service_p1(peer, &e));
+    e = event(3u, COBBA_RF_P1_ASSIGNMENT, 200u);
+    assert(gsm_live_peer_service_p1(peer, &e));
+    set_live_assignment(&e);
+    e = call_service_sabm(4u, 300u);
+    e.ul.l2[5] = GSM_MO_SERVICE_SS;
+    return gsm_live_peer_service_p1(peer, &e);
+}
+
+static void test_ss_follows_subscriber(void)
+{
+    GsmLivePeer peer;
+    make_peer(&peer);
+    assert(!start_ss(&peer)); /* mismatched IMSI */
+    assert(peer.state == GSM_LIVE_PEER_READY && !peer.ss.completed);
+    make_peer(&peer);
+    strcpy(peer.imsi, "208010000000001");
+    assert(start_ss(&peer));
+    assert(peer.state == GSM_LIVE_PEER_SS && peer.mo_call.call.ss_enabled);
+    assert(!peer.link_was_in_call && !gsm_live_peer_subscription(&peer));
+    peer.mo_call.assignment_generation = 7u;
+    peer.mo_call.config_epoch = 11u;
+    peer.mo_call.last_tx_source_sequence = 104u;
+    GsmMoSs *ss = &peer.mo_call.call.ss;
+    ss->reply.operation = 12;
+    ss->reply.service = 0x41;
+    ss->reply.subscriber.waiting = 1;
+    ss->sent = ss->reply.length = 21;
+    peer.mo_call.call.state = GSM_MO_CALL_RELEASED;
+    peer.mo_call.pending.pending = 1;
+    assert(gsm_live_peer_poll(&peer, 1u) >= 0);
+    assert(!peer.ss.completed && !gsm_live_peer_subscription(&peer));
+    peer.mo_call.pending.pending = 0;
+    assert(gsm_live_peer_poll(&peer, 1u) >= 0);
+    assert(peer.state == GSM_LIVE_PEER_READY && peer.ss.completed == 1);
+    assert(!peer.link_terminal_count && !peer.link_was_in_call);
+    assert(gsm_live_peer_subscription(&peer) && gsm_live_peer_subscription(&peer)->waiting == 1);
+    strcpy(peer.imsi, "208010000000002");
+    assert(!gsm_live_peer_subscription(&peer));
+    strcpy(peer.imsi, "208010000000001");
+    assert(gsm_live_peer_subscription(&peer)->waiting == 1);
+}
+
 static void test_coherent_mo_sms_prelude(void)
 {
     GsmLivePeer peer;
@@ -1292,6 +1340,7 @@ int main(void)
     test_local_mo_sms_cancel();
     test_raw_mt_sms_request();
     test_second_mo_call_after_finish();
+    test_ss_follows_subscriber();
     test_coherent_mo_sms_prelude();
     test_sms_recipient_and_loopback();
     test_local_nonplain_submissions_release_for_next_mo();

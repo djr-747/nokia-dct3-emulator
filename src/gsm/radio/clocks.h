@@ -70,6 +70,23 @@ static inline int gsm_tchf_sacch_lane(uint32_t frame, unsigned tn)
     return phase % GSM_TCH_F_MULTIFRAME ? -1 : (int)(phase / GSM_TCH_F_MULTIFRAME);
 }
 
+/* The first write selects the next assigned slot, strictly after the
+ * producer's cursor. A delayed uplink can physically fall one frame
+ * after its SACCH/F label. Use the same offset as the air scheduler. */
+static inline int gsm_tchf_next_sacch_lane(uint32_t frame, unsigned pos_qs,
+                                            unsigned tn, unsigned offset_qs)
+{
+    if (tn >= GSM_SLOTS_PER_FRAME || pos_qs >= GSM_QS_PER_FRAME ||
+        offset_qs >= GSM_QS_PER_FRAME)
+        return -1;
+    const unsigned slot_qs = tn * GSM_QS_PER_SLOT + offset_qs;
+    uint32_t target = frame % GSM_FN_MODULUS + GSM_FN_MODULUS;
+    if (pos_qs >= slot_qs % GSM_QS_PER_FRAME)
+        ++target;
+    target -= slot_qs / GSM_QS_PER_FRAME;
+    return gsm_tchf_sacch_lane(target % GSM_FN_MODULUS, tn);
+}
+
 typedef struct { uint64_t cyc; } McuCycles;  // rtc_mono domain
 typedef struct { uint64_t qs; } GsmQs;       // quarter-symbol air time
 typedef struct { uint32_t fn; } GsmFn;       // frame number, already modulo

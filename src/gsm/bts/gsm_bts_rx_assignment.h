@@ -6,7 +6,7 @@
 /* Receiver-owned assignment (refactor Phase 9.4o). Pure protocol data:
  * stdint-only, no hardware, DSP, environment, host-I/O, or global
  * dependencies. Relocated verbatim from the handset RF state; layout is
- * field-identical. The BTS installs this frozen assignment after its own
+ * unchanged in size. The BTS installs this frozen assignment after its own
  * IA path; until then the physical receive service fails closed.
  *
  * This record is intentionally separate from the AGCH/RACH fixture
@@ -29,6 +29,8 @@ typedef struct GsmBtsRxAssignment {
     uint8_t tsc;
     uint16_t arfcn;
     uint8_t bsic;
+    /* Set at the final air slot, never on direct receiver selection. */
+    uint8_t air_delivered;
     /* Native BTS/AGCH provenance. These fields are zero for an assignment
      * installed by the HLE MDI receive path. A native AGCH assignment is
      * populated from the exact emitted IA and carries the RACH source,

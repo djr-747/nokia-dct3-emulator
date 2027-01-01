@@ -129,14 +129,29 @@ typedef struct DspBootAuxControl {
     uint8_t pa2_control_enabled;
 } DspBootAuxControl;
 
-enum { BOOT_MDI_ROM6_PAGING_WORDS = 26 };
+enum { BOOT_MDI_CBCH_WORDS = 26 };
 
-typedef struct DspBootRom6PagingSetup {
-    uint16_t words[BOOT_MDI_ROM6_PAGING_WORDS];
-} DspBootRom6PagingSetup;
+typedef struct DspBootCbchSetup {
+    uint16_t words[BOOT_MDI_CBCH_WORDS];
+} DspBootCbchSetup;
 
-unsigned dsp_boot_mdi_peek_rom6_paging(const uint16_t *shared, DspBootRom6PagingSetup *setup);
-bool dsp_boot_mdi_rom6_paging_valid(const DspBootRom6PagingSetup *setup);
+unsigned dsp_boot_mdi_peek_cbch(const uint16_t *shared, DspBootCbchSetup *setup, unsigned version);
+bool dsp_boot_mdi_cbch_valid(const DspBootCbchSetup *setup, unsigned version);
+
+/* ROM4 passes each of the four basic-channel blocks to the MCU separately. */
+typedef struct DspBootCbchPage {
+    uint16_t serial;
+    uint16_t topic;
+    uint8_t page;
+    uint8_t dcs;
+    uint8_t next; /* 0 awaiting a header, 1..3 in progress, 4 already delivered */
+} DspBootCbchPage;
+
+bool dsp_boot_cbch_page_valid(const DspBootCbchSetup *setup, const DspBootCbchPage *page,
+                              unsigned version);
+bool dsp_boot_rom4_cbch_skip(DspBootCbchPage *page, uint16_t command);
+bool dsp_boot_rom4_cbch_block(const DspBootCbchSetup *setup, DspBootCbchPage *page,
+                              const uint8_t data[BOOT_MDI_XCCH_SIZE]);
 
 typedef struct DspBootRom6AuxSetup {
     uint16_t words[4];
@@ -166,6 +181,7 @@ typedef struct DspBootAuxParameters {
 
 bool dsp_boot_mdi_aux_control_ready(const uint16_t *shared, bool ir_fitted);
 bool dsp_boot_mdi_aux_control(DspBootAuxControl *control, uint16_t *shared, bool ir_fitted);
+bool dsp_boot_mdi_rom4_aux_active(DspBootAuxControl *control, uint16_t *shared);
 bool dsp_boot_mdi_rom6_aux_active(DspBootAuxControl *control,
                                   DspBootAuxParameters *parameters, uint16_t *shared);
 unsigned dsp_boot_rom6_aux_active_step(DspBootAuxControl *control,

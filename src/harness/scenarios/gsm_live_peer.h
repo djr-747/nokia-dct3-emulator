@@ -20,11 +20,11 @@
 #include "harness/scenarios/gsm_mo_sms_adapter.h"
 #include "harness/scenarios/gsm_mt_sms_adapter.h"
 #include "harness/scenarios/gsm_live_peer_sms_state.h"
+#include "harness/scenarios/gsm_live_peer_ss.h"
 #include "harness/scenarios/gsm_live_peer_wait.h"
 #include "gsm/radio/radio.h"
 
 #define GSM_LIVE_PEER_NUMBER_MAX 20u
-#define GSM_LIVE_PEER_IMSI_MAX 15u
 #define GSM_LIVE_PEER_MO_PRELUDE_MAX 4u
 
 typedef enum {
@@ -42,6 +42,7 @@ typedef enum {
     GSM_LIVE_PEER_MO_CALL,
     GSM_LIVE_PEER_MO_SMS,
     GSM_LIVE_PEER_MO_SMS_LOOPBACK,
+    GSM_LIVE_PEER_SS,
     GSM_LIVE_PEER_FAILED
 } GsmLivePeerState;
 
@@ -278,6 +279,7 @@ typedef struct GsmLivePeer {
     uint32_t mt_call_native_generation_floor;
     GsmMtSmsAdapter mt_sms;
     GsmMoCallP1Adapter mo_call;
+    GsmLiveServices ss;
     GsmMoSmsAdapter mo_sms;
     uint8_t call_evidence_pending;
     GsmCallP1Evidence call_evidence;
@@ -306,6 +308,8 @@ typedef struct GsmLivePeer {
 
 int gsm_live_peer_init(GsmLivePeer *peer, const GsmLivePeerConfig *config);
 int gsm_live_peer_set_audio_mode(GsmLivePeer *peer, GsmLivePeerAudioMode mode);
+/* Reattach the existing source after a volatile radio reset. */
+int gsm_live_peer_rebind_audio(GsmLivePeer *peer);
 int gsm_live_peer_request_mt_call(GsmLivePeer *peer,
                                   const GsmLivePeerMtCallRequest *request);
 int gsm_live_peer_request_mt_sms(GsmLivePeer *peer,

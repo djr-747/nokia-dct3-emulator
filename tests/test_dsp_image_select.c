@@ -624,7 +624,7 @@ static void test_receiving_boards(void)
               other.board.product == fit.board.product &&
               other.board.fitted_dsp.protocol == fit.board.fitted_dsp.protocol);
     }
-    CHECK("ten serial receivers", serial_count == 10);
+    CHECK("eleven serial receivers", serial_count == 11);
     const Dct3SerialMemory *nsb1 = dct3_board_product("5190")->serial;
     const Dct3SerialMemory *nse2 = dct3_board_product("5110i")->serial;
     CHECK("UR4U physical fit is independent of station window", nsb1 &&
@@ -638,7 +638,7 @@ static void test_receiving_boards(void)
           nse8->part->page_bytes == 64 && nse8->write_group_bytes == 32 &&
           nse8->scl == 3 && nse8->control_bit == 4 && !nse8->loader_wc &&
           nse8->part->control == SERIAL_WC_ALL);
-    unsigned listed = 0, supported = 0;
+    unsigned listed = 0;
     for (size_t i = 0; dct3_board_record(i); ++i) {
         const Dct3Assembly *a = dct3_board_record(i);
         if (!a->serial_part) continue;
@@ -647,18 +647,16 @@ static void test_receiving_boards(void)
         const Dct3BoardProduct *product = dct3_board_product(a->models);
         if (!strcmp(a->models, "6090")) {
             const Dct3SerialMemory *gm8b = product->serial;
-            CHECK("GM8B D601 listed only", !strcmp(a->serial_position, "D601") &&
+            CHECK("GM8B D601 wiring, unverified transfer limits", !strcmp(a->serial_position, "D601") &&
                   !strcmp(a->serial_part->order, "4342264") && gm8b &&
                   gm8b->part == a->serial_part && gm8b->scl == 2 && gm8b->control_bit == 3 &&
                   !gm8b->loader_kib && !gm8b->firmware_kib && !gm8b->write_group_bytes);
-            continue;
         }
-        ++supported;
         CHECK("listed serial population matches current product default",
               product && product->serial && product->serial->part == a->serial_part &&
               !strcmp(product->serial->component, a->serial_position));
     }
-    CHECK("serial populations in parts lists", listed == 16 && supported == 14);
+    CHECK("serial populations in parts lists", listed == 16);
     const Dct3BoardRequest up8p = {.id = "5110-up8p-01"};
     CHECK("unlisted population falls back to product", !dct3_board_resolve(
               model_by_name("5110"), &up8p, &other) && !other.board.assembly->serial_part &&
@@ -675,8 +673,13 @@ static void test_receiving_boards(void)
     bad.i2c_eeprom_seed_size = 4096;
     bad.i2c_scl_bit = 3;
     CHECK("wrong serial clock rejected", dct3_board_resolve(&bad, NULL, &other));
-    CHECK("6090 remains catalogue-only", dct3_board_product("6090") &&
-          !dct3_board_model("6090-legacy"));
+    const ModelProfile *radio = dct3_board_model("6090-legacy");
+    CHECK("NME-3 resolves to a GM8B radio and RTE-2HJ handset", radio &&
+          radio == model_by_name("6090") && !dct3_board_resolve(radio, NULL, &other) &&
+          other.board.product == dct3_board_product("6090") &&
+          other.lcd.controller == LCD_RTE2HJ && other.sim_reader_order &&
+          other.asic.ignition_mask && other.asic.has_rs232 &&
+          other.i2c_eeprom_size == 8192 && dct3_board_serial(&other).part == nsb1->part);
     CHECK("printed assembly and additional evidence", dct3_board_record(125) &&
           !dct3_board_record(126) && !strcmp(dct3_board_record(107)->record, "B108"));
     uint8_t flash[0x320] = {0};
@@ -1281,6 +1284,7 @@ int main(void)
             { "5110i", DSP54_IMAGE_ROM4_PROGRAM, DSP54_RF_PROTOCOL_ROM4 },
             { "5130",  DSP54_IMAGE_ROM4_PROGRAM, DSP54_RF_PROTOCOL_ROM4 },
             { "5190",  DSP54_IMAGE_ROM4_PROGRAM, DSP54_RF_PROTOCOL_ROM4 },
+            { "6090",  DSP54_IMAGE_ROM4_PROGRAM, DSP54_RF_PROTOCOL_ROM4 },
             { "6130",  DSP54_IMAGE_ROM4_PROGRAM, DSP54_RF_PROTOCOL_ROM4 },
             { "6150",  DSP54_IMAGE_ROM4_PROGRAM, DSP54_RF_PROTOCOL_ROM4 },
             { "6190",  DSP54_IMAGE_ROM4_PROGRAM, DSP54_RF_PROTOCOL_ROM4 },

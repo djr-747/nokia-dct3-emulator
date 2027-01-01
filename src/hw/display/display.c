@@ -20,6 +20,9 @@ void display_init(DisplayState *st, const DisplayGeometry *geo) {
     st->seg_remap = 0;
     st->data_writes = 0;
     st->cmd_writes = 0;
+#ifdef DCT3_NME3
+    st->handset = (Rte2hjLcd){0};
+#endif
 }
 
 // --- PCD8544 LCD -------------------------------------------------------------
@@ -157,6 +160,6 @@ int mad2_save_pgm(const DisplayState *st, const char *path) {
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x)
             fputc(mad2_lcd_px(st, x, y) ? 0 : 255, f);   // pixel on = dark
-    fclose(f);
-    return 0;
+    int failed = ferror(f);
+    return fclose(f) == 0 && !failed ? 0 : -1;
 }

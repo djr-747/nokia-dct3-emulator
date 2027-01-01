@@ -184,13 +184,13 @@ uint32_t mad2_read(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t ram
             case IO_T0_DIV: return ctsi_t0_countdown(&m->t0, m->rtc_mono);
             case IO_T0_VAL: case IO_T0_VAL + 1:
             case IO_SLEEP_CTR: case IO_SLEEP_CTR + 1:
-                return counter_read(&m->t0, m->rtc_mono,
+                return counter_read(&m->t0, m->model, m->rtc_mono,
                                     io_interval(m->model->board.timing, m->mem, m->mem_mask),
                                     addr, size);
             case IO_T0_DEST: case IO_T0_DEST + 1:
                 return timer_read(m->t0.dest, addr, size);
             case IO_SLEEP_CTR + 2: case IO_SLEEP_CTR + 3:
-                return timer_read(0x7fffu, addr, size);
+                return timer_read(mad2_sleep_top(m->model), addr, size);
             case IO_CTSI_WDT: return wdt_read_mad(&m->wdt, m->rtc_mono);
             case IO_PUP_FIQ8: return m->fiq8_ctrl;        // centisecond activity
             default:
@@ -258,7 +258,8 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
         if (m->model->flash_pins.vpp_mask && off == m->model->flash_pins.vpp_port)
             flash_set_vpp(&m->flash, m->mem, m->mem_mask, m->rtc_mono,
                 (value & m->model->flash_pins.vpp_mask) == m->model->flash_pins.vpp_mask);
-        if (off == m->model->lcd.io_data || off == m->model->lcd.io_cmd) {
+        if (m->model->lcd.controller != LCD_RTE2HJ &&
+            (off == m->model->lcd.io_data || off == m->model->lcd.io_cmd)) {
             m->ports.display(&m->display, off == m->model->lcd.io_data, size, value);
             return;
         }
@@ -396,6 +397,8 @@ void mad2_write(void* ctx, uint32_t pc, uint32_t addr, int size, uint32_t value)
         case 0x1A:   // MBUS TX data: load byte; loading clears TX-empty, and the byte
             // completes asynchronously at its monotonic deadline -> TX-empty/FIQ2.
             mbus_tx_latch(&m->mbus, (uint8_t)value, m->rtc_mono, &m->fiq_pending);
+            if (m->model->lcd.controller == LCD_RTE2HJ)
+                m->mbus.deadline_cyc = m->rtc_mono + MBUS_CHAR_9600_RTC;
             peripheral_schedule(&m->peripherals, mbus_next_wake(&m->mbus));
             break;
         case 0x15: {  // PUP control: bit5 = buzzer enable, bit4 = vibra enable

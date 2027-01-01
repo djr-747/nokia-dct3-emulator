@@ -131,7 +131,8 @@ void ext_eeprom_write(Mad2 *m, uint8_t off, uint8_t v)
     if (s->program.deadline) ext_eeprom_advance(m);
     /* This adapter claims GENIO before the generic LED decoder.
      * Preserve the EL backlight during SDA/SCL read-modify-write. */
-    if (off == 0x20 && (!m->model || !m->model->led.cobba_lcd_mask)) {
+    if (off == 0x20 && (!m->model || (!m->model->led.cobba_lcd_mask &&
+                                      m->model->lcd.controller != LCD_RTE2HJ))) {
         uint8_t lmask = m->model && m->model->led.lcd_mask ? m->model->led.lcd_mask : 0x40;
         m->led_lcd = !!(v & lmask);
         if (m->model && m->model->led.single_backlight) m->led_kbd = m->led_lcd;
@@ -180,6 +181,12 @@ static int bus_serial_read(Mad2* m, uint32_t addr, int size, uint32_t ram_value,
         uint8_t sda_sh = m->i2c.chip.sda_bit;
         uint8_t scl_sh = m->i2c.chip.scl_bit;
         uint32_t mask = (1u << sda_sh) | (1u << scl_sh);
+#ifdef DCT3_NME3
+        // GM8B_07 CPU sheet. IGN reaches D600 pin 34 through R600.
+        // Input pins sample the vehicle level even after a port RMW.
+        const uint8_t ignition = m->model ? m->model->asic.ignition_mask & ~m->i2c.drive : 0;
+        ram_value = (ram_value & ~ignition) | (m->ignition_off ? 0 : ignition);
+#endif
         *out = (uint8_t)((ram_value & ~mask)    // present SDA (EEPROM level) + SCL echo at model bits
                          | (serial_eeprom_sda(&m->i2c) ? (1u << sda_sh) : 0u)
                          | (m->i2c.scl ? (1u << scl_sh) : 0u));

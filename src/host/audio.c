@@ -16,6 +16,11 @@
 int emu_led_bits(Dct3Machine *mach)
 {
     Mad2 *m = &mach->mad2;
+#ifdef DCT3_NME3
+    if (m->display.geo.controller == DISPLAY_CTRL_RTE2HJ)
+        return m->power_off ? 0 : (m->display.handset.light ? 1 : 0) |
+                                  (m->mbus.handset.key_light ? 2 : 0);
+#endif
     const LedSpec *led = m->model ? &m->model->led : NULL;
     if (!led || !led->cobba_lcd_mask)
         return (m->led_lcd ? 1 : 0) | (m->led_kbd ? 2 : 0);
@@ -64,6 +69,12 @@ bool emu_audio_cobba_mic_connected(Mad2 *m, uint16_t control, uint16_t gain, uin
 {
     Dct3Machine *mach = emu_audio_machine(m);
     const Dct3AudioConnector connector = machine_audio_connector(mach);
+    if (connector == DCT3_AUDIO_CONNECTOR_GM8B) {
+        /* N800 pins 61/62 take the car mic and 59/60 take the AH89
+         * mic. Both have their own bias. MIC3 is open on GM8B_07. */
+        const unsigned mic = (gain >> 10) & 3u;
+        return mic == 1u || mic == 2u;
+    }
     if (connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET) {
         // MA4 audio diagram: MBIAS supplies MIC2. XMIC feeds MIC1 and MIC3
         // and the headset microphone draws its bias from AUXOUT.
@@ -169,11 +180,13 @@ static bool external_speaker_connected(Dct3Machine *mach, Dct3AudioConnector con
     return dct3_audio_accessory_is_handsfree(accessory) && m->ccont.charger_present && (pdata & pulldown);
 }
 
-static unsigned cobba_outputs(Dct3Machine *mach, uint16_t control, uint16_t pdata)
+static unsigned cobba_connected_outputs(Dct3Machine *mach, Dct3AudioConnector connector,
+                                        uint16_t control, uint16_t pdata)
 {
-    const Dct3AudioConnector connector = machine_audio_connector(mach);
     if (connector == DCT3_AUDIO_CONNECTOR_UNMODELED)
         return COBBA_AUDIO_EAR;
+    if (connector == DCT3_AUDIO_CONNECTOR_GM8B)
+        return control & (COBBA_AUDIO_EAR | COBBA_AUDIO_HF);
 
     unsigned outputs = control & COBBA_AUDIO_EAR;
     if ((control & COBBA_AUDIO_HF) && external_speaker_connected(mach, connector, pdata))
@@ -183,13 +196,23 @@ static unsigned cobba_outputs(Dct3Machine *mach, uint16_t control, uint16_t pdat
 
 bool emu_audio_cobba_speaker_connected(Mad2 *m, uint16_t control, uint16_t pdata)
 {
-    return cobba_outputs(emu_audio_machine(m), control, pdata) != 0;
+    Dct3Machine *mach = emu_audio_machine(m);
+    return cobba_connected_outputs(mach, machine_audio_connector(mach), control, pdata) != 0;
 }
 
-int16_t emu_audio_cobba_output(Mad2 *m, uint16_t control, uint16_t pdata, int16_t sample)
+int16_t emu_audio_cobba_output(Mad2 *m, uint16_t control, uint16_t gain, uint16_t pdata, int16_t sample)
 {
     Dct3Machine *mach = emu_audio_machine(m);
-    const unsigned outputs = cobba_outputs(mach, control, pdata);
+    const Dct3AudioConnector connector = machine_audio_connector(mach);
+    unsigned outputs = cobba_connected_outputs(mach, connector, control, pdata);
+    if (connector == DCT3_AUDIO_CONNECTOR_GM8B) {
+        /* 5.13 A enables both drivers in reg8. The selector in reg9
+         * changes independently of the mic during a call transfer.
+         * EAR drives the AH89, HF/HFCM drive N501 and N500. */
+        enum { GM8B_EAR_SELECT = 1u << 8, GM8B_HF_SELECT = 1u << 9 };
+        if (!(gain & GM8B_EAR_SELECT)) outputs &= ~COBBA_AUDIO_EAR;
+        if (!(gain & GM8B_HF_SELECT)) outputs &= ~COBBA_AUDIO_HF;
+    }
     if (mach->codec_output_sink)
         mach->codec_output_sink((outputs & COBBA_AUDIO_EAR) ? sample : 0,
                                 (outputs & COBBA_AUDIO_HF) ? sample : 0);

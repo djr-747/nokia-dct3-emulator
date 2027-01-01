@@ -331,6 +331,8 @@ static void machine_update_audio_connector(Dct3Machine *mach, uint8_t state)
 bool machine_audio_accessory_supported(const Dct3Machine *mach, Dct3AudioAccessory accessory)
 {
     const Dct3AudioConnector connector = machine_audio_connector(mach);
+    if (connector == DCT3_AUDIO_CONNECTOR_GM8B)
+        return accessory == DCT3_ACCESSORY_NONE; /* Fixed radio and handset audio. */
     if (connector == DCT3_AUDIO_CONNECTOR_NSE6_HEADSET || connector == DCT3_AUDIO_CONNECTOR_NPM5_HEADSET)
         return accessory == DCT3_ACCESSORY_NONE || accessory == DCT3_ACCESSORY_HEADSET;
     if (accessory == DCT3_ACCESSORY_HANDSFREE_EXTERNAL_MIC)

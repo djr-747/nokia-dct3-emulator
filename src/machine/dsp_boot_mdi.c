@@ -7,31 +7,108 @@
 #include "services/dct3_calcul.h"
 #include <string.h>
 
-unsigned dsp_boot_mdi_peek_rom6_paging(const uint16_t *shared, DspBootRom6PagingSetup *setup)
+unsigned dsp_boot_mdi_peek_cbch(const uint16_t *shared, DspBootCbchSetup *setup, unsigned version)
 {
     const unsigned head = shared[BOOT_MDI_SEND_HEAD], tail = shared[BOOT_MDI_SEND_TAIL];
-    const unsigned words = BOOT_MDI_ROM6_PAGING_WORDS + 1u;
+    const unsigned words = BOOT_MDI_CBCH_WORDS + 1u;
     if (head >= BOOT_MDI_SEND_TAIL || tail >= BOOT_MDI_SEND_TAIL ||
         mdi_ring_avail(tail, head, BOOT_MDI_SEND_TAIL) < words ||
-        shared[head] != mdi_frame_word(0x04, 2u * BOOT_MDI_ROM6_PAGING_WORDS))
+        shared[head] != mdi_frame_word(0x04, 2u * BOOT_MDI_CBCH_WORDS))
         return 0;
-    DspBootRom6PagingSetup request;
-    for (unsigned i = 0; i < BOOT_MDI_ROM6_PAGING_WORDS; ++i)
+    DspBootCbchSetup request;
+    for (unsigned i = 0; i < BOOT_MDI_CBCH_WORDS; ++i)
         request.words[i] = ring_word(shared, head, i + 1u);
-    if (!dsp_boot_mdi_rom6_paging_valid(&request))
+    if (!dsp_boot_mdi_cbch_valid(&request, version) || (version != 6 && !request.words[0]))
         return 0;
     *setup = request;
     return words;
 }
 
-bool dsp_boot_mdi_rom6_paging_valid(const DspBootRom6PagingSetup *setup)
+bool dsp_boot_mdi_cbch_valid(const DspBootCbchSetup *setup, unsigned version)
 {
     const uint16_t *words = setup->words;
-    /* Cell broadcast on SDCCH/8 subchannel 2, TN3 and TSC 5. Keep the
-     * subscriber's filters intact. Switching Cell info off sends all zeros. */
-    return (words[0] == 0x0282u && words[1] && words[1] < 1024u &&
-            words[2] == 0x0305u && words[3] == 0x0001u) ||
-           memcmp(setup, &(DspBootRom6PagingSetup){0}, sizeof *setup) == 0;
+    /* An empty snapshot is always valid. ROM6 also sends all zeros to stop.
+     * ROM4 clears the receive enable byte but retains the channel and filters. */
+    if (!words[0])
+        return memcmp(setup, &(DspBootCbchSetup){0}, sizeof *setup) == 0;
+    if (!words[1] || words[1] >= 1024u || words[2] != 0x0305u)
+        return false;
+    if (version == 4) {
+        /* Language count, then topic count. Five topic positions are
+         * transferred even when only one topic has been marked. */
+        const unsigned topics = words[3] & 0xffu;
+        return (words[0] == 0x0282u || words[0] == 0x0082u) &&
+               (words[3] >> 8) <= 4u && (topics == 1u || topics == 5u);
+    }
+    return version == 6 && words[0] == 0x0282u && words[3] == 0x0001u;
+}
+
+static bool cbch_wanted(const DspBootCbchSetup *setup, uint16_t topic, uint8_t dcs)
+{
+    const unsigned count = setup->words[3] & 0xffu;
+    const unsigned languages = setup->words[3] >> 8;
+    if (setup->words[0] != 0x0282u || count > 5u || languages > 4u)
+        return false;
+    /* The all-languages request has count zero. Neither unused
+     * language bytes nor unused topic words have defined contents. */
+    bool match = !languages;
+    for (unsigned i = 0; i < languages; ++i) {
+        const uint16_t pair = setup->words[4u + i / 2u];
+        if ((uint8_t)(pair >> (i & 1u ? 0u : 8u)) == dcs)
+            match = true;
+    }
+    if (!match)
+        return false;
+    for (unsigned i = 0; i < count; ++i)
+        if (setup->words[6u + i] == topic)
+            return true;
+    return false;
+}
+
+bool dsp_boot_cbch_page_valid(const DspBootCbchSetup *setup, const DspBootCbchPage *page,
+                              unsigned version)
+{
+    if (!page->next)
+        return !page->serial && !page->topic && !page->page && !page->dcs;
+    return version == 4 && page->next <= 4u && cbch_wanted(setup, page->topic, page->dcs);
+}
+
+/* The MCU recognises an already displayed message from its header.
+ * ROM4 short command 41 cancels this page, retaining the subscription. */
+bool dsp_boot_rom4_cbch_skip(DspBootCbchPage *page, uint16_t command)
+{
+    if (command != 0x0041u || !page->next)
+        return false;
+    *page = (DspBootCbchPage){0};
+    return true;
+}
+
+bool dsp_boot_rom4_cbch_block(const DspBootCbchSetup *setup, DspBootCbchPage *page,
+                              const uint8_t data[BOOT_MDI_XCCH_SIZE])
+{
+    /* TS 44.012 basic CBCH. The sequence number identifies each piece.
+     * Only the first one contains the serial, topic and page (TS 23.041). */
+    const unsigned sequence = data[0] & 15u;
+    if ((data[0] & 0xe0u) != 0x20u || sequence > 3u ||
+        (!(data[0] & 0x10u) && sequence == 3u))
+        return false;
+    if (!sequence) {
+        const uint16_t serial = (uint16_t)(data[1] << 8 | data[2]);
+        const uint16_t topic = (uint16_t)(data[3] << 8 | data[4]);
+        *page = (DspBootCbchPage){0};
+        if (!cbch_wanted(setup, topic, data[5]))
+            return false;
+        *page = (DspBootCbchPage){
+            .serial = serial, .topic = topic, .page = data[6], .dcs = data[5], .next = 1,
+        };
+    } else {
+        if (sequence != page->next)
+            return false;
+        ++page->next;
+    }
+    if (data[0] & 0x10u)
+        page->next = 4u;
+    return true;
 }
 
 bool dsp_boot_mdi_setup(DspBootMdi *mdi, uint16_t *shared)

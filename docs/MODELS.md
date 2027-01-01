@@ -29,11 +29,13 @@ code can identify the regional configuration.
 
 ## Native co-simulation
 
-All 30 handset profiles registered from a cold start with zero resets.
+All 31 native profiles registered from a cold start with zero resets.
 The original 28 ran with A5/1 enabled in native ROM4 or ROM6
 co-simulation at firmware-programmed DSP clocks. The 3390 registered
 with both ROM5 and ROM6 on each of the three firmware versions below.
-The 3395 registered with ROM6 on NPB-1BB v4.03 A.
+The 3395 registered with ROM6 on NPB-1BB v4.03 A. The 6090 registered
+with ROM4 on NME-3 5.13 A after a cold start and again after a reload
+of its 8 KiB D601 EEPROM.
 
 The 3310 and 5110 have the most extensive automated call, SMS and audio
 checks. Registration alone does not establish speech quality.
@@ -48,6 +50,7 @@ checks. Registration alone does not establish speech quality.
 | 5210 NSM-5 v5.40 | ROM6 C54x; flash-backed NVRAM | Erased audio records 0301/0302 are initialized from verified same-model defaults. Original-image downlink tone test passes; sustained speech and Internet-call qualification remain separate checks. Populated calibration is preserved. |
 | 8855 NSM-4 v5.13 | ROM6 C54x; flash-backed NVRAM | The tested image has erased audio records and unusable call audio. No matching audio-default baseline has been qualified; automatic repair is not enabled. It is not an I²C EEPROM model. |
 | 5510 NPM-5 v3.50 | ROM6 C54x plus the MU4 music DSP and persistent NAND | [MU4 R060 and R061 controller startup](5510-controller.md), [music library](5510-music.md), stereo recording and playback, FM, incoming and outgoing calls during playback, headset hook and charger-only startup. [External FBUS identification](fbus-uart.md) runs alongside MU4. |
+| [6090 NME-3 v5.13 A](6090.md) | ROM4 C54x and HLE v2 with external I²C EEPROM | Native only. The GM8B radio and RTE-2HJ handset each take a SIM. One registers at a time. Tests cover calls, SMS, serial data and outgoing fax on the local network. |
 | 5110i NSE-2 v5.53 | ROM4 C54x with external EEPROM | Charger insertion at standby needs an intact MCU assembly. Earlier assemblies could register with the last 20 bytes missing but failed to start charging on insertion. |
 | 7110 NSE-5 v5.01 | ROM4 C54x with flash-backed NVRAM | A5/1 registration, slide, hot insertion and charger-only startup. Connecting during the initial search can trigger a longer two-band scan. |
 | 8250 NSM-3D v6.02 | ROM6 C54x with flash-backed NVRAM | Firmware-derived profile defaults on first boot. HDC-5 hook answering and PPH-1 audio switching verified with ROM6 and HLE v2. |
@@ -69,10 +72,11 @@ backend also supports WAP on firmware with a WAP browser.
 
 ## Profiles present
 
-The full registry contains **30 handset profiles**.
+The native registry contains **31 profiles**. The browser includes the 30
+handheld profiles. The 6090 uses a dedicated handset panel in SDL.
 
 2100, 3210, 3310, 3315, 3330, 3350, 3390, 3395, 3410, 3610, 5110, 5110i, 5130,
-5190, 5210, 5510, 6110, 6130, 6150, 6190, 6210, 6250, 7110, 8210, 8250,
+5190, 5210, 5510, 6090, 6110, 6130, 6150, 6190, 6210, 6250, 7110, 8210, 8250,
 8290, 8810, 8850, 8855 and 8890.
 
 SDL and the browser use **28 vector shells**. The 3390 and 3395 share

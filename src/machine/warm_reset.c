@@ -45,6 +45,12 @@ MachineWarmResetResult machine_warm_reset(DCT3Core *core, Dct3Machine *mach,
 
     machine_save_external_eeprom(mach, &capsule.eeprom);
     machine_save_sim_tray(mach, &capsule.sim);
+#ifdef DCT3_NME3
+    if (model_has_rte2hj(profile)) {
+        capsule.retain_cell = software;
+        rte2hj_save(&mach->mad2.mbus.handset, &capsule.handset, mach->mad2.rtc_mono, software);
+    }
+#endif
     capsule.diag = mach->diag;
     capsule.runtime_identity = mach->runtime_identity;
     capsule.fw = mach->mad2.fw;

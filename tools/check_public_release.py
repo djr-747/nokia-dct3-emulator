@@ -49,6 +49,8 @@ FIRMWARE_MARKERS = frozenset({
     'firmware/5210/NSM-5/v5.40/.gitkeep',
     'firmware/5510/NPM-5/v3.50/.gitkeep',
     'firmware/5510/NPM-5/dsp/mu4/.gitkeep',
+    'firmware/6090/NME-3/nvram/.gitkeep',
+    'firmware/6090/NME-3/v5.13/.gitkeep',
     'firmware/6110/NSE-3/v5.48/.gitkeep',
     'firmware/6130/NSK-3/v5.61/.gitkeep',
     'firmware/6150/NSM-1/v5.23/.gitkeep',

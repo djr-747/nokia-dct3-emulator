@@ -15,6 +15,44 @@ bool machine_extui_key_event(Dct3Machine *mach, uint8_t raw, bool down)
     return true;
 }
 
+bool machine_matrix_key(Dct3Machine *mach, unsigned row, unsigned col, bool down)
+{
+    if (row >= 8 || col >= 8)
+        return false;
+#ifdef DCT3_NME3
+    /* The AH89 serial controller schedules its first byte even if
+     * no other peripheral has a deadline pending. */
+    if (mach->mad2.model && mach->mad2.model->lcd.controller == LCD_RTE2HJ) {
+        MbusState *bus = &mach->mad2.mbus;
+        rte2hj_key(bus, mach->mad2.rtc_mono, row, col, down);
+        peripheral_schedule(&mach->mad2.peripherals, mbus_next_wake(bus));
+        return true;
+    }
+#endif
+    uint8_t *cols = &mach->mad2.keypad.norm_cols[row];
+    const uint8_t bit = (uint8_t)(1u << col);
+    if (down)
+        *cols |= bit;
+    else
+        *cols &= (uint8_t)~bit;
+    mad2_keypad_irq(&mach->mad2.keypad, mach->mad2.mem, mach->mad2.mem_mask,
+                    mach->mad2.model ? mach->mad2.model->mem.mmio_base : 0,
+                    &mach->mad2.irq_pending);
+    return false;
+}
+
+#ifdef DCT3_NME3
+bool machine_rte2hj_hook(Dct3Machine *mach, bool lifted)
+{
+    if (!mach->mad2.model || mach->mad2.model->lcd.controller != LCD_RTE2HJ)
+        return false;
+    MbusState *bus = &mach->mad2.mbus;
+    rte2hj_set_hook(bus, mach->mad2.rtc_mono, lifted);
+    peripheral_schedule(&mach->mad2.peripherals, mbus_next_wake(bus));
+    return true;
+}
+#endif
+
 static bool get_jack(Dct3Machine *mach, Mu4Jack jack, bool *inserted)
 {
     const DspOps *dsp = machine_active_dsp(mach);
